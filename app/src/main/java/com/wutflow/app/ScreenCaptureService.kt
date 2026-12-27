@@ -171,6 +171,7 @@ class ScreenCaptureService : Service() {
         }
         fun stopSession(context: Context) {
             cancelPendingConsent(context)
+            CaptureStore.setStatus(context,"หยุดเซสชันแคปภาพแล้ว")
             context.stopService(Intent(context,ScreenCaptureService::class.java))
         }
         val captureInProgress: Boolean get() = lease.inProgress
@@ -473,6 +474,7 @@ class ScreenCaptureService : Service() {
         if(cancelled) return
         cancelled = true
         sessionReady = false
+        if (lease.cancelPending()) FloatingOverlayService.restoreAfterCapture(this)
         CaptureStore.setStatus(this,message)
         releaseProjection()
         if(!writing) stopSelf()
@@ -495,6 +497,7 @@ class ScreenCaptureService : Service() {
         destroyed = true
         cancelled = true
         sessionReady = false
+        if (lease.cancelPending()) FloatingOverlayService.restoreAfterCapture(this)
         if(CaptureStore.status(this).startsWith("กำลัง")) CaptureStore.setStatus(this,"หยุดเซสชันแคปภาพแล้ว")
         releaseProjection()
         if (lease.releaseActive(leaseToken)) FloatingOverlayService.restoreAfterCapture(this)
