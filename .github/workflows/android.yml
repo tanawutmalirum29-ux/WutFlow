@@ -100,7 +100,11 @@ jobs:
           cp "$apk" distribution/WutFlow.apk
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs distribution/WutFlow.apk > distribution/signer.txt
           cat distribution/signer.txt
-          actual=$(awk 'tolower($0) ~ /signer #1 certificate sha-256 digest/ {sub(/^.*[Dd]igest:[[:space:]]*/, ""); print; exit}' distribution/signer.txt | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          # Build tools 37 prints "V2 Signer:" instead of "Signer #1".
+          # Accept the versioned format while rejecting multiple distinct signers.
+          mapfile -t certs < <(awk 'tolower($0) ~ /signer.*certificate sha-256 digest:/ {sub(/^.*[Dd]igest:[[:space:]]*/, ""); gsub(/[:[:space:]]/, ""); print tolower($0)}' distribution/signer.txt | sort -u)
+          test "${#certs[@]}" -eq 1
+          actual="${certs[0]}"
           echo "APK public certificate SHA-256: $actual"
           expected=$(tr -d ':[:space:]' < signing/sha256.txt | tr '[:upper:]' '[:lower:]')
           test "${#expected}" -eq 64
