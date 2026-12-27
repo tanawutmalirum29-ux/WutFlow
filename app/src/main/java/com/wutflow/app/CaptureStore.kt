@@ -326,6 +326,8 @@ class CaptureStore(private val context: Context) {
         t.variants.forEach { safeSample(it.filename)?.delete() }
         true
     }
+    internal fun hasSample(template: CaptureTemplate) = template.variants.any { safeSample(it.filename) != null }
+
     private fun safeSample(name: String): File? = File(samples,name).takeIf {
         it.isFile && it.extension == "png" && it.canonicalFile.parentFile == samples.canonicalFile
     }

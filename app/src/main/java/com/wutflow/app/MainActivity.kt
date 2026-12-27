@@ -128,6 +128,9 @@ class MainActivity : Activity() {
         general.pause()
         pendingCrop = null
         FloatingOverlayService.stop(this)
+        if (debug && (ScreenCaptureService.active || ScreenCaptureService.captureInProgress)) {
+            ScreenCaptureService.stopSession(this)
+        }
         debug = useDebug
         page = 0
         getPreferences(MODE_PRIVATE).edit().putBoolean(FloatingOverlayService.DEBUG_MODE, debug).apply()

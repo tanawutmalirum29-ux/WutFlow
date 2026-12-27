@@ -60,7 +60,7 @@ class HayDayProfileActivity : Activity() {
         thai=intent.getBooleanExtra("thai",true)
         page=if(intent.getBooleanExtra("openHayDay",false))1 else 0
         store=CaptureStore(applicationContext)
-        configurations=wheatSets()
+        configurations=PortableHayDaySettings.snapshot(this)
         savedInstanceState?.let{b->
             page=b.getInt("page",page).coerceIn(0,3)
             plotEditor=b.getInt("plotEditor").coerceIn(0,5)
@@ -80,7 +80,10 @@ class HayDayProfileActivity : Activity() {
     }
     override fun onResume(){
         super.onResume()
-        if(!busy)restoreConfigurations()
+        val current=PortableHayDaySettings.snapshot(this)
+        if(!busy && current!=configurations){
+            configurations=current;analyses=null;status=""
+        }
         if(page==3&&!busy)refreshCatalog()
     }
     override fun onPause(){

@@ -20,8 +20,10 @@ data class CropTimer(val crop: Crop, val startedMs: Long) {
 sealed class QuickProfile(val id: String) {
     data class Timer(val crop: Crop) : QuickProfile("timer-${crop.name}")
     data class Sandbox(val key: String, val plan: WorkflowPlan, val name: String? = null) : QuickProfile(key)
-    data class Inspect(val captureName: String, val timestamp: Long, val sets: List<WheatTemplateSet>) :
-        QuickProfile("hayday-image")
+    data class Inspect(
+        val captureName: String, val timestamp: Long, val sets: List<WheatTemplateSet>,
+        val presetId: String? = null, val name: String? = null
+    ) : QuickProfile(if (presetId == null) "hayday-image" else "preset-$presetId")
 
     companion object {
         val defaults = Crop.entries.map { Timer(it) } + Sandbox("farm", WorkflowPlan(listOf(

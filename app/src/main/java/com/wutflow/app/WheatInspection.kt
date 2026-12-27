@@ -5,11 +5,21 @@ import java.io.File
 
 internal fun Context.wheatPreferences() = getSharedPreferences("hayday_wheat_templates_v1", Context.MODE_PRIVATE)
 
-internal fun Context.wheatSets(): List<WheatTemplateSet> {
-    val prefs = wheatPreferences()
-    return List(HayDayWheatCycle.MAX_PLOTS) { i ->
-        WheatTemplateSet(prefs.getString("${i}_READY", null), prefs.getString("${i}_GROWING", null),
-            prefs.getString("${i}_EMPTY", null))
+// Picking a portable preset for one read never changes the active Debug assignments.
+internal fun Context.imageProfiles(store: CaptureStore): List<QuickProfile.Inspect> {
+    val file = store.lastCapture() ?: return emptyList()
+    val info = store.templates().filter(store::hasSample).wheatInfo()
+    val imported = runCatching { HayDayTransferPresets(this).load() }.getOrDefault(emptyList())
+    val active = PortableHayDaySettings.snapshot(this)
+    return buildList<QuickProfile.Inspect> {
+        for (preset in imported) {
+            if (preset.unresolvedTemplates.isEmpty() && HayDayWheatInspector.ready(preset.assignments, info)) {
+                add(QuickProfile.Inspect(file.name, file.lastModified(), preset.assignments, preset.id, preset.source.name))
+            }
+        }
+        if (none { it.sets == active } && HayDayWheatInspector.ready(active, info)) {
+            add(QuickProfile.Inspect(file.name, file.lastModified(), active))
+        }
     }
 }
 

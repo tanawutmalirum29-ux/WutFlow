@@ -128,7 +128,7 @@ internal class LauncherViews(private val context: Context, private val thai: Boo
                 icon = if (profile.key == "farm") R.drawable.profile_tractor else R.drawable.profile_scroll
             }
             is QuickProfile.Inspect -> {
-                title = tr("Hay Day  ·  ตรวจแปลง", "Hay Day  ·  Inspect plots")
+                title = profile.name ?: tr("Hay Day  ·  ตรวจแปลง", "Hay Day  ·  Inspect plots")
                 val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
                 detail = tr("ภาพล่าสุด  ·  ", "Last capture  ·  ") + date.format(Date(profile.timestamp))
                 icon = R.drawable.profile_seedling

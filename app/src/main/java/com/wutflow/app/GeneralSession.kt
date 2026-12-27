@@ -53,15 +53,8 @@ internal class GeneralSession(
             .all.mapNotNull { (id, data) -> (data as? String)?.let(FlowJson::decode)?.takeIf { it.id == id } }
             .sortedBy { it.name.lowercase() }
         val saved = QuickProfile.saved(plan, library)
-        val image = runCatching {
-            val store = CaptureStore(context)
-            val sets = context.wheatSets()
-            val file = store.lastCapture()
-            if (file != null && HayDayWheatInspector.ready(sets, store.templates().wheatInfo()))
-                QuickProfile.Inspect(file.name, file.lastModified(), sets)
-            else null
-        }.getOrNull()
-        return QuickProfile.defaults + listOfNotNull(image) + saved
+        val images = runCatching { context.imageProfiles(CaptureStore(context)) }.getOrDefault(emptyList())
+        return QuickProfile.defaults + images + saved
     }
 
     fun resume() {
@@ -85,6 +78,7 @@ internal class GeneralSession(
     }
 
     fun overlayChanged() {
+        if (run.status == OverlayRunStatus.RUNNING) return
         handler.removeCallbacks(tick)
         FloatingOverlayService.currentTimer()?.let {
             selected = QuickProfile.Timer(it.crop)
@@ -123,8 +117,7 @@ internal class GeneralSession(
                         val store = CaptureStore(context)
                         val file = store.lastCapture()
                         val catalog = store.templates()
-                        if (file == null || file.name != profile.captureName || context.wheatSets() != profile.sets ||
-                            !HayDayWheatInspector.ready(profile.sets, catalog.wheatInfo())) emptyList()
+                        if (file == null || file.name != profile.captureName || profile !in context.imageProfiles(store)) emptyList()
                         else store.inspectWheat(file, profile.sets, catalog)
                     }.getOrDefault(emptyList())
                     handler.post {
