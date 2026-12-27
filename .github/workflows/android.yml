@@ -46,7 +46,7 @@ jobs:
             app/build/reports/lint-results-debug.html
 
   release:
-    needs: debug
+    # Run signing in parallel with debug checks; both must pass for the workflow.
     # Secrets are not provided to pull-request code or arbitrary branch builds.
     if: github.repository == 'tanawutmalirum29-ux/WutFlow' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
@@ -82,6 +82,10 @@ jobs:
           done
           printf '%s' "$WUTFLOW_KEYSTORE_BASE64" | base64 --decode > "$WUTFLOW_KEYSTORE_PATH"
           unset WUTFLOW_KEYSTORE_BASE64
+          expected=$(tr -d ':[:space:]' < signing/sha256.txt | tr '[:upper:]' '[:lower:]')
+          input_cert=$(keytool -exportcert -storetype PKCS12 -keystore "$WUTFLOW_KEYSTORE_PATH" -storepass:env WUTFLOW_KEYSTORE_PASSWORD -alias "$WUTFLOW_KEY_ALIAS" | sha256sum | cut -d' ' -f1)
+          echo "Release key certificate SHA-256: $input_cert"
+          test "$input_cert" = "$expected" || { echo "::error::Stored key does not match pinned certificate"; exit 1; }
           chmod +x gradlew
           ./gradlew --no-daemon --console=plain :app:assembleRelease
       - name: Remove temporary signing key
@@ -95,9 +99,12 @@ jobs:
           test -s "$apk"
           cp "$apk" distribution/WutFlow.apk
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs distribution/WutFlow.apk > distribution/signer.txt
-          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' distribution/signer.txt | tr '[:upper:]' '[:lower:]')
+          cat distribution/signer.txt
+          actual=$(awk 'tolower($0) ~ /signer #1 certificate sha-256 digest/ {sub(/^.*[Dd]igest:[[:space:]]*/, ""); print; exit}' distribution/signer.txt | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          echo "APK public certificate SHA-256: $actual"
           expected=$(tr -d ':[:space:]' < signing/sha256.txt | tr '[:upper:]' '[:lower:]')
           test "${#expected}" -eq 64
+          test "${#actual}" -eq 64
           test "$actual" = "$expected" || { echo "::error::Release certificate does not match the pinned WutFlow certificate"; exit 1; }
           "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 4 distribution/WutFlow.apk
           (cd distribution && sha256sum WutFlow.apk > SHA256SUMS.txt)
