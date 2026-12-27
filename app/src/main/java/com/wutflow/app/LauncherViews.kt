@@ -118,14 +118,17 @@ internal class LauncherViews(private val context: Context, private val thai: Boo
             is QuickProfile.Timer -> {
                 title = "Hay Day  ·  " + profile.crop.label(thai)
                 detail = tr("จับเวลาลอยบนจอ  ${profile.crop.minutes} นาที", "Floating timer  ·  ${profile.crop.minutes} min")
-                icon = if (profile.crop == Crop.WHEAT) R.drawable.profile_wheat else R.drawable.profile_corn
+                icon = when (profile.crop) {
+                    Crop.WHEAT -> R.drawable.profile_wheat
+                    Crop.CORN -> R.drawable.profile_corn
+                    Crop.CARROT -> R.drawable.profile_carrot
+                }
             }
-            is QuickProfile.Sandbox -> {
-                title = profile.name ?: if (profile.key == "farm") tr("ฟาร์มจำลอง", "Farm sandbox")
-                    else tr("ลำดับงานที่บันทึก", "Saved workflow")
-                detail = if (profile.key == "farm") tr("ปลูกข้าว • เลี้ยงไก่ • ขายไข่", "Plant wheat • Feed hen • Sell egg")
-                    else tr("ฟาร์มจำลอง  ·  ${profile.plan.actions.size} ขั้น", "Sandbox  ·  ${profile.plan.actions.size} steps")
-                icon = if (profile.key == "farm") R.drawable.profile_tractor else R.drawable.profile_scroll
+            is QuickProfile.Observe -> {
+                title = profile.flow.name
+                val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                detail = tr("ตรวจภาพ  ·  ", "Image check  ·  ") + date.format(Date(profile.timestamp))
+                icon = R.drawable.profile_scroll
             }
             is QuickProfile.Inspect -> {
                 title = profile.name ?: tr("Hay Day  ·  ตรวจแปลง", "Hay Day  ·  Inspect plots")
@@ -160,6 +163,7 @@ internal class LauncherViews(private val context: Context, private val thai: Boo
                     super.onInitializeAccessibilityNodeInfo(host, info)
                     info.className = RadioButton::class.java.name
                     info.isCheckable = true
+                    @Suppress("DEPRECATION") // Boolean API on Android 8–15.
                     info.isChecked = checked
                 }
             }

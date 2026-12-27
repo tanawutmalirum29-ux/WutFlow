@@ -1,13 +1,8 @@
 package com.wutflow.app
 
 enum class FlowMode { SANDBOX, OBSERVE_ONLY }
-enum class FarmFact { STORAGE_FREE, CROP_READY, FEED_AVAILABLE, EGG_READY, HEN_HUNGRY }
-sealed interface FlowPredicate {
-    data class Farm(val fact: FarmFact, val expected: Boolean = true) : FlowPredicate
-    data class Template(val templateId: String, val expected: Boolean = true) : FlowPredicate
-}
+data class FlowPredicate(val templateId: String, val expected: Boolean = true)
 sealed interface FlowNode {
-    data class Action(val action: FarmAction) : FlowNode
     data class Wait(val milliseconds: Int) : FlowNode
     // Coordinates 0..1000 map ONLY to the local studio's virtual gesture pad.
     data class Tap(val x: Int, val y: Int) : FlowNode
@@ -19,7 +14,7 @@ sealed interface FlowNode {
 data class FlowProfile(
     val id: String,
     val name: String,
-    val mode: FlowMode = FlowMode.SANDBOX,
+    val mode: FlowMode = FlowMode.OBSERVE_ONLY,
     val nodes: List<FlowNode> = emptyList()
 )
 object FlowLimits {
@@ -45,13 +40,11 @@ object FlowCompiler {
             var waitTotal = 0L
             for (node in nodes) {
                 require(++count <= FlowLimits.MAX_NODES) { "Too many nodes" }
-                val isSandbox = node is FlowNode.Action || node is FlowNode.Tap || node is FlowNode.Swipe ||
-                    (node is FlowNode.If && node.predicate is FlowPredicate.Farm)
-                require(profile.mode == FlowMode.SANDBOX || !isSandbox) { "Observation profiles cannot contain sandbox actions or facts" }
+                val gesture = node is FlowNode.Tap || node is FlowNode.Swipe
+                require(profile.mode != FlowMode.OBSERVE_ONLY || !gesture) { "Observation profiles cannot contain gestures" }
                 fun point(x: Int, y: Int) = require(x in 0..1000 && y in 0..1000) { "Coordinates out of range" }
                 fun template(id: String) = require(FlowLimits.idPattern.matches(id)) { "Invalid template ID" }
                 when (node) {
-                    is FlowNode.Action -> expanded += multiplier
                     is FlowNode.Wait -> {
                         require(node.milliseconds in 100..FlowLimits.MAX_WAIT_MS) { "Wait must be 0.1–10 s" }
                         expanded += multiplier
@@ -65,7 +58,7 @@ object FlowCompiler {
                     }
                     is FlowNode.Detect -> { template(node.templateId); expanded += multiplier }
                     is FlowNode.If -> {
-                        if (node.predicate is FlowPredicate.Template) template(node.predicate.templateId)
+                        template(node.predicate.templateId)
                         val (children, wait) = walk(node.children, depth + 1, multiplier)
                         expanded += multiplier + children; waitTotal += wait
                     }
@@ -109,11 +102,10 @@ sealed interface FlowInstruction {
     data class Do(val node: FlowNode) : FlowInstruction
     data class Check(val predicate: FlowPredicate, val ifFalse: Int) : FlowInstruction
 }
-enum class FlowStatus { RUNNING, FINISHED, STOPPED, UNKNOWN, FAILED }
+enum class FlowStatus { RUNNING, FINISHED, STOPPED, UNKNOWN }
 data class GestureTrace(val x: Int, val y: Int, val endX: Int, val endY: Int, val swipe: Boolean)
 data class FlowCursor(
     val pc: Int = 0,
-    val farm: FarmState = FarmState(),
     val status: FlowStatus = FlowStatus.RUNNING,
     val lastMessage: String = "",
     val executed: Int = 0,
@@ -123,46 +115,32 @@ data class FlowCursor(
 class FlowMachine(private val profile: FlowProfile) {
     private val code = FlowCompiler.compile(profile)
     val instructionCount: Int get() = code.size
-    fun initial(farm: FarmState = FarmState(), gesture: GestureTrace? = null) =
-        FlowCursor(farm = farm, gesture = gesture, status = if (code.isEmpty()) FlowStatus.FINISHED else FlowStatus.RUNNING)
+    fun initial(gesture: GestureTrace? = null) =
+        FlowCursor(gesture = gesture, status = if (code.isEmpty()) FlowStatus.FINISHED else FlowStatus.RUNNING)
     fun stop(cursor: FlowCursor): FlowCursor = if (cursor.status == FlowStatus.RUNNING)
         cursor.copy(status = FlowStatus.STOPPED, waitMs = 0, lastMessage = "STOPPED") else cursor
     fun step(cursor: FlowCursor, detect: (String) -> Boolean? = { null }): FlowCursor {
         if (cursor.status != FlowStatus.RUNNING) return cursor
         if (cursor.pc !in code.indices) return cursor.copy(status = FlowStatus.FINISHED, waitMs = 0)
-        fun finish(next: Int, message: String, farm: FarmState = cursor.farm, wait: Int = 0,
+        fun finish(next: Int, message: String, wait: Int = 0,
                    gesture: GestureTrace? = cursor.gesture) = cursor.copy(
-            pc = next, farm = farm, lastMessage = message, waitMs = wait, gesture = gesture,
+            pc = next, lastMessage = message, waitMs = wait, gesture = gesture,
             executed = cursor.executed + 1, status = if (next >= code.size) FlowStatus.FINISHED else FlowStatus.RUNNING
         )
         fun unknown(reason: String) = cursor.copy(status = FlowStatus.UNKNOWN, lastMessage = reason, waitMs = 0)
         fun template(id: String): Boolean? = try { detect(id) } catch (_: Exception) { null }
-        fun fact(f: FarmFact) = when (f) {
-            FarmFact.STORAGE_FREE -> cursor.farm.free > 0
-            FarmFact.CROP_READY -> cursor.farm.plots.contains(Plot.READY)
-            FarmFact.FEED_AVAILABLE -> cursor.farm.feed > 0
-            FarmFact.EGG_READY -> cursor.farm.henEggReady
-            FarmFact.HEN_HUNGRY -> !cursor.farm.henFed && !cursor.farm.henEggReady
-        }
         return when (val instruction = code[cursor.pc]) {
             is FlowInstruction.Check -> {
                 val predicate = instruction.predicate
-                val accepted = when (predicate) {
-                    is FlowPredicate.Farm -> fact(predicate.fact) == predicate.expected
-                    is FlowPredicate.Template -> template(predicate.templateId)?.let { it == predicate.expected }
-                } ?: return unknown("TEMPLATE_UNKNOWN")
+                val accepted = template(predicate.templateId)?.let { it == predicate.expected }
+                    ?: return unknown("TEMPLATE_UNKNOWN")
                 finish(if (accepted) cursor.pc + 1 else instruction.ifFalse,
                     if (accepted) "CONDITION_TRUE" else "CONDITION_FALSE")
             }
             is FlowInstruction.Do -> when (val node = instruction.node) {
-                is FlowNode.Action -> {
-                    val result = FarmEngine.act(cursor.farm,node.action)
-                    if (!result.success) cursor.copy(status = FlowStatus.FAILED, lastMessage = result.message.name, waitMs = 0)
-                    else finish(cursor.pc+1,result.message.name,farm=result.state)
-                }
                 is FlowNode.Wait -> finish(cursor.pc+1,"WAIT",wait=node.milliseconds)
-                is FlowNode.Tap -> finish(cursor.pc+1,"SANDBOX_TAP",gesture=GestureTrace(node.x,node.y,node.x,node.y,false))
-                is FlowNode.Swipe -> finish(cursor.pc+1,"SANDBOX_SWIPE",wait=node.milliseconds,
+                is FlowNode.Tap -> finish(cursor.pc+1,"PREVIEW_TAP",gesture=GestureTrace(node.x,node.y,node.x,node.y,false))
+                is FlowNode.Swipe -> finish(cursor.pc+1,"PREVIEW_SWIPE",wait=node.milliseconds,
                     gesture=GestureTrace(node.x,node.y,node.endX,node.endY,true))
                 is FlowNode.Detect -> {
                     val found = template(node.templateId) ?: return unknown("TEMPLATE_UNKNOWN")
@@ -172,7 +150,7 @@ class FlowMachine(private val profile: FlowProfile) {
             }
         }
     }
-    // Preview advances virtual waits instantly, never writes to the live sandbox.
+    // Preview advances waits instantly without changing the editor cursor.
     fun preview(start: FlowCursor, detect: (String) -> Boolean? = { null }, cancelled: () -> Boolean = { false }): FlowCursor {
         var cursor = start
         repeat(FlowLimits.MAX_EXECUTED) {

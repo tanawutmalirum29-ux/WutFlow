@@ -49,12 +49,10 @@ import kotlin.math.abs
 import kotlin.math.min
 
 /**
- * User-started native overlay. Only the small window consumes touches. All workflow
- * execution here is the local farm sandbox, never the foreground app.
+ * User-started native overlay. Only the small window consumes touches.
  */
 class FloatingOverlayService : Service() {
     private val handler = Handler(Looper.getMainLooper())
-    private val run = OverlaySandboxRun()
     private val preferences by lazy { getSharedPreferences("floating_overlay", MODE_PRIVATE) }
     private val appPrefs by lazy { getSharedPreferences("MainActivity", MODE_PRIVATE) }
     private val overlayContext: Context by lazy {
@@ -74,10 +72,6 @@ class FloatingOverlayService : Service() {
     private var geometry: OverlayBounds? = null
     private var statusView: TextView? = null
     private var metricsView: TextView? = null
-    private var startButton: Button? = null
-    private var pauseButton: Button? = null
-    private var stopButton: Button? = null
-    private var profileButton: Button? = null
     private var livePlot: LivePlotOverlay? = null
     private var plotReadout: TextView? = null
     private var plotSaveButton: Button? = null
@@ -89,7 +83,6 @@ class FloatingOverlayService : Service() {
     private var foreground = false
     @Volatile private var stopping = false
     private var registered = false
-    private var profile = 0
     private var pendingLaunchToken = 0L
     private var cpuTime = 0L
     private var wallTime = 0L
@@ -145,26 +138,10 @@ class FloatingOverlayService : Service() {
         }
     }
 
-    private val ticker = object : Runnable {
-        override fun run() {
-            if (stopping || captureHidden || run.status != OverlayRunStatus.RUNNING) return
-            if (!hasPermission(this@FloatingOverlayService) || !power.isInteractive ||
-                keyguard.isKeyguardLocked || tooHot()) {
-                emergencyStop()
-                return
-            }
-            run.tick()
-            refreshStatus()
-            if (run.status == OverlayRunStatus.RUNNING)
-                handler.postDelayed(this, if (expanded) 750L else 1500L)
-        }
-    }
-
     override fun onCreate() {
         super.onCreate()
         captureHidden = captureGate.isSuspended()
         active = this
-        profile = preferences.getInt("profile", 0).coerceIn(0, 2)
     }
 
     /** Register guards only after satisfying the foreground service start deadline. */
@@ -257,7 +234,6 @@ class FloatingOverlayService : Service() {
             active = null
             notifyState()
         }
-        run.stop()
         handler.removeCallbacksAndMessages(null)
         livePlot?.hide()
         livePlot = null
@@ -279,7 +255,6 @@ class FloatingOverlayService : Service() {
     private fun emergencyStop() {
         if (stopping) return
         stopping = true
-        run.stop()
         handler.removeCallbacksAndMessages(null)
         livePlot?.hide()
         livePlot = null
@@ -303,8 +278,6 @@ class FloatingOverlayService : Service() {
         if (stopping || (captureHidden && !debugCaptureVisible)) return
         captureHidden = true
         debugCaptureVisible = false
-        run.pause()
-        handler.removeCallbacks(ticker)
         livePlot?.hide()
         detachWindow()
     }
@@ -390,10 +363,6 @@ class FloatingOverlayService : Service() {
         geometry = null
         statusView = null
         metricsView = null
-        startButton = null
-        pauseButton = null
-        stopButton = null
-        profileButton = null
         plotReadout = null
         plotSaveButton = null
     }
@@ -475,7 +444,7 @@ class FloatingOverlayService : Service() {
         currentView = view
         try {
             windowManager.addView(view, layout)
-            timer?.let { refreshTimer(it) } ?: refreshStatus()
+            timer?.let { refreshTimer(it) }
             refreshMetrics()
             refreshPlotReadout()
         } catch (_: RuntimeException) {
@@ -535,35 +504,16 @@ class FloatingOverlayService : Service() {
         } else if (livePlot != null) {
             buildPlotControls(content)
         } else {
-            content.addView(text(tr("ทดลองคำสั่งในฟาร์มจำลองเท่านั้น", "Commands run only in a separate sandbox"), 13f, light))
-            val state = text("", 13f)
-            statusView = state
-            content.addView(state)
-            val p = button(profileLabel()) {
-                if (!run.clearFinished()) return@button
-                profile = (profile + 1) % 3
-                preferences.edit().putInt("profile", profile).apply()
-                refreshStatus()
-            }
-            profileButton = p
-            content.line(p)
-            val start = button(tr("เริ่ม", "Start")) { startRun() }
-            val pause = button(tr("พัก", "Pause")) { run.pause(); handler.removeCallbacks(ticker); refreshStatus() }
-            val stop = button(tr("หยุด", "Stop")) { run.stop(); handler.removeCallbacks(ticker); refreshStatus() }
-            startButton = start
-            pauseButton = pause
-            stopButton = stop
-            content.line(start, pause, stop)
+            content.addView(text("Debug  ·  " + tr("เครื่องมือจับภาพ", "Capture tools"), 14f, light))
             content.line(button(tr("หยุดฉุกเฉิน / ปิดลอย", "Emergency stop / close overlay"), red) { emergencyStop() })
             content.line(button(tr("แคปปกติ • ซ่อน W", "Capture clean • hide W")) { openOwn("CaptureConsentActivity") },
                 button(tr("แคป Debug • ติด W", "Capture debug • show W")) { openOwn("CaptureConsentActivity", debug = true) })
             content.line(button(tr("หยุดสิทธิ์แคปภาพ", "End capture session")) { ScreenCaptureService.stopSession(this) })
-            content.line(button(tr("ตรวจภาพ / ROI", "Image / ROI studio")) { openOwn("CaptureStudioActivity") })
-            content.line(button(tr("คลังภาพ", "Image library")) { openOwn("CaptureStudioActivity") },
+            content.line(button(tr("คลังภาพ / ROI", "Image library / ROI")) { openOwn("CaptureStudioActivity") },
                 button("Flow Studio") { openOwn("FlowStudioActivity") })
             content.line(button(tr("Debug • กรอบแปลงเดียว", "Debug • single plot frame")) { beginPlotCalibration() })
             content.line(button(tr("แอปหลัก", "Main app")) { openMain() },
-                button(tr("เมนูเกม", "Game menu")) { openOwn("HayDayProfileActivity") })
+                button("Hay Day") { openOwn("HayDayProfileActivity") })
             // An uninstalled or disabled target must not leave an unusable Return button.
             val targetLabel = selectedTargetLabel()
             content.line(button(tr("เลือกแอปเป้าหมาย", "Choose target")) { selectTarget = true; showOverlay() },
@@ -643,8 +593,6 @@ class FloatingOverlayService : Service() {
         try {
             // Only this explicit user action launches an app. No gesture injection.
             startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            run.pause()
-            handler.removeCallbacks(ticker)
             expanded = false
             selectTarget = false
             livePlot = LivePlotOverlay(overlayContext, windowManager, ::refreshPlotReadout)
@@ -697,54 +645,6 @@ class FloatingOverlayService : Service() {
             else tr("บันทึกไม่สำเร็จ ตรวจพื้นที่ในคลัง Calibration", "Could not save. Check space in Calibration library."), Toast.LENGTH_SHORT).show()
     }
 
-    private fun profileLabel() = when (profile) {
-        0 -> tr("โปรไฟล์: ตัวอย่างฟาร์ม", "Profile: demo farm")
-        1 -> tr("โปรไฟล์: ลำดับ P0 ที่บันทึก", "Profile: saved P0 sandbox plan")
-        else -> tr("โปรไฟล์: Hay Day • อ่านอย่างเดียว", "Profile: Hay Day • read-only")
-    }
-
-    private fun startRun() {
-        if (profile == 2) { openOwn("HayDayProfileActivity", directHayDay = true); return }
-        if (run.status == OverlayRunStatus.PAUSED) {
-            run.resume()
-        } else {
-            val plan = if (profile == 0) WorkflowPlan(listOf(FarmAction.PLANT, FarmAction.WAIT, FarmAction.HARVEST))
-                else WorkflowPlan.decode(appPrefs.getString("saved_workflow", "").orEmpty())
-            if (plan == null || plan.actions.isEmpty()) {
-                Toast.makeText(this, tr("บันทึกลำดับ P0 ในหน้าฟาร์มจำลองก่อน", "Save a P0 plan on the farm sandbox page first"), Toast.LENGTH_SHORT).show()
-                return
-            }
-            if (!run.start(plan)) return
-        }
-        handler.removeCallbacks(ticker)
-        handler.post(ticker)
-        refreshStatus()
-    }
-
-    private fun refreshStatus() {
-        val running = run.status == OverlayRunStatus.RUNNING
-        val paused = run.status == OverlayRunStatus.PAUSED
-        val state = when (run.status) {
-            OverlayRunStatus.IDLE -> tr("พร้อม", "Ready")
-            OverlayRunStatus.RUNNING -> tr("กำลังทดลอง", "Sandbox running")
-            OverlayRunStatus.PAUSED -> tr("พัก", "Paused")
-            OverlayRunStatus.STOPPED -> tr("หยุดแล้ว", "Stopped")
-            OverlayRunStatus.COMPLETE -> tr("เสร็จสิ้น", "Finished")
-            OverlayRunStatus.FAILED -> tr("หยุด: ขั้นตอนไม่สำเร็จ", "Stopped at failed step")
-        }
-        val next = run.plan.actions.getOrNull(run.completed)?.name.orEmpty()
-        statusView?.text = if (profile == 2) tr("โหมดคำแนะนำ • ไม่มีการแตะเกม", "Advice only • no game touches")
-            else state + " • " + run.completed + "/" + run.plan.actions.size +
-                if (running || paused) " • " + next else run.failure?.let { " • " + it.name }.orEmpty()
-        startButton?.text = if (profile == 2) tr("เปิดโปรไฟล์", "Open profile")
-            else if (paused) tr("ทำต่อ", "Resume") else tr("เริ่ม", "Start")
-        startButton?.isEnabled = !running
-        pauseButton?.isEnabled = running
-        stopButton?.isEnabled = running || paused
-        profileButton?.isEnabled = !running && !paused
-        profileButton?.text = profileLabel()
-    }
-
     private fun refreshMetrics() {
         val label = metricsView ?: return
         val now = SystemClock.elapsedRealtime()
@@ -772,11 +672,10 @@ class FloatingOverlayService : Service() {
         showOverlay()
     }
 
-    private fun openOwn(name: String, directHayDay: Boolean = false, debug: Boolean = false) {
+    private fun openOwn(name: String, debug: Boolean = false) {
         val intent = Intent().setClassName(packageName, packageName + "." + name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (name == "FlowStudioActivity" || name == "HayDayProfileActivity")
             intent.putExtra("thai", appPrefs.getBoolean("thai", true))
-        if (name == "HayDayProfileActivity") intent.putExtra("openHayDay", directHayDay)
         val capture = name == "CaptureConsentActivity"
         var token = 0L
         if (capture) {

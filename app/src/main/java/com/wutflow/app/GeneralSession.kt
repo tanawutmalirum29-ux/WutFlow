@@ -18,7 +18,7 @@ internal class GeneralSession(
     private val worker = Executors.newSingleThreadExecutor()
     private var task: Future<*>? = null
     private var generation = 0
-    private val run = OverlaySandboxRun()
+    private var detections: Map<String, Boolean?>? = null
     private var results: List<WheatPlotAnalysis>? = null
     private var inspecting = false
     private var stopped = false
@@ -28,33 +28,19 @@ internal class GeneralSession(
         private set
     var selected: QuickProfile = profiles.first()
         private set
-    val active get() = inspecting || run.status == OverlayRunStatus.RUNNING ||
+    val active get() = inspecting ||
         FloatingOverlayService.currentTimer() != null
 
     private val tick = object : Runnable {
         override fun run() {
-            if (run.status == OverlayRunStatus.RUNNING) {
-                run.tick()
-                if (run.status != OverlayRunStatus.RUNNING) {
-                    redraw()
-                    return
-                }
-                handler.postDelayed(this, 750)
-            } else if (FloatingOverlayService.currentTimer() != null) {
-                handler.postDelayed(this, 500)
-            }
+            if (FloatingOverlayService.currentTimer() != null) handler.postDelayed(this, 500)
             updateStatus()
         }
     }
 
     private fun loadProfiles(): List<QuickProfile> {
-        val plan = WorkflowPlan.decode(prefs.getString("saved_workflow", "").orEmpty())
-        val library = context.getSharedPreferences("flow_profile_library_v1", Context.MODE_PRIVATE)
-            .all.mapNotNull { (id, data) -> (data as? String)?.let(FlowJson::decode)?.takeIf { it.id == id } }
-            .sortedBy { it.name.lowercase() }
-        val saved = QuickProfile.saved(plan, library)
         val images = runCatching { context.imageProfiles(CaptureStore(context)) }.getOrDefault(emptyList())
-        return QuickProfile.defaults + images + saved
+        return QuickProfile.defaults + images
     }
 
     fun resume() {
@@ -78,7 +64,6 @@ internal class GeneralSession(
     }
 
     fun overlayChanged() {
-        if (run.status == OverlayRunStatus.RUNNING) return
         handler.removeCallbacks(tick)
         FloatingOverlayService.currentTimer()?.let {
             selected = QuickProfile.Timer(it.crop)
@@ -88,7 +73,7 @@ internal class GeneralSession(
     }
 
     private fun reset() {
-        run.clearFinished()
+        detections = null
         results = null
         stopped = false
     }
@@ -104,29 +89,43 @@ internal class GeneralSession(
     fun startLocal() {
         if (loading || active) return
         reset()
-        when (val profile = selected) {
-            is QuickProfile.Timer -> return
-            is QuickProfile.Sandbox -> {
-                if (run.start(profile.plan)) handler.postDelayed(tick, 500)
-            }
-            is QuickProfile.Inspect -> {
-                inspecting = true
-                val token = ++generation
-                task = worker.submit {
-                    val outcome = runCatching {
-                        val store = CaptureStore(context)
-                        val file = store.lastCapture()
-                        val catalog = store.templates()
-                        if (file == null || file.name != profile.captureName || profile !in context.imageProfiles(store)) emptyList()
-                        else store.inspectWheat(file, profile.sets, catalog)
-                    }.getOrDefault(emptyList())
-                    handler.post {
-                        if (generation != token) return@post
-                        results = outcome
-                        inspecting = false
-                        redraw()
+        val profile = selected
+        if (profile is QuickProfile.Timer) return
+        inspecting = true
+        val token = ++generation
+        task = worker.submit {
+            val found = mutableMapOf<String, Boolean?>()
+            val plots = runCatching {
+                val store = CaptureStore(context)
+                val catalog = store.templates()
+                val file = store.lastCapture() ?: error("Missing image")
+                check(profile in context.imageProfiles(store, catalog, file))
+                when (profile) {
+                    is QuickProfile.Inspect -> store.inspectWheat(file, profile.sets, catalog)
+                    is QuickProfile.Observe -> {
+                        val frame = store.analysisFrame(file) ?: error("Missing frame")
+                        val byId = catalog.associateBy { it.id }
+                        val machine = FlowMachine(profile.flow)
+                        var cursor = machine.initial()
+                        while (cursor.status == FlowStatus.RUNNING && !Thread.currentThread().isInterrupted) {
+                            cursor = machine.step(cursor) { id ->
+                                if (id !in found) found[id] = store.matchFrame(byId.getValue(id), frame)?.found
+                                found[id]
+                            }
+                            if (cursor.waitMs > 0) Thread.sleep(cursor.waitMs.toLong())
+                        }
+                        if (cursor.status == FlowStatus.UNKNOWN) found.clear()
+                        emptyList()
                     }
+                    is QuickProfile.Timer -> error("Timer has its own service")
                 }
+            }.getOrElse { found.clear(); emptyList() }
+            handler.post {
+                if (generation != token) return@post
+                results = plots
+                detections = found
+                inspecting = false
+                redraw()
             }
         }
         redraw()
@@ -136,9 +135,8 @@ internal class GeneralSession(
         generation++
         task?.cancel(true)
         handler.removeCallbacksAndMessages(null)
-        if (inspecting || run.status == OverlayRunStatus.RUNNING) stopped = true
+        if (inspecting) stopped = true
         inspecting = false
-        run.stop()
     }
 
     fun destroy() {
@@ -155,6 +153,9 @@ internal class GeneralSession(
                 val timer = FloatingOverlayService.currentTimer()
                 val now = SystemClock.elapsedRealtime()
                 when {
+                    timer == null && !FloatingOverlayService.hasPermission(context) ->
+                        tr("ครั้งแรก ให้สิทธิ์แสดงเหนือแอปอื่น แล้วกลับมาเพื่อเริ่มจับเวลา",
+                            "First time? Allow display over other apps, then return to start the timer.")
                     timer == null -> tr("กดเปิดหลังปลูกเพื่อจับเวลาบนจอ • ไม่แตะเกม",
                         "Turn on after planting for a floating timer. No game input.")
                     timer.remainingSeconds(now) == 0L -> tr("ครบเวลาแล้ว ลองเช็กแปลงในเกม", "Time is up. Check your field.")
@@ -162,15 +163,14 @@ internal class GeneralSession(
                         tr("  •  หยุดเมื่อล็อกจอ", "  •  Stops on lock")
                 }
             }
-            is QuickProfile.Sandbox -> when (run.status) {
-                OverlayRunStatus.RUNNING -> tr("กำลังจำลอง ", "Running ") + "${run.completed}/${run.plan.actions.size}" +
-                    tr("  •  ข้าว ", "  •  Wheat ") + run.farm.wheat
-                OverlayRunStatus.COMPLETE -> tr("เสร็จแล้ว", "Done") +
-                    tr("  •  ข้าว ", "  •  Wheat ") + run.farm.wheat +
-                    tr("  •  ไข่ ", "  •  Eggs ") + run.farm.eggs +
-                    tr("  •  เหรียญ ", "  •  Coins ") + run.farm.coins
-                OverlayRunStatus.FAILED -> tr("ทำขั้นตอนต่อไปไม่ได้", "Could not complete the next step")
-                else -> tr("จำลองในแอป 1 รอบ • หยุดเมื่อออกจากหน้า", "One local cycle. Stops when leaving this screen.")
+            is QuickProfile.Observe -> {
+                val report = detections
+                when {
+                    inspecting -> tr("กำลังตรวจภาพ…", "Inspecting image…")
+                    report == null -> tr("ตรวจภาพล่าสุดในเครื่อง 1 ครั้ง", "Check the latest saved image once.")
+                    report.isEmpty() -> tr("ตรวจไม่ครบ กรุณาตรวจภาพและเทมเพลต", "Inconclusive. Check image and templates.")
+                    else -> tr("พบภาพที่ตรงกัน ", "Matched ") + "${report.values.count { it == true }}/${report.size}"
+                }
             }
             is QuickProfile.Inspect -> {
                 val report = results

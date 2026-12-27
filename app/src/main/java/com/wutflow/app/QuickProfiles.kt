@@ -3,7 +3,7 @@ package com.wutflow.app
 import java.util.Locale
 
 /** Stable IDs are persisted. A running session is never restored from preferences. */
-enum class Crop(val minutes: Int) { WHEAT(2), CORN(5) }
+enum class Crop(val minutes: Int) { WHEAT(2), CORN(5), CARROT(10) }
 
 /** Start and sample against Android elapsedRealtime, independent of wall clock changes and delayed callbacks. */
 data class CropTimer(val crop: Crop, val startedMs: Long) {
@@ -19,37 +19,32 @@ data class CropTimer(val crop: Crop, val startedMs: Long) {
 
 sealed class QuickProfile(val id: String) {
     data class Timer(val crop: Crop) : QuickProfile("timer-${crop.name}")
-    data class Sandbox(val key: String, val plan: WorkflowPlan, val name: String? = null) : QuickProfile(key)
+    data class Observe(val captureName: String, val timestamp: Long, val flow: FlowProfile) :
+        QuickProfile("studio-${flow.id}")
     data class Inspect(
         val captureName: String, val timestamp: Long, val sets: List<WheatTemplateSet>,
         val presetId: String? = null, val name: String? = null
     ) : QuickProfile(if (presetId == null) "hayday-image" else "preset-$presetId")
 
     companion object {
-        val defaults = Crop.entries.map { Timer(it) } + Sandbox("farm", WorkflowPlan(listOf(
-            FarmAction.PLANT, FarmAction.WAIT, FarmAction.HARVEST, FarmAction.MAKE_FEED,
-            FarmAction.FEED_HEN, FarmAction.WAIT, FarmAction.COLLECT_EGG, FarmAction.SELL_EGG
-        )))
+        val defaults: List<QuickProfile> = Crop.entries.map { Timer(it) }
 
-        // Only complete, deterministic farm plans that succeed from the same fresh state as the runner.
-        // Never strip unsupported instructions from a saved workflow to make it appear runnable.
-        fun saved(plan: WorkflowPlan?, library: List<FlowProfile>): List<Sandbox> = buildList {
-            fun ready(p: WorkflowPlan) = p.actions.isNotEmpty() && p.execute(FarmState()).failure == null
-            if (plan != null && ready(plan)) add(Sandbox("saved", plan))
-            for (flow in library) {
-                if (flow.mode != FlowMode.SANDBOX || !FlowCompiler.validate(flow).valid) continue
-                val code = FlowCompiler.compile(flow)
-                if (code.size !in 1..WorkflowPlan.MAX_STEPS) continue
-                val actions = code.mapNotNull { ((it as? FlowInstruction.Do)?.node as? FlowNode.Action)?.action }
-                if (actions.size != code.size) continue
-                val p = WorkflowPlan(actions)
-                if (ready(p)) add(Sandbox("studio-${flow.id}", p, flow.name))
+        fun ready(flow: FlowProfile, samples: Set<String>): Boolean {
+            if (flow.mode != FlowMode.OBSERVE_ONLY || !FlowCompiler.validate(flow).valid) return false
+            val code = FlowCompiler.compile(flow)
+            val ids = code.mapNotNull {
+                when (it) {
+                    is FlowInstruction.Check -> it.predicate.templateId
+                    is FlowInstruction.Do -> (it.node as? FlowNode.Detect)?.templateId
+                }
             }
+            return ids.isNotEmpty() && samples.containsAll(ids)
         }
     }
 }
 
 fun Crop.label(thai: Boolean) = when (this) {
     Crop.WHEAT -> if (thai) "ข้าวสาลี" else "Wheat"
+    Crop.CARROT -> if (thai) "แครอต" else "Carrot"
     Crop.CORN -> if (thai) "ข้าวโพด" else "Corn"
 }

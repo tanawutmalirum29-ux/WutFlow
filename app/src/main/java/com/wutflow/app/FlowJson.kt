@@ -80,7 +80,6 @@ object FlowJson {
         return List(array.length()) { i ->
             val item = array.getJSONObject(i)
             when(item.string("type")) {
-                "action" -> { item.exact("type","action"); FlowNode.Action(FarmAction.valueOf(item.string("action"))) }
                 "wait" -> { item.exact("type","ms"); FlowNode.Wait(item.integer("ms")) }
                 "tap" -> { item.exact("type","x","y"); FlowNode.Tap(item.integer("x"),item.integer("y")) }
                 "swipe" -> { item.exact("type","x","y","endX","endY","ms"); FlowNode.Swipe(item.integer("x"),item.integer("y"),item.integer("endX"),item.integer("endY"),item.integer("ms")) }
@@ -98,13 +97,11 @@ object FlowJson {
         }
     }
     private fun parsePredicate(item: JSONObject): FlowPredicate = when(item.string("type")) {
-        "farm" -> { item.exact("type","fact","expected"); FlowPredicate.Farm(FarmFact.valueOf(item.string("fact")),item.bool("expected")) }
-        "template" -> { item.exact("type","templateId","expected"); FlowPredicate.Template(item.string("templateId"),item.bool("expected")) }
+        "template" -> { item.exact("type","templateId","expected"); FlowPredicate(item.string("templateId"),item.bool("expected")) }
         else -> error("Unknown predicate")
     }
     private fun nodeToJson(node: FlowNode): JSONObject = JSONObject().apply {
         when(node) {
-            is FlowNode.Action -> put("type","action").put("action",node.action.name)
             is FlowNode.Wait -> put("type","wait").put("ms",node.milliseconds)
             is FlowNode.Tap -> put("type","tap").put("x",node.x).put("y",node.y)
             is FlowNode.Swipe -> put("type","swipe").put("x",node.x).put("y",node.y).put("endX",node.endX).put("endY",node.endY).put("ms",node.milliseconds)
@@ -114,10 +111,6 @@ object FlowJson {
             is FlowNode.Repeat -> put("type","repeat").put("times",node.times).put("children",JSONArray(node.children.map(::nodeToJson)))
         }
     }
-    private fun predicateToJson(predicate: FlowPredicate) = JSONObject().apply {
-        when (predicate) {
-            is FlowPredicate.Farm -> put("type","farm").put("fact",predicate.fact.name).put("expected",predicate.expected)
-            is FlowPredicate.Template -> put("type","template").put("templateId",predicate.templateId).put("expected",predicate.expected)
-        }
-    }
+    private fun predicateToJson(predicate: FlowPredicate) = JSONObject()
+        .put("type","template").put("templateId",predicate.templateId).put("expected",predicate.expected)
 }

@@ -57,7 +57,7 @@ class VisionMatcherTest {
         val frame = IntArray(64 * 40) { 0xff808080.toInt() }
         val template = IntArray(16 * 16)
         for (y in 0..15) for (x in 0..15) {
-            val color = if (x % 2 == 0 && y % 2 == 0) 0xff808080.toInt() else pattern(x, y)
+            val color = if (x % 2 == 0 && y % 2 == 0) pattern(x, y) xor 0x202020 else pattern(x, y)
             template[y * 16 + x] = color
             frame[(y + 7) * 64 + x + 31] = color
         }

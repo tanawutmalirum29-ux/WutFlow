@@ -1,74 +1,5 @@
 package com.wutflow.app
 
-/** The wheat cycle acts only on FarmState, our deterministic in-app sandbox.
- * No Android gesture API, display input or network calls exist here.
- */
-enum class WheatOutcome {
-    HARVESTED_AND_REPLANTED, PLANTED_EMPTY, SKIPPED_GROWING, BLOCKED_STORAGE, BLOCKED_SEED
-}
-enum class WheatRunStatus { RUNNING, COMPLETE, BLOCKED, STOPPED }
-data class WheatPlotResult(val plotIndex: Int, val outcome: WheatOutcome, val wheatBefore: Int, val wheatAfter: Int)
-data class WheatCycle(
-    val farm: FarmState,
-    val selected: List<Int>,
-    val cursor: Int = 0,
-    val results: List<WheatPlotResult> = emptyList(),
-    val status: WheatRunStatus = WheatRunStatus.RUNNING
-)
-object HayDayWheatCycle {
-    const val MAX_PLOTS = 6
-    fun start(farm: FarmState, selected: Collection<Int>): WheatCycle {
-        require(farm.plots.size in 1..MAX_PLOTS)
-        require(selected.all { it in farm.plots.indices })
-        require(farm.wheat >= 0 && farm.feed >= 0 && farm.eggs >= 0 && farm.occupied <= farm.capacity)
-        val unique = selected.distinct().sorted()
-        return WheatCycle(farm, unique, status = if (unique.isEmpty()) WheatRunStatus.COMPLETE else WheatRunStatus.RUNNING)
-    }
-    fun step(run: WheatCycle): WheatCycle {
-        if (run.status != WheatRunStatus.RUNNING) return run
-        val index = run.selected.getOrNull(run.cursor) ?: return run.copy(status = WheatRunStatus.COMPLETE)
-        val state = run.farm
-        val startWheat = state.wheat
-        fun finish(outcome: WheatOutcome, updated: FarmState = state, blocked: Boolean = false): WheatCycle {
-            val cursor = run.cursor + 1
-            return run.copy(
-                farm = updated, cursor = cursor,
-                results = run.results + WheatPlotResult(index, outcome, startWheat, updated.wheat),
-                status = when {
-                    blocked -> WheatRunStatus.BLOCKED
-                    cursor >= run.selected.size -> WheatRunStatus.COMPLETE
-                    else -> WheatRunStatus.RUNNING
-                }
-            )
-        }
-        fun planted(wheat: Int): FarmState = state.copy(
-            plots = state.plots.mapIndexed { i,p -> if (i == index) Plot.GROWING else p },
-            wheat = wheat
-        )
-        return when (state.plots[index]) {
-            Plot.GROWING -> finish(WheatOutcome.SKIPPED_GROWING)
-            Plot.EMPTY -> if (state.wheat < 1) finish(WheatOutcome.BLOCKED_SEED, blocked = true)
-                else finish(WheatOutcome.PLANTED_EMPTY, planted(state.wheat - 1))
-            Plot.READY -> {
-                // Harvest grants two wheat into actual storage before replanting one.
-                // If storage cannot hold both, stop without changing this plot.
-                if (state.free < 2) finish(WheatOutcome.BLOCKED_STORAGE, blocked = true)
-                else finish(WheatOutcome.HARVESTED_AND_REPLANTED, planted(state.wheat + 2 - 1))
-            }
-        }
-    }
-    fun stop(run: WheatCycle): WheatCycle = if (run.status == WheatRunStatus.RUNNING)
-        run.copy(status = WheatRunStatus.STOPPED) else run
-    fun preview(farm: FarmState, selected: Collection<Int>): WheatCycle {
-        var run = start(farm, selected)
-        repeat(MAX_PLOTS) {
-            if (run.status != WheatRunStatus.RUNNING) return run
-            run = step(run)
-        }
-        return run
-    }
-}
-
 /** Local template evidence only. Scores are matcher similarity, not a calibrated
  * probability or proof of game state. UNKNOWN is not treated as EMPTY.
  */
@@ -132,7 +63,7 @@ object HayDayWheatInspector {
     // An unused slot may be empty. A partially configured or ambiguous plot is never ready.
     fun ready(sets: List<WheatTemplateSet>, templates: Map<String, WheatTemplateInfo>): Boolean {
         val assigned = sets.filter { it != WheatTemplateSet() }
-        return sets.size <= HayDayWheatCycle.MAX_PLOTS && assigned.isNotEmpty() &&
+        return sets.size <= 6 && assigned.isNotEmpty() &&
             assigned.all { validate(it, templates) == null } &&
             assigned.map { templates.getValue(it.ready!!).profile }.distinct().size == 1 &&
             overlappingSlots(assigned, templates).isEmpty()

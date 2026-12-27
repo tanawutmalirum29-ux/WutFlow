@@ -36,21 +36,13 @@ class MainActivity : Activity() {
         if (debug) render() else general.overlayChanged()
     }
 
-    private var farm = FarmState()
-    private var lastResult: FarmMessage? = null
-    private var lastSuccess = true
-    private var dryRun: FarmAction? = null
     private var observed = ObservedFarm()
-    private var workflow = WorkflowPlan()
-    private var studioChoice = FarmAction.PLANT
-    private var studioStatus: String? = null
     private var scroll: ScrollView? = null
     private val ink = Color.rgb(16, 38, 33)
     private val green = Color.rgb(30, 121, 83)
     private val subtle = Color.rgb(83, 108, 98)
     private val cream = Color.rgb(241, 246, 242)
     private val white = Color.WHITE
-    private val warm = Color.rgb(255, 240, 211)
     private val softGreen = Color.rgb(216, 238, 226)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,39 +51,22 @@ class MainActivity : Activity() {
         debug = getPreferences(MODE_PRIVATE).getBoolean(FloatingOverlayService.DEBUG_MODE, false)
         savedInstanceState?.let { b ->
             pendingCrop = Crop.entries.firstOrNull { it.name == b.getString("pendingCrop") }
-            page = b.getInt("page").coerceIn(0, 3)
-            val plots = b.getStringArrayList("plots")?.mapNotNull { raw ->
-                Plot.entries.firstOrNull { it.name == raw }
-            }
-            if (plots?.size == 6) {
-                farm = FarmState(
-                    plots = plots, wheat = b.getInt("wheat"), feed = b.getInt("feed"),
-                    eggs = b.getInt("eggs"), henFed = b.getBoolean("henFed"),
-                    henEggReady = b.getBoolean("henEggReady"), coins = b.getInt("coins"),
-                    turns = b.getInt("turns")
-                )
-            }
-            lastResult = FarmMessage.entries.firstOrNull { it.name == b.getString("message") }
-            lastSuccess = b.getBoolean("lastSuccess", true)
-            dryRun = FarmAction.entries.firstOrNull { it.name == b.getString("dry") }
+            page = b.getInt("page").coerceIn(0, 2)
             fun saved(name: String): Boolean? = when (b.getInt(name, 0)) {
                 1 -> true
                 2 -> false
                 else -> null
             }
             observed = ObservedFarm(saved("space"), saved("crop"), saved("animal"), saved("feedAvailable"))
-            workflow = WorkflowPlan.decode(b.getString("workflow", "")) ?: WorkflowPlan()
-            studioChoice = FarmAction.entries.firstOrNull { it.name == b.getString("studioChoice") } ?: FarmAction.PLANT
         }
-        if (debug && intent.getIntExtra(FloatingOverlayService.EXTRA_PAGE, -1) == 2) page = 2
-        render(false)
+        if (debug && intent.getIntExtra(FloatingOverlayService.EXTRA_PAGE, -1) == 2) page = 1
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (debug && intent.getIntExtra(FloatingOverlayService.EXTRA_PAGE, -1) == 2) {
-            page = 2
+            page = 1
             render(false)
         }
     }
@@ -167,19 +142,6 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("pendingCrop", pendingCrop?.name)
         outState.putInt("page", page)
-        outState.putString("workflow", workflow.encode())
-        outState.putString("studioChoice", studioChoice.name)
-        outState.putStringArrayList("plots", ArrayList(farm.plots.map { it.name }))
-        outState.putInt("wheat", farm.wheat)
-        outState.putInt("feed", farm.feed)
-        outState.putInt("eggs", farm.eggs)
-        outState.putBoolean("henFed", farm.henFed)
-        outState.putBoolean("henEggReady", farm.henEggReady)
-        outState.putInt("coins", farm.coins)
-        outState.putInt("turns", farm.turns)
-        outState.putString("message", lastResult?.name)
-        outState.putBoolean("lastSuccess", lastSuccess)
-        outState.putString("dry", dryRun?.name)
         fun encode(v: Boolean?) = when (v) { true -> 1; false -> 2; null -> 0 }
         outState.putInt("space", encode(observed.storageFree))
         outState.putInt("crop", encode(observed.cropReady))
@@ -276,14 +238,13 @@ class MainActivity : Activity() {
         quickStatus = null
         if (debug) {
             val nav = row()
-            listOf(tr("หน้าหลัก", "Home"), tr("จำลอง", "Farm"), tr("โปรไฟล์", "Profile"), tr("ระบบ", "System")).forEachIndexed { i, name ->
-                nav.addCell(button(name, page == i) { page = i; render(false) }, last = i == 3)
+            listOf(tr("หน้าหลัก", "Home"), tr("โปรไฟล์", "Profile"), tr("ระบบ", "System")).forEachIndexed { i, name ->
+                nav.addCell(button(name, page == i) { page = i; render(false) }, last = i == 2)
             }
             content.addBlock(nav, 12)
             when (page) {
                 0 -> home(content)
-                1 -> simulator(content)
-                2 -> profile(content)
+                1 -> profile(content)
                 else -> diagnostics(content)
             }
         } else {
@@ -307,6 +268,11 @@ class MainActivity : Activity() {
             (if (compact) body else root).addBlock(controls, 0)
         }
         setContentView(root)
+        // Android 15+ draws the light page background behind the transparent status bar.
+        if (Build.VERSION.SDK_INT >= 35) {
+            val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+            window.insetsController?.setSystemBarsAppearance(light, light)
+        }
         root.requestApplyInsets()
         frame.post { frame.scrollTo(0, previousY) }
     }
@@ -340,7 +306,7 @@ class MainActivity : Activity() {
             }.apply { isEnabled = !startingOverlay }, 0)
         }
         card(parent, tr("Screen Capture Studio", "Screen Capture Studio")) {
-            addBlock(label(tr("จับภาพด้วยสิทธิ์ Android ตามที่เลือก • ภาพอยู่ในเครื่องเท่านั้น", "Capture with Android consent • Images stay on this device."), 14f, subtle))
+            addBlock(label(tr("Android 10 ขึ้นไปบันทึกในแอปและ Pictures/WutFlow", "Android 10+ saves to the app and Pictures/WutFlow."), 14f, subtle))
             addBlock(button(tr("เปิดคลังภาพและตรวจจับ", "Open capture studio"), true) {
                 startActivity(Intent(this@MainActivity, CaptureStudioActivity::class.java))
             })
@@ -353,206 +319,30 @@ class MainActivity : Activity() {
             }, 0)
         }
         card(parent, tr("Flow Studio", "Flow Studio")) {
-            addBlock(label(tr("จัดชุดคำสั่งด้วยขั้นตอน เงื่อนไข และภาพตัวอย่าง ทดลองก่อนรันในฟาร์มจำลอง", "Edit steps, conditions and image templates. Preview before running in the sandbox."), 14f, subtle))
+            addBlock(label(tr("สร้างขั้นตอนตรวจภาพ กำหนดเงื่อนไข และทดสอบทีละขั้น", "Build and test image checks and conditions step by step."), 14f, subtle))
             addBlock(button(tr("เปิด Flow Studio", "Open Flow Studio"), true) {
                 startActivity(Intent(this@MainActivity, FlowStudioActivity::class.java).putExtra("thai", thai))
             }, 0)
         }
-        card(parent, tr("ฟาร์มจำลอง WutFlow", "WutFlow farm sandbox")) {
-            addBlock(label(tr("ทดลองปลูก เก็บเกี่ยว ผลิตอาหารสัตว์ เก็บไข่และขายด้วยข้อมูลจำลองในเครื่อง", "Plant, harvest, make feed, collect and sell eggs in a local sandbox."), 14f))
-            addBlock(button(tr("เปิดฟาร์มจำลอง", "Open farm sandbox"), true) { page = 1; render(false) }, 0)
-        }
-        card(parent, tr("เลือกเกมและโปรไฟล์", "Choose game and profile")) {
+        card(parent, tr("เกมและโปรไฟล์", "Games and profiles")) {
             addBlock(label(tr("กรอกสิ่งที่เห็นหรือใช้คลังภาพช่วยตรวจสอบ เพื่อรับคำแนะนำ ไม่แตะเกมจริง", "Enter observations or inspect captured templates for recommendations. No game input."), 14f))
-            addBlock(button(tr("เลือกเกม", "Choose a game"), true) {
+            addBlock(button(tr("ตั้งค่า Hay Day", "Hay Day settings"), true) {
                 startActivity(Intent(this@MainActivity, HayDayProfileActivity::class.java).putExtra("thai", thai))
             })
             addBlock(button(tr("แชร์ / นำเข้าโปรไฟล์", "Share / import profiles")) {
                 startActivity(Intent(this@MainActivity, ProfileTransferActivity::class.java).putExtra("thai", thai))
             })
-            addBlock(button(tr("เปิดตัวช่วยวางแผน", "Open observation planner")) { page = 2; render(false) }, 0)
+            addBlock(button(tr("เปิดตัวช่วยวางแผน", "Open observation planner")) { page = 1; render(false) }, 0)
         }
         card(parent, tr("ข้อมูลและสิทธิ์", "Privacy and permissions")) {
             addBlock(label(tr("ทำงานในเครื่อง ไม่ใช้บัญชีเกม ไม่ส่งภาพ ขอสิทธิ์จับภาพและหน้าต่างลอยเฉพาะเมื่อคุณเลือก", "Local only: no game account, no image uploads. Overlay and capture require your explicit consent."), 14f))
-            addBlock(button(tr("ตรวจสถานะเครื่อง", "View diagnostics")) { page = 3; render(false) }, 0)
+            addBlock(button(tr("ตรวจสถานะเครื่อง", "View diagnostics")) { page = 2; render(false) }, 0)
         }
-    }
-
-    private fun simulator(parent: LinearLayout) {
-        parent.addBlock(label(tr("ฟาร์มจำลอง", "Farm sandbox"), 23f, ink, true))
-        parent.addBlock(label(tr("ใช้ข้อมูลจำลอง ไม่ใช่เกมจริง • เวลาเดินเมื่อกดปุ่มเท่านั้น", "Simulated state only • time advances only when you press Next turn"), 13f, subtle))
-        card(parent, tr("คลัง", "Storage")) {
-            val metrics = row()
-            metrics.addCell(label(tr("ข้าว ", "Wheat ") + farm.wheat, 15f, green, true))
-            metrics.addCell(label(tr("อาหาร ", "Feed ") + farm.feed, 15f, ink, true))
-            metrics.addCell(label(tr("ไข่ ", "Eggs ") + farm.eggs, 15f, ink, true), last = true)
-            addBlock(metrics, 8)
-            addBlock(label(tr("พื้นที่ ", "Used ") + "${farm.occupied}/${farm.capacity}" + tr("  •  เหรียญ ", "  •  Coins ") + farm.coins), 3)
-            addBlock(label(tr("รอบเวลา ", "Turn ") + farm.turns + "  •  " + henLabel(), 13f, subtle), 0)
-        }
-        card(parent, tr("แปลงเพาะปลูก", "Crop plots")) {
-            for (base in farm.plots.indices step 3) {
-                val cropRow = row()
-                farm.plots.drop(base).take(3).forEachIndexed { idx, plot ->
-                    val color = when (plot) {
-                        Plot.EMPTY -> cream
-                        Plot.GROWING -> softGreen
-                        Plot.READY -> warm
-                    }
-                    val name = when (plot) {
-                        Plot.EMPTY -> tr("ว่าง", "Empty")
-                        Plot.GROWING -> tr("กำลังโต", "Growing")
-                        Plot.READY -> tr("พร้อมเก็บ", "Ready")
-                    }
-                    val cell = label("${base + idx + 1}\n$name", 13f, ink, true).apply {
-                        gravity = Gravity.CENTER
-                        setPadding(dp(4), dp(14), dp(4), dp(14))
-                        background = shape(color, 10)
-                    }
-                    cropRow.addCell(cell, last = idx == 2)
-                }
-                addBlock(cropRow, 7)
-            }
-            actionRow(this, FarmAction.PLANT, FarmAction.HARVEST)
-            actionRow(this, FarmAction.WAIT, FarmAction.MAKE_FEED)
-            actionRow(this, FarmAction.FEED_HEN, FarmAction.COLLECT_EGG)
-            actionRow(this, FarmAction.SELL_EGG, null)
-            lastResult?.let { addBlock(label(messageLabel(it), 13f, if (lastSuccess) green else Color.rgb(154, 51, 35), true), 0) }
-        }
-        card(parent, tr("แนะนำขั้นต่อไป", "Next recommendation")) {
-            val recommendation = FarmEngine.recommend(farm)
-            addBlock(label(recommendation?.let(::actionLabel) ?: tr("ไม่พบขั้นที่ทำได้ในตอนนี้", "No valid step right now"), 16f, green, true))
-            val controls = row()
-            controls.addCell(button(tr("ทดลองโดยไม่เปลี่ยน", "Dry run")) {
-                dryRun = recommendation
-                render()
-            }.apply { isEnabled = recommendation != null })
-            controls.addCell(button(tr("ทำขั้นแนะนำ", "Execute in sandbox"), true) {
-                recommendation?.let(::act)
-            }.apply { isEnabled = recommendation != null }, last = true)
-            addBlock(controls)
-            dryRun?.let { preview ->
-                val hypothetical = FarmEngine.act(farm, preview)
-                addBlock(label(tr("ผลจำลอง: ", "Preview: ") + messageLabel(hypothetical.message) +
-                    tr(" • ข้อมูลจริงไม่เปลี่ยน", " • Current state unchanged"), 13f, subtle))
-            }
-            addBlock(button(tr("เริ่มใหม่", "Reset sandbox")) { farm = FarmState(); lastResult = null; dryRun = null; render(false) }, 0)
-        }
-        studio(parent)
-    }
-
-    private fun studio(parent: LinearLayout) {
-        card(parent, tr("Flow Studio • พื้นที่ทดลอง", "Flow Studio • sandbox")) {
-            addBlock(label(tr("จัดลำดับได้สูงสุด 12 ขั้น หยุดทันทีเมื่อขั้นใดทำไม่ได้ ไม่สั่งงานนอกแอป", "Build up to 12 steps. Stop on first failure. No external app actions."), 13f, subtle))
-            val choice = row()
-            choice.addCell(button(actionLabel(studioChoice)) {
-                studioChoice = FarmAction.entries[(studioChoice.ordinal + 1) % FarmAction.entries.size]
-                render()
-            })
-            choice.addCell(button(tr("เพิ่มขั้น", "Add step"), true) {
-                workflow = workflow.append(studioChoice); studioStatus = null; render()
-            }.apply { isEnabled = workflow.actions.size < WorkflowPlan.MAX_STEPS }, last = true)
-            addBlock(choice)
-            val actions = workflow.actions
-            addBlock(label(if (actions.isEmpty()) tr("ยังไม่มีขั้นตอน", "No steps yet")
-                else actions.mapIndexed { index, action -> "${index + 1}. ${actionLabel(action)}" }.joinToString("\n"), 14f, ink), 8)
-            val edit = row()
-            edit.addCell(button(tr("ย้อน 1 ขั้น", "Undo step")) {
-                workflow = workflow.undo(); studioStatus = null; render()
-            }.apply { isEnabled = actions.isNotEmpty() })
-            edit.addCell(button(tr("ล้างลำดับ", "Clear")) {
-                workflow = WorkflowPlan(); studioStatus = null; render()
-            }, last = true)
-            addBlock(edit)
-            val runControls = row()
-            runControls.addCell(button(tr("ทดลองลำดับ", "Preview steps")) {
-                studioResult(false)
-            }.apply { isEnabled = actions.isNotEmpty() })
-            runControls.addCell(button(tr("รันในฟาร์มจำลอง", "Run in sandbox"), true) {
-                studioResult(true)
-            }.apply { isEnabled = actions.isNotEmpty() }, last = true)
-            addBlock(runControls)
-            val prefs = getPreferences(Context.MODE_PRIVATE)
-            addBlock(label(tr("โปรไฟล์ลำดับงานส่วนตัว", "Saved local workflow"), 14f, ink, true))
-            addBlock(label(if (prefs.contains("saved_workflow")) tr("มีโปรไฟล์ที่บันทึกในเครื่อง", "One local saved profile") else tr("ยังไม่มีโปรไฟล์", "No saved profile"), 13f, subtle))
-            val profiles = row()
-            profiles.addCell(button(tr("บันทึก", "Save")) {
-                prefs.edit().putString("saved_workflow", workflow.encode()).apply()
-                studioStatus = tr("บันทึกในแอปแล้ว", "Saved locally"); render()
-            })
-            profiles.addCell(button(tr("โหลด", "Load")) {
-                val saved = WorkflowPlan.decode(prefs.getString("saved_workflow", "").orEmpty())
-                if (saved != null) {
-                    workflow = saved; studioStatus = tr("โหลดแล้ว", "Loaded")
-                } else studioStatus = tr("ข้อมูลไม่ถูกต้อง", "Invalid profile")
-                render()
-            }.apply { isEnabled = prefs.contains("saved_workflow") })
-            profiles.addCell(button(tr("ลบโปรไฟล์", "Delete")) {
-                prefs.edit().remove("saved_workflow").apply()
-                studioStatus = tr("ลบโปรไฟล์แล้ว", "Profile deleted"); render()
-            }.apply { isEnabled = prefs.contains("saved_workflow") }, last = true)
-            addBlock(profiles, 3)
-            studioStatus?.let { addBlock(label(it, 14f, green, true), 0) }
-        }
-    }
-    private fun studioResult(commit: Boolean) {
-        val result = workflow.execute(farm)
-        if (commit) { farm = result.state; lastResult = result.failure; lastSuccess = result.failure == null; dryRun = null }
-        studioStatus = tr("สำเร็จ ", "Completed ") + "${result.completed}/${workflow.actions.size}" +
-            if (result.failure != null) " • " + messageLabel(result.failure) else ""
-        if (!commit) studioStatus = studioStatus.orEmpty() + tr(" • ยังไม่เปลี่ยนฟาร์ม", " • Farm unchanged")
-        render()
-    }
-    private fun actionRow(parent: LinearLayout, a: FarmAction, b: FarmAction?) {
-        val actions = row()
-        actions.addCell(button(actionLabel(a)) { act(a) }, last = b == null)
-        if (b != null) actions.addCell(button(actionLabel(b)) { act(b) }, last = true)
-        parent.addBlock(actions, 6)
-    }
-    private fun act(action: FarmAction) {
-        val result = FarmEngine.act(farm, action)
-        farm = result.state
-        lastResult = result.message
-        lastSuccess = result.success
-        dryRun = null
-        render()
-    }
-    private fun actionLabel(action: FarmAction) = when (action) {
-        FarmAction.PLANT -> tr("ปลูกข้าว", "Plant wheat")
-        FarmAction.WAIT -> tr("เดินเวลา 1 รอบ", "Next turn")
-        FarmAction.HARVEST -> tr("เก็บเกี่ยว", "Harvest")
-        FarmAction.MAKE_FEED -> tr("ผลิตอาหาร", "Make feed")
-        FarmAction.FEED_HEN -> tr("ให้อาหารไก่", "Feed hen")
-        FarmAction.COLLECT_EGG -> tr("เก็บไข่", "Collect egg")
-        FarmAction.SELL_EGG -> tr("ขายไข่", "Sell egg")
-    }
-    private fun henLabel() = when {
-        farm.henEggReady -> tr("ไก่: ไข่พร้อม", "Hen: egg ready")
-        farm.henFed -> tr("ไก่: รอเวลา", "Hen: waiting")
-        else -> tr("ไก่: หิว", "Hen: hungry")
-    }
-    private fun messageLabel(message: FarmMessage) = when(message) {
-        FarmMessage.PLANTED -> tr("ปลูกข้าว 1 แปลงแล้ว", "Planted one plot")
-        FarmMessage.TIME_PASSED -> tr("ผ่านไป 1 รอบเวลา", "Advanced one turn")
-        FarmMessage.HARVESTED -> tr("เก็บข้าวได้ 2 หน่วย", "Harvested two wheat")
-        FarmMessage.FEED_MADE -> tr("ผลิตอาหาร 1 หน่วย", "Made one feed")
-        FarmMessage.HEN_FED -> tr("ให้อาหารไก่แล้ว", "Hen fed")
-        FarmMessage.EGG_COLLECTED -> tr("เก็บไข่ 1 ฟองแล้ว", "Collected one egg")
-        FarmMessage.EGG_SOLD -> tr("ขายไข่ได้ 10 เหรียญ", "Sold egg for 10 coins")
-        FarmMessage.NO_FREE_PLOT -> tr("ไม่มีแปลงว่าง", "No empty plot")
-        FarmMessage.NO_SEED -> tr("ไม่มีเมล็ดข้าว", "No wheat seed")
-        FarmMessage.NO_RIPE_PLOT -> tr("ข้าวยังไม่พร้อมเก็บ", "No ripe plot")
-        FarmMessage.STORAGE_FULL -> tr("คลังไม่พอ", "Insufficient storage")
-        FarmMessage.NEED_WHEAT -> tr("ต้องใช้ข้าว 2 หน่วย", "Requires two wheat")
-        FarmMessage.NEED_FEED -> tr("ไม่มีอาหารไก่", "No feed available")
-        FarmMessage.HEN_BUSY -> tr("ไก่ยังรอหรือมีไข่", "Hen busy or egg ready")
-        FarmMessage.EGG_NOT_READY -> tr("ไข่ยังไม่พร้อม", "Egg is not ready")
-        FarmMessage.NO_EGG -> tr("ไม่มีไข่ให้ขาย", "No egg to sell")
     }
 
     private fun profile(parent: LinearLayout) {
         parent.addBlock(label("Hay Day", 23f, ink, true))
-        parent.addBlock(button(tr("เลือกเกมและเมนูฟังก์ชัน", "Choose game and features"), true) {
+        parent.addBlock(button(tr("เครื่องมือตรวจภาพ Hay Day", "Hay Day image tools"), true) {
             startActivity(Intent(this@MainActivity, HayDayProfileActivity::class.java).putExtra("thai", thai))
         })
         parent.addBlock(label(tr("วางแผนจากข้อมูลที่กรอกเอง • ยังไม่รองรับการอ่านหน้าจออัตโนมัติ", "Manual observations • automatic screen recognition is not included yet"), 13f, subtle))
@@ -604,17 +394,13 @@ class MainActivity : Activity() {
             addBlock(label(tr("หน้าต่างลอย: ", "Overlay: ") +
                 if (FloatingOverlayService.hasPermission(this@MainActivity)) tr("อนุญาต", "granted") else tr("ยังไม่อนุญาต", "not granted")))
             addBlock(label(tr("แตะหน้าจอผ่าน Accessibility: ยังไม่เปิดใช้ (P3)", "Accessibility gestures: not available (P3)")))
-            addBlock(label(tr("ข้อมูลและภาพที่คุณเลือกบันทึกอยู่ในแอป ไม่เก็บรหัสผ่าน", "State and explicitly saved images remain local. No passwords are stored."), 13f, subtle), 0)
+            addBlock(label(tr("ภาพอยู่ในเครื่องและอาจปรากฏในแกลเลอรี ไม่เก็บรหัสผ่าน", "Images stay on this device and may appear in the gallery. No passwords are stored."), 13f, subtle), 0)
         }
         card(parent, tr("เครดิตภาพ", "Artwork credits")) {
             addBlock(label("Twemoji v14.0.2 © Twitter, Inc and other contributors • CC BY 4.0\n" +
                 "https://github.com/twitter/twemoji\nhttps://creativecommons.org/licenses/by/4.0/", 13f, subtle).apply {
                 setTextIsSelectable(true)
             }, 0)
-        }
-        card(parent, tr("แผนงาน", "Milestones")) {
-            addBlock(label(tr("P0: ต้นแบบ Android / ฟาร์มจำลอง / Floating W", "P0: Android prototype / farm sandbox"), 14f, green, true))
-            addBlock(label(tr("P1: จับภาพและตรวจภาพ • P2: Flow Studio • P3: ทดสอบการสัมผัสในพื้นที่ที่อนุญาต • P4: โปรไฟล์อ่านอย่างเดียว", "P1: capture/vision • P2: Flow Studio • P3: permitted touch testing • P4: read-only profile"), 13f, subtle), 0)
         }
     }
 }

@@ -6,12 +6,14 @@ import java.io.File
 internal fun Context.wheatPreferences() = getSharedPreferences("hayday_wheat_templates_v1", Context.MODE_PRIVATE)
 
 // Picking a portable preset for one read never changes the active Debug assignments.
-internal fun Context.imageProfiles(store: CaptureStore): List<QuickProfile.Inspect> {
-    val file = store.lastCapture() ?: return emptyList()
-    val info = store.templates().filter(store::hasSample).wheatInfo()
+internal fun Context.imageProfiles(
+    store: CaptureStore, catalog: List<CaptureTemplate> = store.templates(), file: File? = store.lastCapture()
+): List<QuickProfile> {
+    if (file == null) return emptyList()
+    val info = catalog.filter(store::hasSample).wheatInfo()
     val imported = runCatching { HayDayTransferPresets(this).load() }.getOrDefault(emptyList())
     val active = PortableHayDaySettings.snapshot(this)
-    return buildList<QuickProfile.Inspect> {
+    val plots = buildList<QuickProfile.Inspect> {
         for (preset in imported) {
             if (preset.unresolvedTemplates.isEmpty() && HayDayWheatInspector.ready(preset.assignments, info)) {
                 add(QuickProfile.Inspect(file.name, file.lastModified(), preset.assignments, preset.id, preset.source.name))
@@ -21,6 +23,11 @@ internal fun Context.imageProfiles(store: CaptureStore): List<QuickProfile.Inspe
             add(QuickProfile.Inspect(file.name, file.lastModified(), active))
         }
     }
+    val library = getSharedPreferences("flow_profile_library_v1", Context.MODE_PRIVATE)
+        .all.mapNotNull { (id, data) -> (data as? String)?.let(FlowJson::decode)?.takeIf { it.id == id } }
+        .filter { QuickProfile.ready(it, info.keys) }
+        .sortedBy { it.name.lowercase() }
+    return plots + library.map { QuickProfile.Observe(file.name, file.lastModified(), it) }
 }
 
 internal fun List<CaptureTemplate>.wheatInfo() = associate {

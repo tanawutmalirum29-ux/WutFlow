@@ -16,33 +16,23 @@ class QuickProfilesTest {
         assertEquals("5:00", CropTimer(Crop.CORN, 500).display(500))
     }
 
-    @Test fun defaultsAreUniqueAndFarmCompletesWithoutSetup() {
-        val profiles = QuickProfile.defaults
-        assertEquals(profiles.size, profiles.distinctBy { it.id }.size)
-        val farm = profiles.filterIsInstance<QuickProfile.Sandbox>().single()
-        val run = farm.plan.execute(FarmState())
-        assertNull(run.failure)
-        assertEquals(farm.plan.actions.size, run.completed)
-        assertEquals(10, run.state.coins)
+    @Test fun defaultProfilesHaveDistinctIds() {
+        assertEquals(QuickProfile.defaults.size, QuickProfile.defaults.distinctBy { it.id }.size)
+        assertEquals("10:00", CropTimer(Crop.CARROT, 10).display(10))
     }
 
-    @Test fun onlyRunnableSavedWorkflowsAreOfferedAndNoNodesAreSilentlyDropped() {
-        val plant = FlowNode.Action(FarmAction.PLANT)
-        val repeat = FlowNode.Repeat(2, listOf(plant))
-        val ok = FlowProfile("farm", "Test", nodes = listOf(repeat))
-        val list = listOf(ok, ok.copy(id = "invalid", name = ""),
-            ok.copy(id = "empty", nodes = emptyList()),
-            ok.copy(id = "observe", mode = FlowMode.OBSERVE_ONLY, nodes = listOf(FlowNode.Detect("id"))),
-            ok.copy(id = "wait", nodes = listOf(plant, FlowNode.Wait(100))),
-            ok.copy(id = "tap", nodes = listOf(FlowNode.Tap(0, 1), plant)),
-            ok.copy(id = "unknown", nodes = listOf(plant, FlowNode.Detect("id"))),
-            ok.copy(id = "fails", nodes = listOf(FlowNode.Action(FarmAction.HARVEST))),
-            ok.copy(id = "long", nodes = List(13) { FlowNode.Action(FarmAction.WAIT) }))
-        val saved = QuickProfile.saved(WorkflowPlan(listOf(FarmAction.SELL_EGG)), list)
-        assertEquals(listOf("studio-farm"), saved.map { it.id })
-        assertEquals(listOf(FarmAction.PLANT, FarmAction.PLANT), saved.single().plan.actions)
-        assertTrue(QuickProfile.saved(WorkflowPlan(), emptyList()).isEmpty())
-        assertEquals("saved", QuickProfile.saved(WorkflowPlan(listOf(FarmAction.PLANT)), emptyList()).single().id)
+    @Test fun savedProfilesRequireACompleteReadOnlyImageFlow() {
+        val ids = setOf("ready", "plant")
+        val flow = FlowProfile("one", "Check", nodes = listOf(
+            FlowNode.If(FlowPredicate("ready"), listOf(FlowNode.Repeat(2, listOf(FlowNode.Detect("plant")))))
+        ))
+        assertTrue(QuickProfile.ready(flow, ids))
+        assertFalse(QuickProfile.ready(flow, setOf("ready")))
+        assertFalse(QuickProfile.ready(flow, setOf("plant")))
+        assertFalse(QuickProfile.ready(flow.copy(nodes = emptyList()), ids))
+        assertFalse(QuickProfile.ready(flow.copy(nodes = listOf(FlowNode.Wait(100))), ids))
+        assertFalse(QuickProfile.ready(flow.copy(nodes = listOf(FlowNode.Tap(10, 10))), ids))
+        assertFalse(QuickProfile.ready(flow.copy(mode = FlowMode.SANDBOX), ids))
     }
 
     @Test fun imageProfileRejectsPartialOrOverlappingSetsAndMixedProfiles() {
