@@ -1,0 +1,170 @@
+package com.wutflow.app
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Rect
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
+import androidx.test.uiautomator.Until
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import kotlin.math.abs
+
+/**
+ * Genuine Android App/WindowManager/MediaProjection sanity check on a disposable,
+ * explicitly permission-granted emulator. Does not automate any external game.
+ */
+@RunWith(AndroidJUnit4::class)
+class PrototypeDeviceTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val device = UiDevice.getInstance(instrumentation)
+    private val evidence = File(context.filesDir, "qa-device").apply { mkdirs() }
+
+    private fun eventually(timeout: Long = 12_000, condition: () -> Boolean): Boolean {
+        val end = SystemClock.elapsedRealtime() + timeout
+        do {
+            if (condition()) return true
+            SystemClock.sleep(250)
+        } while (SystemClock.elapsedRealtime() < end)
+        return false
+    }
+    private fun findText(text: String): UiObject2 =
+        device.wait(Until.findObject(By.text(text)), 8_000)
+            ?: error("Missing visible UI: " + text)
+    private fun click(text: String) { findText(text).click(); device.waitForIdle(1_000) }
+    private fun main() {
+        context.startActivity(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        assertTrue("Main screen", device.wait(Until.hasObject(By.text("หน้าหลัก")), 8_000))
+    }
+    private fun visibleOverlay(): Boolean =
+        device.executeShellCommand("dumpsys window windows").lineSequence()
+            .any { it.contains("Window{") && it.contains("WutFlow Floating") }
+    private fun bubble(): UiObject2 = device.wait(
+        Until.findObject(By.descContains("WutFlow เปิดแผงควบคุม")), 8_000)
+        ?: error("Floating W bubble not accessible on emulator")
+    private fun shot(name: String): File = File(evidence, "$name.png").also {
+        assertTrue("Screenshot $name", device.takeScreenshot(it))
+    }
+    private fun consent() {
+        // Android 14+ default-display configuration may show a selection
+        // dropdown. Use only actual OS UI confirmation in this test.
+        for (label in listOf("Start now", "Start recording", "Share", "Start sharing")) {
+            val button = device.wait(Until.findObject(By.text(label)), 2_000)
+            if (button != null && button.isEnabled) { button.click(); return }
+        }
+        error("MediaProjection confirmation not found")
+    }
+    private fun meanDifference(a: Bitmap, b: Bitmap, r: Rect): Double {
+        require(a.width == b.width && a.height == b.height)
+        var error = 0L; var count = 0L
+        val left = r.left.coerceIn(0, a.width - 1)
+        val top = r.top.coerceIn(0, a.height - 1)
+        val right = r.right.coerceIn(left + 1, a.width)
+        val bottom = r.bottom.coerceIn(top + 1, a.height)
+        for (y in top until bottom step 4) for (x in left until right step 4) {
+            val p = a.getPixel(x, y); val q = b.getPixel(x, y)
+            error += abs((p shr 16 and 255) - (q shr 16 and 255))
+            error += abs((p shr 8 and 255) - (q shr 8 and 255))
+            error += abs((p and 255) - (q and 255))
+            count += 3
+        }
+        return error.toDouble() / count.coerceAtLeast(1)
+    }
+    @Test fun floatingCaptureAndStudio() {
+        try {
+            device.setOrientationNatural()
+            main()
+            click("เปิดหน้าต่างลอย")
+            assertTrue("Real overlay window", eventually { visibleOverlay() })
+            assertTrue(device.displayHeight > device.displayWidth)
+            shot("01-floating-portrait")
+            val first = bubble().visibleBounds
+            device.swipe(first.centerX(), first.centerY(),
+                (device.displayWidth * .33).toInt(), (device.displayHeight * .42).toInt(), 25)
+            assertTrue("Bubble moved", eventually { abs(bubble().visibleBounds.centerX() - first.centerX()) > 30 })
+            device.setOrientationLeft()
+            assertTrue("Rotated landscape", eventually { device.displayWidth > device.displayHeight && visibleOverlay() })
+            shot("02-floating-landscape")
+            device.setOrientationNatural()
+            assertTrue("Returned to portrait", eventually { device.displayHeight > device.displayWidth && visibleOverlay() })
+            // Underlying app remains touchable outside the floating window.
+            click("โปรไฟล์")
+            assertTrue(device.wait(Until.hasObject(By.text("Hay Day")), 5_000))
+            click("หน้าหลัก")
+            // Stop overlay before reference screenshot of an authorized fixture
+            // (Android Settings on disposable emulator, no personal data).
+            click("หยุดหน้าต่างลอย")
+            assertTrue("Overlay actually closed", eventually { !visibleOverlay() })
+            device.executeShellCommand("am start -a android.settings.SETTINGS")
+            assertTrue(device.wait(Until.hasObject(By.pkg("com.android.settings")), 8_000))
+            device.waitForIdle(1_000)
+            val reference = shot("03-settings-reference")
+            main()
+            click("เปิดหน้าต่างลอย")
+            assertTrue(eventually { visibleOverlay() })
+            device.executeShellCommand("am start -a android.settings.SETTINGS")
+            assertTrue(device.wait(Until.hasObject(By.pkg("com.android.settings")), 8_000))
+            bubble().click()
+            val capture = findText("แคปหน้าจอ")
+            val header = findText("WutFlow • ลากย้าย / แตะย่อ")
+            val headerRect = Rect(header.visibleBounds)
+            val overlaid = shot("04-overlay-on-target")
+            val store = CaptureStore(context)
+            val before = store.captureFiles().size
+            capture.click()
+            consent()
+            assertTrue("One saved screen capture", eventually(18_000) {
+                store.captureFiles().size == before + 1
+            })
+            assertTrue("Overlay restored", eventually { visibleOverlay() })
+            val saved = store.lastCapture() ?: error("Missing persisted capture")
+            val copy = File(evidence, "05-captured-target.png")
+            saved.copyTo(copy, overwrite=true)
+            val back = BitmapFactory.decodeFile(reference.path)
+            val over = BitmapFactory.decodeFile(overlaid.path)
+            val cap = BitmapFactory.decodeFile(copy.path)
+            try {
+                assertNotNull(back); assertNotNull(over); assertNotNull(cap)
+                val targetDifference = meanDifference(back, cap, headerRect)
+                val overlayDifference = meanDifference(over, cap, headerRect)
+                File(evidence, "capture-difference.txt").writeText(
+                    "Target reference vs capture MAE: $targetDifference\nOverlay visible vs capture MAE: $overlayDifference\n")
+                assertTrue("Capture must resemble underlying target not overlay ($targetDifference vs $overlayDifference)",
+                    targetDifference < overlayDifference && overlayDifference >= 8)
+            } finally { back.recycle(); over.recycle(); cap.recycle() }
+            main()
+            // Emergency stop using the explicit app control before opening
+            // capture studio. Verify the studio reads the stored PNG.
+            click("หยุดหน้าต่างลอย")
+            assertTrue(eventually { !visibleOverlay() })
+            click("เปิดคลังภาพและตรวจจับ")
+            assertTrue(device.wait(Until.hasObject(By.text("Screen Capture Studio")), 8_000))
+            shot("06-capture-studio")
+            device.pressBack()
+            main()
+            // Flow Studio is below the capture card. Scroll just until visible.
+            repeat(4) {
+                if (device.hasObject(By.text("เปิด Flow Studio"))) return@repeat
+                device.swipe(device.displayWidth / 2, (device.displayHeight * .8).toInt(),
+                    device.displayWidth / 2, (device.displayHeight * .3).toInt(), 20)
+            }
+            click("เปิด Flow Studio")
+            assertTrue(device.wait(Until.hasObject(By.textContains("Flow Studio")), 8_000))
+            shot("07-flow-studio")
+        } finally {
+            context.stopService(Intent(context, FloatingOverlayService::class.java))
+            context.stopService(Intent(context, ScreenCaptureService::class.java))
+            device.setOrientationNatural()
+            device.unfreezeRotation()
+        }
+    }
+}
