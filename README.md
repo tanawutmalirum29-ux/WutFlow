@@ -12,8 +12,9 @@ See. Decide. Execute.
 - [แผนพัฒนาทั้งหมด / Roadmap](docs/ROADMAP.md)
 
 ## Status
-**ต้นแบบ P0 / 0.1.0**: หน้าหลัก, จัดการโปรไฟล์, Flow Studio แบบจำกัดขอบเขต, ตรวจสิทธิ์ และฟาร์มจำลองแบบโต้ตอบได้. โปรไฟล์ Hay Day เป็นโหมดสังเกตและแนะนำเท่านั้น ยังไม่จับภาพหน้าจอหรือส่งคำสั่งไปยังเกมจริง.
+**ต้นแบบ P0 / 0.1.0**: หน้าหลัก, Floating W, แผงควบคุมลอย, Capture Studio จับภาพจริงด้วยการยืนยันของ Android, คลังตัวอย่างภาพและ ROI, Flow Studio แบบมีเงื่อนไข/วนซ้ำแบบจำกัด/ทดสอบทีละขั้น, โปรไฟล์ในเครื่อง และฟาร์มจำลองแบบโต้ตอบได้. การตรวจภาพใช้ RGB template matching และไม่ส่งภาพออกนอกเครื่อง. Hay Day เป็นโหมดสังเกตและแนะนำเท่านั้น; ยังไม่ส่งคำสั่งสัมผัสไปยังเกมจริง.
 
 - [การสร้างและเซ็น APK อัตโนมัติ](docs/SIGNING.md)
 - [Android Builds ใน GitHub Actions](https://github.com/tanawutmalirum29-ux/WutFlow/actions)
+- การตรวจรับต้นแบบ: Build, Lint และ Unit Test บน GitHub; [PR #1](https://github.com/tanawutmalirum29-ux/WutFlow/pull/1) เก็บหลักฐาน Android Emulator แยกจากมือถือจริง
 - สถานะเครื่องจริง: ยังไม่ทดสอบ Vivo หรือ OPPO; ไม่อ้างผลวัด performance จากเครื่องจริง.
