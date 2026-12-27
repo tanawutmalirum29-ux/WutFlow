@@ -194,7 +194,10 @@ class PlotCalibrationActivity : Activity(){
                     button(tr("ลบมุมมอง","Delete view"),enabled=!playback){deleteViewport(v)})
             }
             block(button(tr("+ ภาพ/มุมมองใหม่","New viewport from capture"),true,!playback&&!selecting){pickImage(null)})
-            block(button(tr("เปิด Capture Studio","Open Capture Studio"),enabled=!playback&&!selecting){startActivity(Intent(this@PlotCalibrationActivity,CaptureStudioActivity::class.java))},0)
+            block(button(tr("เปิด Capture Studio","Open Capture Studio"),enabled=!playback&&!selecting){startActivity(Intent(this@PlotCalibrationActivity,CaptureStudioActivity::class.java))})
+            block(button(tr("แชร์ / นำเข้าโปรไฟล์","Share / import profiles"),enabled=!playback&&!selecting){
+                startActivity(Intent(this@PlotCalibrationActivity,ProfileTransferActivity::class.java).putExtra("thai",thai))
+            },0)
         }
     }
     private fun chooseViewport(index:Int){

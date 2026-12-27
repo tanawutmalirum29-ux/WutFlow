@@ -262,6 +262,9 @@ class MainActivity : Activity() {
             addBlock(button(tr("เลือกเกม", "Choose a game"), true) {
                 startActivity(Intent(this@MainActivity, HayDayProfileActivity::class.java).putExtra("thai", thai))
             })
+            addBlock(button(tr("แชร์ / นำเข้าโปรไฟล์", "Share / import profiles")) {
+                startActivity(Intent(this@MainActivity, ProfileTransferActivity::class.java).putExtra("thai", thai))
+            })
             addBlock(button(tr("เปิดตัวช่วยวางแผน", "Open observation planner")) { page = 2; render(false) }, 0)
         }
         card(parent, tr("ข้อมูลและสิทธิ์", "Privacy and permissions")) {

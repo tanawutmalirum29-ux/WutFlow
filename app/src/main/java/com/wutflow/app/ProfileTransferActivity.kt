@@ -136,7 +136,7 @@ class ProfileTransferActivity:Activity(){
                 button(tr("ไม่เลือก","Clear"),enabled=!busy){selected=emptySet();render()})
             block(label(tr("ไฟล์ภาพเป็นตัวเลือก ปิดไว้เริ่มต้น ตรวจว่าไม่มีข้อมูลส่วนตัวในภาพก่อนแชร์","Images are optional and off by default. Check them for personal information before sharing."),13f,subtle))
             block(check(tr("รวมภาพตัวอย่างครอปของเทมเพลตที่กำหนดเท่านั้น","Include assigned template crops only"),includeSamples,!busy&&includeWheat){includeSamples=it},0)
-            block(check(tr("รวม PNG อ้างอิงเฉพาะมุมมองที่เลือก","Include PNG references for selected viewports only"),includeReferences,!busy){includeReferences=it},0)
+            block(check(tr("รวม PNG อ้างอิงเฉพาะมุมมองที่เลือก (สูงสุด 8 ภาพ)","Include selected PNG references (max 8)"),includeReferences,!busy){includeReferences=it},0)
             block(button(tr("สร้างไฟล์ .wutflow.zip","Create .wutflow.zip"),true,!busy){chooseDestination()})
             if(exportUri!=null)block(button(tr("เปิดเมนูแชร์ไฟล์ที่สร้างแล้ว","Share the saved file"),enabled=!busy){shareSaved()},0)
         }
@@ -240,7 +240,7 @@ class ProfileTransferActivity:Activity(){
                     render()
                 }}
             }catch(_:Exception){
-                done(tr("ส่งออกไม่สำเร็จ ตรวจชื่อโปรไฟล์/ขนาดไฟล์ และให้เทมเพลตอยู่ในโปรไฟล์เดียวกัน หากไฟล์ปลายทางไม่ครบให้ลบไฟล์นั้น","Export failed. Check profile name, size and that chosen templates share one source profile. Remove any incomplete destination file."))
+                done(tr("ส่งออกไม่สำเร็จ ตรวจชื่อโปรไฟล์/ขนาดไฟล์รวมไม่เกิน 16 MiB และให้เทมเพลตอยู่ในโปรไฟล์เดียวกัน หากไฟล์ปลายทางไม่ครบให้ลบไฟล์นั้น","Export failed. Check profile name, size and that chosen templates share one source profile. Remove any incomplete destination file."))
             }finally{temp.delete()}
         }
     }

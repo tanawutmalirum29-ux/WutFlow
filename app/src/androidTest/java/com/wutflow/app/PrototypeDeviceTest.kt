@@ -154,13 +154,25 @@ class PrototypeDeviceTest {
                 assertTrue("Capture must resemble underlying target not overlay ($targetDifference vs $overlayDifference)",
                     targetDifference < overlayDifference && overlayDifference >= 8)
             } finally { back.recycle(); over.recycle(); cap.recycle() }
-            main()
-            // Emergency stop using the explicit app control before opening
-            // capture studio. Verify the studio reads the stored PNG.
-            click("หยุดหน้าต่างลอย")
-            assertTrue(eventually { !visibleOverlay() })
-            scrollTo("เปิดคลังภาพและตรวจจับ")
-        click("เปิดคลังภาพและตรวจจับ")
+            // Projection must remain alive after the first frame. Request a
+            // second frame from the same actual overlay UI without consent.
+            assertTrue("Persistent projection consent remains active", ScreenCaptureService.active)
+            if(!device.hasObject(By.text("แคปปกติ • ซ่อน W"))) bubble().click()
+            click("แคปปกติ • ซ่อน W")
+            assertTrue("Second capture uses the same permission", eventually(18_000) {
+                store.captureFiles().size == before + 2
+            })
+            assertTrue("Projection still active after second frame", ScreenCaptureService.active)
+            assertTrue("System gallery publication", eventually {
+                val uri=android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                context.contentResolver.query(uri,arrayOf(android.provider.MediaStore.Images.Media.DISPLAY_NAME),
+                    android.provider.MediaStore.Images.Media.RELATIVE_PATH+" LIKE ?",arrayOf("%WutFlow%"),null)
+                    ?.use { it.count>=2 } ?: false
+            })
+            ScreenCaptureService.stopSession(context)
+            assertTrue("Explicit stop releases session", eventually { !ScreenCaptureService.active })
+            FloatingOverlayService.stop(context)
+            context.startActivity(Intent(context,CaptureStudioActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             assertTrue(device.wait(Until.hasObject(By.text("Screen Capture Studio")), 8_000))
             shot("06-capture-studio")
         } finally { cleanup() }
