@@ -18,6 +18,7 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Debug
@@ -30,6 +31,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
+import android.view.Display
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -52,7 +54,15 @@ class FloatingOverlayService : Service() {
     private val run = OverlaySandboxRun()
     private val preferences by lazy { getSharedPreferences("floating_overlay", MODE_PRIVATE) }
     private val appPrefs by lazy { getSharedPreferences("MainActivity", MODE_PRIVATE) }
-    private val windowManager by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
+    private val overlayContext: Context by lazy {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val manager = getSystemService(DISPLAY_SERVICE) as DisplayManager
+            val display = manager.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) createDisplayContext(display)
+                .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null) else this
+        } else this
+    }
+    private val windowManager by lazy { overlayContext.getSystemService(WINDOW_SERVICE) as WindowManager }
     private val power by lazy { getSystemService(POWER_SERVICE) as PowerManager }
     private val keyguard by lazy { getSystemService(KEYGUARD_SERVICE) as KeyguardManager }
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
@@ -139,10 +149,6 @@ class FloatingOverlayService : Service() {
             emergencyStop()
             return START_NOT_STICKY
         }
-        if (!hasPermission(this) || !power.isInteractive || keyguard.isKeyguardLocked || tooHot()) {
-            emergencyStop()
-            return START_NOT_STICKY
-        }
         if (!foreground) {
             try {
                 val notification = createNotification()
@@ -154,6 +160,10 @@ class FloatingOverlayService : Service() {
                 emergencyStop()
                 return START_NOT_STICKY
             }
+        }
+        if (!hasPermission(this) || !power.isInteractive || keyguard.isKeyguardLocked || tooHot()) {
+            emergencyStop()
+            return START_NOT_STICKY
         }
         if (currentView == null && !captureHidden) showOverlay()
         handler.removeCallbacks(guard)
@@ -239,7 +249,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun tr(th: String, en: String) = if (appPrefs.getBoolean("thai", true)) th else en
-    private fun dp(n: Int) = (resources.displayMetrics.density * n + .5f).toInt().coerceAtLeast(1)
+    private fun dp(n: Int) = (overlayContext.resources.displayMetrics.density * n + .5f).toInt().coerceAtLeast(1)
     private fun orientationKey() = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
         "landscape" else "portrait"
     private fun position(): OverlayPosition {
@@ -288,14 +298,14 @@ class FloatingOverlayService : Service() {
         cornerRadius = dp(radius).toFloat()
     }
 
-    private fun text(value: String, size: Float = 13f, color: Int = cream) = TextView(this).apply {
+    private fun text(value: String, size: Float = 13f, color: Int = cream) = TextView(overlayContext).apply {
         text = value
         textSize = size
         setTextColor(color)
         includeFontPadding = true
     }
 
-    private fun button(value: String, color: Int = green, action: () -> Unit) = Button(this).apply {
+    private fun button(value: String, color: Int = green, action: () -> Unit) = Button(overlayContext).apply {
         text = value
         isAllCaps = false
         setTextColor(Color.WHITE)
@@ -311,9 +321,9 @@ class FloatingOverlayService : Service() {
         setOnClickListener { action() }
     }
 
-    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun column() = LinearLayout(overlayContext).apply { orientation = LinearLayout.VERTICAL }
     private fun LinearLayout.line(vararg views: View) {
-        val row = LinearLayout(this@FloatingOverlayService).apply { orientation = LinearLayout.HORIZONTAL }
+        val row = LinearLayout(overlayContext).apply { orientation = LinearLayout.HORIZONTAL }
         for ((index, v) in views.withIndex())
             row.addView(v, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
                 if (index > 0) marginStart = dp(4)
@@ -336,6 +346,7 @@ class FloatingOverlayService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.START
+            title = "WutFlow Floating"
             x = point.x
             y = point.y
             alpha = listOf(.65f, .8f, 1f)[preferences.getInt("alpha", 2).coerceIn(0, 2)]
@@ -377,7 +388,7 @@ class FloatingOverlayService : Service() {
         }
         dragHandle(bar)
         main.addView(bar, LinearLayout.LayoutParams(-1, dp(40)))
-        val scroll = ScrollView(this).apply { isFillViewport = false; clipToPadding = false }
+        val scroll = ScrollView(overlayContext).apply { isFillViewport = false; clipToPadding = false }
         val content = column()
         if (selectTarget) {
             content.addView(text(tr("เลือกแอปเป้าหมายด้วยตัวเอง", "Choose a target app explicitly"), 14f))
@@ -420,7 +431,8 @@ class FloatingOverlayService : Service() {
             content.line(button(tr("แคปหน้าจอ", "Capture screen")) { openOwn("CaptureConsentActivity") },
                 button(tr("ตรวจภาพ / ROI", "Image / ROI studio")) { openOwn("CaptureStudioActivity") })
             content.line(button(tr("คลังภาพ", "Image library")) { openOwn("CaptureStudioActivity") },
-                button(tr("แอปหลัก", "Main app")) { openMain() })
+                button("Flow Studio") { openOwn("FlowStudioActivity") })
+            content.line(button(tr("แอปหลัก", "Main app")) { openMain() })
             val targetLabel = preferences.getString("target_label", "").orEmpty()
             content.line(button(tr("เลือกแอปเป้าหมาย", "Choose target")) { selectTarget = true; showOverlay() },
                 button(tr("กลับแอป", "Return to app") + if (targetLabel.isNotEmpty()) "\n" + targetLabel.take(20) else "") { launchTarget() }
@@ -446,26 +458,26 @@ class FloatingOverlayService : Service() {
                 wallTime = SystemClock.elapsedRealtime()
             }
         }
-        scroll.addView(content, ScrollView.LayoutParams(-1, -2))
+        scroll.addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
         main.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         return main
     }
 
     private fun profileLabel() = when (profile) {
         0 -> tr("โปรไฟล์: ตัวอย่างฟาร์ม", "Profile: demo farm")
-        1 -> tr("โปรไฟล์: ลำดับที่บันทึก", "Profile: saved workflow")
+        1 -> tr("โปรไฟล์: ลำดับ P0 ที่บันทึก", "Profile: saved P0 sandbox plan")
         else -> tr("โปรไฟล์: Hay Day • อ่านอย่างเดียว", "Profile: Hay Day • read-only")
     }
 
     private fun startRun() {
-        if (profile == 2) { openMain(); return }
+        if (profile == 2) { openMain(2); return }
         if (run.status == OverlayRunStatus.PAUSED) {
             run.resume()
         } else {
             val plan = if (profile == 0) WorkflowPlan(listOf(FarmAction.PLANT, FarmAction.WAIT, FarmAction.HARVEST))
                 else WorkflowPlan.decode(appPrefs.getString("saved_workflow", "").orEmpty())
             if (plan == null || plan.actions.isEmpty()) {
-                Toast.makeText(this, tr("กรุณาบันทึกลำดับงานใน Flow Studio ก่อน", "Save a workflow in Flow Studio first"), Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, tr("บันทึกลำดับ P0 ในหน้าฟาร์มจำลองก่อน", "Save a P0 plan on the farm sandbox page first"), Toast.LENGTH_SHORT).show()
                 return
             }
             if (!run.start(plan)) return
@@ -512,8 +524,10 @@ class FloatingOverlayService : Service() {
             "\n" + tr("วิเคราะห์ภาพต่อเนื่อง: ปิด • จับภาพครั้งเดียวเมื่อสั่ง", "Continuous image analysis: off • capture on demand")
     }
 
-    private fun openMain() {
-        val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    private fun openMain(page: Int = -1) {
+        val intent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (page >= 0) intent.putExtra(EXTRA_PAGE, page)
         try { startActivity(intent) } catch (_: RuntimeException) { openFailed() }
         expanded = false
         selectTarget = false
@@ -522,6 +536,7 @@ class FloatingOverlayService : Service() {
 
     private fun openOwn(name: String) {
         val intent = Intent().setClassName(packageName, packageName + "." + name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (name == "FlowStudioActivity") intent.putExtra("thai", appPrefs.getBoolean("thai", true))
         try { startActivity(intent) } catch (_: RuntimeException) { openFailed() }
     }
 
@@ -593,6 +608,7 @@ class FloatingOverlayService : Service() {
         private const val CHANNEL = "wutflow_overlay"
         private const val NOTIFICATION_ID = 1201
         private const val ACTION_EMERGENCY = "com.wutflow.app.overlay.EMERGENCY"
+        const val EXTRA_PAGE = "com.wutflow.app.overlay.PAGE"
         @Volatile private var active: FloatingOverlayService? = null
 
         fun hasPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
