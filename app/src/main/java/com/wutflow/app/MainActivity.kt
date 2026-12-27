@@ -253,8 +253,11 @@ class MainActivity : Activity() {
             addBlock(label(tr("ทดลองปลูก เก็บเกี่ยว ผลิตอาหารสัตว์ เก็บไข่และขายด้วยข้อมูลจำลองในเครื่อง", "Plant, harvest, make feed, collect and sell eggs in a local sandbox."), 14f))
             addBlock(button(tr("เปิดฟาร์มจำลอง", "Open farm sandbox"), true) { page = 1; render(false) }, 0)
         }
-        card(parent, tr("โปรไฟล์ Hay Day • อ่านอย่างเดียว", "Hay Day profile • read-only")) {
+        card(parent, tr("เลือกเกมและโปรไฟล์", "Choose game and profile")) {
             addBlock(label(tr("กรอกสิ่งที่เห็นหรือใช้คลังภาพช่วยตรวจสอบ เพื่อรับคำแนะนำ ไม่แตะเกมจริง", "Enter observations or inspect captured templates for recommendations. No game input."), 14f))
+            addBlock(button(tr("เลือกเกม", "Choose a game"), true) {
+                startActivity(Intent(this@MainActivity, HayDayProfileActivity::class.java).putExtra("thai", thai))
+            })
             addBlock(button(tr("เปิดตัวช่วยวางแผน", "Open observation planner")) { page = 2; render(false) }, 0)
         }
         card(parent, tr("ข้อมูลและสิทธิ์", "Privacy and permissions")) {
@@ -437,6 +440,9 @@ class MainActivity : Activity() {
 
     private fun profile(parent: LinearLayout) {
         parent.addBlock(label("Hay Day", 23f, ink, true))
+        parent.addBlock(button(tr("เลือกเกมและเมนูฟังก์ชัน", "Choose game and features"), true) {
+            startActivity(Intent(this@MainActivity, HayDayProfileActivity::class.java).putExtra("thai", thai))
+        })
         parent.addBlock(label(tr("วางแผนจากข้อมูลที่กรอกเอง • ยังไม่รองรับการอ่านหน้าจออัตโนมัติ", "Manual observations • automatic screen recognition is not included yet"), 13f, subtle))
         card(parent, tr("สิ่งที่สังเกตได้", "Observed farm")) {
             addBlock(label(tr("เลือก ไม่ทราบ / ใช่ / ไม่ใช่ ตามสิ่งที่คุณเห็น", "Choose Unknown / Yes / No based on what you actually see."), 13f, subtle))

@@ -482,7 +482,8 @@ class FloatingOverlayService : Service() {
                 button(tr("ตรวจภาพ / ROI", "Image / ROI studio")) { openOwn("CaptureStudioActivity") })
             content.line(button(tr("คลังภาพ", "Image library")) { openOwn("CaptureStudioActivity") },
                 button("Flow Studio") { openOwn("FlowStudioActivity") })
-            content.line(button(tr("แอปหลัก", "Main app")) { openMain() })
+            content.line(button(tr("แอปหลัก", "Main app")) { openMain() },
+                button(tr("เมนูเกม", "Game menu")) { openOwn("HayDayProfileActivity") })
             // An uninstalled or disabled target must not leave an unusable Return button.
             val targetLabel = selectedTargetLabel()
             content.line(button(tr("เลือกแอปเป้าหมาย", "Choose target")) { selectTarget = true; showOverlay() },
@@ -521,7 +522,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun startRun() {
-        if (profile == 2) { openMain(2); return }
+        if (profile == 2) { openOwn("HayDayProfileActivity"); return }
         if (run.status == OverlayRunStatus.PAUSED) {
             run.resume()
         } else {
@@ -591,7 +592,9 @@ class FloatingOverlayService : Service() {
 
     private fun openOwn(name: String) {
         val intent = Intent().setClassName(packageName, packageName + "." + name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (name == "FlowStudioActivity") intent.putExtra("thai", appPrefs.getBoolean("thai", true))
+        if (name == "FlowStudioActivity" || name == "HayDayProfileActivity")
+            intent.putExtra("thai", appPrefs.getBoolean("thai", true))
+        if (name == "HayDayProfileActivity") intent.putExtra("openHayDay", true)
         val capture = name == "CaptureConsentActivity"
         var token = 0L
         if (capture) {
