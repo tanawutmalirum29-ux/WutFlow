@@ -291,7 +291,7 @@ class FloatingOverlayService : Service() {
             !hasPermission(this) || !power.isInteractive || keyguard.isKeyguardLocked || tooHot()) return false
         debugCaptureVisible = true
         showOverlay()
-        return !stopping && debugCaptureVisible && currentView?.isAttachedToWindow == true
+        return !stopping && debugCaptureVisible && currentView != null
     }
 
     private fun createNotification(): Notification {
@@ -884,6 +884,14 @@ class FloatingOverlayService : Service() {
             if (Looper.myLooper() != Looper.getMainLooper()) return false
             val service = active ?: return false
             return service.revealDebugCapture()
+        }
+
+        /** The capture service checks actual window attachment after compositor settle. */
+        fun isDebugCaptureReady(@Suppress("UNUSED_PARAMETER") context: Context): Boolean {
+            if (Looper.myLooper() != Looper.getMainLooper()) return false
+            val service = active ?: return false
+            return !service.stopping && service.debugCaptureVisible && captureGate.isSuspended() &&
+                service.currentView?.isAttachedToWindow == true && service.livePlot?.isAttached() != false
         }
 
         /** Never restarts stopped services or restores over another active capture. */
