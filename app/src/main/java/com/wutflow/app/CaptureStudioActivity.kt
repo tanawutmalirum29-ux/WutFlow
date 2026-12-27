@@ -68,7 +68,7 @@ class CaptureStudioActivity : Activity() {
         val scroller = ScrollView(this).apply { isFillViewport=true; addView(root) }
         setContentView(scroller)
         root.addView(line("Screen Capture Studio",23f))
-        root.addView(line("ภาพและตัวอย่างเก็บในเครื่อง · แคปจากปุ่ม W ลอยในแอปเป้าหมายเพื่อไม่ให้หน้าจอ WutFlow ติดภาพ"))
+        root.addView(line("ภาพเก็บในเครื่อง · แคปปกติจากปุ่ม W จะซ่อน UI; แคป Debug จะรวม W และกรอบคาลิเบรตไว้ตรวจตำแหน่ง (ไม่ใช้วิเคราะห์)"))
         val actions = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
         actions.addView(button("กลับ") { finish() })
         actions.addView(button("แคปหน้าจอ") {
@@ -117,6 +117,7 @@ class CaptureStudioActivity : Activity() {
         root.addView(line("ความมั่นใจขั้นต่ำ (%)"));root.addView(threshold)
         root.addView(button("บันทึกตัวอย่างวัตถุ") {
             val file=selected ?: return@button toast("กรุณาเลือกภาพ")
+            if(CaptureMode.isDebugFilename(file.name)) return@button toast("กรุณาเลือกภาพปกติ ไม่ใช่ Debug")
             val n=name.text.toString().trim();val p=profile.text.toString().trim();val th=threshold.text.toString().toDoubleOrNull()?.div(100)
             if(n.isBlank() || p.isBlank() || th == null || th !in .5..1.0) return@button toast("ตรวจชื่อ โปรไฟล์ และค่า 50–100%")
             val c=crop; val r=roi
@@ -128,6 +129,7 @@ class CaptureStudioActivity : Activity() {
         root.addView(line("คลังวัตถุในโปรไฟล์"));root.addView(templates)
         root.addView(button("ทดสอบตรวจจับในภาพที่เลือก") {
             val file=selected ?: return@button toast("กรุณาเลือกภาพ")
+            if(CaptureMode.isDebugFilename(file.name)) return@button toast("กรุณาเลือกภาพปกติ ไม่ใช่ Debug")
             val obj=objects.getOrNull(templates.selectedItemPosition) ?: return@button toast("กรุณาเลือกวัตถุ")
             val g=generation
             runJob("ทดสอบ Template Matching…",{ store.match(obj.id,file) }) { result ->
@@ -154,9 +156,10 @@ class CaptureStudioActivity : Activity() {
     private fun loadGallery() {
         if(busy) return
         val old=selected
-        files=store.captureFiles()
+        files=store.captureFiles(includeDebug=true)
         gallery.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,
-            files.map { DateFormat.getDateTimeInstance().format(Date(it.lastModified())) })
+            files.map { (if(CaptureMode.isDebugFilename(it.name)) "DEBUG · " else "") +
+                DateFormat.getDateTimeInstance().format(Date(it.lastModified())) })
         if(files.isEmpty()) selectCapture(null)
         else gallery.setSelection(files.indexOf(old).coerceAtLeast(0))
         status.text=CaptureStore.status(this)
@@ -173,6 +176,7 @@ class CaptureStudioActivity : Activity() {
         preview.resetSelection()
         preview.replaceBitmap(null)
         if(file == null) return
+        if(CaptureMode.isDebugFilename(file.name)) status.text="DEBUG · ตรวจ UI/กรอบเท่านั้น ไม่ใช้สร้างเทมเพลตหรือวิเคราะห์"
         val expected=generation
         worker.execute {
             if (dead || expected != generation) return@execute
