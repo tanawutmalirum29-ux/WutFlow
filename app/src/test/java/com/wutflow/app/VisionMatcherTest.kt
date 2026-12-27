@@ -1,0 +1,38 @@
+package com.wutflow.app
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class VisionMatcherTest {
+    private fun pattern(x:Int,y:Int):Int = when((x/4+2*(y/4))%4) {
+        0->0xffcf2510.toInt();1->0xff25aa12.toInt();2->0xff1133ff.toInt();else->0xfff9f100.toInt()
+    }
+    private fun template(n:Int=16)=VisionMatcher.Pixels(n,n,IntArray(n*n) { pattern(it%n,it/n) })
+    @Test fun findsActualPatternInsideFrame() {
+        val pixels=IntArray(96*64){0xff555555.toInt()}
+        for(y in 0 until 16) for(x in 0 until 16) pixels[(20+y)*96+34+x]=pattern(x,y)
+        val result=VisionMatcher.match(VisionMatcher.Pixels(96,64,pixels),template(),16,16,NormalizedRoi.FULL,.95)!!
+        assertTrue(result.found)
+        assertEquals(1.0,result.score,.01)
+        assertEquals(34.0/96,result.bounds.left,.03)
+        assertEquals(20.0/64,result.bounds.top,.03)
+    }
+    @Test fun roiExcludesCorrectPattern() {
+        val pixels=IntArray(96*64){0xff555555.toInt()}
+        for(y in 0 until 16) for(x in 0 until 16) pixels[(20+y)*96+34+x]=pattern(x,y)
+        val result=VisionMatcher.match(VisionMatcher.Pixels(96,64,pixels),template(),16,16,NormalizedRoi(.65,0.0,1.0,1.0),.95)!!
+        assertFalse(result.found)
+    }
+    @Test fun rejectsInvalidRoiAndThreshold() {
+        val t=template()
+        assertNull(VisionMatcher.match(t,t,16,16,NormalizedRoi(.8,0.0,.2,1.0),.95))
+        assertNull(VisionMatcher.match(t,t,16,16,NormalizedRoi.FULL,Double.NaN))
+    }
+    @Test fun zoomedTemplateFindsScale() {
+        val pixels=IntArray(80*64){0xff222222.toInt()}
+        for(y in 0 until 20) for(x in 0 until 20) pixels[(12+y)*80+24+x]=pattern(x*16/20,y*16/20)
+        val result=VisionMatcher.match(VisionMatcher.Pixels(80,64,pixels),template(),16,16,NormalizedRoi.FULL,.90)!!
+        assertTrue(result.found)
+        assertEquals(24.0/80,result.bounds.left,.04)
+    }
+}

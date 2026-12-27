@@ -1,0 +1,172 @@
+package com.wutflow.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+data class CaptureTemplate(
+    val id: String, val name: String, val profile: String,
+    val threshold: Double, val roi: NormalizedRoi,
+    val variants: List<CaptureVariant>
+)
+data class CaptureVariant(val filename: String, val sourceWidth: Int, val sourceHeight: Int, val crop: NormalizedRoi)
+
+/** App-private local PNG files and atomically replaced metadata.
+ * Decode only selected images and bound matcher buffers to MAX_EDGE.
+ * Call file/decode operations on a worker thread for large photos.
+ */
+class CaptureStore(private val context: Context) {
+    private val root = File(context.filesDir,"capture-studio").apply { mkdirs() }
+    private val captures = File(root,"captures").apply { mkdirs() }
+    private val samples = File(root,"samples").apply { mkdirs() }
+    private val data = File(root,"templates.json")
+    companion object {
+        private val gate = Any()
+        private const val MAX_CAPTURES = 80
+        private const val MAX_TEMPLATES = 32
+        private const val MAX_VARIANTS = 5
+        private const val MAX_EDGE = 2560
+        fun status(context: Context): String =
+            context.getSharedPreferences("wutflow-capture",Context.MODE_PRIVATE)
+                .getString("status","ยังไม่มีภาพ") ?: "ยังไม่มีภาพ"
+        fun setStatus(context: Context, text: String) {
+            context.getSharedPreferences("wutflow-capture",Context.MODE_PRIVATE)
+                .edit().putString("status",text).apply()
+        }
+        private fun roi(o: JSONObject): NormalizedRoi = NormalizedRoi(
+            o.getDouble("l"),o.getDouble("t"),o.getDouble("r"),o.getDouble("b"))
+        private fun json(r: NormalizedRoi): JSONObject = JSONObject()
+            .put("l",r.left).put("t",r.top).put("r",r.right).put("b",r.bottom)
+    }
+    fun captureFiles(): List<File> = captures.listFiles()?.filter { it.isFile && it.extension == "png" }
+        ?.sortedByDescending { it.lastModified() } ?: emptyList()
+    fun lastCapture(): File? = captureFiles().firstOrNull()
+    fun deleteCapture(file: File): Boolean = ownedCapture(file) && file.delete()
+    private fun ownedCapture(file: File): Boolean = runCatching {
+        file.isFile && file.canonicalFile.parentFile == captures.canonicalFile && file.extension == "png"
+    }.getOrDefault(false)
+    fun saveCapture(bitmap: Bitmap): File = synchronized(gate) {
+        require(bitmap.width <= MAX_EDGE && bitmap.height <= MAX_EDGE)
+        check(captureFiles().size < MAX_CAPTURES) { "คลังภาพเต็ม กรุณาลบภาพเก่าก่อน (สูงสุด $MAX_CAPTURES)" }
+        writeBitmap(bitmap,captures,"${System.currentTimeMillis()}-${UUID.randomUUID()}.png")
+    }
+    fun decodeCapture(file: File): Bitmap? {
+        if (!ownedCapture(file)) return null
+        return BitmapFactory.decodeFile(file.absolutePath)
+    }
+    private fun writeBitmap(bitmap: Bitmap, dir: File, filename: String): File {
+        val target = File(dir,filename)
+        val tmp = File(dir,"$filename.tmp")
+        try {
+            tmp.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+            check(tmp.renameTo(target)) { "บันทึก PNG ไม่สำเร็จ" }
+            return target
+        } finally { tmp.delete() }
+    }
+    fun templates(): List<CaptureTemplate> = synchronized(gate) {
+        if (!data.isFile) return@synchronized emptyList()
+        val a = JSONArray(data.readText())
+        List(a.length()) { i ->
+            val o = a.getJSONObject(i); val vs = o.getJSONArray("variants")
+            CaptureTemplate(o.getString("id"),o.getString("name"),o.getString("profile"),
+                o.getDouble("threshold"),roi(o.getJSONObject("roi")),
+                List(vs.length()) { j ->
+                    val v = vs.getJSONObject(j)
+                    CaptureVariant(v.getString("file"),v.getInt("width"),v.getInt("height"),roi(v.getJSONObject("crop")))
+                })
+        }
+    }
+    private fun saveMetadata(list: List<CaptureTemplate>) {
+        val array = JSONArray()
+        list.forEach { t ->
+            val variants = JSONArray()
+            t.variants.forEach { v -> variants.put(JSONObject().put("file",v.filename)
+                .put("width",v.sourceWidth).put("height",v.sourceHeight).put("crop",json(v.crop))) }
+            array.put(JSONObject().put("id",t.id).put("name",t.name).put("profile",t.profile)
+                .put("threshold",t.threshold).put("roi",json(t.roi)).put("variants",variants))
+        }
+        val tmp = File(root,"templates.tmp")
+        try { tmp.writeText(array.toString()); check(tmp.renameTo(data)) { "บันทึกข้อมูลวัตถุไม่สำเร็จ" } }
+        finally { tmp.delete() }
+    }
+    fun saveTemplate(file: File, name: String, profile: String, crop: NormalizedRoi,
+                     searchRoi: NormalizedRoi, threshold: Double): CaptureTemplate = synchronized(gate) {
+        require(name.isNotBlank() && profile.isNotBlank() && name.length <= 60 && profile.length <= 60)
+        require(crop.valid() && searchRoi.valid() && threshold.isFinite() && threshold in .5..1.0)
+        val all = templates().toMutableList()
+        val existing = all.indexOfFirst { it.name == name && it.profile == profile }
+        check(existing >= 0 || all.size < MAX_TEMPLATES) { "คลังวัตถุเต็ม" }
+        val prior = all.getOrNull(existing)
+        check(prior == null || prior.variants.size < MAX_VARIANTS) { "ตัวอย่างของวัตถุครบ $MAX_VARIANTS ภาพแล้ว" }
+        val original = decodeCapture(file) ?: error("ไม่พบภาพ")
+        val filename = "${UUID.randomUUID()}.png"
+        try {
+            val x = floor(crop.left*original.width).toInt().coerceIn(0,original.width-1)
+            val y = floor(crop.top*original.height).toInt().coerceIn(0,original.height-1)
+            val right = ceil(crop.right*original.width).toInt().coerceIn(x+1,original.width)
+            val bottom = ceil(crop.bottom*original.height).toInt().coerceIn(y+1,original.height)
+            require(right-x >= 12 && bottom-y >= 12) { "กรอบเล็กเกินไป (12 พิกเซลขั้นต่ำ)" }
+            val cut = Bitmap.createBitmap(original,x,y,right-x,bottom-y)
+            try {
+                val scale = min(1.0, 360.0/max(cut.width,cut.height))
+                val small = Bitmap.createScaledBitmap(cut,(cut.width*scale).roundToInt().coerceAtLeast(1),
+                    (cut.height*scale).roundToInt().coerceAtLeast(1),true)
+                try { writeBitmap(small,samples,filename) } finally { if(small !== cut) small.recycle() }
+            } finally { if(cut !== original) cut.recycle() }
+            val variant = CaptureVariant(filename,original.width,original.height, NormalizedRoi(
+                x.toDouble()/original.width,y.toDouble()/original.height,
+                right.toDouble()/original.width,bottom.toDouble()/original.height))
+            val updated = CaptureTemplate(prior?.id ?: UUID.randomUUID().toString(),name,profile,threshold,searchRoi,
+                (prior?.variants ?: emptyList()) + variant)
+            if(existing>=0) all[existing]=updated else all.add(updated)
+            try { saveMetadata(all) } catch(e: Exception) { File(samples,filename).delete(); throw e }
+            updated
+        } finally { original.recycle() }
+    }
+    fun deleteTemplate(id: String): Boolean = synchronized(gate) {
+        val all = templates()
+        val t = all.firstOrNull { it.id == id } ?: return@synchronized false
+        saveMetadata(all.filterNot { it.id == id })
+        t.variants.forEach { safeSample(it.filename)?.delete() }
+        true
+    }
+    private fun safeSample(name: String): File? = File(samples,name).takeIf {
+        it.isFile && it.extension == "png" && it.canonicalFile.parentFile == samples.canonicalFile
+    }
+    private fun pixels(bitmap: Bitmap): VisionMatcher.Pixels {
+        val ratio = min(1.0, VisionMatcher.MAX_EDGE.toDouble()/max(bitmap.width,bitmap.height))
+        val scaled = Bitmap.createScaledBitmap(bitmap,(bitmap.width*ratio).roundToInt().coerceAtLeast(1),
+            (bitmap.height*ratio).roundToInt().coerceAtLeast(1),true)
+        try {
+            val arr = IntArray(scaled.width*scaled.height)
+            scaled.getPixels(arr,0,scaled.width,0,0,scaled.width,scaled.height)
+            return VisionMatcher.Pixels(scaled.width,scaled.height,arr)
+        } finally { if(scaled !== bitmap) scaled.recycle() }
+    }
+    fun match(templateId: String, capture: File): TemplateMatch? {
+        val t = templates().firstOrNull { it.id == templateId } ?: return null
+        val bitmap = decodeCapture(capture) ?: return null
+        val frame = try { pixels(bitmap) } finally { bitmap.recycle() }
+        var best: TemplateMatch? = null
+        t.variants.forEach { v ->
+            val file = safeSample(v.filename) ?: return@forEach
+            val b = BitmapFactory.decodeFile(file.absolutePath) ?: return@forEach
+            val template = try { pixels(b) } finally { b.recycle() }
+            val scale = min(frame.width.toDouble()/v.sourceWidth, frame.height.toDouble()/v.sourceHeight)
+            val nominalW = ((v.crop.right-v.crop.left)*v.sourceWidth*scale).roundToInt()
+            val nominalH = ((v.crop.bottom-v.crop.top)*v.sourceHeight*scale).roundToInt()
+            val found = VisionMatcher.match(frame,template,nominalW,nominalH,t.roi,t.threshold)
+            if(found != null && (best == null || found.score > best!!.score)) best = found
+        }
+        return best
+    }
+}

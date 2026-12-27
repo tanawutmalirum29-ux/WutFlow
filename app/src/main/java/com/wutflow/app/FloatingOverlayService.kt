@@ -1,0 +1,643 @@
+package com.wutflow.app
+
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
+import android.hardware.display.DisplayManager
+import android.net.Uri
+import android.os.Build
+import android.os.Debug
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.DisplayMetrics
+import android.view.Gravity
+import android.view.Display
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import kotlin.math.abs
+import kotlin.math.min
+
+/**
+ * User-started native overlay. Only the small window consumes touches. All workflow
+ * execution here is the local farm sandbox, never the foreground app.
+ */
+class FloatingOverlayService : Service() {
+    private val handler = Handler(Looper.getMainLooper())
+    private val run = OverlaySandboxRun()
+    private val preferences by lazy { getSharedPreferences("floating_overlay", MODE_PRIVATE) }
+    private val appPrefs by lazy { getSharedPreferences("MainActivity", MODE_PRIVATE) }
+    private val overlayContext: Context by lazy {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val manager = getSystemService(DISPLAY_SERVICE) as DisplayManager
+            val display = manager.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) createDisplayContext(display)
+                .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null) else this
+        } else this
+    }
+    private val windowManager by lazy { overlayContext.getSystemService(WINDOW_SERVICE) as WindowManager }
+    private val power by lazy { getSystemService(POWER_SERVICE) as PowerManager }
+    private val keyguard by lazy { getSystemService(KEYGUARD_SERVICE) as KeyguardManager }
+    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
+    private var currentView: View? = null
+    private var params: WindowManager.LayoutParams? = null
+    private var geometry: OverlayBounds? = null
+    private var statusView: TextView? = null
+    private var metricsView: TextView? = null
+    private var startButton: Button? = null
+    private var pauseButton: Button? = null
+    private var stopButton: Button? = null
+    private var profileButton: Button? = null
+    private var expanded = false
+    private var selectTarget = false
+    private var captureHidden = false
+    private var foreground = false
+    private var stopping = false
+    private var registered = false
+    private var profile = 0
+    private var cpuTime = 0L
+    private var wallTime = 0L
+    private val ink = Color.rgb(16, 38, 33)
+    private val green = Color.rgb(30, 121, 83)
+    private val cream = Color.rgb(232, 246, 237)
+    private val light = Color.rgb(181, 220, 197)
+    private val red = Color.rgb(170, 43, 38)
+
+    private val lockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) emergencyStop()
+        }
+    }
+
+    private val guard = object : Runnable {
+        override fun run() {
+            if (stopping) return
+            if (!hasPermission(this@FloatingOverlayService) || !power.isInteractive ||
+                keyguard.isKeyguardLocked || tooHot()) {
+                emergencyStop()
+                return
+            }
+            if (expanded && !captureHidden) refreshMetrics()
+            handler.postDelayed(this, 2000)
+        }
+    }
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (stopping || captureHidden || run.status != OverlayRunStatus.RUNNING) return
+            if (!hasPermission(this@FloatingOverlayService) || !power.isInteractive ||
+                keyguard.isKeyguardLocked || tooHot()) {
+                emergencyStop()
+                return
+            }
+            run.tick()
+            refreshStatus()
+            if (run.status == OverlayRunStatus.RUNNING)
+                handler.postDelayed(this, if (expanded) 750L else 1500L)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        active = this
+        profile = preferences.getInt("profile", 0).coerceIn(0, 2)
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(lockReceiver, filter, RECEIVER_NOT_EXPORTED)
+        else {
+            @Suppress("DEPRECATION")
+            registerReceiver(lockReceiver, filter)
+        }
+        registered = true
+        if (Build.VERSION.SDK_INT >= 29) {
+            val listener = PowerManager.OnThermalStatusChangedListener { value ->
+                if (value >= PowerManager.THERMAL_STATUS_SEVERE) emergencyStop()
+            }
+            power.addThermalStatusListener(mainExecutor, listener)
+            thermalListener = listener
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_EMERGENCY) {
+            emergencyStop()
+            return START_NOT_STICKY
+        }
+        if (!foreground) {
+            try {
+                val notification = createNotification()
+                if (Build.VERSION.SDK_INT >= 34)
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                else startForeground(NOTIFICATION_ID, notification)
+                foreground = true
+            } catch (_: RuntimeException) {
+                emergencyStop()
+                return START_NOT_STICKY
+            }
+        }
+        if (!hasPermission(this) || !power.isInteractive || keyguard.isKeyguardLocked || tooHot()) {
+            emergencyStop()
+            return START_NOT_STICKY
+        }
+        if (currentView == null && !captureHidden) showOverlay()
+        handler.removeCallbacks(guard)
+        if (!stopping) handler.post(guard)
+        return START_NOT_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!stopping && !captureHidden) showOverlay()
+    }
+
+    override fun onDestroy() {
+        stopping = true
+        if (active === this) active = null
+        run.stop()
+        handler.removeCallbacksAndMessages(null)
+        detachWindow()
+        stopCapture()
+        if (registered) unregisterReceiver(lockReceiver)
+        if (Build.VERSION.SDK_INT >= 29) thermalListener?.let { power.removeThermalStatusListener(it) }
+        thermalListener = null
+        if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
+        foreground = false
+        super.onDestroy()
+    }
+
+    private fun tooHot() = Build.VERSION.SDK_INT >= 29 &&
+        power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+
+    private fun emergencyStop() {
+        if (stopping) return
+        stopping = true
+        run.stop()
+        handler.removeCallbacksAndMessages(null)
+        detachWindow()
+        stopCapture()
+        stopSelf()
+    }
+
+    // Explicit component in this app. Capture service releases its MediaProjection on destruction.
+    private fun stopCapture() {
+        try {
+            stopService(Intent().setClassName(packageName, packageName + ".ScreenCaptureService"))
+        } catch (_: RuntimeException) { /* already stopped or unavailable */ }
+    }
+
+    private fun suspendCapture() {
+        if (stopping || captureHidden) return
+        captureHidden = true
+        run.pause()
+        handler.removeCallbacks(ticker)
+        detachWindow()
+    }
+
+    private fun restoreCapture() {
+        if (stopping || !captureHidden) return
+        captureHidden = false
+        if (!hasPermission(this) || !power.isInteractive || keyguard.isKeyguardLocked || tooHot()) emergencyStop()
+        else showOverlay()
+    }
+
+    private fun createNotification(): Notification {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "WutFlow floating controls", NotificationManager.IMPORTANCE_LOW))
+        val stop = PendingIntent.getService(this, 1,
+            Intent(this, FloatingOverlayService::class.java).setAction(ACTION_EMERGENCY),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val app = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_wutflow)
+            .setContentTitle("WutFlow • " + tr("หน้าต่างลอย", "Floating controls"))
+            .setContentText(tr("แตะเพื่อเปิดแอป หรือหยุดฉุกเฉิน", "Open app or stop immediately"))
+            .setContentIntent(app)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_wutflow),
+                tr("หยุดฉุกเฉิน", "Emergency stop"), stop).build())
+            .build()
+    }
+
+    private fun tr(th: String, en: String) = if (appPrefs.getBoolean("thai", true)) th else en
+    private fun dp(n: Int) = (overlayContext.resources.displayMetrics.density * n + .5f).toInt().coerceAtLeast(1)
+    private fun orientationKey() = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
+        "landscape" else "portrait"
+    private fun position(): OverlayPosition {
+        val key = orientationKey()
+        val other = if (key == "portrait") "landscape" else "portrait"
+        return OverlayPosition(
+            preferences.getFloat(key + "_x", preferences.getFloat(other + "_x", .92f)),
+            preferences.getFloat(key + "_y", preferences.getFloat(other + "_y", .42f))).safe()
+    }
+    private fun savePosition(p: OverlayPosition) {
+        val key = orientationKey()
+        preferences.edit().putFloat(key + "_x", p.x).putFloat(key + "_y", p.y).apply()
+    }
+
+    private fun safeScreen(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val metrics = windowManager.currentWindowMetrics
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            return (metrics.bounds.width() - insets.left - insets.right).coerceAtLeast(1) to
+                (metrics.bounds.height() - insets.top - insets.bottom).coerceAtLeast(1)
+        }
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getMetrics(metrics)
+        return metrics.widthPixels.coerceAtLeast(1) to metrics.heightPixels.coerceAtLeast(1)
+    }
+
+    private fun detachWindow() {
+        currentView?.let { view ->
+            try { windowManager.removeViewImmediate(view) } catch (_: RuntimeException) { /* already removed */ }
+        }
+        currentView = null
+        params = null
+        geometry = null
+        statusView = null
+        metricsView = null
+        startButton = null
+        pauseButton = null
+        stopButton = null
+        profileButton = null
+    }
+
+    private fun rounded(color: Int, radius: Int = 10) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+    }
+
+    private fun text(value: String, size: Float = 13f, color: Int = cream) = TextView(overlayContext).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        includeFontPadding = true
+    }
+
+    private fun button(value: String, color: Int = green, action: () -> Unit) = Button(overlayContext).apply {
+        text = value
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        textSize = 12f
+        setTypeface(typeface, Typeface.BOLD)
+        minHeight = dp(44)
+        minimumHeight = dp(44)
+        minWidth = 0
+        minimumWidth = 0
+        maxLines = 2
+        setPadding(dp(3), dp(3), dp(3), dp(3))
+        background = rounded(color)
+        setOnClickListener { action() }
+    }
+
+    private fun column() = LinearLayout(overlayContext).apply { orientation = LinearLayout.VERTICAL }
+    private fun LinearLayout.line(vararg views: View) {
+        val row = LinearLayout(overlayContext).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((index, v) in views.withIndex())
+            row.addView(v, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                if (index > 0) marginStart = dp(4)
+            })
+        addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+    }
+
+    private fun showOverlay() {
+        if (stopping || captureHidden) return
+        detachWindow()
+        val (screenWidth, screenHeight) = safeScreen()
+        val scale = preferences.getInt("size", 1).coerceIn(0, 2)
+        val width = min(screenWidth, dp(if (expanded) listOf(236, 280, 320)[scale] else listOf(48, 56, 64)[scale]))
+        val height = min(screenHeight, dp(if (expanded) 520 else listOf(48, 56, 64)[scale]))
+        val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
+        var p = position()
+        if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
+        val point = bounds.project(p)
+        val layout = WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            title = "WutFlow Floating"
+            x = point.x
+            y = point.y
+            alpha = listOf(.65f, .8f, 1f)[preferences.getInt("alpha", 2).coerceIn(0, 2)]
+        }
+        // Actual bounds match the visible controls. No transparent fullscreen overlay.
+        val view = if (expanded) buildPanel() else buildBubble()
+        params = layout
+        geometry = bounds
+        currentView = view
+        try {
+            windowManager.addView(view, layout)
+            refreshStatus()
+            refreshMetrics()
+        } catch (_: RuntimeException) {
+            emergencyStop()
+        }
+    }
+
+    private fun buildBubble(): View = button("W", ink) {
+        expanded = true
+        selectTarget = false
+        showOverlay()
+    }.apply {
+        textSize = 23f
+        background = rounded(ink, 40)
+        contentDescription = tr("WutFlow เปิดแผงควบคุม ลากเพื่อย้าย", "WutFlow open controls; drag to move")
+        dragHandle(this)
+    }
+
+    private fun buildPanel(): View {
+        val main = column().apply {
+            setPadding(dp(9), dp(7), dp(9), dp(9))
+            background = rounded(ink, 14)
+        }
+        val bar = button(tr("WutFlow • ลากย้าย / แตะย่อ", "WutFlow • drag / tap to minimize"), ink) {
+            expanded = false
+            selectTarget = false
+            showOverlay()
+        }
+        dragHandle(bar)
+        main.addView(bar, LinearLayout.LayoutParams(-1, dp(40)))
+        val scroll = ScrollView(overlayContext).apply { isFillViewport = false; clipToPadding = false }
+        val content = column()
+        if (selectTarget) {
+            content.addView(text(tr("เลือกแอปเป้าหมายด้วยตัวเอง", "Choose a target app explicitly"), 14f))
+            content.line(button(tr("กลับ", "Back")) { selectTarget = false; showOverlay() })
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            @Suppress("DEPRECATION")
+            val apps = packageManager.queryIntentActivities(intent, 0)
+                .filter { it.activityInfo.packageName != packageName }
+                .distinctBy { it.activityInfo.packageName }
+                .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
+            for (app in apps) {
+                val target = app.activityInfo.packageName
+                val label = app.loadLabel(packageManager).toString().take(64)
+                content.line(button(label) {
+                    preferences.edit().putString("target", target).putString("target_label", label).apply()
+                    selectTarget = false; showOverlay()
+                })
+            }
+            if (apps.isEmpty()) content.addView(text(tr("ไม่พบแอปที่เปิดจากหน้าหลักได้", "No launchable apps found")))
+        } else {
+            content.addView(text(tr("ทดลองคำสั่งในฟาร์มจำลองเท่านั้น", "Commands run only in a separate sandbox"), 13f, light))
+            val state = text("", 13f)
+            statusView = state
+            content.addView(state)
+            val p = button(profileLabel()) {
+                profile = (profile + 1) % 3
+                preferences.edit().putInt("profile", profile).apply()
+                refreshStatus()
+            }
+            profileButton = p
+            content.line(p)
+            val start = button(tr("เริ่ม", "Start")) { startRun() }
+            val pause = button(tr("พัก", "Pause")) { run.pause(); handler.removeCallbacks(ticker); refreshStatus() }
+            val stop = button(tr("หยุด", "Stop")) { run.stop(); handler.removeCallbacks(ticker); refreshStatus() }
+            startButton = start
+            pauseButton = pause
+            stopButton = stop
+            content.line(start, pause, stop)
+            content.line(button(tr("หยุดฉุกเฉิน / ปิดลอย", "Emergency stop / close overlay"), red) { emergencyStop() })
+            content.line(button(tr("แคปหน้าจอ", "Capture screen")) { openOwn("CaptureConsentActivity") },
+                button(tr("ตรวจภาพ / ROI", "Image / ROI studio")) { openOwn("CaptureStudioActivity") })
+            content.line(button(tr("คลังภาพ", "Image library")) { openOwn("CaptureStudioActivity") },
+                button("Flow Studio") { openOwn("FlowStudioActivity") })
+            content.line(button(tr("แอปหลัก", "Main app")) { openMain() })
+            val targetLabel = preferences.getString("target_label", "").orEmpty()
+            content.line(button(tr("เลือกแอปเป้าหมาย", "Choose target")) { selectTarget = true; showOverlay() },
+                button(tr("กลับแอป", "Return to app") + if (targetLabel.isNotEmpty()) "\n" + targetLabel.take(20) else "") { launchTarget() }
+                    .apply { isEnabled = targetLabel.isNotEmpty() })
+            content.addView(text(tr("การแสดงผล • บันทึกตำแหน่งแยกตามแนวจอ", "Appearance • position saved per orientation"), 12f, light))
+            content.line(button(tr("ขนาด", "Size") + " " + (preferences.getInt("size", 1) + 1)) {
+                preferences.edit().putInt("size", (preferences.getInt("size", 1) + 1) % 3).apply()
+                showOverlay()
+            }, button(tr("ความทึบ", "Opacity") + " " + listOf(65,80,100)[preferences.getInt("alpha", 2).coerceIn(0,2)] + "%") {
+                preferences.edit().putInt("alpha", (preferences.getInt("alpha", 2) + 1) % 3).apply()
+                showOverlay()
+            })
+            val dock = preferences.getBoolean("dock", false)
+            val metrics = preferences.getBoolean("metrics", false)
+            content.line(button(tr("ชิดขอบ", "Dock") + if (dock) " ✓" else " —") {
+                preferences.edit().putBoolean("dock", !dock).apply(); showOverlay()
+            }, button("CPU / RAM" + if (metrics) " ✓" else " —") {
+                preferences.edit().putBoolean("metrics", !metrics).apply(); showOverlay()
+            })
+            if (metrics) {
+                metricsView = text("", 11f, light).also { content.addView(it) }
+                cpuTime = Process.getElapsedCpuTime()
+                wallTime = SystemClock.elapsedRealtime()
+            }
+        }
+        scroll.addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
+        main.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        return main
+    }
+
+    private fun profileLabel() = when (profile) {
+        0 -> tr("โปรไฟล์: ตัวอย่างฟาร์ม", "Profile: demo farm")
+        1 -> tr("โปรไฟล์: ลำดับ P0 ที่บันทึก", "Profile: saved P0 sandbox plan")
+        else -> tr("โปรไฟล์: Hay Day • อ่านอย่างเดียว", "Profile: Hay Day • read-only")
+    }
+
+    private fun startRun() {
+        if (profile == 2) { openMain(2); return }
+        if (run.status == OverlayRunStatus.PAUSED) {
+            run.resume()
+        } else {
+            val plan = if (profile == 0) WorkflowPlan(listOf(FarmAction.PLANT, FarmAction.WAIT, FarmAction.HARVEST))
+                else WorkflowPlan.decode(appPrefs.getString("saved_workflow", "").orEmpty())
+            if (plan == null || plan.actions.isEmpty()) {
+                Toast.makeText(this, tr("บันทึกลำดับ P0 ในหน้าฟาร์มจำลองก่อน", "Save a P0 plan on the farm sandbox page first"), Toast.LENGTH_SHORT).show()
+                return
+            }
+            if (!run.start(plan)) return
+        }
+        handler.removeCallbacks(ticker)
+        handler.post(ticker)
+        refreshStatus()
+    }
+
+    private fun refreshStatus() {
+        val running = run.status == OverlayRunStatus.RUNNING
+        val paused = run.status == OverlayRunStatus.PAUSED
+        val state = when (run.status) {
+            OverlayRunStatus.IDLE -> tr("พร้อม", "Ready")
+            OverlayRunStatus.RUNNING -> tr("กำลังทดลอง", "Sandbox running")
+            OverlayRunStatus.PAUSED -> tr("พัก", "Paused")
+            OverlayRunStatus.STOPPED -> tr("หยุดแล้ว", "Stopped")
+            OverlayRunStatus.COMPLETE -> tr("เสร็จสิ้น", "Finished")
+            OverlayRunStatus.FAILED -> tr("หยุด: ขั้นตอนไม่สำเร็จ", "Stopped at failed step")
+        }
+        val next = run.plan.actions.getOrNull(run.completed)?.name.orEmpty()
+        statusView?.text = if (profile == 2) tr("โหมดคำแนะนำ • ไม่มีการแตะเกม", "Advice only • no game touches")
+            else state + " • " + run.completed + "/" + run.plan.actions.size +
+                if (running || paused) " • " + next else run.failure?.let { " • " + it.name }.orEmpty()
+        startButton?.text = if (profile == 2) tr("เปิดโปรไฟล์", "Open profile")
+            else if (paused) tr("ทำต่อ", "Resume") else tr("เริ่ม", "Start")
+        startButton?.isEnabled = !running
+        pauseButton?.isEnabled = running
+        stopButton?.isEnabled = running || paused
+        profileButton?.isEnabled = !running && !paused
+        profileButton?.text = profileLabel()
+    }
+
+    private fun refreshMetrics() {
+        val label = metricsView ?: return
+        val now = SystemClock.elapsedRealtime()
+        val processCpu = Process.getElapsedCpuTime()
+        val elapsed = (now - wallTime).coerceAtLeast(1)
+        val usage = ((processCpu - cpuTime) * 100L / elapsed).coerceAtLeast(0L)
+        cpuTime = processCpu
+        wallTime = now
+        label.text = tr("CPU โปรเซส (เทียบ 1 คอร์): ", "Process CPU (one-core scale): ") + usage + "%" +
+            "\n" + tr("RAM โปรเซส PSS: ", "Process RAM PSS: ") + Debug.getPss() / 1024 + " MB" +
+            "\n" + tr("วิเคราะห์ภาพต่อเนื่อง: ปิด • จับภาพครั้งเดียวเมื่อสั่ง", "Continuous image analysis: off • capture on demand")
+    }
+
+    private fun openMain(page: Int = -1) {
+        val intent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (page >= 0) intent.putExtra(EXTRA_PAGE, page)
+        try { startActivity(intent) } catch (_: RuntimeException) { openFailed() }
+        expanded = false
+        selectTarget = false
+        showOverlay()
+    }
+
+    private fun openOwn(name: String) {
+        val intent = Intent().setClassName(packageName, packageName + "." + name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (name == "FlowStudioActivity") intent.putExtra("thai", appPrefs.getBoolean("thai", true))
+        try { startActivity(intent) } catch (_: RuntimeException) { openFailed() }
+    }
+
+    private fun launchTarget() {
+        val packageId = preferences.getString("target", "").orEmpty()
+        val intent = packageManager.getLaunchIntentForPackage(packageId)
+        if (intent == null) { openFailed(); return }
+        try {
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            expanded = false
+            showOverlay()
+        } catch (_: RuntimeException) { openFailed() }
+    }
+
+    private fun openFailed() {
+        Toast.makeText(this, tr("ไม่สามารถเปิดหน้าต่างได้ กรุณาเปิดจากแอปหลัก", "Could not open this screen. Please open WutFlow."), Toast.LENGTH_SHORT).show()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun dragHandle(view: View) {
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var originX = 0
+        var originY = 0
+        var dragged = false
+        view.setOnTouchListener { v, event ->
+            val current = params ?: return@setOnTouchListener false
+            val bounds = geometry ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX; downY = event.rawY
+                    originX = current.x; originY = current.y
+                    dragged = false; true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX; val dy = event.rawY - downY
+                    if (abs(dx) > slop || abs(dy) > slop) dragged = true
+                    if (dragged) {
+                        val point = bounds.clamp(originX + dx.toInt(), originY + dy.toInt())
+                        current.x = point.x; current.y = point.y
+                        updateLayout(current)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragged) {
+                        var p = bounds.normalize(OverlayPoint(current.x, current.y), position())
+                        if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
+                        savePosition(p)
+                        val point = bounds.project(p)
+                        current.x = point.x; current.y = point.y
+                        updateLayout(current)
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) v.performClick()
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    private fun updateLayout(layout: WindowManager.LayoutParams) {
+        currentView?.let {
+            try { windowManager.updateViewLayout(it, layout) } catch (_: RuntimeException) { emergencyStop() }
+        }
+    }
+
+    companion object {
+        private const val CHANNEL = "wutflow_overlay"
+        private const val NOTIFICATION_ID = 1201
+        private const val ACTION_EMERGENCY = "com.wutflow.app.overlay.EMERGENCY"
+        const val EXTRA_PAGE = "com.wutflow.app.overlay.PAGE"
+        @Volatile private var active: FloatingOverlayService? = null
+
+        fun hasPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
+        fun permissionIntent(context: Context) = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:" + context.packageName))
+        fun start(context: Context): Boolean {
+            if (!hasPermission(context)) return false
+            return try {
+                context.startForegroundService(Intent(context, FloatingOverlayService::class.java))
+                true
+            } catch (_: RuntimeException) { false }
+        }
+        fun stop(context: Context) {
+            try { context.stopService(Intent(context, FloatingOverlayService::class.java)) }
+            catch (_: RuntimeException) { /* not active */ }
+        }
+        fun isRunning(): Boolean = active?.stopping == false
+
+        /** Same process as capture service. Hide actual window before reading a frame. */
+        fun suspendForCapture(@Suppress("UNUSED_PARAMETER") context: Context) {
+            val service = active ?: return
+            if (Looper.myLooper() == Looper.getMainLooper()) service.suspendCapture()
+            else service.handler.post { service.suspendCapture() }
+        }
+        /** Never restarts the overlay once explicitly stopped. */
+        fun restoreAfterCapture(@Suppress("UNUSED_PARAMETER") context: Context) {
+            val service = active ?: return
+            if (Looper.myLooper() == Looper.getMainLooper()) service.restoreCapture()
+            else service.handler.post { service.restoreCapture() }
+        }
+    }
+}
