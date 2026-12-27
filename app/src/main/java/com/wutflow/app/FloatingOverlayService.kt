@@ -79,9 +79,10 @@ class FloatingOverlayService : Service() {
     private var selectTarget = false
     private var captureHidden = false
     private var foreground = false
-    private var stopping = false
+    @Volatile private var stopping = false
     private var registered = false
     private var profile = 0
+    private var pendingLaunchToken = 0L
     private var cpuTime = 0L
     private var wallTime = 0L
     private val ink = Color.rgb(16, 38, 33)
@@ -93,6 +94,16 @@ class FloatingOverlayService : Service() {
     private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) emergencyStop()
+        }
+    }
+
+    private val recoverPendingLaunch = Runnable {
+        val token = pendingLaunchToken
+        pendingLaunchToken = 0L
+        if (!stopping && !ScreenCaptureService.captureInProgress && captureGate.abandonConsent(token)) {
+            // Android background Activity starts can be silently denied.
+            restoreCapture()
+            Toast.makeText(this, tr("เปิดหน้าขอสิทธิ์ไม่สำเร็จ กรุณาลองจากแอปหลัก", "Consent screen did not open. Try from WutFlow."), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -126,8 +137,14 @@ class FloatingOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        captureHidden = captureGate.isSuspended()
         active = this
         profile = preferences.getInt("profile", 0).coerceIn(0, 2)
+    }
+
+    /** Register guards only after satisfying the foreground service start deadline. */
+    private fun registerGuards() {
+        if (registered) return
         val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(lockReceiver, filter, RECEIVER_NOT_EXPORTED)
         else {
@@ -149,6 +166,10 @@ class FloatingOverlayService : Service() {
             emergencyStop()
             return START_NOT_STICKY
         }
+        if (stopping) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (!foreground) {
             try {
                 val notification = createNotification()
@@ -165,7 +186,15 @@ class FloatingOverlayService : Service() {
             emergencyStop()
             return START_NOT_STICKY
         }
-        if (currentView == null && !captureHidden) showOverlay()
+        try {
+            registerGuards()
+        } catch (_: RuntimeException) {
+            emergencyStop()
+            return START_NOT_STICKY
+        }
+        if (captureGate.isSuspended()) suspendCapture()
+        else if (captureHidden && pendingLaunchToken == 0L) restoreCapture()
+        else if (currentView == null && !captureHidden) showOverlay()
         handler.removeCallbacks(guard)
         if (!stopping) handler.post(guard)
         return START_NOT_STICKY
@@ -185,8 +214,10 @@ class FloatingOverlayService : Service() {
         handler.removeCallbacksAndMessages(null)
         detachWindow()
         stopCapture()
-        if (registered) unregisterReceiver(lockReceiver)
-        if (Build.VERSION.SDK_INT >= 29) thermalListener?.let { power.removeThermalStatusListener(it) }
+        if (registered) runCatching { unregisterReceiver(lockReceiver) }
+        if (Build.VERSION.SDK_INT >= 29) thermalListener?.let { listener ->
+            runCatching { power.removeThermalStatusListener(listener) }
+        }
         thermalListener = null
         if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
         foreground = false
@@ -208,12 +239,16 @@ class FloatingOverlayService : Service() {
 
     // Explicit component in this app. Capture service releases its MediaProjection on destruction.
     private fun stopCapture() {
+        captureGate.invalidateConsent()
+        runCatching { ScreenCaptureService.cancelPendingConsent(this) }
         try {
-            stopService(Intent().setClassName(packageName, packageName + ".ScreenCaptureService"))
+            stopService(Intent(this, ScreenCaptureService::class.java))
         } catch (_: RuntimeException) { /* already stopped or unavailable */ }
     }
 
     private fun suspendCapture() {
+        handler.removeCallbacks(recoverPendingLaunch)
+        pendingLaunchToken = 0L
         if (stopping || captureHidden) return
         captureHidden = true
         run.pause()
@@ -222,8 +257,11 @@ class FloatingOverlayService : Service() {
     }
 
     private fun restoreCapture() {
-        if (stopping || !captureHidden) return
+        if (stopping || !captureHidden || captureGate.isSuspended()) return
+        handler.removeCallbacks(recoverPendingLaunch)
+        pendingLaunchToken = 0L
         captureHidden = false
+        if (!foreground) return
         if (!hasPermission(this) || !power.isInteractive || keyguard.isKeyguardLocked || tooHot()) emergencyStop()
         else showOverlay()
     }
@@ -234,7 +272,8 @@ class FloatingOverlayService : Service() {
         val stop = PendingIntent.getService(this, 1,
             Intent(this, FloatingOverlayService::class.java).setAction(ACTION_EMERGENCY),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val app = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java),
+        val app = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_wutflow)
@@ -332,7 +371,16 @@ class FloatingOverlayService : Service() {
     }
 
     private fun showOverlay() {
-        if (stopping || captureHidden) return
+        if (!foreground || stopping || captureHidden || captureGate.isSuspended()) return
+        try {
+            replaceWindow()
+        } catch (_: RuntimeException) {
+            emergencyStop()
+        }
+    }
+
+    @SuppressLint("RtlHardcoded")
+    private fun replaceWindow() {
         detachWindow()
         val (screenWidth, screenHeight) = safeScreen()
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
@@ -345,7 +393,8 @@ class FloatingOverlayService : Service() {
         val layout = WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT).apply {
-            gravity = Gravity.TOP or Gravity.START
+            // Drag coordinates are physical screen x/y, even on RTL devices.
+            gravity = Gravity.TOP or Gravity.LEFT
             title = "WutFlow Floating"
             x = point.x
             y = point.y
@@ -402,10 +451,10 @@ class FloatingOverlayService : Service() {
             for (app in apps) {
                 val target = app.activityInfo.packageName
                 val label = app.loadLabel(packageManager).toString().take(64)
-                content.line(button(label) {
+                content.line(button(label + "\n" + target) {
                     preferences.edit().putString("target", target).putString("target_label", label).apply()
                     selectTarget = false; showOverlay()
-                })
+                }.apply { contentDescription = label + ", " + target })
             }
             if (apps.isEmpty()) content.addView(text(tr("ไม่พบแอปที่เปิดจากหน้าหลักได้", "No launchable apps found")))
         } else {
@@ -414,6 +463,7 @@ class FloatingOverlayService : Service() {
             statusView = state
             content.addView(state)
             val p = button(profileLabel()) {
+                if (!run.clearFinished()) return@button
                 profile = (profile + 1) % 3
                 preferences.edit().putInt("profile", profile).apply()
                 refreshStatus()
@@ -432,8 +482,10 @@ class FloatingOverlayService : Service() {
                 button(tr("ตรวจภาพ / ROI", "Image / ROI studio")) { openOwn("CaptureStudioActivity") })
             content.line(button(tr("คลังภาพ", "Image library")) { openOwn("CaptureStudioActivity") },
                 button("Flow Studio") { openOwn("FlowStudioActivity") })
-            content.line(button(tr("แอปหลัก", "Main app")) { openMain() })
-            val targetLabel = preferences.getString("target_label", "").orEmpty()
+            content.line(button(tr("แอปหลัก", "Main app")) { openMain() },
+                button(tr("เมนูเกม", "Game menu")) { openOwn("HayDayProfileActivity") })
+            // An uninstalled or disabled target must not leave an unusable Return button.
+            val targetLabel = selectedTargetLabel()
             content.line(button(tr("เลือกแอปเป้าหมาย", "Choose target")) { selectTarget = true; showOverlay() },
                 button(tr("กลับแอป", "Return to app") + if (targetLabel.isNotEmpty()) "\n" + targetLabel.take(20) else "") { launchTarget() }
                     .apply { isEnabled = targetLabel.isNotEmpty() })
@@ -470,7 +522,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun startRun() {
-        if (profile == 2) { openMain(2); return }
+        if (profile == 2) { openOwn("HayDayProfileActivity", directHayDay = true); return }
         if (run.status == OverlayRunStatus.PAUSED) {
             run.resume()
         } else {
@@ -515,7 +567,11 @@ class FloatingOverlayService : Service() {
         val label = metricsView ?: return
         val now = SystemClock.elapsedRealtime()
         val processCpu = Process.getElapsedCpuTime()
-        val elapsed = (now - wallTime).coerceAtLeast(1)
+        val elapsed = now - wallTime
+        if (elapsed < 500L) {
+            label.text = tr("กำลังวัด CPU / RAM…", "Measuring CPU / RAM…")
+            return
+        }
         val usage = ((processCpu - cpuTime) * 100L / elapsed).coerceAtLeast(0L)
         cpuTime = processCpu
         wallTime = now
@@ -534,29 +590,65 @@ class FloatingOverlayService : Service() {
         showOverlay()
     }
 
-    private fun openOwn(name: String) {
+    private fun openOwn(name: String, directHayDay: Boolean = false) {
         val intent = Intent().setClassName(packageName, packageName + "." + name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (name == "FlowStudioActivity") intent.putExtra("thai", appPrefs.getBoolean("thai", true))
+        if (name == "FlowStudioActivity" || name == "HayDayProfileActivity")
+            intent.putExtra("thai", appPrefs.getBoolean("thai", true))
+        if (name == "HayDayProfileActivity") intent.putExtra("openHayDay", directHayDay)
         val capture = name == "CaptureConsentActivity"
+        var token = 0L
         if (capture) {
-            // Use a distinct short-lived task; never bring WutFlow's main
-            // activity to the foreground behind the Android consent dialog.
+            if (ScreenCaptureService.captureInProgress) {
+                Toast.makeText(this, tr("กำลังขอสิทธิ์หรือแคปภาพอยู่", "Consent or capture already in progress"), Toast.LENGTH_SHORT).show()
+                return
+            }
+            token = captureGate.requestConsent() ?: return
+            // Distinct short-lived task preserves the underlying foreground app.
             intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
                 .putExtra(CaptureConsentActivity.EXTRA_FROM_OVERLAY, true)
+                .putExtra(EXTRA_CONSENT_TOKEN, token)
         }
         try {
             startActivity(intent)
-            if (capture) suspendCapture()
+            if (capture) {
+                suspendCapture()
+                pendingLaunchToken = token
+                handler.postDelayed(recoverPendingLaunch, 5000L)
+            }
         } catch (_: RuntimeException) {
-            if (capture) restoreCapture()
+            if (capture && captureGate.abandonConsent(token)) restoreCapture()
             openFailed()
+        }
+    }
+
+    private fun clearTarget() {
+        preferences.edit().remove("target").remove("target_label").apply()
+    }
+
+    private fun selectedTargetLabel(): String {
+        val packageId = preferences.getString("target", "").orEmpty()
+        if (packageId.isEmpty()) return ""
+        return try {
+            if (packageManager.getLaunchIntentForPackage(packageId) == null) {
+                clearTarget()
+                ""
+            } else preferences.getString("target_label", packageId).orEmpty().ifEmpty { packageId }
+        } catch (_: RuntimeException) {
+            clearTarget()
+            ""
         }
     }
 
     private fun launchTarget() {
         val packageId = preferences.getString("target", "").orEmpty()
-        val intent = packageManager.getLaunchIntentForPackage(packageId)
-        if (intent == null) { openFailed(); return }
+        val intent = try { packageManager.getLaunchIntentForPackage(packageId) }
+            catch (_: RuntimeException) { null }
+        if (intent == null) {
+            clearTarget()
+            openFailed()
+            showOverlay()
+            return
+        }
         try {
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             expanded = false
@@ -622,6 +714,8 @@ class FloatingOverlayService : Service() {
         private const val NOTIFICATION_ID = 1201
         private const val ACTION_EMERGENCY = "com.wutflow.app.overlay.EMERGENCY"
         const val EXTRA_PAGE = "com.wutflow.app.overlay.PAGE"
+        const val EXTRA_CONSENT_TOKEN = "com.wutflow.app.overlay.CONSENT_TOKEN"
+        private val captureGate = OverlayCaptureGate()
         @Volatile private var active: FloatingOverlayService? = null
 
         fun hasPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
@@ -635,19 +729,31 @@ class FloatingOverlayService : Service() {
             } catch (_: RuntimeException) { false }
         }
         fun stop(context: Context) {
+            val service = active
+            if (service != null) {
+                if (Looper.myLooper() == Looper.getMainLooper()) service.emergencyStop()
+                else service.handler.post { service.emergencyStop() }
+                return
+            }
             try { context.stopService(Intent(context, FloatingOverlayService::class.java)) }
             catch (_: RuntimeException) { /* not active */ }
         }
         fun isRunning(): Boolean = active?.stopping == false
 
-        /** Same process as capture service. Hide actual window before reading a frame. */
+        /** Reject stale overlay consent after stop, timeout, or process death. */
+        fun isConsentValid(token: Long): Boolean =
+            active?.stopping == false && captureGate.isConsentValid(token)
+
+        /** Capture owner may suspend even when the overlay service is not running. */
         fun suspendForCapture(@Suppress("UNUSED_PARAMETER") context: Context) {
+            captureGate.hold()
             val service = active ?: return
             if (Looper.myLooper() == Looper.getMainLooper()) service.suspendCapture()
-            else service.handler.post { service.suspendCapture() }
+            else service.handler.post { if (captureGate.isSuspended()) service.suspendCapture() }
         }
-        /** Never restarts the overlay once explicitly stopped. */
+        /** Never restarts stopped services or restores over another active capture. */
         fun restoreAfterCapture(@Suppress("UNUSED_PARAMETER") context: Context) {
+            if (!captureGate.release()) return
             val service = active ?: return
             if (Looper.myLooper() == Looper.getMainLooper()) service.restoreCapture()
             else service.handler.post { service.restoreCapture() }

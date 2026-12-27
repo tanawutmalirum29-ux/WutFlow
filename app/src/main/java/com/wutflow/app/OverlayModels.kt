@@ -31,6 +31,56 @@ class OverlayBounds(screenWidth: Int, screenHeight: Int, windowWidth: Int, windo
     }
 }
 
+/**
+ * Process-wide capture gate, independent of whether the W service is alive.
+ * Only a real consent/capture owner suspends/releases it. A launch request
+ * alone has a revocable token, so a silently denied Activity launch can recover.
+ */
+class OverlayCaptureGate {
+    private val random = java.security.SecureRandom()
+    private var previousToken = 0L
+    private var consentToken = 0L
+    private var suspended = false
+
+    @Synchronized
+    fun requestConsent(): Long? {
+        if (suspended || consentToken != 0L) return null
+        // Avoid reusing an old Android consent intent's token after process restart.
+        var token: Long
+        do { token = random.nextLong() and Long.MAX_VALUE } while (token == 0L || token == previousToken)
+        previousToken = token
+        consentToken = token
+        return token
+    }
+
+    @Synchronized
+    fun isConsentValid(token: Long): Boolean = token != 0L && consentToken == token
+
+    @Synchronized
+    fun abandonConsent(token: Long): Boolean {
+        if (suspended || !isConsentValid(token)) return false
+        consentToken = 0L
+        return true
+    }
+
+    @Synchronized
+    fun invalidateConsent() { consentToken = 0L }
+
+    @Synchronized
+    fun hold() { suspended = true }
+
+    @Synchronized
+    fun isSuspended(): Boolean = suspended
+
+    @Synchronized
+    fun release(): Boolean {
+        if (!suspended) return false
+        suspended = false
+        consentToken = 0L
+        return true
+    }
+}
+
 enum class OverlayRunStatus { IDLE, RUNNING, PAUSED, STOPPED, COMPLETE, FAILED }
 
 /** One bounded sandbox run. No Android input injection, network, or game state. */
@@ -70,6 +120,17 @@ class OverlaySandboxRun {
     fun stop() {
         if (status == OverlayRunStatus.RUNNING || status == OverlayRunStatus.PAUSED)
             status = OverlayRunStatus.STOPPED
+    }
+
+    /** A different selected profile must not display the last run's progress. */
+    fun clearFinished(): Boolean {
+        if (status == OverlayRunStatus.RUNNING || status == OverlayRunStatus.PAUSED) return false
+        status = OverlayRunStatus.IDLE
+        plan = WorkflowPlan()
+        farm = FarmState()
+        completed = 0
+        failure = null
+        return true
     }
 
     fun tick() {

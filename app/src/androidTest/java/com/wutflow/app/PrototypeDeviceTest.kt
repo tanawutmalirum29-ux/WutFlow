@@ -59,8 +59,10 @@ class PrototypeDeviceTest {
         // dropdown. Use only actual OS UI confirmation in this test.
         shot("consent-dialog")
         device.dumpWindowHierarchy(File(evidence, "consent-window.xml"))
-        for (label in listOf("Start now", "Start recording", "Share", "Start sharing", "Share screen", "Start recording or casting")) {
-            val button = device.wait(Until.findObject(By.text(label)), 2_000)
+        // API 35's observed OS dialog labels the positive button "Start".
+        // Match SystemUI exact package to never click the overlay's own Start.
+        for (label in listOf("Start", "Start now", "Start recording", "Share", "Start sharing", "Share screen")) {
+            val button = device.wait(Until.findObject(By.pkg("com.android.systemui").text(label)), 2_000)
             if (button != null && button.isEnabled) { button.click(); return }
         }
         error("MediaProjection confirmation not found")
@@ -176,6 +178,31 @@ class PrototypeDeviceTest {
             click("เปิด Flow Studio")
             assertTrue(device.wait(Until.hasObject(By.textContains("Flow Studio")), 8_000))
             shot("07-flow-studio")
+        } finally { cleanup() }
+    }
+
+    @Test fun hayDayFeatureMenu() {
+        try {
+            device.setOrientationNatural()
+            main()
+            fun scrollTo(label: String) {
+                repeat(7) {
+                    if (device.hasObject(By.text(label))) return
+                    device.swipe(device.displayWidth / 2, (device.displayHeight * .84).toInt(),
+                        device.displayWidth / 2, (device.displayHeight * .25).toInt(), 16)
+                }
+                assertTrue("Missing visible control " + label, device.hasObject(By.text(label)))
+            }
+            scrollTo("เลือกเกม")
+            click("เลือกเกม")
+            click("เลือก Hay Day")
+            click("ทดลองอัตโนมัติในฟาร์มจำลอง")
+            scrollTo("รัน 1 รอบ")
+            click("รัน 1 รอบ")
+            assertTrue("One bounded crop cycle completed", eventually {
+                device.hasObject(By.textContains("เสร็จครบหนึ่งรอบ"))
+            })
+            shot("08-hayday-first-feature")
         } finally { cleanup() }
     }
 

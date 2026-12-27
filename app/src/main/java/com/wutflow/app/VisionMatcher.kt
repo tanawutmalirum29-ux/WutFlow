@@ -28,6 +28,22 @@ object VisionMatcher {
         }
     }
     private data class Candidate(val x: Int, val y: Int, val w: Int, val h: Int, val score: Double, val step: Int)
+    private fun sampledPixels(template: Pixels): IntArray = IntArray(SAMPLE * SAMPLE) { i ->
+        val px = ((i % SAMPLE + .5) * template.width / SAMPLE).toInt().coerceIn(0, template.width-1)
+        val py = ((i / SAMPLE + .5) * template.height / SAMPLE).toInt().coerceIn(0, template.height-1)
+        template.rgb[py*template.width+px]
+    }
+    // An almost uniform patch has no reliable shape. The legacy RGB average
+    // would report a completely different solid background as a found object.
+    private fun contrast(samples: IntArray): Int {
+        var r0=255; var r1=0; var g0=255; var g1=0; var b0=255; var b1=0
+        for(p in samples) {
+            val r=p shr 16 and 255; val g=p shr 8 and 255; val b=p and 255
+            r0=min(r0,r);r1=max(r1,r);g0=min(g0,g);g1=max(g1,g);b0=min(b0,b);b1=max(b1,b)
+        }
+        return maxOf(r1-r0,g1-g0,b1-b0)
+    }
+    fun isInformative(template: Pixels): Boolean = contrast(sampledPixels(template)) >= 20
     fun match(frame: Pixels, template: Pixels, nominalWidth: Int, nominalHeight: Int,
               roi: NormalizedRoi, threshold: Double): TemplateMatch? {
         if (!roi.valid() || !threshold.isFinite() || threshold !in 0.0..1.0 ||
@@ -36,11 +52,10 @@ object VisionMatcher {
         val y0 = (roi.top * frame.height).roundToInt()
         val x1 = (roi.right * frame.width).roundToInt()
         val y1 = (roi.bottom * frame.height).roundToInt()
-        val reference = IntArray(SAMPLE * SAMPLE) { i ->
-            val px = ((i % SAMPLE + .5) * template.width / SAMPLE).toInt().coerceIn(0, template.width-1)
-            val py = ((i / SAMPLE + .5) * template.height / SAMPLE).toInt().coerceIn(0, template.height-1)
-            template.rgb[py*template.width+px]
-        }
+        val reference = sampledPixels(template)
+        val detail = contrast(reference)
+        if(detail < 20) return null
+        val candidate = IntArray(reference.size)
         fun score(x: Int, y: Int, w: Int, h: Int): Double {
             var loss = 0
             for (i in reference.indices) {
@@ -48,10 +63,15 @@ object VisionMatcher {
                 val py = y + ((i / SAMPLE + .5) * h / SAMPLE).toInt().coerceIn(0, h-1)
                 val a = reference[i]
                 val b = frame.rgb[py*frame.width+px]
+                candidate[i] = b
                 loss += abs((a shr 16 and 255)-(b shr 16 and 255)) +
                     abs((a shr 8 and 255)-(b shr 8 and 255)) + abs((a and 255)-(b and 255))
             }
-            return 1.0 - loss.toDouble() / (reference.size*765)
+            val color = 1.0 - loss.toDouble() / (reference.size*765)
+            // Penalize loss of visible structure; a flat similarly-colored
+            // background must not score a confident match for a textured patch.
+            val structure = (contrast(candidate).toDouble()/detail).coerceAtMost(1.0)
+            return min(color,structure)
         }
         var best: Candidate? = null
         fun inspect(x: Int, y: Int, w: Int, h: Int, step: Int) {

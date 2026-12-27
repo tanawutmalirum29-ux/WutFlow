@@ -35,4 +35,19 @@ class VisionMatcherTest {
         assertTrue(result.found)
         assertEquals(24.0/80,result.bounds.left,.04)
     }
+
+    @Test fun nearlyUniformTemplateIsUnknown() {
+        val t=VisionMatcher.Pixels(16,16,IntArray(256){0xff808080.toInt()})
+        assertFalse(VisionMatcher.isInformative(t))
+        assertNull(VisionMatcher.match(t,t,16,16,NormalizedRoi.FULL,.95))
+    }
+    @Test fun rejectsFlatSimilarlyColoredBackground() {
+        val t=VisionMatcher.Pixels(16,16,IntArray(256) { if(it%16<8)0xff707070.toInt() else 0xff909090.toInt() })
+        val f=VisionMatcher.Pixels(32,32,IntArray(1024){0xff808080.toInt()})
+        assertTrue(VisionMatcher.isInformative(t))
+        // Old RGB-only average scored 1 - 16/255 = .937, passing 90%.
+        val result=VisionMatcher.match(f,t,16,16,NormalizedRoi.FULL,.90)!!
+        assertFalse(result.found)
+        assertEquals(0.0,result.score,.001)
+    }
 }
