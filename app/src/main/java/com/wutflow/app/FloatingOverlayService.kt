@@ -431,7 +431,8 @@ class FloatingOverlayService : Service() {
             content.line(button(tr("แคปหน้าจอ", "Capture screen")) { openOwn("CaptureConsentActivity") },
                 button(tr("ตรวจภาพ / ROI", "Image / ROI studio")) { openOwn("CaptureStudioActivity") })
             content.line(button(tr("คลังภาพ", "Image library")) { openOwn("CaptureStudioActivity") },
-                button(tr("แอปหลัก", "Main app")) { openMain() })
+                button("Flow Studio") { openOwn("FlowStudioActivity") })
+            content.line(button(tr("แอปหลัก", "Main app")) { openMain() })
             val targetLabel = preferences.getString("target_label", "").orEmpty()
             content.line(button(tr("เลือกแอปเป้าหมาย", "Choose target")) { selectTarget = true; showOverlay() },
                 button(tr("กลับแอป", "Return to app") + if (targetLabel.isNotEmpty()) "\n" + targetLabel.take(20) else "") { launchTarget() }
@@ -464,7 +465,7 @@ class FloatingOverlayService : Service() {
 
     private fun profileLabel() = when (profile) {
         0 -> tr("โปรไฟล์: ตัวอย่างฟาร์ม", "Profile: demo farm")
-        1 -> tr("โปรไฟล์: ลำดับที่บันทึก", "Profile: saved workflow")
+        1 -> tr("โปรไฟล์: ลำดับ P0 ที่บันทึก", "Profile: saved P0 sandbox plan")
         else -> tr("โปรไฟล์: Hay Day • อ่านอย่างเดียว", "Profile: Hay Day • read-only")
     }
 
@@ -476,7 +477,7 @@ class FloatingOverlayService : Service() {
             val plan = if (profile == 0) WorkflowPlan(listOf(FarmAction.PLANT, FarmAction.WAIT, FarmAction.HARVEST))
                 else WorkflowPlan.decode(appPrefs.getString("saved_workflow", "").orEmpty())
             if (plan == null || plan.actions.isEmpty()) {
-                Toast.makeText(this, tr("กรุณาบันทึกลำดับงานใน Flow Studio ก่อน", "Save a workflow in Flow Studio first"), Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, tr("บันทึกลำดับ P0 ในหน้าฟาร์มจำลองก่อน", "Save a P0 plan on the farm sandbox page first"), Toast.LENGTH_SHORT).show()
                 return
             }
             if (!run.start(plan)) return
