@@ -240,8 +240,8 @@ class MainActivity : Activity() {
             content.addBlock(ui.banner(), 14)
             val running = FloatingOverlayService.isRunning()
             card(content, tr("ใช้งานในเกม", "In-game controls")) {
-                addBlock(label(tr("เปิด Hay Day แล้วแตะปุ่ม W ลอยบนจอ เลือกโปรไฟล์และเปิดเก็บเกี่ยวจากในเกม",
-                    "Open Hay Day and tap the floating W to choose a profile and turn harvesting on."), 15f, subtle), 14)
+                addBlock(label(tr("เปิด Hay Day แล้วแตะปุ่ม W ลอยบนจอ เลือกโปรไฟล์เพื่อเก็บเกี่ยวหรือปลูกข้าวสาลีในเกม",
+                    "Open Hay Day and tap the floating W to select a profile to harvest or sow wheat."), 15f, subtle), 14)
                 addBlock(button(if (running) tr("กลับเข้า Hay Day", "Return to Hay Day")
                     else tr("เปิด W และเข้าเกม", "Open W and game"), true) {
                     if (running) enterGame() else startOverlay()
@@ -256,8 +256,8 @@ class MainActivity : Activity() {
                 addBlock(label((if (overlay) "✓  " else "1.  ") + tr("แสดง W เหนือเกม", "Display W over the game"), 15f, ink, true))
                 if (!overlay) addBlock(button(tr("อนุญาตหน้าต่างลอย", "Allow overlay")) { requestPermission() })
                 addBlock(label((if (access) "✓  " else "2.  ") + tr("การช่วยเหลือพิเศษ • WutFlow", "Accessibility • WutFlow"), 15f, ink, true))
-                addBlock(label(tr("เมื่อเปิดเก็บเกี่ยวใน W แอปจะตรวจว่า Hay Day อยู่ด้านหน้า อ่านภาพสดในเครื่อง แล้วแตะข้าวสุกและลากเคียว ไม่บันทึกภาพระหว่างเก็บเกี่ยว",
-                    "When enabled from W, the app checks that Hay Day is in front, analyzes live frames locally, taps ripe wheat and drags the sickle. Live frames are not saved."), 13f, subtle))
+                addBlock(label(tr("เมื่อสั่งจาก W แอปจะตรวจว่า Hay Day อยู่ด้านหน้า วิเคราะห์ภาพสดในเครื่อง แตะแปลงแล้วลากเคียวหรือเมล็ดข้าวสาลี ไม่มีการเก็บภาพระหว่างทำงาน",
+                    "When enabled from W, the app checks that Hay Day is in front, analyzes live frames locally, taps plots and drags the sickle or wheat seed. Live frames are not saved."), 13f, subtle))
                 addBlock(button(tr("ตั้งค่าการช่วยเหลือพิเศษ", "Accessibility settings")) {
                     runCatching { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                         .onFailure { Toast.makeText(this@MainActivity, tr("เปิดการตั้งค่า Android ด้วยตนเอง", "Open Android settings manually"), Toast.LENGTH_LONG).show() }

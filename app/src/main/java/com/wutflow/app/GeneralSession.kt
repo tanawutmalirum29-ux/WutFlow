@@ -32,8 +32,8 @@ internal class GeneralSession(
         val groups = runCatching {
             CalibrationStore(context).load().viewports.flatMap { view ->
                 view.groups.filter { view.width > view.height }.map { group ->
-                    QuickProfile.Harvest(HarvestArea(group.id, view.name + " · " + group.name,
-                        group.quad, view.width.toDouble() / view.height))
+                    QuickProfile.Harvest(HarvestArea.field(group, group.name + " · " + view.name,
+                        view.width.toDouble() / view.height))
                 }
             }
         }.getOrDefault(emptyList())

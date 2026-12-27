@@ -403,7 +403,7 @@ class FloatingOverlayService : Service() {
     private fun showOverlay() {
         if (!foreground || stopping || (!debugCaptureVisible && (captureHidden || captureGate.isSuspended()))) return
         try {
-            livePlot?.show(allowDragging = !debugCaptureVisible)
+            if (harvest == null) livePlot?.show(allowDragging = !debugCaptureVisible)
             replaceWindow()
         } catch (_: RuntimeException) {
             emergencyStop()
@@ -416,7 +416,7 @@ class FloatingOverlayService : Service() {
         val (screenWidth, screenHeight) = safeScreen()
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
         val width = min(screenWidth, dp(if (expanded) listOf(236, 280, 320)[scale] else listOf(48, 56, 64)[scale]))
-        val height = min(screenHeight, dp(if (expanded) (if (debugMode) 520 else if (choosing) 345 else 296) else listOf(48, 56, 64)[scale]))
+        val height = min(screenHeight, dp(if (expanded) (if (debugMode) 520 else if (choosing || (session?.selected as? QuickProfile.Harvest)?.area?.centers?.isNotEmpty() == true) 348 else 296) else listOf(48, 56, 64)[scale]))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
         var p = position()
         if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
@@ -449,7 +449,7 @@ class FloatingOverlayService : Service() {
     private fun buildBubble(): View {
         val running = harvest != null
         return button(if (running) "■" else "W", if (running) red else ink) {
-            if (harvest != null) stopHarvest(tr("หยุดเก็บเกี่ยวแล้ว", "Harvest stopped"))
+            if (harvest != null) stopHarvest(tr("หยุดแล้ว", "Stopped"))
             else {
                 expanded = true
                 selectTarget = false
@@ -459,7 +459,7 @@ class FloatingOverlayService : Service() {
         }.apply {
             textSize = 23f
             background = rounded(if (running) red else ink, 40)
-            contentDescription = if (running) tr("WutFlow หยุดเก็บเกี่ยว", "WutFlow stop harvest")
+            contentDescription = if (running) tr("WutFlow หยุดทำงาน", "WutFlow stop")
                 else tr("WutFlow เปิดแผงควบคุม ลากเพื่อย้าย", "WutFlow open controls, drag to move")
             dragHandle(this)
         }
@@ -473,10 +473,12 @@ class FloatingOverlayService : Service() {
         showOverlay()
     }
 
-    private fun startHarvest(profile: QuickProfile.Harvest) {
+    private fun startHarvest(profile: QuickProfile.Harvest, mode: HarvestMode = HarvestMode.AUTO) {
+        if (mode != HarvestMode.PLANT && debugMode != (mode != HarvestMode.AUTO)) return
+        if (mode == HarvestMode.PLANT && profile.area.centers.isEmpty()) return
         result = when {
-            !HarvestAccess.connected -> tr("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน", "Enable WutFlow in Accessibility settings first.")
-            !HarvestAccess.foreground() -> tr("เปิด Hay Day ก่อน • ทำงานในเกมเท่านั้น", "Open Hay Day first. Only available in-game.")
+            mode != HarvestMode.INSPECT && !HarvestAccess.connected -> tr("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน", "Enable WutFlow in Accessibility settings first.")
+            mode != HarvestMode.INSPECT && !HarvestAccess.foreground() -> tr("เปิด Hay Day ก่อน • ทำงานในเกมเท่านั้น", "Open Hay Day first. Only available in-game.")
             resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE ->
                 tr("หมุนเกมเป็นแนวนอน", "Switch to landscape.")
             ScreenCaptureService.active || ScreenCaptureService.captureInProgress ->
@@ -484,7 +486,8 @@ class FloatingOverlayService : Service() {
             else -> null
         }
         if (result != null) { showOverlay(); return }
-        harvest = HarvestRequest(profile.area, repeatHarvest, thai)
+        harvest = HarvestRequest(profile.area, mode == HarvestMode.AUTO && repeatHarvest, thai, mode)
+        livePlot?.showDetected(emptySet())
         expanded = false
         openOwn("CaptureConsentActivity", live = true)
         if (!captureHidden) {
@@ -541,6 +544,11 @@ class FloatingOverlayService : Service() {
             content.line(toggle(tr("เก็บต่อเนื่อง", "Keep harvesting"), repeatHarvest) {
                 preferences.edit().putBoolean("repeat_harvest",it).apply()
             })
+            if (profile.area.centers.isNotEmpty()) {
+                content.line(button(tr("ตรวจปลูก • ข้าวสาลี", "Check & sow wheat"),green) {
+                    startHarvest(profile,HarvestMode.PLANT)
+                }.apply { isEnabled = !panel.loading })
+            }
         } else {
             content.line(toggle(tr("ตรวจภาพที่บันทึกไว้", "Inspect saved image"), panel.active) {
                 if (it) panel.startLocal() else { panel.pause(); showOverlay() }
@@ -594,12 +602,13 @@ class FloatingOverlayService : Service() {
         } else {
             content.addView(text("Debug  ·  " + tr("เครื่องมือจับภาพ", "Capture tools"), 14f, light))
             content.line(button(tr("หยุดฉุกเฉิน / ปิดลอย", "Emergency stop / close overlay"), red) { emergencyStop() })
+            content.line(button(tr("Debug • กรอบแปลงเดียว", "Debug • single plot frame")) { beginPlotCalibration() },
+                button(tr("กรอบแปลงใหญ่", "Field grid")) { beginField() })
             content.line(button(tr("แคปปกติ • ซ่อน W", "Capture clean • hide W")) { openOwn("CaptureConsentActivity") },
                 button(tr("แคป Debug • ติด W", "Capture debug • show W")) { openOwn("CaptureConsentActivity", debug = true) })
             content.line(button(tr("หยุดสิทธิ์แคปภาพ", "End capture session")) { ScreenCaptureService.stopSession(this) })
             content.line(button(tr("คลังภาพ / ROI", "Image library / ROI")) { openOwn("CaptureStudioActivity") },
                 button("Flow Studio") { openOwn("FlowStudioActivity") })
-            content.line(button(tr("Debug • กรอบแปลงเดียว", "Debug • single plot frame")) { beginPlotCalibration() })
             content.line(button(tr("แอปหลัก", "Main app")) { openMain() },
                 button("Hay Day") { openOwn("HayDayProfileActivity") })
             // An uninstalled or disabled target must not leave an unusable Return button.
@@ -633,28 +642,90 @@ class FloatingOverlayService : Service() {
         return main
     }
 
+    private fun beginField() {
+        if (livePlot != null || !debugMode) return
+        expanded = false
+        selectTarget = false
+        result = null
+        try {
+            val frame = LivePlotOverlay(overlayContext, windowManager, ::refreshPlotReadout)
+            livePlot = frame
+            frame.beginGrid(measured = true)
+            showOverlay()
+        } catch (_: RuntimeException) {
+            closePlotCalibration()
+            openFailed()
+        }
+    }
+
+    private fun testField(mode: HarvestMode) {
+        val data = livePlot?.measurement() ?: return
+        if (!data.valid) {
+            result = tr("ปรับมุมแปลงก่อนทดสอบ", "Adjust the corners first")
+            showOverlay()
+            return
+        }
+        startHarvest(QuickProfile.Harvest(data.area()), mode)
+    }
+
+    private fun adjustField(edge: Int, delta: Int) {
+        val ok = livePlot?.resize(edge,delta) == true
+        result = if (ok) null else tr("ถึงขอบจอหรือขีดจำกัดของกรอบแล้ว", "Screen edge or grid limit reached")
+        refreshPlotReadout()
+    }
+
     private fun buildPlotControls(content: LinearLayout) {
-        content.addView(text(tr("DEBUG • วัดกรอบแปลงเดียว", "DEBUG • measure one plot"), 14f, light))
-        content.addView(text(tr("ลากจุด 1–4 ให้ปลายเส้นตรงกับมุมแปลงจริง แตะ W เพื่ออ่านค่า หรือย่อ W เพื่อขยับกรอบ", "Drag corners 1–4 so the line ends match the plot. Minimize W to adjust, open W to read values."), 12f))
+        val field = livePlot ?: return
+        val large = field.tiled
+        content.addView(text(if (large) tr("แปลงใหญ่ • ลากจุดเพื่อย้ายทั้งผืน", "Field • drag any pin to move")
+            else tr("แปลงเล็ก • ลากจุด 1–4 ให้ตรงมุม", "Plot • align pins 1–4"), 14f, light))
         plotReadout = text("", 13f).also { content.addView(it) }
+        if (ScreenCaptureService.active) {
+            content.line(button(tr("หยุดสิทธิ์แคปภาพ", "End capture session")) { ScreenCaptureService.stopSession(this) })
+        }
+        content.line(button(tr("ตรวจภาพสด", "Scan only")) { testField(HarvestMode.INSPECT) },
+            button(tr("เก็บจริง 1 รอบ", "Harvest once"),Color.rgb(153,82,16)) { testField(HarvestMode.ONE_PASS) })
+        if (large) {
+            content.line(button(tr("ตรวจปลูก • ข้าวสาลี", "Check & sow wheat"),green) { testField(HarvestMode.PLANT) })
+            val edges = listOf("↖", "↗", "↘", "↙")
+            for (edge in listOf(0,2)) {
+                content.line(button(edges[edge]+" −") { adjustField(edge,-1) },
+                    button(edges[edge]+" +") { adjustField(edge,1) },
+                    button(edges[edge+1]+" −") { adjustField(edge+1,-1) },
+                    button(edges[edge+1]+" +") { adjustField(edge+1,1) })
+            }
+            content.line(button(tr("ปรับแปลงต้นแบบ", "Adjust seed plot")) {
+                result = null; field.single(); showOverlay()
+            })
+        } else {
+            content.line(button(tr("ต่อเป็นแปลงใหญ่", "Build field grid")) {
+                result = if (field.beginGrid()) null else tr("กรอบไม่พอดีจอ", "Invalid grid")
+                showOverlay()
+            })
+        }
         content.line(button(tr("คัดลอก JSON", "Copy JSON")) { copyPlot() },
             button(tr("บันทึก", "Save")) { savePlot() }.also { plotSaveButton = it })
-        content.line(button(tr("รีเซ็ตกรอบ", "Reset frame")) { livePlot?.reset() },
+        content.line(button(tr("รีเซ็ตกรอบ", "Reset frame")) { result = null; field.reset(); showOverlay() },
             button(tr("ปิดกรอบ", "Close frame")) { closePlotCalibration() })
         content.line(button(tr("แคปปกติ • ซ่อนกรอบ", "Capture clean • hide frame")) { openOwn("CaptureConsentActivity") },
             button(tr("แคป Debug • ติด W/กรอบ", "Capture debug • show W/frame")) { openOwn("CaptureConsentActivity", debug = true) })
-        content.addView(text(tr("กรอบไม่ส่งคำสั่งเข้าเกม หลังบันทึกให้เลื่อนจอเองและรีเซ็ตหากต้องการวัดแปลงถัดไป", "The frame sends no game input. To measure another plot, pan manually and reset."), 12f, light))
+        content.addView(text(tr("ตรวจภาพสดไม่แตะ • เขียวคือข้าวสุก ฟ้าคือดินว่าง • เก็บจริงและตรวจปลูกจะแตะและลากในเกม ย้าย W ให้พ้นแปลง", "Scan only shows ripe wheat in green and empty soil in blue. Harvest and sow send real gestures. Move W clear."), 12f, light))
         content.line(button(tr("หยุดฉุกเฉิน / ปิดลอย", "Emergency stop / close overlay"), red) { emergencyStop() })
     }
 
     private fun refreshPlotReadout() {
         val measurement = livePlot?.measurement() ?: return
-        plotReadout?.text = measurement.description(appPrefs.getBoolean("thai", true))
+        val detail = if (livePlot?.tiled == true)
+            "${measurement.columns} × ${measurement.rows}  ·  ${measurement.rows*measurement.columns}" +
+                tr(" ช่อง", " cells") + "  •  ${measurement.width}×${measurement.height}px"
+        else "${measurement.width}×${measurement.height}px  •  ${measurement.left}, ${measurement.top}"
+        plotReadout?.text = detail + (result?.let { "\n" + it } ?: "")
         plotSaveButton?.isEnabled = measurement.valid
     }
 
     private fun beginPlotCalibration() {
         if (livePlot != null) return
+        result = null
         val packageId = preferences.getString("target", "").orEmpty()
         val launch = try { packageManager.getLaunchIntentForPackage(packageId) }
             catch (_: RuntimeException) { null }
@@ -681,6 +752,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun closePlotCalibration() {
+        result = null
         livePlot?.hide()
         livePlot = null
         showOverlay()
@@ -701,7 +773,9 @@ class FloatingOverlayService : Service() {
         val measurement = livePlot?.measurement() ?: return
         if (!measurement.valid) return
         val id = UUID.randomUUID().toString()
-        val target = preferences.getString("target_label", "").orEmpty().take(40)
+        val groupId = UUID.randomUUID().toString()
+        val name = tr("แปลง ", "Field ") + "${measurement.columns}×${measurement.rows} • ${measurement.left},${measurement.top}"
+        val target = preferences.getString("target_label", "").orEmpty().take(20)
         val viewport = CalibrationViewport(
             id = id,
             name = ("Live plot " + (if (target.isEmpty()) "" else target + " ") +
@@ -709,14 +783,16 @@ class FloatingOverlayService : Service() {
             referenceId = null,
             width = measurement.viewport.displayWidth,
             height = measurement.viewport.displayHeight,
-            groups = listOf(CalibrationGroup(UUID.randomUUID().toString(), "Plot 1", measurement.quad, rows = 1, columns = 1))
+            groups = listOf(measurement.group(groupId,name))
         )
         val saved = runCatching {
             val store = CalibrationStore(this)
             store.update { book -> book.copy(viewports = book.viewports + viewport) }
             store.load().viewports.any { it.id == id }
         }.getOrDefault(false)
-        Toast.makeText(this, if (saved) tr("บันทึกกรอบแปลงแล้ว • ไม่มีภาพแนบ", "Plot saved • no screenshot attached")
+        if (saved && viewport.width > viewport.height)
+            appPrefs.edit().putString("quick_profile","harvest-$groupId").apply()
+        Toast.makeText(this, if (saved) tr("บันทึกแล้ว • " + name, "Saved • " + name)
             else tr("บันทึกไม่สำเร็จ ตรวจพื้นที่ในคลัง Calibration", "Could not save. Check space in Calibration library."), Toast.LENGTH_SHORT).show()
     }
 
@@ -879,13 +955,14 @@ class FloatingOverlayService : Service() {
         fun observe(listener: Listener) { listeners.add(listener) }
         fun unobserve(listener: Listener) { listeners.remove(listener) }
         private fun notifyState() { listeners.toList().forEach { it.onOverlayChanged() } }
-        internal fun harvestRequest(): HarvestRequest? = active?.takeUnless { it.stopping || it.debugMode }?.harvest
+        internal fun harvestRequest(): HarvestRequest? = active?.takeUnless { it.stopping }?.harvest
         internal fun harvestEnded(request: HarvestRequest, reason: String?) {
             val service = active ?: return
             if (service.stopping || service.harvest !== request) return
             service.harvest = null
             service.expanded = true
-            service.result = reason ?: service.tr("หยุดเก็บเกี่ยวแล้ว", "Harvest stopped")
+            service.livePlot?.showDetected(request.detected,request.emptySoil)
+            service.result = reason ?: service.tr("หยุดแล้ว", "Stopped")
             service.showOverlay()
         }
         internal fun bubbleBounds(): android.graphics.Rect? {

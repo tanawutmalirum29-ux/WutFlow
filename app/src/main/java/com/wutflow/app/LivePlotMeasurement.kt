@@ -50,13 +50,26 @@ data class LivePlotViewport(
     companion object { const val SCALE = 1_000_000 }
 }
 
-data class LivePlotMeasurement(val viewport: LivePlotViewport, val quad: CalibrationQuad) {
+data class LivePlotMeasurement(val viewport: LivePlotViewport, val quad: CalibrationQuad,
+                               val rows: Int = 1, val columns: Int = 1) {
     val points: List<OverlayPoint> get() = quad.corners.map(viewport::pixel)
     val left: Int get() = points.minOf { it.x }
     val top: Int get() = points.minOf { it.y }
     val width: Int get() = points.maxOf { it.x } - left
     val height: Int get() = points.maxOf { it.y } - top
-    val valid: Boolean get() = CalibrationGeometry.valid(quad) && width > 0 && height > 0
+    val valid: Boolean get() = CalibrationGeometry.valid(quad) && width > 0 && height > 0 &&
+        rows in 1..20 && columns in 1..20 && rows*columns <= CalibrationGeometry.MAX_GRID_POINTS
+
+    fun group(id: String,name: String): CalibrationGroup {
+        require(valid)
+        val group = CalibrationGroup(id,name,quad,rows=rows,columns=columns)
+        return group.copy(pathKind=CalibrationPathKind.SERPENTINE,path=CalibrationGeometry.serpentine(group))
+    }
+
+    fun area(): HarvestArea {
+        val group = group("debug","Live")
+        return HarvestArea.field(group,group.name,viewport.displayWidth.toDouble()/viewport.displayHeight)
+    }
 
     private fun fraction(value: Int) = String.format(Locale.US, "%.6f", value / LivePlotViewport.SCALE.toDouble())
 
@@ -87,6 +100,15 @@ data class LivePlotMeasurement(val viewport: LivePlotViewport, val quad: Calibra
             append(",\"yPx\":").append(p.y).append(",\"xNormalized\":").append(fraction(norm.x))
             append(",\"yNormalized\":").append(fraction(norm.y))
             append(",\"xMillionths\":").append(norm.x).append(",\"yMillionths\":").append(norm.y).append('}')
+        }
+        append("],\"rows\":").append(rows).append(",\"columns\":").append(columns)
+        append(",\"centers\":[")
+        if (valid) group("debug","Live").path.forEachIndexed { i,s ->
+            val px = viewport.pixel(s.point)
+            if (i > 0) append(',')
+            append("{\"order\":").append(i+1).append(",\"xPx\":").append(px.x)
+            append(",\"yPx\":").append(px.y).append(",\"xMillionths\":").append(s.point.x)
+            append(",\"yMillionths\":").append(s.point.y).append('}')
         }
         append("]}")
     }

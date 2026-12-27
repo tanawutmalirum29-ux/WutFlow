@@ -20,7 +20,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * One manual plot frame. A single uninteractive translucent outline and four
+ * Single tile or connected field grid. A single uninteractive translucent outline and four
  * small draggable buttons are the only windows: no full-display touch catcher.
  * Actual app input is never inspected, intercepted, or synthesized.
  */
@@ -31,6 +31,10 @@ internal class LivePlotOverlay(
 ) {
     private var viewport = currentViewport()
     private var quad = viewport.defaultPlot()
+    private var grid: FieldGrid? = null
+    val tiled get() = grid != null
+    private var checks: Set<Int> = emptySet()
+    private var soil: Set<Int> = emptySet()
     private var outline: View? = null
     private var interactive = true
     private data class Handle(val view: TextView, val layout: WindowManager.LayoutParams)
@@ -38,12 +42,51 @@ internal class LivePlotOverlay(
 
     private fun dp(value: Int) = (context.resources.displayMetrics.density * value).roundToInt().coerceAtLeast(1)
 
-    fun measurement() = LivePlotMeasurement(viewport, quad)
+    fun measurement() = LivePlotMeasurement(viewport,quad,grid?.rows ?: 1,grid?.columns ?: 1)
+
+    fun showDetected(indices: Set<Int>, empty: Set<Int> = emptySet()) {
+        checks = indices
+        soil = empty
+        outline?.invalidate()
+    }
+
+    fun beginGrid(measured: Boolean = false): Boolean {
+        val preset = if (measured && kotlin.math.abs(viewport.displayWidth.toDouble()/viewport.displayHeight-1280.0/720.0) < .07)
+            WheatGrid.tile else quad
+        return applyGrid(FieldGrid.begin(preset,viewport))
+    }
+
+    private fun applyGrid(next: FieldGrid?): Boolean {
+        if (next == null) return false
+        grid = next
+        quad = next.outer
+        showDetected(emptySet())
+        refreshAll()
+        return true
+    }
+
+    fun resize(edge: Int,delta: Int) = applyGrid(grid?.resize(edge,delta,viewport))
+
+    fun single() {
+        quad = grid?.seed ?: quad
+        grid = null
+        showDetected(emptySet())
+        refreshAll()
+    }
+
+    private fun align() {
+        val prior = grid
+        if (prior != null && prior.fits(viewport)) return
+        if (prior != null) single()
+        quad = viewport.clamp(quad)
+    }
 
     fun isAttached(): Boolean = outline?.isAttachedToWindow == true &&
         handles.size == 4 && handles.all { it.view.isAttachedToWindow }
 
     fun reset() {
+        grid = null
+        showDetected(emptySet())
         quad = viewport.defaultPlot()
         refreshAll()
     }
@@ -60,7 +103,7 @@ internal class LivePlotOverlay(
         interactive = allowDragging
         val next = currentViewport()
         viewport = next
-        quad = viewport.clamp(quad)
+        align()
         val surface = object : View(context) {
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             private val path = Path()
@@ -87,6 +130,45 @@ internal class LivePlotOverlay(
                 paint.alpha = 255
                 paint.strokeWidth = dp(3).toFloat()
                 canvas.drawPath(path, paint)
+                grid?.let { field ->
+                    paint.textAlign = Paint.Align.CENTER
+                    paint.textSize = dp(12).toFloat()
+                    for (row in field.top..field.bottom) for (col in field.left..field.right) {
+                        val corners = field.cell(col,row).corners.map(viewport::local)
+                        path.reset()
+                        path.moveTo(corners[0].x.toFloat(),corners[0].y.toFloat())
+                        for (i in 1..3) path.lineTo(corners[i].x.toFloat(),corners[i].y.toFloat())
+                        path.close()
+                        val center = viewport.local(field.at(col.toDouble(),row.toDouble()))
+                        val localRow = row-field.top
+                        val localCol = col-field.left
+                        val index = localRow*field.columns + if (localRow%2==0) localCol else field.columns-1-localCol
+                        if (index in checks || index in soil || (col==0 && row==0)) {
+                            paint.style = Paint.Style.FILL
+                            paint.color = when (index) {
+                                in checks -> Color.rgb(59,255,90)
+                                in soil -> Color.rgb(73,175,255)
+                                else -> Color.rgb(255,182,29)
+                            }
+                            paint.alpha = 175
+                            canvas.drawPath(path,paint)
+                        }
+                        paint.style = Paint.Style.STROKE
+                        paint.strokeWidth = dp(1).toFloat()
+                        paint.color = tint
+                        paint.alpha = 255
+                        canvas.drawPath(path,paint)
+                        val px = center.x.toFloat()
+                        val py = center.y.toFloat()
+                        paint.style = Paint.Style.FILL
+                        paint.color = Color.BLACK
+                        canvas.drawCircle(px,py,dp(10).toFloat(),paint)
+                        paint.color = Color.WHITE
+                        canvas.drawText((index+1).toString(),px,py+dp(4),paint)
+                    }
+                    paint.color = tint
+                    paint.style = Paint.Style.STROKE
+                }
                 for ((index, p) in points.withIndex()) {
                     val h = handleCenter(index)
                     paint.strokeWidth = dp(2).toFloat()
@@ -132,7 +214,7 @@ internal class LivePlotOverlay(
         val actual = viewport.copy(left = where[0], top = where[1], width = view.width, height = view.height)
         if (actual != viewport) {
             viewport = actual
-            quad = viewport.clamp(quad)
+            align()
             refreshAll()
         }
     }
@@ -186,15 +268,25 @@ internal class LivePlotOverlay(
         var downX = 0f
         var downY = 0f
         var anchor = viewport.pixel(quad.corners[index])
+        var downGrid = grid
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    downGrid = grid
                     downX = event.rawX
                     downY = event.rawY
                     anchor = viewport.pixel(quad.corners[index])
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    showDetected(emptySet())
+                    val original = downGrid
+                    if (original != null) {
+                        val dx = ((event.rawX-downX)*1_000_000.0/viewport.displayWidth).roundToInt()
+                        val dy = ((event.rawY-downY)*1_000_000.0/viewport.displayHeight).roundToInt()
+                        applyGrid(original.move(dx,dy,viewport))
+                        return@setOnTouchListener true
+                    }
                     val next = viewport.fromScreen(anchor.x + (event.rawX - downX).roundToInt(),
                         anchor.y + (event.rawY - downY).roundToInt())
                     val corners = quad.corners.toMutableList()

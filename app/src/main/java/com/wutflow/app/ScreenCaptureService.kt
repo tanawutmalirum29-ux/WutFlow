@@ -266,7 +266,7 @@ class ScreenCaptureService : Service() {
         if (mode == CaptureMode.HARVEST) {
             liveRequest = FloatingOverlayService.harvestRequest()
             if (liveRequest == null) {
-                fail("ยกเลิกการเก็บเกี่ยวแล้ว")
+                fail("ยกเลิกการตรวจแปลงแล้ว")
                 return START_NOT_STICKY
             }
         }
@@ -489,7 +489,7 @@ class ScreenCaptureService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this,CHANNEL)
             .setContentTitle("WutFlow • Screen Capture")
-            .setContentText(if (captureMode == CaptureMode.HARVEST) "กำลังตรวจข้าวสุกใน Hay Day • แตะหยุดเพื่อปิด" else "พร้อมแคปเมื่อสั่ง • หยุดเพื่อปิดสิทธิ์เซสชัน")
+            .setContentText(if (captureMode == CaptureMode.HARVEST) "กำลังตรวจภาพแปลง • แตะหยุดเพื่อปิด" else "พร้อมแคปเมื่อสั่ง • หยุดเพื่อปิดสิทธิ์เซสชัน")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true).addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_menu_close_clear_cancel),"หยุด",stop).build())
             .build()

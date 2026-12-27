@@ -485,6 +485,17 @@ private class CalibrationCanvas(context:Context):View(context){
         val outline=Path().apply{moveTo(x(q[0]),y(q[0]));q.drop(1).forEach{lineTo(x(it),y(it))};close()}
         paint.color=Color.argb(60,255,205,65);paint.style=Paint.Style.FILL;c.drawPath(outline,paint)
         paint.style=Paint.Style.STROKE;paint.color=Color.rgb(255,208,70);paint.strokeWidth=2.5f*density();c.drawPath(outline,paint)
+        if (g.rows*g.columns > 1) {
+            paint.strokeWidth = density()
+            paint.color = Color.rgb(94,245,189)
+            fun line(a: Int, b: Int, t: Float, c1: Int, d: Int) {
+                fun lerp(v: Float, w: Float) = v+(w-v)*t
+                c.drawLine(lerp(x(q[a]),x(q[b])),lerp(y(q[a]),y(q[b])),
+                    lerp(x(q[c1]),x(q[d])),lerp(y(q[c1]),y(q[d])),paint)
+            }
+            for (i in 1 until g.columns) line(0,1,i.toFloat()/g.columns,3,2)
+            for (i in 1 until g.rows) line(0,3,i.toFloat()/g.rows,1,2)
+        }
         paint.style=Paint.Style.FILL
         q.forEachIndexed{i,p->
             paint.color=Color.rgb(255,208,70);c.drawCircle(x(p),y(p),10f*density(),paint)
