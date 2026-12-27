@@ -3,16 +3,17 @@ package com.wutflow.app
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
-import android.view.WindowInsets
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -92,7 +93,7 @@ class AnchorLibraryActivity : Activity() {
     private fun name(cell: FarmCell,obj: FarmObject) = tr(obj.kind.th,obj.kind.en) +
         "  ·  X ${cell.col}  Y ${cell.row}  ·  ${obj.columns}×${obj.rows}  ·  ${obj.count}" + tr(" ช่อง"," cells")
 
-    private data class Record(val plan: FarmPlan?,val folder: File?,val history: List<Drift>)
+    private data class Record(val plan: FarmPlan?,val folder: File?,val history: List<Drift>, val extra: Int)
 
     private fun load(cell: FarmCell?) {
         selected = cell
@@ -102,7 +103,8 @@ class AnchorLibraryActivity : Activity() {
                 FarmStore(this).use { db ->
                     val plan = db.load()
                     val key = plan?.places?.get(cell)?.anchor?.key
-                    Record(plan,key?.let(db::directory),key?.let(db::history).orEmpty())
+                    Record(plan,key?.let(db::directory),key?.let(db::history).orEmpty(),
+                        runCatching { FarmModels.load(filesDir).size }.getOrDefault(-1))
                 }
             }
             runOnUiThread {
@@ -120,19 +122,155 @@ class AnchorLibraryActivity : Activity() {
                     selected = null
                     label(tr("คลังภาพอ้างอิง","Farm anchor library"),23f)
                     button(tr("+ เพิ่มจุดอ้างอิงในเกม","+ Add a landmark in game")) { openFarm(plan,null) }
+                    if (plan != null) {
+                        label(tr("ผังที่บันทึก • แตะสิ่งของเพื่อดูภาพ","Saved map • tap an object to view it"),17f)
+                        add(FarmOverview(plan),dp(235))
+                        label(tr("ฟ้า • จุดอ้างอิง     เขียว • แปลง     ส้ม • สิ่งของอื่น",
+                            "Blue • landmarks     Green • plots     Orange • other items"),13f)
+                    }
+                    if (record != null) learningPanel(plan,record.extra)
                     if (result.isFailure) label(tr("อ่านฐานข้อมูลไม่ได้","Could not open database"))
                     else if (plan?.places.isNullOrEmpty()) label(tr("เลือกช่องใน W แล้วกดยืนยันเพื่อเรียนรู้ภาพ",
                         "Choose cells in W and confirm to learn a landmark."))
                     else {
                         label(tr("คุณภาพคำนวณจากจำนวนจุดขอบที่คงที่","Quality is based on stable edge points."))
                         for ((origin,item) in plan.places) {
-                            val score = item.anchor?.let { tr("คุณภาพ ","Quality ") + it.quality + "/100" }
+                            val score = item.anchor?.let {
+                                if (it.usable) tr("คุณภาพ ","Quality ") + it.quality + "/100"
+                                else tr("ตัวอย่างจำแนกภาพ","Training examples")
+                            }
                                 ?: tr("ตำแหน่งเท่านั้น","Location only")
                             button(name(origin,item)+"\n"+score,ink) { load(origin) }
                         }
                     }
                     button(tr("กลับ","Back")) { finish() }
                 }
+            }
+        }
+    }
+
+    /** Fit the entire registry to the library, independently of the current camera. */
+    @SuppressLint("ViewConstructor","ClickableViewAccessibility")
+    private inner class FarmOverview(private val plan: FarmPlan) : View(this@AnchorLibraryActivity) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val diamond = Path()
+        private val entries = plan.places.map { (origin,item) ->
+            origin to item.cells(origin).map { plan.field.cell(it.col,it.row) }
+        }
+        private val bounds = plan.field.outer.corners + plan.places.flatMap { (origin,item) ->
+            item.footprint(plan.field,origin).corners
+        }
+        private val x0 = bounds.minOf { it.x }
+        private val y0 = bounds.minOf { it.y }
+        private val spanX = bounds.maxOf { it.x }-x0
+        private val spanY = bounds.maxOf { it.y }-y0
+        private val unit get() = minOf((width-dp(24)).toFloat()/spanX,(height-dp(24)).toFloat()/spanY)
+        private val leftPad get() = (width-spanX*unit)/2f
+        private val topPad get() = (height-spanY*unit)/2f
+        override fun onDraw(canvas: Canvas) {
+            canvas.drawColor(ink)
+            val scale = unit
+            val dx = leftPad
+            val dy = topPad
+            fun cell(q: CalibrationQuad,color: Int) {
+                diamond.reset()
+                for ((i,p) in q.corners.withIndex()) {
+                    val x = (p.x-x0)*scale+dx
+                    val y = (p.y-y0)*scale+dy
+                    if (i == 0) diamond.moveTo(x,y) else diamond.lineTo(x,y)
+                }
+                diamond.close()
+                paint.color = color
+                paint.style = Paint.Style.FILL
+                canvas.drawPath(diamond,paint)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1f
+                paint.color = ink
+                canvas.drawPath(diamond,paint)
+            }
+            val f = plan.field
+            for (r in f.top..f.bottom) for (c in f.left..f.right) cell(f.cell(c,r),Color.rgb(38,113,87))
+            for ((origin,shapes) in entries) {
+                val item = plan.places.getValue(origin)
+                val color = when {
+                    origin in plan.landmarks -> Color.rgb(84,206,255)
+                    item.kind.plot -> Color.rgb(134,225,151)
+                    else -> Color.rgb(255,178,88)
+                }
+                for (q in shapes) cell(q,color)
+            }
+        }
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_UP && unit > 0) {
+                val point = CalibrationPoint(x0+((event.x-leftPad)/unit).roundToInt(),
+                    y0+((event.y-topPad)/unit).roundToInt())
+                plan.owner(plan.cellAt(point,FarmPose()))?.let { load(it) }
+            }
+            return true
+        }
+    }
+
+    private fun learningPanel(plan: FarmPlan?, extra: Int) {
+        val items = plan?.places?.values.orEmpty().filter { !it.anchor?.examples.isNullOrEmpty() }
+        val count = items.map { it.kind }.distinct().size
+        label(tr("AI ในเครื่อง • สอนแล้ว ","Local AI • taught ") + count + tr(" ประเภท"," categories") +
+            if (extra > 0) tr(" • จุดต้นแบบเสริม "," • imported centers ") + extra else "")
+        if (extra < 0) label(tr("อ่านโมเดลไม่ได้ • ลบหรือนำเข้าใหม่","Model unreadable • remove or reinstall."))
+        if (count < 2 && extra <= 0) label(tr("ยืนยันอย่างน้อย 2 ประเภทเพื่อช่วยตรวจภาพ เช่น ดินว่างและถนน",
+            "Teach at least two categories, such as soil and road."))
+        if (items.isNotEmpty()) button(tr("ส่งออกชุดฝึกในเครื่อง","Save training ZIP locally")) {
+            AlertDialog.Builder(this).setMessage(tr(
+                "ส่งออกภาพต้นฉบับที่ตัดแล้วทุกจุด ชื่อประเภท และข้อมูลจำแนกภาพไปยังไฟล์ที่เลือก เก็บไฟล์นี้ไว้ส่วนตัว",
+                "Save all original crops, labels and features to a file you choose. Keep the ZIP private."))
+                .setNegativeButton(android.R.string.cancel,null)
+                .setPositiveButton(android.R.string.ok) { _,_ -> chooseTrainingFile(true) }.show()
+        }
+        button(tr("ติดตั้งโมเดล WFM จากเครื่อง","Install local WFM model"),ink) { chooseTrainingFile(false) }
+        if (extra != 0) button(tr("นำโมเดลเสริมออก","Remove imported model"),red) {
+            changeModel { FarmModels.remove(filesDir) }
+        }
+    }
+
+    private fun chooseTrainingFile(writing: Boolean) {
+        val request = Intent(if (writing) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY,true)
+        request.type = if (writing) "application/zip" else "*/*"
+        if (writing) request.putExtra(Intent.EXTRA_TITLE,"WutFlow-training.zip")
+        runCatching { startActivityForResult(request,if (writing) 11 else 12) }
+            .onFailure { notifyUser(tr("เปิดตัวเลือกไฟล์ไม่ได้","File picker unavailable")) }
+    }
+
+    @Deprecated("Activity document picker callback")
+    override fun onActivityResult(request: Int,result: Int,data: Intent?) {
+        super.onActivityResult(request,result,data)
+        val uri = data?.data ?: return
+        if (result != RESULT_OK || uri.scheme != "content") return
+        when (request) {
+            11 -> worker.execute {
+                val saved = runCatching {
+                    FarmStore(this).use { db ->
+                        requireNotNull(contentResolver.openOutputStream(uri,"wt")).use { FarmModels.export(db,it) }
+                    }
+                }.isSuccess
+                runOnUiThread {
+                    if (!isDestroyed) notifyUser(if (saved) tr("บันทึกชุดฝึกแล้ว","Training set saved")
+                        else tr("ส่งออกไม่สำเร็จ ตรวจพื้นที่ว่างและลบไฟล์ที่ไม่ครบ","Export failed. Check storage and discard partial files."))
+                }
+            }
+            12 -> changeModel {
+                requireNotNull(contentResolver.openInputStream(uri)).use { FarmModels.install(filesDir,it) }
+            }
+        }
+    }
+
+    private fun changeModel(action: () -> Unit) {
+        worker.execute {
+            val ok = runCatching(action).isSuccess
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                notifyUser(if (ok) tr("มีผลเมื่อเปิดผังครั้งต่อไป","Applies next time you open the map")
+                    else tr("เปลี่ยนโมเดลไม่ได้ ตรวจไฟล์ WFM","Could not change model. Check the WFM file."))
+                load(null)
             }
         }
     }
@@ -207,7 +345,8 @@ class AnchorLibraryActivity : Activity() {
                 val (pairs,context,origin) = data.getOrThrow()
                 val mask = MaskView(context,anchor,origin)
                 if (!anchor.usable) {
-                    label(tr("ขอบไม่พอสำหรับอ้างอิง • ลองเลือกพื้นที่กว้างขึ้น","Photos only • select a larger area to learn edges."))
+                    if (item.kind.weight == 0) label(tr("ใช้จำแนกภาพเท่านั้น","Classification samples only."))
+                    else label(tr("ขอบไม่พอสำหรับอ้างอิง • ลองเลือกพื้นที่กว้างขึ้น","Photos only • select a larger area to learn edges."))
                     add(mask,dp(252))
                 } else {
                     label(tr("พื้นที่รอบข้าง • แตะจุดเพื่อรวม/ตัดออก สีเขียวคือจุดที่ใช้เทียบ",

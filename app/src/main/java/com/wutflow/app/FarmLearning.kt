@@ -8,10 +8,12 @@ internal data class LearnedObject(val cell: FarmCell, val anchor: VisualAnchor, 
 /** Used exclusively while the user-confirmed object is visible and every W window is detached. */
 internal class FarmLearning {
     private val scenes = mutableListOf<Scene>()
+    private val vectors = mutableListOf<ByteArray>()
     private val pictures = mutableListOf<ReferencePicture>()
     private var baseline: FarmPose? = null
 
     fun reset() {
+        vectors.clear()
         scenes.clear()
         pictures.clear()
         baseline = null
@@ -30,16 +32,17 @@ internal class FarmLearning {
         if (delta != null && (abs(delta.scale-1) > .004 || hypot(delta.x*frame.w,delta.y*frame.h) > 1.5)) reset()
         baseline = pose
         val sample = Scene.from(frame,null,null,dense=true,region=FrameMask(box.x,box.y,box.x+box.width,box.y+box.height))
+        vectors += ObjectFeatures.describe(frame,geometry.polygons)
         scenes += sample
         pictures += AnchorImages.render(frame,geometry,displayWidth,displayHeight)
         if (scenes.size < 3) return null
-        val learned = VisualAnchor.learn(plan,cell,pose,scenes)
+        val learned = if (geometry.item.kind.weight > 0) VisualAnchor.learn(plan,cell,pose,scenes) else null
         if (learned != null && (learned.edges.points.size >= 16 || scenes.size == 5))
-            return LearnedObject(cell,learned,pictures.toList())
+            return LearnedObject(cell,learned.withExamples(vectors.toList()),pictures.toList())
         if (scenes.size == 5) {
             // A clean, low-texture selection is useful for review, never for camera correction.
             val empty = Scene(frame.w,frame.h,emptyList())
-            return LearnedObject(cell,VisualAnchor(pose,empty,empty,emptySet()),pictures.toList())
+            return LearnedObject(cell,VisualAnchor(pose,empty,empty,emptySet(),examples=vectors.toList()),pictures.toList())
         }
         return null
     }

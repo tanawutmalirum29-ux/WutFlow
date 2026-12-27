@@ -21,6 +21,7 @@ internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val th
     var cleanAfter = 0L
     var wake: (() -> Unit)? = null
     var reading: FarmReading? = null
+    var verification: Verification? = null
     var focus: String? = null
     var detected: Set<Int> = emptySet()
     var emptySoil: Set<Int> = emptySet()
@@ -30,7 +31,8 @@ internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val th
 internal class HarvestRunner(
     private val request: HarvestRequest,
     private val capture: () -> Unit,
-    private val stop: (String) -> Unit
+    private val stop: (String) -> Unit,
+    private val hybrid: HybridVision = HybridVision()
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -123,14 +125,14 @@ internal class HarvestRunner(
 
     private data class Analysis(val reading: FarmReading?, val area: HarvestArea?,
                                 val patch: WheatPatch?, val soil: PlantScan?,
-                                val sample: LearnedObject? = null)
+                                val sample: LearnedObject? = null, val verification: Verification? = null)
 
     private fun learn(sample: LearnedObject?) {
         val updated = requireNotNull(request.pendingFarm)
         val cell = requireNotNull(request.learning)
         val old = request.farm?.places?.get(cell)?.anchor
         if (sample == null && ++frames < 12) { next(230); return }
-        if (sample == null || (old != null && (!sample.anchor.usable || (old.usable &&
+        if (sample == null || (old != null && ((old.usable && !sample.anchor.usable) || (old.usable &&
                 request.reading?.let { it.anchors == 0 && !it.recentAnchor } != false)))) {
             request.compareOnly = false
             finish(tr("ยังยืนยันภาพไม่ได้ • เก็บผังและภาพเดิมไว้", "Cannot verify view. Previous map and images retained."))
@@ -146,7 +148,8 @@ internal class HarvestRunner(
         request.autoSave = true
         request.learned = sample
         request.farm = requireNotNull(updated.put(cell,item.copy(anchor=sample.anchor)))
-        finish(if (!sample.anchor.usable) tr("เก็บภาพแล้ว • ขอบไม่พอสำหรับอ้างอิง","Photos only • insufficient stable edges")
+        finish(if (item.kind.weight == 0) tr("เก็บตัวอย่างจำแนกภาพแล้ว","Classification samples saved")
+            else if (!sample.anchor.usable) tr("เก็บภาพแล้ว • ขอบไม่พอสำหรับอ้างอิง","Photos only • insufficient stable edges")
             else tr("จำขอบแล้ว ","Learned edges • ") + sample.pictures.size + tr(" ภาพ"," images"))
     }
 
@@ -193,7 +196,11 @@ internal class HarvestRunner(
                     (reading == null || (reading.stable && reading.calibrated && reading.scaleSafe && !reading.frozen))
                 val soil = if (ready && (planting || inspect)) PlantVision.inspect(frame,requireNotNull(area)) else null
                 val patch = if (ready && !planting) HarvestVision.inspect(frame,requireNotNull(area)) else null
-                Analysis(reading,area,patch,soil,sample)
+                // One immutable frame for pose, pixel tests and object classification.
+                val verification = if (registry != null && reading != null && (ready || mode == HarvestMode.MAP))
+                    hybrid.verify(registry,frame,reading,SystemClock.elapsedRealtime(),mode,
+                        patch?.indices.orEmpty(),soil?.empty.orEmpty(),mask) else null
+                Analysis(reading,area,patch,soil,sample,verification)
             }
             bitmap.recycle()
             main.post {
@@ -202,9 +209,10 @@ internal class HarvestRunner(
                     end(tr("ตรวจภาพไม่ทัน • หยุดแล้ว", "Stale frame. Stopped."))
                     return@post
                 }
-                val (reading,area,patch,soil,sample) = result.getOrThrow()
+                val (reading,area,patch,soil,sample,verification) = result.getOrThrow()
                 if (reading != null) {
                     request.reading = reading
+                    if (request.mode == mode) request.verification = verification
                     if (request.farm != null) FloatingOverlayService.mapFrame(request)
                     // The user may have started an action while the last overlay frame was in flight.
                     if (mode != request.mode) { next(140); return@post }
@@ -215,6 +223,11 @@ internal class HarvestRunner(
                     }
                     if (mode == HarvestMode.LEARN) {
                         learn(sample)
+                        return@post
+                    }
+                    if (verification?.decision == Decision.DEFER) { next(170); return@post }
+                    if (verification?.blocked == true && !inspect) {
+                        finish(verification.report(request.thai) + tr(" • หยุดแล้ว"," • Stopped"))
                         return@post
                     }
                     val status = focus.check(reading,area)
@@ -243,7 +256,7 @@ internal class HarvestRunner(
                 if (request.mode == HarvestMode.INSPECT) {
                     // A read-only test returns here, before the gesture planner is consulted.
                     finish(summary + tr(" • ดินว่าง ", " • Empty ") + request.emptySoil.size +
-                        tr(" • ไม่ได้แตะ", " • No touch"))
+                        tr(" • ไม่ได้แตะ", " • No touch") + (verification?.let { "\n"+it.report(request.thai) } ?: ""))
                     return@post
                 }
                 if (request.mode == HarvestMode.ONE_PASS && (++frames > 12 || (patch == null && frames == 1))) {

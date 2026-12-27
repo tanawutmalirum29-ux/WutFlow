@@ -44,8 +44,9 @@ internal class AnchorGeometry private constructor(
     }
 
     companion object {
-        fun from(plan: FarmPlan,cell: FarmCell,pose: FarmPose,w: Int,h: Int): AnchorGeometry? {
-            val obj = plan.places[cell] ?: return null
+        fun from(plan: FarmPlan,cell: FarmCell,pose: FarmPose,w: Int,h: Int,
+                 item: FarmObject? = plan.places[cell]): AnchorGeometry? {
+            val obj = item ?: return null
             fun project(q: CalibrationQuad) = pose.project(q).corners.map {
                 OverlayPoint((it.x*w.toDouble()/1e6).roundToInt(),(it.y*h.toDouble()/1e6).roundToInt())
             }

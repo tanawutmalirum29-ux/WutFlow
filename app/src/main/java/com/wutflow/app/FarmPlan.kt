@@ -34,7 +34,12 @@ internal enum class Place(val th: String, val en: String, val weight: Int, val d
     BARN("โรงนา","Barn",6,true), SILO("ไซโล","Silo",6,true), MACHINE("เครื่องผลิต", "Machine",5),
     PEN("คอกสัตว์", "Pen",6), COW_PEN("คอกวัว","Cow pen",6), CHICKEN_PEN("คอกไก่","Chicken pen",6),
     TREE("ต้นไม้", "Tree",2), STORAGE("โกดัง", "Storage",5), SHOP("ร้านค้า", "Shop",5,true),
-    ROAD("ทาง", "Path",1), WATER("น้ำ", "Water",1), OTHER("อื่น ๆ", "Other",1)
+    ROAD("ถนน", "Road",1), WATER("น้ำ", "Water",1), OTHER("อื่น ๆ", "Other",1),
+    SOIL("ดินว่าง", "Soil",0), RIPE("ข้าวสุก", "Ripe wheat",0), GROWING("กำลังโต", "Growing",0),
+    FEED_MILL("เครื่องผลิตอาหาร","Feed mill",5), BAKERY("เตาอบ","Bakery",5), TRUCK("รถส่งของ","Truck",0),
+    MENU("เมนู","Menu",0);
+
+    val plot get() = this == PLOT || this == SOIL || this == RIPE || this == GROWING
 }
 
 internal data class FarmObject(val kind: Place, val columns: Int = 1, val rows: Int = 1,
@@ -141,6 +146,13 @@ internal data class FarmPlan(
         return row * field.columns + if (row % 2 == 0) cell.col - field.left else field.right - cell.col
     }
 
+    fun cellForIndex(index: Int): FarmCell {
+        require(index in 0 until field.columns*field.rows)
+        val r = index / field.columns
+        val c = index % field.columns
+        return FarmCell(if (r%2 == 0) field.left+c else field.right-c,field.top+r)
+    }
+
     fun owner(cell: FarmCell) = places.entries.firstOrNull { (key,obj) -> obj.contains(key,cell) }?.key
 
     fun mark(cell: FarmCell, place: Place?, columns: Int = 1, rows: Int = 1): FarmPlan? =
@@ -155,7 +167,7 @@ internal data class FarmPlan(
         return if (next.size > MAX_PLACES) null else copy(places = next)
     }
 
-    val landmarks = places.filterValues { it.anchor?.usable == true }
+    val landmarks = places.filterValues { it.kind.weight > 0 && it.anchor?.usable == true }
     val restorable get() = board != null || landmarks.isNotEmpty()
 
     /** Numbered cells and marks appear in MediaProjection. Do not track their text as landmarks. */
@@ -176,7 +188,7 @@ internal data class FarmPlan(
     }
 
     val hasObstruction get() = places.any { (cell, obj) ->
-        obj.kind != Place.PLOT && obj.overlaps(cell,FarmCell(field.left,field.top),FarmObject(Place.PLOT,field.columns,field.rows))
+        !obj.kind.plot && obj.overlaps(cell,FarmCell(field.left,field.top),FarmObject(Place.PLOT,field.columns,field.rows))
     }
 
     /** Private map metadata only. This is separate from transferable screen calibrations and paths. */

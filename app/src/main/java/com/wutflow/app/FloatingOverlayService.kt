@@ -881,7 +881,8 @@ class FloatingOverlayService : Service() {
         if (draft.anchor?.usable == true) content.line(button(tr("เทียบภาพใหม่ • เก็บภาพอ้างอิงเดิม", "Compare without replacing")) {
             setPlace(cell,draft,compareOnly=true)
         })
-        content.line(button(tr("ยืนยัน • จำขอบและบันทึกภาพ", "Confirm • learn and save crops")) { setPlace(cell,draft) })
+        content.line(button(if (kind.weight == 0) tr("ยืนยัน • สอนจำแนกภาพ","Confirm • teach category")
+            else tr("ยืนยัน • จำขอบและบันทึกภาพ", "Confirm • learn and save crops")) { setPlace(cell,draft) })
         content.addView(text(tr("W จะซ่อนชั่วคราว เก็บเฉพาะภาพจุดนี้ 3–5 ภาพในเครื่อง",
             "W hides briefly. Only 3–5 cropped views of this object are saved locally."),12f,light))
         content.line(button(tr("ล้างจุด","Remove"),red) { setPlace(cell,null) },
@@ -949,6 +950,8 @@ class FloatingOverlayService : Service() {
         if (!mapping || mode !in listOf(HarvestMode.INSPECT, HarvestMode.PLANT, HarvestMode.ONE_PASS)) return
         result = when {
             !cameraReady() -> tr("รอกล้องนิ่ง • ถ้ากริดหายให้เลื่อนกลับไปที่ป้าย", "Wait for a steady grid or return to the board.")
+            mode != HarvestMode.INSPECT && request.verification?.blocked == true ->
+                requireNotNull(request.verification).report(thai)
             request.reading?.scaleSafe != true -> tr("ปรับซูมเกมให้ตรงกรอบป้าย", "Match zoom to the board.")
             request.reading?.pose?.area(request.area) == null -> tr("ให้เห็นทั้งแปลงก่อน", "Show the entire field.")
             mode != HarvestMode.INSPECT && request.farm?.hasObstruction == true ->
@@ -1017,7 +1020,7 @@ class FloatingOverlayService : Service() {
             tr("คลาดเคลื่อน ", "Fit error ") + error + "  ·  " +
                 String.format(java.util.Locale.US,"%.1f",seconds) + tr(" วิที่แล้ว"," s ago")
         }
-        plotReadout?.text = listOfNotNull("$zoom  ·  $message", score, board, since, result, shift).joinToString("\n")
+        plotReadout?.text = listOfNotNull("$zoom  ·  $message", score, board, since, request.verification?.report(thai), result, shift).joinToString("\n")
     }
 
     private fun beginField() {

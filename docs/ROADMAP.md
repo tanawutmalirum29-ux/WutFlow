@@ -1,12 +1,12 @@
 # WutFlow — แผนพัฒนา
-สถานะ 0.2.1 แยกโหมดทั่วไปและ Debug ใช้ W สำหรับเลือกโปรไฟล์และเปิดเก็บเกี่ยวหรือปลูกข้าวสาลีจากภาพสด ยังต้องยืนยันกับอุปกรณ์และเกมจริง
+สถานะ 0.3.0 ใช้กริดพิกัดโลกกับป้ายและภาพขอบที่ผู้ใช้เลือก เก็บหนึ่งผังพร้อมภาพตัดในพื้นที่ส่วนตัวของแอป ตรวจการขยับหลังแตะและหยุดเมื่อไม่มั่นใจ ดู [การทดสอบผัง](QA_GRID_030.md) สำหรับขอบเขตที่ยังต้องทดสอบกับเครื่องจริง
 
 ## เป้าหมาย
 แอป Android อเนกประสงค์สำหรับอ่านภาพหน้าจอ สร้าง workflow แบบไม่ใช้ AI และควบคุมการสัมผัสที่ผู้ใช้อนุญาต เน้น Hay Day เป็นโปรไฟล์แรก แต่ไม่ผูก core กับเกมใด ไม่ใช้ API เกม ไม่รูท ไม่แก้ APK ไม่ส่งภาพออกเครื่องโดยปริยาย
 [ข้อกำหนดของ Supercell](https://supercell.com/en/terms-of-service/) ห้ามใช้บอต การใช้งานอัตโนมัติอาจทำให้บัญชีถูกระงับ ควรตรวจกรอบและผลตรวจภาพสดโดยไม่แตะก่อนเสมอ
 
 ## สถาปัตยกรรม
-- Kotlin native, Android SDK, UI ภาษาไทย/อังกฤษ, package com.wutflow.app, version 0.2.1; minSdk 26 เป็นข้อเสนอเริ่มต้น
+- Kotlin native, Android SDK, UI ภาษาไทย/อังกฤษ, package com.wutflow.app, version 0.3.0, minSdk 26
 - Capture: MediaProjection + foreground service, ขอความยินยอมตาม Android แต่ละรุ่น; หยุดเมื่อสิทธิ์ถูกถอนหรือจอล็อก; ไม่บันทึกภาพโดยอัตโนมัติ
 - Vision: pixel/color, ROI, template matching, multi-scale แบบจำกัดช่วง, confidence threshold; ใช้ OpenCV เฉพาะส่วนจำเป็น; OCR แบบ on-demand
 - Rule engine: state machine, conditions AND/OR, wait, timeout, bounded repeat, branch, cancellation, dry-run; ไม่มีการรันโค้ด arbitrary จากโปรไฟล์นำเข้า
@@ -14,7 +14,7 @@
 - Flow Studio: สร้าง node จากภาพตัวอย่าง, เลือก ROI, เงื่อนไข, ลำดับ, preview, undo, validate, export/import JSON versioned
 - Profile store: Room หรือไฟล์ JSON ภายในเครื่อง; แยก template และ workflow ตามแอป; ไม่มี credential เกม
 - Live monitor: overlay แบบเลือกเปิด, notification หยุดฉุกเฉิน, log เหตุผล/เวลา/confidence; ไม่บันทึกข้อมูลลับ
-- AI Lite: optional LiteRT INT8 MobileNetV3 Small หรือ detector nano ที่ฝึกเอง; โหลดเมื่อจำเป็น, ปิดเป็นค่าเริ่มต้น; ไม่ใช้ LLM
+- Hybrid Vision ใช้ตัวจำแนก nearest prototype ในเครื่องร่วมกับกริดและพิกเซล สอนจากภาพยืนยันหรือนำเข้า WFM ที่ฝึกแบบออฟไลน์ ค่อยประเมิน MobileNetV3 Small หรือโมเดลตรวจจับเมื่อมีชุดทดสอบจริง
 - Performance: latest-frame-only, reuse buffers, crop ROI, downscale, adaptive sampling, ไม่ทำงานซ้อน, หยุดเมื่อร้อน/หน่วยความจำต่ำ; ไม่ต้องใช้ cloud
 
 ## Floating UI — ฟังก์ชันหลักตั้งแต่ 0.1.0

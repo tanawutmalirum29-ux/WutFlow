@@ -176,6 +176,14 @@ class PrototypeDeviceTest {
                     val crop = sample.pictures.first().geometry.crop
                     assertEquals(frame.rgb[0],original.getPixel(polygon.corners.sumOf { it.x }/4-crop.x,
                         polygon.corners.sumOf { it.y }/4-crop.y))
+                    val archive = java.io.ByteArrayOutputStream()
+                    FarmModels.export(db,archive)
+                    java.util.zip.ZipInputStream(archive.toByteArray().inputStream()).use { input ->
+                        val paths = generateSequence { input.nextEntry?.name }.toList()
+                        assertEquals(5,paths.count { it.startsWith("images/COW_PEN/") })
+                        assertEquals("examples.csv",paths.last())
+                        assertEquals(6,paths.size)
+                    }
                     db.save(farm)
                     assertFalse(db.directory(id).exists())
                     assertTrue(db.history(id).isEmpty())

@@ -11,13 +11,15 @@ import kotlin.math.roundToInt
 /** A bounded set of stable edge descriptors, in the capture pose. No bitmaps or gesture traces. */
 internal class VisualAnchor(val pose: FarmPose, val candidates: Scene, val nearby: Scene,
                            val automatic: Set<Int>, val enabled: Set<Int> = automatic,
-                           val key: String = java.util.UUID.randomUUID().toString()) {
+                           val key: String = java.util.UUID.randomUUID().toString(),
+                           val examples: List<ByteArray> = emptyList()) {
+    fun withExamples(samples: List<ByteArray>) = VisualAnchor(pose,candidates,nearby,automatic,enabled,key,samples)
     val edges = Scene(candidates.w,candidates.h,candidates.points.filterIndexed { i,_ -> i in enabled })
     val usable get() = edges.points.size >= Scene.MIN_VOTES
     val quality get() = minOf(100,edges.points.size*100/24)
     fun mask(keep: Set<Int>): VisualAnchor? {
         if (keep.size < Scene.MIN_VOTES || !keep.all { it in candidates.points.indices }) return null
-        val ref = VisualAnchor(pose,candidates,nearby,automatic,keep.toSet(),key)
+        val ref = VisualAnchor(pose,candidates,nearby,automatic,keep.toSet(),key,examples)
         val points = ref.edges.points
         return ref.takeIf { points.maxOf { p -> p.x }-points.minOf { p -> p.x } >= 14 &&
             points.maxOf { p -> p.y }-points.minOf { p -> p.y } >= 9 }
@@ -25,7 +27,7 @@ internal class VisualAnchor(val pose: FarmPose, val candidates: Scene, val nearb
     fun encode(): ByteArray {
         val stream = ByteArrayOutputStream()
         DataOutputStream(stream).use { out ->
-            out.writeInt(1)
+            out.writeInt(2)
             out.writeUTF(key)
             out.writeInt(edges.w)
             out.writeInt(edges.h)
@@ -44,6 +46,12 @@ internal class VisualAnchor(val pose: FarmPose, val candidates: Scene, val nearb
                 out.writeBoolean(i in automatic)
                 out.writeBoolean(i in enabled)
             }
+            require(examples.size <= 5)
+            out.writeByte(examples.size)
+            for (vector in examples) {
+                require(vector.size == ObjectFeatures.SIZE)
+                out.write(vector)
+            }
         }
         return stream.toByteArray()
     }
@@ -51,7 +59,8 @@ internal class VisualAnchor(val pose: FarmPose, val candidates: Scene, val nearb
     companion object {
         private const val LIMIT = 48
         fun decode(bytes: ByteArray): VisualAnchor = DataInputStream(ByteArrayInputStream(bytes)).use { input ->
-            require(input.readInt() == 1)
+            val version = input.readInt()
+            require(version in 1..2)
             val key = input.readUTF()
             val w = input.readInt()
             val h = input.readInt()
@@ -75,8 +84,11 @@ internal class VisualAnchor(val pose: FarmPose, val candidates: Scene, val nearb
                 if (input.readBoolean()) auto.add(i)
                 if (input.readBoolean()) keep.add(i)
             }
+            val size = if (version == 2) input.readUnsignedByte() else 0
+            require(size <= 5)
+            val samples = List(size) { ByteArray(ObjectFeatures.SIZE).also { input.readFully(it) } }
             require(input.available() == 0 && (keep.size >= Scene.MIN_VOTES || all.points.isEmpty()))
-            VisualAnchor(pose,all,other,auto,keep,key)
+            VisualAnchor(pose,all,other,auto,keep,key,samples)
         }
 
         /** Only use the perimeter of the user-sized footprint. Reject points that changed between
