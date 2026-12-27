@@ -1,24 +1,7 @@
 package com.wutflow.app
 
-import java.util.Locale
-
-/** Stable IDs are persisted. A running session is never restored from preferences. */
-enum class Crop(val minutes: Int) { WHEAT(2), CORN(5), CARROT(10) }
-
-/** Start and sample against Android elapsedRealtime, independent of wall clock changes and delayed callbacks. */
-data class CropTimer(val crop: Crop, val startedMs: Long) {
-    fun remainingSeconds(nowMs: Long): Long {
-        val elapsed = (nowMs - startedMs).coerceAtLeast(0)
-        return (crop.minutes * 60_000L - elapsed + 999L).coerceAtLeast(0) / 1000
-    }
-    fun display(nowMs: Long): String {
-        val seconds = remainingSeconds(nowMs)
-        return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
-    }
-}
-
 sealed class QuickProfile(val id: String) {
-    data class Timer(val crop: Crop) : QuickProfile("timer-${crop.name}")
+    data class Harvest(val area: HarvestArea) : QuickProfile("harvest-${area.id}")
     data class Observe(val captureName: String, val timestamp: Long, val flow: FlowProfile) :
         QuickProfile("studio-${flow.id}")
     data class Inspect(
@@ -27,7 +10,7 @@ sealed class QuickProfile(val id: String) {
     ) : QuickProfile(if (presetId == null) "hayday-image" else "preset-$presetId")
 
     companion object {
-        val defaults: List<QuickProfile> = Crop.entries.map { Timer(it) }
+        val defaults: List<QuickProfile> = listOf(Harvest(HarvestArea.screen), Harvest(HarvestArea.center))
 
         fun ready(flow: FlowProfile, samples: Set<String>): Boolean {
             if (flow.mode != FlowMode.OBSERVE_ONLY || !FlowCompiler.validate(flow).valid) return false
@@ -41,10 +24,4 @@ sealed class QuickProfile(val id: String) {
             return ids.isNotEmpty() && samples.containsAll(ids)
         }
     }
-}
-
-fun Crop.label(thai: Boolean) = when (this) {
-    Crop.WHEAT -> if (thai) "ข้าวสาลี" else "Wheat"
-    Crop.CARROT -> if (thai) "แครอต" else "Carrot"
-    Crop.CORN -> if (thai) "ข้าวโพด" else "Corn"
 }

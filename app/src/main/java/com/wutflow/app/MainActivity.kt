@@ -22,24 +22,21 @@ class MainActivity : Activity() {
     private var page = 0
     private var thai = true
     private var debug = false
-    private var pendingCrop: Crop? = null
+    private var resumeOverlay = false
     private var startingOverlay = false
-    private var quickStatus: TextView? = null
-    private val general by lazy {
-        GeneralSession(applicationContext) { render() }
+    private val overlayListener = FloatingOverlayService.Listener {
+        val opened = startingOverlay && FloatingOverlayService.isRunning()
+        if (startingOverlay && !opened) overlayError()
+        startingOverlay = false
+        render()
+        if (opened && !debug) enterGame()
     }
-    private fun generalStatus(): String = if (startingOverlay) tr("กำลังเปิด…", "Starting…") else general.status(thai)
 
-    private val overlayListener = object : FloatingOverlayService.Listener {
-        override fun onOverlayChanged() {
-            if (startingOverlay && !FloatingOverlayService.isRunning()) overlayError()
-            startingOverlay = false
-            if (debug) render() else general.overlayChanged()
-        }
-
-        override fun onTimerTick(nowMs: Long) {
-            if (!debug && !startingOverlay) quickStatus?.text = general.status(thai, nowMs)
-        }
+    private fun enterGame() {
+        val game = packageManager.getLaunchIntentForPackage(HarvestAccess.GAME)
+        if (game != null && runCatching { startActivity(game) }.isSuccess) return
+        Toast.makeText(this, tr("เปิด W แล้ว • เปิด Hay Day บน Android เครื่องนี้",
+            "W is ready. Open Hay Day on this Android device."), Toast.LENGTH_SHORT).show()
     }
 
     private var observed = ObservedFarm()
@@ -56,7 +53,7 @@ class MainActivity : Activity() {
         thai = getPreferences(Context.MODE_PRIVATE).getBoolean("thai", true)
         debug = getPreferences(MODE_PRIVATE).getBoolean(FloatingOverlayService.DEBUG_MODE, false)
         savedInstanceState?.let { b ->
-            pendingCrop = Crop.entries.firstOrNull { it.name == b.getString("pendingCrop") }
+            resumeOverlay = b.getBoolean("resumeOverlay")
             page = b.getInt("page").coerceIn(0, 2)
             fun saved(name: String): Boolean? = when (b.getInt(name, 0)) {
                 1 -> true
@@ -81,33 +78,21 @@ class MainActivity : Activity() {
         super.onResume()
         FloatingOverlayService.observe(overlayListener)
         startingOverlay = false
-        if (!debug) {
-            general.resume()
-            val requested = pendingCrop
-            pendingCrop = null
-            if (requested != null) {
-                if (FloatingOverlayService.hasPermission(this)) startOverlay(requested)
-                else overlayError()
-            }
+        if (resumeOverlay) {
+            resumeOverlay = false
+            if (FloatingOverlayService.hasPermission(this)) startOverlay() else overlayError()
         }
         render()
     }
 
     override fun onPause() {
         FloatingOverlayService.unobserve(overlayListener)
-        general.pause()
         super.onPause()
-    }
-
-    override fun onDestroy() {
-        general.destroy()
-        super.onDestroy()
     }
 
     private fun changeMode(useDebug: Boolean) {
         if (debug == useDebug || startingOverlay) return
-        general.pause()
-        pendingCrop = null
+        resumeOverlay = false
         FloatingOverlayService.stop(this)
         if (debug && (ScreenCaptureService.active || ScreenCaptureService.captureInProgress)) {
             ScreenCaptureService.stopSession(this)
@@ -115,7 +100,6 @@ class MainActivity : Activity() {
         debug = useDebug
         page = 0
         getPreferences(MODE_PRIVATE).edit().putBoolean(FloatingOverlayService.DEBUG_MODE, debug).apply()
-        if (!debug) general.resume()
         render(false)
     }
 
@@ -124,29 +108,29 @@ class MainActivity : Activity() {
             "Could not start. Check display over other apps permission."), Toast.LENGTH_LONG).show()
     }
 
-    private fun requestPermission(crop: Crop? = null) {
-        pendingCrop = crop
+    private fun requestPermission(resume: Boolean = false) {
+        resumeOverlay = resume
         try {
             startActivity(FloatingOverlayService.permissionIntent(this))
         } catch (_: RuntimeException) {
-            pendingCrop = null
+            resumeOverlay = false
             overlayError()
         }
     }
 
-    private fun startOverlay(crop: Crop? = null) {
+    private fun startOverlay() {
         if (startingOverlay) return
         if (!FloatingOverlayService.hasPermission(this)) {
-            requestPermission(crop)
+            requestPermission(true)
             return
         }
-        startingOverlay = FloatingOverlayService.start(this, crop)
+        startingOverlay = FloatingOverlayService.start(this, debug)
         if (!startingOverlay) overlayError()
         render()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putString("pendingCrop", pendingCrop?.name)
+        outState.putBoolean("resumeOverlay", resumeOverlay)
         outState.putInt("page", page)
         fun encode(v: Boolean?) = when (v) { true -> 1; false -> 2; null -> 0 }
         outState.putInt("space", encode(observed.storageFree))
@@ -241,7 +225,6 @@ class MainActivity : Activity() {
         body.addBlock(content, 0)
         frame.addView(body, android.widget.FrameLayout.LayoutParams(-1, -2))
         root.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
-        quickStatus = null
         if (debug) {
             val nav = row()
             listOf(tr("หน้าหลัก", "Home"), tr("โปรไฟล์", "Profile"), tr("ระบบ", "System")).forEachIndexed { i, name ->
@@ -255,39 +238,37 @@ class MainActivity : Activity() {
             }
         } else {
             content.addBlock(ui.banner(), 14)
-            val active = general.active
-            val ready = !general.loading && !startingOverlay
-            general.profiles.forEach { profile ->
-                content.addBlock(ui.profileCard(profile, general.selected == profile, ready && !active) {
-                    general.select(profile)
-                }, 10)
+            val running = FloatingOverlayService.isRunning()
+            card(content, tr("ใช้งานในเกม", "In-game controls")) {
+                addBlock(label(tr("เปิด Hay Day แล้วแตะปุ่ม W ลอยบนจอ เลือกโปรไฟล์และเปิดเก็บเกี่ยวจากในเกม",
+                    "Open Hay Day and tap the floating W to choose a profile and turn harvesting on."), 15f, subtle), 14)
+                addBlock(button(if (running) tr("กลับเข้า Hay Day", "Return to Hay Day")
+                    else tr("เปิด W และเข้าเกม", "Open W and game"), true) {
+                    if (running) enterGame() else startOverlay()
+                }.apply { isEnabled = !startingOverlay }, 0)
+                if (running) addBlock(button(tr("ปิดหน้าต่าง W", "Close W")) {
+                    FloatingOverlayService.stop(this@MainActivity)
+                }, 0)
             }
-            val controls = column().apply {
-                setPadding(dp(margin), dp(8), dp(margin), dp(16))
-                quickStatus = label(generalStatus(), 14f, if (active) green else subtle, active).apply {
-                    gravity = Gravity.CENTER
-                    includeFontPadding = true
-                }
-                addBlock(quickStatus!!, 9)
-                addBlock(ui.power(active, ready) { toggleProfile() }, 0)
+            card(content, tr("เตรียมเครื่องครั้งแรก", "First-time setup")) {
+                val overlay = FloatingOverlayService.hasPermission(this@MainActivity)
+                val access = HarvestAccess.connected
+                addBlock(label((if (overlay) "✓  " else "1.  ") + tr("แสดง W เหนือเกม", "Display W over the game"), 15f, ink, true))
+                if (!overlay) addBlock(button(tr("อนุญาตหน้าต่างลอย", "Allow overlay")) { requestPermission() })
+                addBlock(label((if (access) "✓  " else "2.  ") + tr("การช่วยเหลือพิเศษ • WutFlow", "Accessibility • WutFlow"), 15f, ink, true))
+                addBlock(label(tr("เมื่อเปิดเก็บเกี่ยวใน W แอปจะตรวจว่า Hay Day อยู่ด้านหน้า อ่านภาพสดในเครื่อง แล้วแตะข้าวสุกและลากเคียว ไม่บันทึกภาพระหว่างเก็บเกี่ยว",
+                    "When enabled from W, the app checks that Hay Day is in front, analyzes live frames locally, taps ripe wheat and drags the sickle. Live frames are not saved."), 13f, subtle))
+                addBlock(button(tr("ตั้งค่าการช่วยเหลือพิเศษ", "Accessibility settings")) {
+                    runCatching { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                        .onFailure { Toast.makeText(this@MainActivity, tr("เปิดการตั้งค่า Android ด้วยตนเอง", "Open Android settings manually"), Toast.LENGTH_LONG).show() }
+                }, 0)
             }
-            (if (compact) body else root).addBlock(controls, 0)
+            content.addBlock(label(tr("ใช้ใน Android เครื่องเดียวกับเกม • การเล่นอัตโนมัติอาจทำให้บัญชีเกมถูกระงับ",
+                "Install on the same Android device as the game. Automation may result in account suspension."), 13f, subtle))
         }
         setContentView(root)
         root.requestApplyInsets()
         frame.post { frame.scrollTo(0, previousY) }
-    }
-
-    private fun toggleProfile() {
-        if (startingOverlay || general.loading) return
-        if (general.active) {
-            if (FloatingOverlayService.currentTimer() != null) FloatingOverlayService.stop(this)
-            else general.pause()
-            render()
-            return
-        }
-        val selected = general.selected
-        if (selected is QuickProfile.Timer) startOverlay(selected.crop) else general.startLocal()
     }
 
     private fun home(parent: LinearLayout) {
@@ -346,7 +327,7 @@ class MainActivity : Activity() {
         parent.addBlock(button(tr("เครื่องมือตรวจภาพ Hay Day", "Hay Day image tools"), true) {
             startActivity(Intent(this@MainActivity, HayDayProfileActivity::class.java).putExtra("thai", thai))
         })
-        parent.addBlock(label(tr("วางแผนจากข้อมูลที่กรอกเอง • ยังไม่รองรับการอ่านหน้าจออัตโนมัติ", "Manual observations • automatic screen recognition is not included yet"), 13f, subtle))
+        parent.addBlock(label(tr("วางแผนจากข้อมูลที่กรอกเอง", "Manual observations"), 13f, subtle))
         card(parent, tr("สิ่งที่สังเกตได้", "Observed farm")) {
             addBlock(label(tr("เลือก ไม่ทราบ / ใช่ / ไม่ใช่ ตามสิ่งที่คุณเห็น", "Choose Unknown / Yes / No based on what you actually see."), 13f, subtle))
             observationRow(this, tr("คลังมีที่ว่าง", "Storage has free space"), observed.storageFree) { observed = observed.copy(storageFree = it) }
@@ -364,7 +345,7 @@ class MainActivity : Activity() {
                 Advice.CHECK_PRODUCTION -> tr("ตรวจวัตถุดิบสำหรับผลิตอาหารสัตว์", "Check ingredients for producing feed.")
                 Advice.NO_CLEAR_TASK -> tr("ยังไม่พบงานที่ชัดเจน", "No clear task from these observations.")
             }, 17f, green, true))
-            addBlock(label(tr("คำแนะนำเท่านั้น คุณเป็นผู้ตัดสินใจและลงมือในเกมเอง WutFlow ไม่ส่งการแตะไปยังเกม", "Advice only. You decide and act in the game yourself; WutFlow does not send game input."), 13f, subtle))
+            addBlock(label(tr("หน้านี้ให้คำแนะนำเท่านั้น", "This page provides advice only."), 13f, subtle))
             addBlock(button(tr("ล้างข้อมูล", "Clear observations")) { observed = ObservedFarm(); render(false) }, 0)
         }
     }
@@ -394,7 +375,7 @@ class MainActivity : Activity() {
             addBlock(label(tr("จับภาพหน้าจอ: ขออนุญาตครั้งเดียวต่อเซสชัน", "Screen capture: per-session Android consent")))
             addBlock(label(tr("หน้าต่างลอย: ", "Overlay: ") +
                 if (FloatingOverlayService.hasPermission(this@MainActivity)) tr("อนุญาต", "granted") else tr("ยังไม่อนุญาต", "not granted")))
-            addBlock(label(tr("แตะหน้าจอผ่าน Accessibility: ยังไม่เปิดใช้ (P3)", "Accessibility gestures: not available (P3)")))
+            addBlock(label("Accessibility • " + if (HarvestAccess.connected) tr("พร้อม", "Ready") else tr("ปิดอยู่", "Off")))
             addBlock(label(tr("ภาพอยู่ในเครื่องและอาจปรากฏในแกลเลอรี ไม่เก็บรหัสผ่าน", "Images stay on this device and may appear in the gallery. No passwords are stored."), 13f, subtle), 0)
         }
         card(parent, tr("เครดิตภาพ", "Artwork credits")) {

@@ -3,11 +3,9 @@ package com.wutflow.app
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
-/** General mode runs one selected profile at a time. Only a user-started crop timer outlives the UI. */
 internal class GeneralSession(
     private val context: Context,
     private val redraw: () -> Unit
@@ -27,12 +25,19 @@ internal class GeneralSession(
         private set
     var selected: QuickProfile = profiles.first()
         private set
-    val active get() = inspecting ||
-        FloatingOverlayService.currentTimer() != null
+    val active get() = inspecting
 
     private fun loadProfiles(): List<QuickProfile> {
         val images = runCatching { context.imageProfiles(CaptureStore(context)) }.getOrDefault(emptyList())
-        return QuickProfile.defaults + images
+        val groups = runCatching {
+            CalibrationStore(context).load().viewports.flatMap { view ->
+                view.groups.filter { view.width > view.height }.map { group ->
+                    QuickProfile.Harvest(HarvestArea(group.id, view.name + " · " + group.name,
+                        group.quad, view.width.toDouble() / view.height))
+                }
+            }
+        }.getOrDefault(emptyList())
+        return QuickProfile.defaults + groups + images
     }
 
     fun resume() {
@@ -43,23 +48,14 @@ internal class GeneralSession(
             handler.post {
                 if (generation != token) return@post
                 profiles = available
-                val timer = FloatingOverlayService.currentTimer()
                 val key = prefs.getString("quick_profile", null)
-                val restored = timer?.let { QuickProfile.Timer(it.crop) }
-                    ?: profiles.find { it.id == key } ?: profiles.first()
+                val restored = profiles.find { it.id == key } ?: profiles.first()
                 if (selected != restored) reset()
                 selected = restored
                 loading = false
-                overlayChanged()
+                redraw()
             }
         }
-    }
-
-    fun overlayChanged() {
-        FloatingOverlayService.currentTimer()?.let {
-            selected = QuickProfile.Timer(it.crop)
-        }
-        redraw()
     }
 
     private fun reset() {
@@ -80,7 +76,7 @@ internal class GeneralSession(
         if (loading || active) return
         reset()
         val profile = selected
-        if (profile is QuickProfile.Timer) return
+        if (profile is QuickProfile.Harvest) return
         inspecting = true
         val token = ++generation
         task = worker.submit {
@@ -107,7 +103,7 @@ internal class GeneralSession(
                         if (cursor.status == FlowStatus.UNKNOWN) found.clear()
                         emptyList()
                     }
-                    is QuickProfile.Timer -> error("Timer has its own service")
+                    is QuickProfile.Harvest -> error("Live harvest requires a foreground game")
                 }
             }.getOrElse { found.clear(); emptyList() }
             handler.post {
@@ -139,19 +135,7 @@ internal class GeneralSession(
         if (loading) return tr("กำลังโหลดโปรไฟล์…", "Loading profiles…")
         if (stopped) return tr("หยุดแล้ว", "Stopped")
         return when (val profile = selected) {
-            is QuickProfile.Timer -> {
-                val timer = FloatingOverlayService.currentTimer()
-                when {
-                    timer == null && !FloatingOverlayService.hasPermission(context) ->
-                        tr("ครั้งแรก ให้สิทธิ์แสดงเหนือแอปอื่น แล้วกลับมาเพื่อเริ่มจับเวลา",
-                            "First time? Allow display over other apps, then return to start the timer.")
-                    timer == null -> tr("กดเปิดหลังปลูกเพื่อจับเวลาบนจอ • ไม่แตะเกม",
-                        "Turn on after planting for a floating timer. No game input.")
-                    timer.remainingSeconds(now) == 0L -> tr("ครบเวลาแล้ว ลองเช็กแปลงในเกม", "Time is up. Check your field.")
-                    else -> profile.crop.label(thai) + "  ·  " + timer.display(now) +
-                        tr("  •  หยุดเมื่อล็อกจอ", "  •  Stops on lock")
-                }
-            }
+            is QuickProfile.Harvest -> tr("วางแปลงข้าวสุกไว้กลางจอ", "Center the ripe wheat on screen.")
             is QuickProfile.Observe -> {
                 val report = detections
                 when {
