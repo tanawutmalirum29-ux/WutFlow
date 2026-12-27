@@ -383,8 +383,8 @@ class PlotCalibrationActivity : Activity(){
     private fun clearPath(g:CalibrationGroup)=g.copy(path=emptyList(),pathKind=CalibrationPathKind.NONE)
     private fun setMode(next:CalibrationCanvas.Mode){mode=next;render()}
     private fun pixel(p:CalibrationPoint,v:CalibrationViewport)=
-        "("+((p.x.toDouble()/CalibrationGeometry.SCALE*(v.width-1)).roundToInt())+", "+
-            ((p.y.toDouble()/CalibrationGeometry.SCALE*(v.height-1)).roundToInt())+")"
+        "("+((p.x.toDouble()/CalibrationGeometry.SCALE*v.width).roundToInt().coerceIn(0,v.width-1))+", "+
+            ((p.y.toDouble()/CalibrationGeometry.SCALE*v.height).roundToInt().coerceIn(0,v.height-1))+")"
     private fun spacing(v:CalibrationViewport,g:CalibrationGroup):String{
         val q=g.quad.corners
         fun distance(a:CalibrationPoint,b:CalibrationPoint)=hypot((a.x-b.x).toDouble()*v.width/CalibrationGeometry.SCALE,(a.y-b.y).toDouble()*v.height/CalibrationGeometry.SCALE)
