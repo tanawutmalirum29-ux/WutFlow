@@ -31,16 +31,40 @@ jobs:
           ./gradlew --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Start Android emulator
         run: |
-          sdkmanager 'emulator' 'system-images;android-35;google_apis;x86_64'
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-wutflow-kvm.rules
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager emulator 'system-images;android-35;google_apis;x86_64'
+          echo "KERNEL==\"kvm\", OWNER=\"$(id -un)\", MODE=\"0600\"" | sudo tee /etc/udev/rules.d/99-wutflow-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo udevadm settle
-          echo no | avdmanager create avd -f -n wutflow35 -k 'system-images;android-35;google_apis;x86_64'
-          nohup emulator -avd wutflow35 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          adb wait-for-device
-          timeout 180 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
-          adb shell input keyevent 82
+          adb start-server
+          echo no | avdmanager create avd -f -n wutflow35 -k 'system-images;android-35;google_apis;x86_64' --device pixel_2
+          config="$HOME/.android/avd/wutflow35.avd/config.ini"
+          sed -i '/^disk.dataPartition.size[[:space:]]*=/d; /^vm.heapSize[[:space:]]*=/d' "$config"
+          echo 'vm.heapSize=512' >> "$config"
+          echo 'disk.dataPartition.size=6144M' >> "$config"
+          emulator -accel-check
+          nohup emulator -avd wutflow35 -accel on -port 5554 -cores 2 -memory 4096 -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -no-audio -no-boot-anim -no-metrics -camera-back none > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          deadline=$((SECONDS+300))
+          ready=0
+          previous=
+          while ((ready < 4)); do
+            if ((SECONDS >= deadline)) || ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::Android emulator failed to boot"; tail -100 "$RUNNER_TEMP/emulator.log"; exit 1
+            fi
+            sleep 3
+            current=$(timeout 8 adb shell pidof system_server 2>/dev/null | tr -d '\r' || true)
+            if [[ "$previous" != "$current" ]]; then ready=0; previous=$current; fi
+            if [[ $current =~ ^[0-9]+$ ]] && timeout 8 adb shell 'test "$(getprop sys.boot_completed)" = 1 && service check window | grep -q ": found" && service check input | grep -q ": found" && pm path android | grep -q "^package:" && settings get global device_provisioned | grep -q "^1"' 2>/dev/null; then
+              ready=$((ready+1))
+            else ready=0; fi
+          done
+          echo "Stable API 35 guest"
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell svc power stayon true
           adb shell wm size 720x1280
           adb shell wm density 240
           adb shell settings put global window_animation_scale 0
