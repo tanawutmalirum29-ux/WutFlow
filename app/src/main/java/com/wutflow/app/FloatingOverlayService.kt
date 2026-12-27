@@ -95,6 +95,7 @@ class FloatingOverlayService : Service() {
     private var mini: SurveyMap? = null
     private var wheatPage = -1
     private var publication: Button? = null
+    private var reviewMove: Button? = null
     private var showDirection = false
     private val mapClock = object : Runnable {
         override fun run() {
@@ -426,6 +427,7 @@ class FloatingOverlayService : Service() {
         plotReadout = null
         mini = null
         publication = null
+        reviewMove = null
         plotSaveButton = null
     }
 
@@ -952,7 +954,10 @@ class FloatingOverlayService : Service() {
                 result = tr("เลื่อนให้เห็นขอบครบทุกด้าน", "Bring the entire footprint into view")
             else -> {
                 selectedCell = null
-                if (!compareOnly) request.checked = false
+                if (!compareOnly) {
+                    request.checked = false
+                    request.proposal = null
+                }
                 if (item != null) {
                     request.relocating = moveFrom
                     request.compareOnly = compareOnly
@@ -1069,6 +1074,8 @@ class FloatingOverlayService : Service() {
             "Choose a type below. Start at the top cell and grow along the arrows."),12f,cream))
         if (harvest?.farm?.places?.containsKey(cell) == true) {
             content.line(button(tr("ค้นหาตำแหน่งบนผัง","Find on farm")) {
+                harvest?.proposal = null
+                showGuides=false
                 harvest?.target = cell
                 harvest?.hint = null
                 selectedCell = null
@@ -1235,6 +1242,15 @@ class FloatingOverlayService : Service() {
             else tr("ผังฟาร์ม • อ่านภาพ","Farm · Read only")) + "  ·  ${farm.field.columns}×${farm.field.rows}  ·  " +
             farm.places.size + tr(" จุด", " marks"), 14f, light))
         plotReadout = text("", 13f).also { content.addView(it) }
+        reviewMove=button(tr("ตรวจจุดที่อาจย้าย","Review possible move"),Color.rgb(147,89,20)) {
+            val proposal=request.proposal ?: return@button
+            request.target=proposal.expected
+            request.hint=null
+            request.proposal=null
+            showGuides=false
+            result=null
+            showOverlay()
+        }.also { content.addView(it) }
         mini=SurveyMap(overlayContext).also { content.addView(it,LinearLayout.LayoutParams(-1,dp(106))) }
         if (request.staging) {
             content.addView(text(tr("เก็บป้ายหรือสอนอาคารต่างกัน 2 จุด ย่อ W แล้วเลื่อนเล็กน้อย ให้ยังเห็นจุดอ้างอิง รอภาพนิ่งเพื่อลองกู้ผัง",
@@ -1330,6 +1346,7 @@ class FloatingOverlayService : Service() {
         farmOverlay?.update(farm,state,request.detected,request.emptySoil,request.survey)
         val ready=state?.ready==true && request.verification?.blocked!=true
         mini?.update(farm,request.memory,state?.pose?.takeIf { ready },request.survey)
+        reviewMove?.visibility=if (request.proposal!=null && ready) View.VISIBLE else View.GONE
         publication?.isEnabled = request.checked && stagedFarm?.mapId==farm.mapId && !saving &&
             ownerCanPublish(request) && cameraReady()
         val pose = state?.pose
@@ -1349,7 +1366,8 @@ class FloatingOverlayService : Service() {
                 hint.cell != null -> "W\n✓"
                 else -> "W\n"+(if (hint.dx>0) "→" else if (hint.dx<0) "←" else "")+
                     (if (hint.dy>0) "↓" else if (hint.dy<0) "↑" else "")
-            } else if (showDirection && ready && !picking) "W\n"+request.survey?.direction.orEmpty()
+            } else if (request.proposal!=null && ready && !picking) "W\n!"
+            else if (showDirection && ready && !picking) "W\n"+request.survey?.direction.orEmpty()
             else if (debugMode || showGuides || picking || !ready || request.staging || state?.zoomOK!=true)
                 "W\n$label" else "W"
             if (bubble.text.toString() != title) bubble.text = title
@@ -1425,8 +1443,11 @@ class FloatingOverlayService : Service() {
         val timing=request.timing
         val latency=tr("พบครั้งแรก ","First fix ")+(timing.firstFix ?: "—")+
             tr(" · กู้ล่าสุด "," · Last recovery ")+(timing.recovered ?: "—")+" ms"
+        val move = request.proposal?.takeIf { ready }?.let { proposal ->
+            farm.places[proposal.expected]?.label?.name(thai)?.let { it+" · "+proposal.message(thai) }
+        }
         val warning = request.verification?.takeIf { it.blocked || detail }?.report(thai)
-        plotReadout?.text = listOfNotNull("$zoom  ·  $message",request.hint?.takeIf { ready }?.message(thai),warning,
+        plotReadout?.text = listOfNotNull("$zoom  ·  $message",move,request.hint?.takeIf { ready }?.message(thai),warning,
             listOfNotNull(coords,scale).joinToString(" · ").takeIf { it.isNotEmpty() },coverage,scan,guidance,result,
             base.takeIf { detail },fit.takeIf { detail },timing.report().takeIf { detail },latency.takeIf { detail },
             score.takeIf { detail },board.takeIf { detail || (request.boardHint != null && ref == null) },explanation,since.takeIf { detail },shift.takeIf { detail }).joinToString("\n")

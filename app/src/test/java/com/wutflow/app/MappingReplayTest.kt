@@ -181,6 +181,14 @@ class MappingReplayTest {
             return frame
         }
         val fixed = single.copy(board=requireNotNull(BoardVision.find(withBoard(0))))
+        val audit=MoveAudit()
+        val reading=FarmReading(zero,fixed.board,fixed.board,true,30,true,anchors=1)
+        val moved=withBoard(77)
+        check(audit.review(fixed,reading.copy(boardMatched=false),moved,null,1L)==null)
+        check(audit.review(fixed,reading,moved,null,2L)==null)
+        val suggestion=requireNotNull(audit.review(fixed,reading,moved,null,502L))
+        check(suggestion.moved && suggestion.expected==barn && suggestion.cell==FarmCell(barn.col+1,barn.row-1))
+        check(fixed.places.keys==setOf(barn))
         probe("static_patch_board","barn+board",fixed,withBoard(0),zero)
         probe("moved_patch_board","barn+board",fixed,withBoard(88),zero)
     }

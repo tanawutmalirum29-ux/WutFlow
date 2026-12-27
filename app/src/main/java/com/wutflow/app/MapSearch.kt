@@ -54,3 +54,42 @@ internal class MapSearch {
         return cell
     }
 }
+
+/** Passive audit rotates through missing buildings. The suspect never contributes a vote to
+ * this frame's camera. A proposal opens the normal independent recheck before any move. */
+internal class MoveAudit {
+    private var nextCheck = 0L
+    private var cursor = 0
+    private var candidate: FarmCell? = null
+    private var search = MapSearch()
+
+    fun reset() {
+        candidate=null
+        search=MapSearch()
+    }
+
+    fun review(plan: FarmPlan,reading: FarmReading,frame: HarvestFrame,mask: FrameMask?,
+               now: Long): LocationHint? {
+        if (!reading.ready || (!reading.boardMatched && reading.corrections.size<2)) {
+            reset()
+            return null
+        }
+        if (now<nextCheck) return null
+        if (candidate!=null && now-nextCheck>5000) reset()
+        val absent=plan.landmarks.filterValues { item ->
+            item.kind.weight>=5 && item.anchor?.key !in reading.corrections
+        }.keys.toList()
+        if (absent.isEmpty()) { reset(); return null }
+        val selected=candidate?.takeIf { it in absent } ?: absent[cursor%absent.size]
+        val hint=search.observe(plan,selected,frame,reading,mask,frame.w,frame.h)
+        if (candidate==selected) {
+            cursor=(cursor+1)%absent.size
+            nextCheck=now+if (hint?.moved==true) 30000L else 1500L
+            reset()
+            return hint?.takeIf { it.moved }
+        }
+        candidate=selected
+        nextCheck=now+200
+        return null
+    }
+}

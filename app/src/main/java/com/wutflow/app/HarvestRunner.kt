@@ -27,6 +27,7 @@ internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val th
     var boardHint: BoardFrame? = null
     var target: FarmCell? = null
     var hint: LocationHint? = null
+    var proposal: LocationHint? = null
     var relocating: FarmCell? = null
     var learning: FarmCell? = null
     var autoSave = false
@@ -54,6 +55,7 @@ internal class HarvestRunner(
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val search = MapSearch()
+    private val audit = MoveAudit()
     private val tracker = FarmTracker(request.farm?.board,request.restoring,request.boardHint,request.memory.keys)
     private val survey = WorldSurvey(request.memory)
     private val check = MapCheck()
@@ -209,6 +211,7 @@ internal class HarvestRunner(
         val clean = requestedAt >= request.cleanAfter && !request.preview
         val identifying = request.recognizing
         val target = request.target
+        val review = !request.staging && request.proposal==null
         val drawn = registry.takeIf { mode == HarvestMode.MAP && request.gridVisible }
         val planting = mode == HarvestMode.PLANT
         val inspect = mode == HarvestMode.INSPECT
@@ -265,7 +268,10 @@ internal class HarvestRunner(
                 else { survey.pause(); null }
                 val passed = if (verify && observation!=null && registry!=null && reading!=null)
                     check.verify(registry,reading,frame,mask) else { check.pause(); false }
-                Analysis(reading,area,patch,soil,sample,verification,choice,hint,observation,passed)
+                val proposal=if (review && observation!=null && reading!=null && registry!=null)
+                    audit.review(registry,reading,frame,mask,SystemClock.elapsedRealtime())
+                else { audit.reset(); null }
+                Analysis(reading,area,patch,soil,sample,verification,choice,hint ?: proposal,observation,passed)
             }
             bitmap.recycle()
             main.post {
@@ -290,7 +296,10 @@ internal class HarvestRunner(
                         request.memory = observation.memory
                     } else if (!reading.ready || verification?.blocked==true || mode!=HarvestMode.MAP ||
                         request.survey?.let { System.currentTimeMillis()-it.time>5000L } == true) request.survey = null
-                    if (target == request.target && mode == HarvestMode.MAP) request.hint = hint
+                    if (mode==HarvestMode.MAP) {
+                        if (target!=null) request.hint=hint
+                        else if (hint?.moved==true && review) request.proposal=hint
+                    }
                     if (request.mode == mode) request.verification = verification
                     if (request.farm != null) FloatingOverlayService.mapFrame(request)
                     if (!valid()) return@post
