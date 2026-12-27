@@ -1,0 +1,14 @@
+{
+  "id": "building.barn",
+  "name_th": "โรงนา",
+  "name_en": "Barn",
+  "category": "building",
+  "kind": "BARN",
+  "version": 1,
+  "states": [
+    "idle",
+    "active"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

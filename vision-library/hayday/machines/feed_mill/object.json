@@ -1,0 +1,15 @@
+{
+  "id": "machine.feed_mill",
+  "name_th": "เครื่องทำอาหารสัตว์",
+  "name_en": "Feed mill",
+  "category": "machine",
+  "kind": "FEED_MILL",
+  "version": 1,
+  "states": [
+    "idle",
+    "working",
+    "ready"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

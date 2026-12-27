@@ -1,0 +1,277 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "id": "animal.chicken",
+      "category": "animal",
+      "name_th": "เล้าไก่",
+      "name_en": "Chicken coop",
+      "version": 1,
+      "files": [
+        {
+          "path": "animals/chicken/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 270,
+          "sha256": "88ba704506ea31d45d9ffe8e61d33359db405fab8f0eadca223c54c1bf486eea"
+        }
+      ],
+      "bytes": 270
+    },
+    {
+      "id": "animal.cow",
+      "category": "animal",
+      "name_th": "คอกวัว",
+      "name_en": "Cow pasture",
+      "version": 1,
+      "files": [
+        {
+          "path": "animals/cow/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 258,
+          "sha256": "2e529f53cc3fded95a280e18db08a0a824e1b7e8abfab44fee86bbb5d04f16c1"
+        }
+      ],
+      "bytes": 258
+    },
+    {
+      "id": "animal.pig",
+      "category": "animal",
+      "name_th": "คอกหมู",
+      "name_en": "Pig pen",
+      "version": 1,
+      "files": [
+        {
+          "path": "animals/pig/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 250,
+          "sha256": "44546bc4fff5fead695763493547c32eae473c68c728bf95a3c0bdf9ef3f0451"
+        }
+      ],
+      "bytes": 250
+    },
+    {
+      "id": "building.barn",
+      "category": "building",
+      "name_th": "โรงนา",
+      "name_en": "Barn",
+      "version": 1,
+      "files": [
+        {
+          "path": "buildings/barn/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 237,
+          "sha256": "64e3ae60167666354c637981826b34ff504e2d7fcb40c916adf6147c8699ac0c"
+        }
+      ],
+      "bytes": 237
+    },
+    {
+      "id": "building.board",
+      "category": "building",
+      "name_th": "ป้ายคำสั่งซื้อ",
+      "name_en": "Order board",
+      "version": 1,
+      "files": [
+        {
+          "path": "buildings/board/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 273,
+          "sha256": "26b08633c589129ed6d271d1f1535d0fffeaef21439add4d32f09c2c1478e771"
+        }
+      ],
+      "bytes": 273
+    },
+    {
+      "id": "building.shop",
+      "category": "building",
+      "name_th": "ร้านค้าริมทาง",
+      "name_en": "Roadside shop",
+      "version": 1,
+      "files": [
+        {
+          "path": "buildings/shop/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 270,
+          "sha256": "4a097f38799c3667cd13acc5df121203378116c7ce70cfd5befbda0eec7dec9f"
+        }
+      ],
+      "bytes": 270
+    },
+    {
+      "id": "building.silo",
+      "category": "building",
+      "name_th": "ไซโล",
+      "name_en": "Silo",
+      "version": 1,
+      "files": [
+        {
+          "path": "buildings/silo/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 234,
+          "sha256": "d19a146467276115888e1c19532ca5948c185dc7324b1a4ea4d5354c88458bc2"
+        }
+      ],
+      "bytes": 234
+    },
+    {
+      "id": "building.truck",
+      "category": "building",
+      "name_th": "รถส่งสินค้า",
+      "name_en": "Delivery truck",
+      "version": 1,
+      "files": [
+        {
+          "path": "buildings/truck/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 267,
+          "sha256": "8164013d5b8796368986a47188afa0f32a383f891e7c29db0ddfbfc6f36a877b"
+        }
+      ],
+      "bytes": 267
+    },
+    {
+      "id": "crop.carrot",
+      "category": "crop",
+      "name_th": "แครอท",
+      "name_en": "Carrot",
+      "version": 1,
+      "files": [
+        {
+          "path": "crops/carrot/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 261,
+          "sha256": "8a5189d2fcb99ae807d1acbb61a99ef7979e27ab754765431c256267fb65ec2d"
+        }
+      ],
+      "bytes": 261
+    },
+    {
+      "id": "crop.corn",
+      "category": "crop",
+      "name_th": "ข้าวโพด",
+      "name_en": "Corn",
+      "version": 1,
+      "files": [
+        {
+          "path": "crops/corn/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 263,
+          "sha256": "f3c3adea5188ebb12058fdc5812442f3a8be44922f82331a16a0cf455f219938"
+        }
+      ],
+      "bytes": 263
+    },
+    {
+      "id": "crop.sugarcane",
+      "category": "crop",
+      "name_th": "อ้อย",
+      "name_en": "Sugarcane",
+      "version": 1,
+      "files": [
+        {
+          "path": "crops/sugarcane/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 264,
+          "sha256": "7344874ea213247671cdff852ccbba5b34b75aacd0810bdf2a7d5d4d9fe471bf"
+        }
+      ],
+      "bytes": 264
+    },
+    {
+      "id": "crop.wheat",
+      "category": "crop",
+      "name_th": "ข้าวสาลี",
+      "name_en": "Wheat",
+      "version": 1,
+      "files": [
+        {
+          "path": "crops/wheat/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 268,
+          "sha256": "28113aee76d4365c868a8fd0d4b3cf9a80d8fd14ebf2e12b4362f01b38ac1bf6"
+        }
+      ],
+      "bytes": 268
+    },
+    {
+      "id": "machine.bakery",
+      "category": "machine",
+      "name_th": "เตาอบ",
+      "name_en": "Bakery",
+      "version": 1,
+      "files": [
+        {
+          "path": "machines/bakery/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 255,
+          "sha256": "1ce38dcb87da353c5e4e99ba6372bbd0d6d1535e26aaa248667774c4dfcfc404"
+        }
+      ],
+      "bytes": 255
+    },
+    {
+      "id": "machine.dairy",
+      "category": "machine",
+      "name_th": "เครื่องผลิตนม",
+      "name_en": "Dairy",
+      "version": 1,
+      "files": [
+        {
+          "path": "machines/dairy/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 278,
+          "sha256": "33fa11fe21ffcdf68d5933a2aeb05fd4074ae8b21fa1fec3e6b91a4214eef389"
+        }
+      ],
+      "bytes": 278
+    },
+    {
+      "id": "machine.feed_mill",
+      "category": "machine",
+      "name_th": "เครื่องทำอาหารสัตว์",
+      "name_en": "Feed mill",
+      "version": 1,
+      "files": [
+        {
+          "path": "machines/feed_mill/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 306,
+          "sha256": "3c3057f1c78b282d1fa224a62f3fa29e219def6f0c60211d8d2cdf90add46b54"
+        }
+      ],
+      "bytes": 306
+    },
+    {
+      "id": "machine.sugar_mill",
+      "category": "machine",
+      "name_th": "โรงงานน้ำตาล",
+      "name_en": "Sugar mill",
+      "version": 1,
+      "files": [
+        {
+          "path": "machines/sugar_mill/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 285,
+          "sha256": "70cbbe78bc2dc1c6b2a4a5cf5821fc9e093cf6df0cc16486a49db737fa4f6bba"
+        }
+      ],
+      "bytes": 285
+    }
+  ]
+}

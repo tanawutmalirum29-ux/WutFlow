@@ -1,0 +1,15 @@
+{
+  "id": "machine.sugar_mill",
+  "name_th": "โรงงานน้ำตาล",
+  "name_en": "Sugar mill",
+  "category": "machine",
+  "kind": "MACHINE",
+  "version": 1,
+  "states": [
+    "idle",
+    "working",
+    "ready"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

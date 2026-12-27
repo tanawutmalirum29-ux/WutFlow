@@ -1,0 +1,15 @@
+{
+  "id": "animal.pig",
+  "name_th": "คอกหมู",
+  "name_en": "Pig pen",
+  "category": "animal",
+  "kind": "PEN",
+  "version": 1,
+  "states": [
+    "idle",
+    "hungry",
+    "ready"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

@@ -1,0 +1,15 @@
+{
+  "id": "animal.cow",
+  "name_th": "คอกวัว",
+  "name_en": "Cow pasture",
+  "category": "animal",
+  "kind": "COW_PEN",
+  "version": 1,
+  "states": [
+    "idle",
+    "hungry",
+    "ready"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}
