@@ -40,6 +40,9 @@ internal class LivePlotOverlay(
 
     fun measurement() = LivePlotMeasurement(viewport, quad)
 
+    fun isAttached(): Boolean = outline?.isAttachedToWindow == true &&
+        handles.size == 4 && handles.all { it.view.isAttachedToWindow }
+
     fun reset() {
         quad = viewport.defaultPlot()
         refreshAll()
