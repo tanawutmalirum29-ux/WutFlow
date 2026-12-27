@@ -50,11 +50,7 @@ internal class LivePlotOverlay(
         outline?.invalidate()
     }
 
-    fun beginGrid(measured: Boolean = false): Boolean {
-        val preset = if (measured && kotlin.math.abs(viewport.displayWidth.toDouble()/viewport.displayHeight-1280.0/720.0) < .07)
-            WheatGrid.tile else quad
-        return applyGrid(FieldGrid.begin(preset,viewport))
-    }
+    fun beginGrid(): Boolean = applyGrid(FieldGrid.begin(quad,viewport))
 
     private fun applyGrid(next: FieldGrid?): Boolean {
         if (next == null) return false

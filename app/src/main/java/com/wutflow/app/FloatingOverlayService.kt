@@ -1134,7 +1134,7 @@ class FloatingOverlayService : Service() {
         try {
             val frame = LivePlotOverlay(overlayContext, windowManager, ::refreshPlotReadout)
             livePlot = frame
-            frame.beginGrid(measured = true)
+            frame.beginGrid()
             showOverlay()
         } catch (_: RuntimeException) {
             closePlotCalibration()

@@ -29,8 +29,8 @@ android {
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.3.0"
+        versionCode = 9
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
@@ -67,6 +67,12 @@ android {
     }
     lint { abortOnError = true }
 }
+
+// Inspect the upstream embedder before pinning it for distribution.
+val inspectVision by tasks.registering(Exec::class) {
+    commandLine("python3", rootProject.file("tools/vision_model.py"))
+}
+tasks.configureEach { if (name == "preDebugBuild") dependsOn(inspectVision) }
 
 tasks.configureEach {
     if (name == "preReleaseBuild" || name == "packageRelease" || name == "bundleRelease" || name == "assembleRelease") {
