@@ -6,11 +6,28 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-internal data class Suggestion(val identity: Identity,val similarity: Int,val shapeMatches: Boolean = true)
+internal data class Suggestion(val identity: Identity,val similarity: Int,val shapeMatches: Boolean = true,val embedding: Boolean=false)
 internal data class Recognition(val options: List<Suggestion>,val selected: Identity?,val known: List<Identity>)
 
 /** Does not acquire a screen, persist the live frame or provide a camera correction. */
-internal class SmartSelection(private val files: File) {
+internal class SmartSelection(private val files: File,private val app: android.content.Context? = null) : AutoCloseable {
+    private var engine: VisionEngine? = null
+    override fun close() {
+        engine?.close()
+        engine = null
+    }
+
+    private fun embeddings(plan: FarmPlan,frame: HarvestFrame,geometry: AnchorGeometry): List<Suggestion> {
+        val context = app ?: return emptyList()
+        if (!MobileVision.enabled(context)) return emptyList()
+        val samples = FarmStore(context).use { it.memory(plan) }.toMutableList()
+        samples += runCatching { VectorMemory.shipped(context) }.getOrDefault(emptyList())
+        val file = VectorMemory.imported(context)
+        if (file.isFile) samples += runCatching { file.inputStream().use(VectorMemory::read) }.getOrDefault(emptyList())
+        if (samples.isEmpty()) return emptyList()
+        val current = engine ?: MobileVision.open(context).also { engine = it }
+        return VectorMemory.nearest(samples) { current.encode(frame,if (it) geometry.subject else geometry.crop) }
+    }
     private val packs = VisionPacks(files)
     private val privateRoot = File(files,"farm.db-anchors")
 
@@ -83,8 +100,14 @@ internal class SmartSelection(private val files: File) {
         }
         val match = neural?.predict(frame,g.subject,now)
         if (match != null) results += match
-        val decision = decide(results,ai,known.distinctBy { it.id })
-        return if (match != null && match.identity.id != decision.selected?.id) decision.copy(selected=null) else decision
+        val vectors = runCatching { embeddings(plan,frame,g) }.getOrDefault(emptyList())
+        val byVector = vectors.firstOrNull()
+        val byImage = decide(results,ai,known).selected
+        val decision = decide(vectors+results,ai,known.distinctBy { it.id })
+        val conflict = (match != null && match.identity.id != decision.selected?.id) ||
+            (byVector != null && (!byVector.shapeMatches || byVector.identity.id != decision.selected?.id ||
+                (byImage != null && byImage.id != byVector.identity.id)))
+        return if (conflict) decision.copy(selected=null) else decision
     }
     companion object {
         fun decide(raw: List<Suggestion>,ai: Place?,known: List<Identity>): Recognition {

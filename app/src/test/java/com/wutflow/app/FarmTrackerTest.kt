@@ -97,6 +97,30 @@ class FarmTrackerTest {
         assertNull(BoardVision.find(HarvestFrame(w,h,IntArray(w*h) { 0xEAA616 })))
     }
 
+    @Test fun manualBoardIsMovableScalableAndNeverSuppliesAnUnverifiedPose() {
+        val start = BoardGuide.initial(view)
+        val moved = BoardGuide.drag(start,view,0,72.0,40.0)
+        assertEquals(72.0,(moved.cx-start.cx)*1280,.01)
+        assertEquals(40.0,(moved.cy-start.cy)*720,.01)
+        val larger = BoardGuide.drag(moved,view,1,22.0,-16.0)
+        assertTrue(larger.width > start.width && larger.height > start.height)
+        val real = scene().also { board(it) }
+        val measured = requireNotNull(BoardVision.find(real))
+        val bad = FarmTracker(hint=measured.copy(cx=.75))
+        repeat(4) {
+            val reading = bad.read(real)
+            assertFalse(reading.calibrated)
+            assertNull(reading.reference)
+        }
+        val tracker = FarmTracker(hint=measured.copy(width=measured.width*1.1))
+        val reading = tracker.read(real)
+        assertTrue(reading.boardMatched)
+        assertNull(reading.pendingBoard)
+        assertEquals(measured,reading.reference)
+        val shifted = tracker.read(scene(51,-12).also { board(it,299,91) })
+        assertEquals(51.0,requireNotNull(shifted.pose).x*w,2.0)
+    }
+
     @Test fun detectsPanUnderFixedHudAndMenuThenReturnsToSameCell() {
         val tracker = FarmTracker()
         val initial = scene()

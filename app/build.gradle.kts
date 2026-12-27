@@ -20,7 +20,20 @@ val verifyReleaseSigning by tasks.registering {
     }
 }
 
+val visionDigest = "bbbb4c51a55a53905af1daec995ca1aae355046f8839bb8c9f5ce9271394bc40"
+val visionAssets = layout.buildDirectory.dir("generated/wutflow/vision-assets")
+val packageVision by tasks.registering(Exec::class) {
+    val output = visionAssets.get().file("vision/mobilenet-v3-small.tflite").asFile
+    val script = rootProject.file("tools/vision_model.py")
+    inputs.file(script)
+    inputs.property("sha256", visionDigest)
+    outputs.file(output)
+    commandLine(if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3",
+        script, "--sha256", visionDigest, "--output", output)
+}
+
 android {
+    sourceSets.getByName("main").assets.srcDir(visionAssets)
     namespace = "com.wutflow.app"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
@@ -31,6 +44,7 @@ android {
         targetSdk = 36
         versionCode = 9
         versionName = "0.4.0"
+        buildConfigField("String", "EMBEDDER_SHA", "\"$visionDigest\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
@@ -68,11 +82,7 @@ android {
     lint { abortOnError = true }
 }
 
-// Inspect the upstream embedder before pinning it for distribution.
-val inspectVision by tasks.registering(Exec::class) {
-    commandLine("python3", rootProject.file("tools/vision_model.py"))
-}
-tasks.configureEach { if (name == "preDebugBuild") dependsOn(inspectVision) }
+tasks.configureEach { if (name == "preBuild") dependsOn(packageVision) }
 
 tasks.configureEach {
     if (name == "preReleaseBuild" || name == "packageRelease" || name == "bundleRelease" || name == "assembleRelease") {

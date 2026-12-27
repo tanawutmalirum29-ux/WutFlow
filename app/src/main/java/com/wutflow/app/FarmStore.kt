@@ -11,7 +11,8 @@ internal data class Drift(val time: Long, val dx: Double, val dy: Double, val zo
 
 /** The registry points only at complete, immutable sets of private crops. */
 internal class FarmStore(context: Context, name: String = "farm.db") :
-    SQLiteOpenHelper(context.applicationContext,name,null,2) {
+    SQLiteOpenHelper(context.applicationContext,name,null,3) {
+    private val app = context.applicationContext
     private val root = File(context.filesDir,"$name-anchors")
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -24,10 +25,17 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
             id INTEGER PRIMARY KEY, anchor_id TEXT NOT NULL, time INTEGER NOT NULL,
             dx REAL NOT NULL, dy REAL NOT NULL, zoom REAL NOT NULL)""")
         db.execSQL("CREATE INDEX by_anchor ON drift(anchor_id,id)")
+        createVectors(db)
+    }
+
+    private fun createVectors(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE embeddings (
+            anchor_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, features BLOB NOT NULL)""")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE objects ADD COLUMN identity TEXT")
+        if (oldVersion < 3) createVectors(db)
     }
 
     fun load(): FarmPlan? = synchronized(gate) {
@@ -55,7 +63,58 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
         return File(root,key)
     }
 
-    fun save(plan: FarmPlan, learned: LearnedObject? = null) = synchronized(gate) {
+    /** The label is joined at lookup time, so renaming an object does not stale its features. */
+    fun memory(plan: FarmPlan): List<MemorySample> {
+        val active = plan.places.values.mapNotNull { item -> item.anchor?.key?.let { it to item.label } }.toMap()
+        val samples = mutableListOf<MemorySample>()
+        readableDatabase.rawQuery("SELECT anchor_id,features FROM embeddings WHERE fingerprint=?",
+            arrayOf(MobileVision.fingerprint)).use { r ->
+            while (r.moveToNext()) {
+                val id = active[r.getString(0)] ?: continue
+                val vector = runCatching { VectorMemory.decode(r.getBlob(1)) }.getOrNull() ?: continue
+                samples.add(MemorySample(id,vector))
+            }
+        }
+        return samples
+    }
+
+    /** One representative vector per confirmed instance. Keep each original crop for later reindexing. */
+    fun index(plan: FarmPlan,onlyKey: String?=null,force: Boolean=false) {
+        if (!MobileVision.enabled(app)) return
+        val indexed = mutableSetOf<String>()
+        if (!force) readableDatabase.rawQuery("SELECT anchor_id FROM embeddings WHERE fingerprint=?",
+            arrayOf(MobileVision.fingerprint)).use { r -> while (r.moveToNext()) indexed.add(r.getString(0)) }
+        val keys = plan.places.values.mapNotNull { it.anchor?.key }.filter { it !in indexed && (onlyKey==null || onlyKey==it) }
+        if (keys.isEmpty()) return
+        MobileVision.open(app).use { engine ->
+            for (key in keys) {
+                if (Thread.currentThread().isInterrupted || !MobileVision.enabled(app)) break
+                val sum = FloatArray(MobileVision.DIM)
+                var count = 0
+                for (slot in 1..5) {
+                    val subject = File(directory(key),"$slot/object.png")
+                    if (!subject.isFile) continue
+                    val v = runCatching { engine.read(subject) }.getOrNull() ?: continue
+                    for (i in v.indices) sum[i] += v[i]
+                    count++
+                }
+                if (count == 0) continue
+                val blob = VectorMemory.encode(VectorMemory.unit(sum))
+                // The point may have been removed or replaced while the worker was running.
+                writableDatabase.execSQL("""INSERT OR REPLACE INTO embeddings(anchor_id,fingerprint,features)
+                    SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM objects WHERE anchor_id=?)""",
+                    arrayOf<Any>(key,MobileVision.fingerprint,blob,key))
+            }
+        }
+    }
+
+    fun save(plan: FarmPlan, learned: LearnedObject? = null) {
+        writeFarm(plan,learned)
+        // Saving the user's map must survive disabled or unavailable inference.
+        if (learned != null) runCatching { index(plan,learned.anchor.key) }
+    }
+
+    private fun writeFarm(plan: FarmPlan, learned: LearnedObject?) = synchronized(gate) {
         require(plan.usable && plan.places.size <= FarmPlan.MAX_PLACES)
         val db = writableDatabase
         val retired = mutableSetOf<String>()
@@ -99,7 +158,10 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
                         }
                     })
                 }
-                for (key in retired) db.delete("drift","anchor_id=?",arrayOf(key))
+                for (key in retired) {
+                    db.delete("drift","anchor_id=?",arrayOf(key))
+                    db.delete("embeddings","anchor_id=?",arrayOf(key))
+                }
                 db.setTransactionSuccessful()
             } finally { db.endTransaction() }
             committed = true

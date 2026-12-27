@@ -115,10 +115,21 @@ class PrototypeDeviceTest {
             device.pressHome()
             device.waitForIdle(1_000)
             openBubble()
-            findText("เก็บเกี่ยวอัตโนมัติ")
-            assertFalse(device.hasObject(By.text("Flow Studio")))
             findText("วางผังฟาร์ม")
+            assertFalse(device.hasObject(By.text("เก็บเกี่ยวอัตโนมัติ")))
+            assertFalse(device.hasObject(By.text("Flow Studio")))
+            findText("ครอบป้าย")
+            findText("จัดการ AI • MobileNetV3")
             shot("00-general-window")
+            click("ครอบป้าย")
+            findText("ใช้กรอบป้ายนี้")
+            assertTrue(device.wait(Until.hasObject(By.descStartsWith("Board corner ")),6000))
+            shot("00-board")
+            click("ใช้กรอบป้ายนี้")
+            findText("ล็อกผังกับเกม")
+            click("ปิดกรอบ")
+            click("โปรไฟล์เดิม • พิกัดจอ")
+            findText("เก็บเกี่ยวอัตโนมัติ")
             device.wait(Until.findObject(By.descStartsWith("เลือกโปรไฟล์ • ")), 5_000)!!.click()
             click("ข้าวสาลี • กลางจอ")
             click("เก็บต่อเนื่อง")
@@ -134,6 +145,11 @@ class PrototypeDeviceTest {
             assertTrue(eventually { !visibleOverlay() })
             device.setOrientationNatural()
             main(debug = false)
+            click("จัดการ AI • MobileNetV3")
+            findText("พร้อมใช้ออฟไลน์ • มีโมเดลใน APK")
+            findText("ดาวน์โหลดโมเดลซ้ำจาก Google")
+            shot("00-vision")
+            device.pressBack()
             scrollTo("คลังข้อมูลเกม")
             click("คลังข้อมูลเกม")
             findText("ตรวจเวอร์ชันจาก GitHub")
@@ -171,6 +187,12 @@ class PrototypeDeviceTest {
                 }
                 FarmStore(context,database).use { db ->
                     val loaded = requireNotNull(db.load())
+                    val examples = db.memory(loaded)
+                    assertEquals("MobileNet vector persisted in SQLite",1,examples.size)
+                    val packed = VectorMemory.pack(examples)
+                    assertFalse(String(packed).contains(id))
+                    val imported = VectorMemory.read(packed.inputStream())
+                    assertEquals(Place.COW_PEN,imported.single().label.kind)
                     assertEquals(cells,loaded.places.getValue(cell).cells(cell).toSet())
                     assertEquals(id,loaded.places[cell]?.anchor?.key)
                     assertEquals(14.0,db.history(id).single().dx,.001)
@@ -221,6 +243,22 @@ class PrototypeDeviceTest {
 
     /** Synthetic mean of the three RGB channels. Only the test APK contains this 512-byte graph. */
     private fun verifyOfflineClassifier() {
+        MobileVision.open(context).use { engine ->
+            val crop = CropRegion(0,0,96,96)
+            fun vector(dx: Int,vertical: Boolean) = engine.encode(HarvestFrame(96,96,IntArray(96*96) {
+                val p = if (vertical) it%96 else it/96
+                if ((p+dx)%24<12) 0xffddaa33.toInt() else 0xff1f7031.toInt()
+            }),crop)
+            val a = vector(0,true)
+            val b = vector(1,true)
+            val c = vector(0,false)
+            assertEquals(1024,a.size)
+            assertEquals(1.0,VectorMemory.cosine(a,a),1e-5)
+            val one = MemorySample(Identity.local(Place.BARN),a)
+            val other = MemorySample(Identity.local(Place.TREE),c)
+            val imported = VectorMemory.read(VectorMemory.pack(listOf(one,other)).inputStream())
+            assertEquals(Place.BARN,VectorMemory.nearest(imported) { b }.first().identity.kind)
+        }
         val root = File(context.cacheDir,"model-${java.util.UUID.randomUUID()}").apply { mkdirs() }
         try {
             val labels = listOf(Place.BARN,Place.TREE,Place.WATER).map { Identity.local(it).json() }
@@ -315,7 +353,8 @@ class PrototypeDeviceTest {
             click("เปิด W และเข้าเกม")
             assertTrue("General W visible", eventually { visibleOverlay() })
             openBubble()
-            findText("เก็บเกี่ยวอัตโนมัติ")
+            findText("ครอบป้าย")
+            findText("จัดการ AI • MobileNetV3")
             shot("00-general-panel")
             click("WutFlow • ลากย้าย / แตะย่อ")
             click("Debug")

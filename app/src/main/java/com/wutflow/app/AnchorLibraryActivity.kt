@@ -213,11 +213,14 @@ class AnchorLibraryActivity : Activity() {
     private fun learningPanel(plan: FarmPlan?, extra: Int) {
         val items = plan?.places?.values.orEmpty().filter { !it.anchor?.examples.isNullOrEmpty() }
         val count = items.map { it.kind }.distinct().size
-        label(tr("AI ในเครื่อง • สอนแล้ว ","Local AI • taught ") + count + tr(" ประเภท"," categories") +
+        button(tr("จัดการ AI • MobileNetV3","Manage AI • MobileNetV3")) {
+            startActivity(android.content.Intent(this,VisionActivity::class.java))
+        }
+        label(tr("ตัวจำแนกสี • สอนแล้ว ","Color classifier • taught ") + count + tr(" ประเภท"," categories") +
             if (extra > 0) tr(" • จุดต้นแบบเสริม "," • imported centers ") + extra else "")
         if (extra < 0) label(tr("อ่านโมเดลไม่ได้ • ลบหรือนำเข้าใหม่","Model unreadable • remove or reinstall."))
-        if (count < 2 && extra <= 0) label(tr("ยืนยันอย่างน้อย 2 ประเภทเพื่อช่วยตรวจภาพ เช่น ดินว่างและถนน",
-            "Teach at least two categories, such as soil and road."))
+        if (count < 2 && extra <= 0) label(tr("ตัวจำแนกสีใช้ 2 ประเภท ส่วน MobileNetV3 เริ่มได้จากตัวอย่างเดียว",
+            "Color classification uses two classes. MobileNetV3 can match a single example."))
         if (items.isNotEmpty()) button(tr("ส่งออกภาพอ้างอิงพร้อมพิกัด","Export references with coordinates")) {
             AlertDialog.Builder(this).setMessage(tr(
                 "ไฟล์ ZIP มีภาพจริง ภาพรอบข้าง กริด และพิกัดฟาร์มส่วนตัว ตรวจสอบก่อนแชร์",

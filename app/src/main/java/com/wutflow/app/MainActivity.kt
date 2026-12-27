@@ -237,15 +237,25 @@ class MainActivity : Activity() {
                 else -> diagnostics(content)
             }
         } else {
-            content.addBlock(ui.banner(), 14)
             val running = FloatingOverlayService.isRunning()
-            card(content, tr("ใช้งานในเกม", "In-game controls")) {
-                addBlock(label(tr("เปิด Hay Day แล้วแตะปุ่ม W ลอยบนจอ เลือกโปรไฟล์เพื่อเก็บเกี่ยวหรือปลูกข้าวสาลีในเกม",
-                    "Open Hay Day and tap the floating W to select a profile to harvest or sow wheat."), 15f, subtle), 14)
+            card(content, tr("ผังฟาร์มและ AI", "Farm map and AI") + "   ·   " + BuildConfig.VERSION_NAME) {
+                addBlock(label(tr("แตะ W แล้วเลือก วางผังฟาร์ม หรือ ครอบป้าย ลากกริดให้ตรงแล้วกดล็อกผังกับเกม",
+                    "Tap W and choose Map farm or Frame board. Drag the grid into place, then lock it."), 15f, subtle), 8)
                 addBlock(button(if (running) tr("กลับเข้า Hay Day", "Return to Hay Day")
                     else tr("เปิด W และเข้าเกม", "Open W and game"), true) {
                     if (running) enterGame() else startOverlay()
                 }.apply { isEnabled = !startingOverlay }, 0)
+                addBlock(button(tr("จัดการ AI • MobileNetV3", "Manage AI • MobileNetV3")) {
+                    startActivity(Intent(this@MainActivity, VisionActivity::class.java))
+                })
+                val library = row()
+                library.addCell(button(tr("คลังข้อมูลเกม","Game library")) {
+                    startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
+                })
+                library.addCell(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
+                    startActivity(Intent(this@MainActivity,AnchorLibraryActivity::class.java))
+                }, last = true)
+                addBlock(library)
                 if (running) addBlock(button(tr("ปิดหน้าต่าง W", "Close W")) {
                     FloatingOverlayService.stop(this@MainActivity)
                 }, 0)
@@ -263,12 +273,6 @@ class MainActivity : Activity() {
                         .onFailure { Toast.makeText(this@MainActivity, tr("เปิดการตั้งค่า Android ด้วยตนเอง", "Open Android settings manually"), Toast.LENGTH_LONG).show() }
                 }, 0)
             }
-            content.addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
-                startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
-            })
-            content.addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
-                startActivity(Intent(this,AnchorLibraryActivity::class.java))
-            })
             content.addBlock(label(tr("ใช้ใน Android เครื่องเดียวกับเกม • การเล่นอัตโนมัติอาจทำให้บัญชีเกมถูกระงับ",
                 "Install on the same Android device as the game. Automation may result in account suspension."), 13f, subtle))
         }
@@ -293,7 +297,10 @@ class MainActivity : Activity() {
                 else startOverlay()
             }.apply { isEnabled = !startingOverlay }, 0)
         }
-        card(parent, tr("ผังฟาร์ม", "Farm map")) {
+        card(parent, tr("ผังฟาร์ม", "Farm map") + "   ·   " + BuildConfig.VERSION_NAME) {
+            addBlock(button(tr("จัดการ AI • MobileNetV3", "Manage AI • MobileNetV3")) {
+                startActivity(Intent(this@MainActivity, VisionActivity::class.java))
+            })
             addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
                 startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
             })
