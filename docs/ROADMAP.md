@@ -1,5 +1,5 @@
 # WutFlow — แผนพัฒนา
-สถานะ: ข้อกำหนดเบื้องต้น ยังไม่ใช่แอปที่สร้างหรือทดสอบแล้ว
+สถานะ: กำลังพัฒนาต้นแบบ 0.1.0; แยกสิ่งที่มีในซอร์สออกจากผลทดสอบจริงในรายงานแต่ละรอบ
 
 ## เป้าหมาย
 แอป Android อเนกประสงค์สำหรับอ่านภาพหน้าจอ สร้าง workflow แบบไม่ใช้ AI และควบคุมการสัมผัสที่ผู้ใช้อนุญาต เน้น Hay Day เป็นโปรไฟล์แรก แต่ไม่ผูก core กับเกมใด ไม่ใช้ API เกม ไม่รูท ไม่แก้ APK ไม่ส่งภาพออกเครื่องโดยปริยาย
@@ -17,6 +17,22 @@ Hay Day ห้ามบอตตามข้อกำหนด Supercell: https:
 - AI Lite: optional LiteRT INT8 MobileNetV3 Small หรือ detector nano ที่ฝึกเอง; โหลดเมื่อจำเป็น, ปิดเป็นค่าเริ่มต้น; ไม่ใช้ LLM
 - Performance: latest-frame-only, reuse buffers, crop ROI, downscale, adaptive sampling, ไม่ทำงานซ้อน, หยุดเมื่อร้อน/หน่วยความจำต่ำ; ไม่ต้องใช้ cloud
 
+## Floating UI — ฟังก์ชันหลักตั้งแต่ 0.1.0
+- Android native overlay (Settings → Display over other apps), ไอคอน W ลอยเหนือแอปที่ผู้ใช้อนุญาต; เปิด/ปิดอย่างชัดเจน, ลากย้าย, เก็บขอบจอ, บันทึกตำแหน่งตามสัดส่วนจอ, ปรับขนาด/ความโปร่งใส และจัดพื้นที่สัมผัสเฉพาะหน้าต่างลอย
+- แผงควบคุมลอย: เริ่ม/พัก/หยุด/ฉุกเฉิน, เลือกโปรไฟล์และชุดคำสั่ง, แสดงสถานะ/ขั้นตอน, เปิดตรวจจับภาพ, Capture, ROI, คลังภาพ, Settings, เปิดแอปหลัก/กลับแอปเป้าหมายที่ผู้ใช้เลือก; ตัวเลข CPU/RAM/FPS เป็น option เท่านั้นและแยกตัวเลขวัดจริงจากประมาณการ
+- ออกแบบ state กลางให้ overlay, แอปหลัก, capture service และ Flow Studio สอดคล้องกัน ไม่จำลองสถานะว่ากำลังทำงานเมื่อไม่มี executor จริง; สิทธิ์ overlay, capture, touch เป็นคนละสิทธิ์ และถอนสิทธิ์ได้
+
+## Screen Capture Studio
+- ผู้ใช้ยืนยัน MediaProjection ต่อ session ตาม Android; foreground notification มี Stop; ปิดเมื่อจอล็อก/สิทธิ์ถูกถอน/บริการตาย, ตรวจสถานะเครื่องร้อนแล้วหยุดหรือปรับ sampling; ปิด overlay ก่อนจับภาพและแสดงกลับเมื่อเสร็จหรือหยุด/ผิดพลาด
+- ภาพต้นฉบับบันทึกใน app-private storage เฉพาะเมื่อผู้ใช้สั่ง; ไม่อัปโหลดภาพออกเครื่องอัตโนมัติ ไม่เก็บ frame ทุกเฟรม; จำกัด resolution/memory, recycle และปิด ImageReader/VirtualDisplay/MediaProjection เมื่อเสร็จ
+- Studio: ซูม, ลากกรอบ/crop, ตั้งชื่อวัตถุ, หมวดตามโปรไฟล์, หลายตัวอย่างต่อวัตถุ, ROI และ confidence ขั้นต่ำ, สาธิตตรวจจับพร้อม bounding box และ confidence จริง, เก็บ reference image แยกจากผลจับภาพ
+- Vision แบบไม่ใช้ AI เป็นค่าเริ่มต้น: pixel/color, template matching และ ROI, scale/zoom จำกัด, unknown เมื่อไม่ผ่าน threshold และ analysis เฉพาะเมื่อจำเป็น
+
+## Flow Studio — Visual Editor
+- editor แบบ node/รายการขั้นตอน: เงื่อนไข AND/OR, รอ, ตรวจจับภาพจากคลัง, branch, loop แบบจำกัดครั้ง, timeouts, cancel; validate import JSON และแยก detection engine ออกจาก action executor
+- บันทึกพิกัดสัมผัส/ท่าทาง normalized สำหรับแอปที่ได้รับอนุญาต; ตรวจ package/orientation/insets ก่อนทุก action; dry run, step-by-step, preview, undo, บันทึก/นำเข้า/ส่งออกโปรไฟล์และคำสั่ง
+- ไม่เปิดการควบคุมเกมจริงโดยพลการ; ฟาร์มจำลองและแอปที่ได้รับอนุญาตเท่านั้นเป็นเป้าหมายทดสอบ touch, Hay Day เริ่ม read-only
+
 ## Hay Day first
 1. เก็บภาพตัวอย่างที่ผู้ใช้อนุญาตจากหลายความละเอียด/ภาษา/ระดับ zoom; ไม่เผยแพร่ภาพเกมโดยไม่มีสิทธิ์
 2. จำแนกหน้าฟาร์ม ยุ้งฉาง ไซโล เครื่องผลิต ร้านริมทาง หนังสือพิมพ์ และ dialog; unknown state ต้องหยุดหรือขอผู้ใช้
@@ -26,9 +42,9 @@ Hay Day ห้ามบอตตามข้อกำหนด Supercell: https:
 6. ไม่ซื้อของ ใช้เพชร ส่งสินค้า หรือดำเนินธุรกรรมโดยไม่ยืนยัน; ไม่พัฒนาการหลบระบบตรวจจับหรือ bypass การป้องกันเกม
 
 ## Roadmap และเกณฑ์ผ่าน
-- P0: Android project + Gradle wrapper + CI, หน้าหลัก/สิทธิ์/diagnostics, simulator; build debug APK และ unit tests ผ่าน
-- P1: capture + vision เบื้องต้น + screenshot fixture tests; ไม่มีการสะสม frame; หยุด capture ได้ทันที
-- P2: rule engine + studio + profile import/export; ทดสอบ timeout, loop limit, cancellation, invalid JSON, rotation
+- P0: Android project + Gradle wrapper + CI, หน้าหลัก/สิทธิ์/diagnostics, simulator, Floating W และ Control Panel, prototype Capture Studio/Flow Studio; build debug APK/unit tests/lint และ signed release APK ผ่านก่อนส่งมอบรุ่น 0.1.0
+- P1: ขยาย Capture Studio, vision + screenshot fixture tests, multiple templates, ROI/scale/threshold, ทดสอบไม่มี overlay ติดภาพ, ไม่สะสม frame, หยุด capture ได้ทันที
+- P2: ขยาย Visual Flow Editor, rule engine + profile import/export; ทดสอบ timeout, loop limit, cancellation, invalid JSON, rotation, capture fixture integration, dry-run/step
 - P3: touch engine สำหรับ simulator/แอปที่อนุญาต; ทดสอบ tap/swipe, package guard, emergency stop, permission revoke
 - P4: Hay Day read-only profile + farm planner; วัด precision/recall จากภาพทดสอบที่แยกจากภาพฝึก; เป้าหมาย precision >=95% สำหรับสถานะหลัก และแสดง unknown เมื่อไม่มั่นใจ
 - P5: optional OCR/AI Lite เฉพาะเมื่อวิธีธรรมดาไม่พอ; เปรียบเทียบ latency, RAM, battery ก่อนเปิดใช้
@@ -43,5 +59,11 @@ Hay Day ห้ามบอตตามข้อกำหนด Supercell: https:
 - หากไม่ผ่าน ลด sampling/ROI/feature ก่อนเพิ่ม AI; ทดสอบจอหมุน, app switch, battery saver, Android 14+ consent, process death
 - ไม่ต้องมีเซิร์ฟเวอร์หรือบัญชี WutFlow ใน MVP; ไม่สัญญาทำงานขณะจอล็อก
 
+## เกณฑ์ตรวจรับเพิ่มเติม
+- ทดสอบหน้าต่างลอยแนวตั้ง/แนวนอน จัดตำแหน่งหลังหมุนจอ, สัมผัสนอก overlay, ยุบ/ขยาย/ลาก, สลับ main/target, ถอนสิทธิ์ และ emergency stop
+- ทดสอบ consent/capture/คืนหน้าต่าง, ภาพไม่มี UI ของ WutFlow ติดเข้าไป, แยก image fixture และหน้าจอจริง, crop/ROI/detection confidence และ unknown
+- ตรวจ memory leak, CPU/RAM/battery และ thermal บนอุปกรณ์จริงตามแผนระยะ 30 นาที/soak; ถ้าทดสอบได้แค่ emulator ต้องระบุว่าไม่ใช่ Vivo/OPPO
+- CI ต้องสร้างและทดสอบ APK จริง; [ระบบลงลายเซ็น](SIGNING.md) ใช้กุญแจ release เดิมใน Secrets, ตรวจ fingerprint + hash ทุกครั้ง
+
 ## งานถัดไป
-เริ่ม P0 ก่อน จากนั้น P1/P2 และโปรไฟล์ Hay Day แบบอ่านภาพ; ส่ง APK debug และรายงานทดสอบเมื่อ build สำเร็จจริง
+รวมต้นแบบ P0 พร้อม Floating UI, Capture และ Flow Studio รุ่นต้นก่อน; พัฒนา P1/P2 ต่อโดยคงสถาปัตยกรรมเดิม ทดสอบทั้ง simulator และภาพ Hay Day ที่เจ้าของอนุญาตในโหมด read-only. รายงานสิ่งที่ทดสอบจริงกับข้อจำกัดอย่างแยกชัดเจน.
