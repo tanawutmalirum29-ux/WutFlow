@@ -59,8 +59,10 @@ class PrototypeDeviceTest {
         // dropdown. Use only actual OS UI confirmation in this test.
         shot("consent-dialog")
         device.dumpWindowHierarchy(File(evidence, "consent-window.xml"))
-        for (label in listOf("Start now", "Start recording", "Share", "Start sharing", "Share screen", "Start recording or casting")) {
-            val button = device.wait(Until.findObject(By.text(label)), 2_000)
+        // API 35's observed OS dialog labels the positive button "Start".
+        // Match SystemUI exact package to never click the overlay's own Start.
+        for (label in listOf("Start", "Start now", "Start recording", "Share", "Start sharing", "Share screen")) {
+            val button = device.wait(Until.findObject(By.pkg("com.android.systemui").text(label)), 2_000)
             if (button != null && button.isEnabled) { button.click(); return }
         }
         error("MediaProjection confirmation not found")
