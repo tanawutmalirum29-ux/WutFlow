@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.WutFlow" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#102621</item>
+        <item name="android:navigationBarColor">#102621</item>
+        <item name="android:windowBackground">#F1F6F2</item>
+        <item name="android:colorAccent">#1E7953</item>
+    </style>
+</resources>
