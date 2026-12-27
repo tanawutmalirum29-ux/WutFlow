@@ -78,4 +78,24 @@ class HarvestTest {
         }
         assertNotNull(HarvestVision.inspect(frame,HarvestArea.screen)!!.sickle)
     }
+
+    @Test fun measuredRedfingerPlotScalesAndSkipsEmptyNeighbors() {
+        assertTrue(CalibrationGeometry.valid(WheatGrid.tile))
+        assertEquals(OverlayPoint(490,526),WheatGrid.point(1280,720,0,0))
+        assertEquals(OverlayPoint(245,263),WheatGrid.point(640,360,0,0))
+        assertEquals(OverlayPoint(572,575),WheatGrid.point(1280,720,1,0))
+        assertEquals(OverlayPoint(412,567),WheatGrid.point(1280,720,0,1))
+        assertTrue(WheatGrid.route(1280,720) { _,_ -> false }.isEmpty())
+        assertTrue(WheatGrid.route(1280,574) { _,_ -> true }.isEmpty())
+        val tiles = WheatGrid.route(1280,720) { x,y -> x in 467..513 && y in 510..542 }
+        assertEquals(listOf(OverlayPoint(490,526)),tiles)
+    }
+
+    @Test fun gridChecksVisibleWheatInsteadOfBlindlyUsingAnchor() {
+        val pixels = IntArray(640*360) { 0xAD5322 }
+        for (x in 315..384) for (y in 193..248) pixels[y*640+x] = if (x%2==0) 0xFFDE28 else 0xF7B928
+        val patch = HarvestVision.inspect(HarvestFrame(640,360,pixels),HarvestArea.redfinger)!!
+        assertFalse(patch.sweep.contains(OverlayPoint(245,263)))
+        assertTrue(patch.sweep.all { it.x in 315..384 && it.y in 193..248 })
+    }
 }

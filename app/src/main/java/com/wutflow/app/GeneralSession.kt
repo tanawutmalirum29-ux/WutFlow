@@ -37,7 +37,18 @@ internal class GeneralSession(
                 }
             }
         }.getOrDefault(emptyList())
-        return QuickProfile.defaults + groups + images
+        // The overlay is normally launched in portrait before the game rotates. Compare long/short sides.
+        val metric = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        (context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager)
+            .getDisplay(android.view.Display.DEFAULT_DISPLAY)?.getRealMetrics(metric)
+        val longEdge = maxOf(metric.widthPixels,metric.heightPixels)
+        val shortEdge = minOf(metric.widthPixels,metric.heightPixels).coerceAtLeast(1)
+        val aspect = longEdge.toDouble()/shortEdge
+        return (QuickProfile.defaults + groups).filter { profile ->
+            val expected = (profile as? QuickProfile.Harvest)?.area?.aspect
+            expected == null || kotlin.math.abs(aspect/expected - 1) <= .04
+        } + images
     }
 
     fun resume() {

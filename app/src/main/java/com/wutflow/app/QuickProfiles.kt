@@ -10,7 +10,7 @@ sealed class QuickProfile(val id: String) {
     ) : QuickProfile(if (presetId == null) "hayday-image" else "preset-$presetId")
 
     companion object {
-        val defaults: List<QuickProfile> = listOf(Harvest(HarvestArea.screen), Harvest(HarvestArea.center))
+        val defaults: List<QuickProfile> = listOf(Harvest(HarvestArea.redfinger), Harvest(HarvestArea.screen), Harvest(HarvestArea.center))
 
         fun ready(flow: FlowProfile, samples: Set<String>): Boolean {
             if (flow.mode != FlowMode.OBSERVE_ONLY || !FlowCompiler.validate(flow).valid) return false

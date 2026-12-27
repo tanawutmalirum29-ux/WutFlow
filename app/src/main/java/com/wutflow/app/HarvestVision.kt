@@ -3,10 +3,12 @@ package com.wutflow.app
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Coordinates are relative to the game display inside Android. */
 data class HarvestArea(val id: String, val name: String, val quad: CalibrationQuad, val aspect: Double? = null) {
     fun title(thai: Boolean) = when (this) {
+        redfinger -> if (thai) "ข้าวสาลี • 160×90" else "Wheat • 160×90"
         screen -> if (thai) "ข้าวสาลี • ทั้งแปลง" else "Wheat • visible field"
         center -> if (thai) "ข้าวสาลี • กลางจอ" else "Wheat • center"
         else -> name
@@ -17,6 +19,53 @@ data class HarvestArea(val id: String, val name: String, val quad: CalibrationQu
             CalibrationPoint(l,t), CalibrationPoint(r,t), CalibrationPoint(r,b), CalibrationPoint(l,b)))
         val screen = HarvestArea("visible", "", rectangle(125000,130000,875000,855000))
         val center = HarvestArea("middle", "", rectangle(300000,240000,700000,780000))
+        val redfinger = HarvestArea("redfinger-160x90", "", screen.quad, 1280.0/720.0)
+    }
+}
+
+/** Four measured corners, clockwise from the top. The anchor is a position, not a command to tap it. */
+object WheatGrid {
+    val tile = CalibrationQuad(listOf(
+        CalibrationPoint(382031,669444), // (489,482) on 1280×720
+        CalibrationPoint(445313,734722), // (570,529)
+        CalibrationPoint(384375,794444), // (492,572)
+        CalibrationPoint(320313,723611)  // (410,521)
+    ))
+
+    // Average opposite edge vectors to remove small differences from hand placement.
+    fun point(width: Int,height: Int,col: Int,row: Int): OverlayPoint {
+        fun coordinate(values: List<Int>, edge: Int): Int {
+            val (a,b,c,d) = values
+            val u = (b-a+c-d)/2.0
+            val v = (d-a+c-b)/2.0
+            return ((values.average()+col*u+row*v)*edge/1_000_000.0).roundToInt()
+        }
+        return OverlayPoint(coordinate(tile.corners.map { it.x },width),
+            coordinate(tile.corners.map { it.y },height))
+    }
+
+    fun route(w: Int,h: Int,ripe: (Int,Int) -> Boolean): List<OverlayPoint> {
+        if (abs(w.toDouble()/h/(1280.0/720.0)-1) > .04) return emptyList()
+        val points = ArrayList<OverlayPoint>()
+        var reverse = false
+        for (row in -14..14) {
+            val line = ArrayList<OverlayPoint>()
+            for (col in -14..14) {
+                val p = point(w,h,col,row)
+                if (p.x !in w/8 until w*7/8 || p.y !in h*13/100 until h*85/100 || !ripe(p.x,p.y)) continue
+                // Check a cross inside this diamond. Empty neighbors must stay out of the path.
+                val dx = max(1,w/80)
+                val dy = max(1,h/72)
+                val votes = listOf(ripe(p.x-dx,p.y),ripe(p.x+dx,p.y),ripe(p.x,p.y-dy),ripe(p.x,p.y+dy))
+                if (votes.count { it } >= 3) line.add(p)
+            }
+            if (line.isNotEmpty()) {
+                if (reverse) line.reverse()
+                points += line
+                reverse = !reverse
+            }
+        }
+        return points.take(22)
     }
 }
 
@@ -107,6 +156,16 @@ object HarvestVision {
         val cx = (left+right)/2
         val cy = top+(bottom-top)*3/5
         val center = point(best.minBy { abs(it%cols-cx)+abs(it/cols-cy) })
+        val tool = sickle(frame,left*tile,top*tile,(right+1)*tile,(bottom+1)*tile)
+        if (area == HarvestArea.redfinger) {
+            val ripe = BooleanArray(mask.size)
+            for (index in best) ripe[index] = true
+            val route = WheatGrid.route(w,h) { x,y ->
+                ripe[(y/tile)*cols+x/tile] && wheat(frame.rgb[y*w+x])
+            }
+            val first = route.minByOrNull { abs(it.x-center.x)+abs(it.y-center.y) } ?: return null
+            return WheatPatch(first,best.size,route,tool)
+        }
         val path = ArrayList<OverlayPoint>()
         val stride = max(2,(bottom-top+8)/9)
         var reverse = false
@@ -126,7 +185,7 @@ object HarvestVision {
             reverse = !reverse
         }
         if (path.size < 4) return null
-        return WheatPatch(center,best.size,path,sickle(frame,left*tile,top*tile,(right+1)*tile,(bottom+1)*tile))
+        return WheatPatch(center,best.size,path,tool)
     }
 
     // Relative positions along the silver crescent and the gold arrow pointing into the crop.
