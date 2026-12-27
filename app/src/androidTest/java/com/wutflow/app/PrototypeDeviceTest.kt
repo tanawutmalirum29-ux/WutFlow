@@ -117,6 +117,7 @@ class PrototypeDeviceTest {
             openBubble()
             findText("เก็บเกี่ยวอัตโนมัติ")
             assertFalse(device.hasObject(By.text("Flow Studio")))
+            findText("วางผังฟาร์ม")
             shot("00-general-window")
             device.wait(Until.findObject(By.descStartsWith("เลือกโปรไฟล์ • ")), 5_000)!!.click()
             click("ข้าวสาลี • กลางจอ")
@@ -131,6 +132,18 @@ class PrototypeDeviceTest {
             assertFalse(findText("เก็บต่อเนื่อง").isChecked)
             click("ปิด W")
             assertTrue(eventually { !visibleOverlay() })
+            device.setOrientationNatural()
+            main(debug = false)
+            scrollTo("คลังข้อมูลเกม")
+            click("คลังข้อมูลเกม")
+            findText("ตรวจเวอร์ชันจาก GitHub")
+            findText("กดตรวจเวอร์ชันเพื่อรับรายการครั้งแรก")
+            shot("00-offline-catalog")
+            device.pressBack()
+            scrollTo("คลังภาพอ้างอิงฟาร์ม")
+            click("คลังภาพอ้างอิงฟาร์ม")
+            findText("+ เพิ่มจุดอ้างอิงในเกม")
+            shot("00-private-library")
         } finally { cleanup() }
     }
 
@@ -264,7 +277,24 @@ class PrototypeDeviceTest {
             fun passThrough() = (layer.layoutParams as WindowManager.LayoutParams).flags and
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0
             assertTrue(passThrough())
-            shot("02a-locked-grid")
+            // Being attached does not mean SurfaceFlinger has presented this translucent frame.
+            // Look for the green-blue field outline in the actual composited display.
+            val screen = view.pixel(pose.project(farm.field.at(0.0,0.0)))
+            assertTrue("Visible grid in Android screenshot",eventually {
+                val image = BitmapFactory.decodeFile(shot("02a-locked-grid").path)
+                try {
+                    var outline = 0
+                    for (y in maxOf(0,screen.y-h/3) until minOf(image.height,screen.y+h/3) step 2)
+                        for (x in maxOf(0,screen.x-w/4) until minOf(image.width,screen.x+w/4) step 2) {
+                            val rgb = image.getPixel(x,y)
+                            val red = rgb shr 16 and 255
+                            val green = rgb shr 8 and 255
+                            val blue = rgb and 255
+                            if (green-red > 76 && blue-red > 55 && green > 135) outline++
+                        }
+                    outline > 80
+                } finally { image.recycle() }
+            })
             instrumentation.runOnMainSync { layer.show(true) }
             instrumentation.waitForIdleSync()
             assertFalse(passThrough())

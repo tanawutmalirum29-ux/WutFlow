@@ -478,7 +478,15 @@ class FloatingOverlayService : Service() {
         val (screenWidth, screenHeight) = safeScreen()
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
         val width = min(screenWidth, dp(if (expanded) listOf(236, 280, 320)[scale] else listOf(48, 56, 64)[scale]))
-        val height = min(screenHeight, dp(if (expanded) (if (debugMode || mapping || livePlot != null) 520 else if (savedFarm != null && !choosing) 415 else if (choosing || (session?.selected as? QuickProfile.Harvest)?.area?.centers?.isNotEmpty() == true) 348 else 296) else listOf(48, 56, 64)[scale]))
+        val panelHeight = when {
+            !expanded -> listOf(48,56,64)[scale]
+            debugMode || mapping || livePlot != null -> 520
+            choosing -> 348
+            savedFarm != null -> 448
+            (session?.selected as? QuickProfile.Harvest)?.area?.centers?.isNotEmpty() == true -> 408
+            else -> 360
+        }
+        val height = min(screenHeight,dp(panelHeight))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
         var p = position()
         if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
@@ -610,7 +618,10 @@ class FloatingOverlayService : Service() {
             return
         }
         val profile = panel.selected
-        if (!panel.active && !panel.loading) addSavedFarm(content)
+        if (!panel.active && !panel.loading) {
+            addSavedFarm(content)
+            content.line(button(tr("วางผังฟาร์ม", "Map farm")) { beginField() })
+        }
         content.line(button(profileName(profile) + "   ▾") {
             choosing = true
             showOverlay()
@@ -642,9 +653,6 @@ class FloatingOverlayService : Service() {
             content.line(button(tr("ตั้งค่าสิทธิ์", "Permissions")) { openMain() },
                 button(tr("ปิด W", "Close W"),red) { emergencyStop() })
         } else content.line(button(tr("ปิด W", "Close W"),red) { emergencyStop() })
-        if (!panel.active && !panel.loading) {
-            content.line(button(tr("วางผังฟาร์ม", "Map farm")) { beginField() })
-        }
     }
 
     private fun buildPanel(): View {
