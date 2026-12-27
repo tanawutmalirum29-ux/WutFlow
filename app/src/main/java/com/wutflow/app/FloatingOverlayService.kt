@@ -598,6 +598,8 @@ class FloatingOverlayService : Service() {
 
     private fun toggle(title: String, checked: Boolean, change: (Boolean) -> Unit) =
         android.widget.Switch(overlayContext).apply {
+            minHeight = dp(48)
+            minimumHeight = dp(48)
             text = title
             setTextColor(cream)
             textSize = 14f
