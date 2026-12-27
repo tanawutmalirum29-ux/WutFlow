@@ -12,12 +12,22 @@ import kotlin.math.roundToInt
 internal enum class HarvestMode { AUTO, INSPECT, ONE_PASS, PLANT, MAP, LEARN }
 internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val thai: Boolean,
                               var mode: HarvestMode = HarvestMode.AUTO, var farm: FarmPlan? = null) {
+    var restoring = false
+    var staging = false
+    var preview = false
+    var checked = false
+    var scanning = 0
+    var survey: SurveyFrame? = null
+    var memory = farm?.survey ?: SurveySnapshot()
+    val timing = FrameTimes()
+    val database get() = if (staging) FarmStore.DRAFT else "farm.db"
     var recognizing: FarmObject? = null
     var recognition: Recognition? = null
     var gridVisible = false
     var boardHint: BoardFrame? = null
     var target: FarmCell? = null
     var hint: LocationHint? = null
+    var proposal: LocationHint? = null
     var relocating: FarmCell? = null
     var learning: FarmCell? = null
     var autoSave = false
@@ -45,7 +55,10 @@ internal class HarvestRunner(
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val search = MapSearch()
-    private val tracker = FarmTracker(request.farm?.board,request.farm?.restorable == true,request.boardHint)
+    private val audit = MoveAudit()
+    private val tracker = FarmTracker(request.farm?.board,request.restoring,request.boardHint,request.memory.keys)
+    private val survey = WorldSurvey(request.memory)
+    private val check = MapCheck()
     private val training = FarmLearning()
     private val cadence = FrameCadence()
     private var requestedAt = 0L
@@ -137,7 +150,8 @@ internal class HarvestRunner(
     private data class Analysis(val reading: FarmReading?, val area: HarvestArea?,
                                 val patch: WheatPatch?, val soil: PlantScan?,
                                 val sample: LearnedObject? = null, val verification: Verification? = null,
-                                val recognition: Recognition? = null,val hint: LocationHint? = null)
+                                val recognition: Recognition? = null,val hint: LocationHint? = null,
+                                val survey: SurveyFrame? = null,val verified: Boolean = false)
 
     private fun learn(sample: LearnedObject?) {
         val updated = requireNotNull(request.pendingFarm)
@@ -188,8 +202,16 @@ internal class HarvestRunner(
         val pending = request.pendingFarm
         val cell = request.learning
         val registry = request.farm
+        if (registry!=null && mode!=HarvestMode.MAP && mode!=HarvestMode.LEARN) {
+            bitmap.recycle()
+            end(tr("ผังนี้ใช้เพื่ออ่านภาพเท่านั้น","This map is read-only."))
+            return
+        }
+        val verify = request.staging && !request.checked
+        val clean = requestedAt >= request.cleanAfter && !request.preview
         val identifying = request.recognizing
         val target = request.target
+        val review = !request.staging && request.proposal==null
         val drawn = registry.takeIf { mode == HarvestMode.MAP && request.gridVisible }
         val planting = mode == HarvestMode.PLANT
         val inspect = mode == HarvestMode.INSPECT
@@ -204,7 +226,12 @@ internal class HarvestRunner(
                 val mask = bubble?.let { FrameMask(it.left*fw/displayWidth-10, it.top*fh/displayHeight-10,
                     it.right*fw/displayWidth+10, it.bottom*fh/displayHeight+10) }
                 val background = if (target != null) registry?.put(target,null) else registry
-                val reading = if (readOnly) null else tracker.read(frame, mask, drawn, background,
+                val reading = if (readOnly) null else if (registry!=null && FarmScreen.obscured(frame,mask)) {
+                    tracker.interrupt()
+                    training.reset()
+                    FarmReading(null,registry.board,null,false,0,false,confidence=0,
+                        blocked=true,level=CalibrationLevel.LOST)
+                } else tracker.read(frame, mask, drawn, background,
                     acting = mode != HarvestMode.MAP && mode != HarvestMode.LEARN && !inspect)
                 val area = if (readOnly) request.area else reading?.pose?.area(request.area)
                 val choice = if (identifying != null && mode == HarvestMode.LEARN && bubble == null)
@@ -234,7 +261,17 @@ internal class HarvestRunner(
                         patch?.indices.orEmpty(),soil?.empty.orEmpty(),mask) else null
                 val hint = if (mode == HarvestMode.MAP && target != null && registry != null && reading != null)
                     search.observe(registry,target,frame,reading,mask,displayWidth,displayHeight) else null
-                Analysis(reading,area,patch,soil,sample,verification,choice,hint)
+                val scan = clean && mode==HarvestMode.MAP && drawn==null && target==null &&
+                    reading?.ready==true && verification?.blocked!=true
+                val observation = if (scan && registry!=null)
+                    survey.observe(registry,reading,frame,mask,System.currentTimeMillis(),tracker.keyframes)
+                else { survey.pause(); null }
+                val passed = if (verify && observation!=null && registry!=null && reading!=null)
+                    check.verify(registry,reading,frame,mask) else { check.pause(); false }
+                val proposal=if (review && observation!=null && reading!=null && registry!=null)
+                    audit.review(registry,reading,frame,mask,SystemClock.elapsedRealtime())
+                else { audit.reset(); null }
+                Analysis(reading,area,patch,soil,sample,verification,choice,hint ?: proposal,observation,passed)
             }
             bitmap.recycle()
             main.post {
@@ -243,12 +280,29 @@ internal class HarvestRunner(
                     end(tr("ตรวจภาพไม่ทัน • หยุดแล้ว", "Stale frame. Stopped."))
                     return@post
                 }
-                val (reading,area,patch,soil,sample,verification,choice,hint) = result.getOrThrow()
+                if (mode!=request.mode || registry!==request.farm || target!=request.target ||
+                    (registry!=null && mode==HarvestMode.MAP && (drawn!=null)!=request.gridVisible)) {
+                    next(150)
+                    return@post
+                }
+                val (reading,area,patch,soil,sample,verification,choice,hint,observation,passed) = result.getOrThrow()
                 if (reading != null) {
                     request.reading = reading
-                    if (target == request.target && mode == HarvestMode.MAP) request.hint = hint
+                    val now = SystemClock.elapsedRealtime()
+                    request.timing.record(now,now-requestedAt,reading.ready)
+                    if (passed) request.checked = true
+                    if (observation!=null) {
+                        request.survey = observation
+                        request.memory = observation.memory
+                    } else if (!reading.ready || verification?.blocked==true || mode!=HarvestMode.MAP ||
+                        request.survey?.let { System.currentTimeMillis()-it.time>5000L } == true) request.survey = null
+                    if (mode==HarvestMode.MAP) {
+                        if (target!=null) request.hint=hint
+                        else if (hint?.moved==true && review) request.proposal=hint
+                    }
                     if (request.mode == mode) request.verification = verification
                     if (request.farm != null) FloatingOverlayService.mapFrame(request)
+                    if (!valid()) return@post
                     // The user may have started an action while the last overlay frame was in flight.
                     if (mode != request.mode) { next(140); return@post }
                     if (mode == HarvestMode.MAP) {
@@ -338,7 +392,7 @@ internal class HarvestRunner(
                             end(tr("ย้าย W ให้พ้นแปลงแล้วเปิดใหม่", "Move W away from the field and retry."))
                             return@post
                         }
-                        if (!valid() || !HarvestAccess.perform(path) { ok ->
+                        if (request.farm!=null || !valid() || !HarvestAccess.perform(path) { ok ->
                             if (valid()) {
                                 if (ok) {
                                     if (path.size > 1) swept = true

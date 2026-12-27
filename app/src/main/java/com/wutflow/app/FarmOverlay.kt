@@ -35,6 +35,7 @@ internal class FarmOverlay(
     }
     private var plan: FarmPlan? = null
     private var reading: FarmReading? = null
+    private var crops=emptyMap<FarmCell,CropRecord>()
     private var ripe = emptySet<Int>()
     private var soil = emptySet<Int>()
     private val location = IntArray(2)
@@ -80,14 +81,16 @@ internal class FarmOverlay(
         invalidate()
     }
 
-    fun update(plan: FarmPlan, reading: FarmReading?, ripe: Set<Int>, soil: Set<Int>) {
-        if (this.plan == plan && this.reading == reading && this.ripe == ripe && this.soil == soil) return
+    fun update(plan: FarmPlan, reading: FarmReading?, ripe: Set<Int>, soil: Set<Int>,survey: SurveyFrame?=null) {
+        val current=survey?.current.orEmpty()
+        if (crops===current && this.plan === plan && this.reading == reading && this.ripe == ripe && this.soil == soil) return
         if (this.plan?.field != plan.field) {
             val grid = plan.field
             fieldCells = (grid.top..grid.bottom).flatMap { row ->
                 (grid.left..grid.right).map { col -> FarmCell(col,row) }
             }
         }
+        crops=current
         this.plan = plan
         this.reading = reading
         this.ripe = ripe
@@ -160,18 +163,24 @@ internal class FarmOverlay(
         for (cell in fieldCells) {
             val (c,r) = cell
             val i = farm.index(cell) ?: continue
-            pen.color = when (i) {
+            pen.color = crops[cell]?.let { cropColor(it.state) } ?: when (i) {
                 in ripe -> Color.rgb(79,255,98)
                 in soil -> Color.rgb(75,182,255)
                 else -> tint
             }
-            pen.alpha = if (i in ripe || i in soil) 158 else 42
+            pen.alpha = if (cell in crops || i in ripe || i in soil) 158 else 42
             polygon(farm.field.cell(c,r))
             if (cell !in farm.places) {
                 val p = at(c.toDouble(),r.toDouble())
                 pen.color = Color.BLACK
                 canvas.drawText((i+1).toString(),px(p),py(p)+4*density,pen)
             }
+        }
+        for ((cell,record) in crops) {
+            if (farm.index(cell)!=null) continue
+            pen.color=cropColor(record.state)
+            pen.alpha=158
+            polygon(farm.field.cell(cell.col,cell.row))
         }
         for ((cell,item) in farm.places) {
             if (cell.col+item.columns < left || cell.col > right ||

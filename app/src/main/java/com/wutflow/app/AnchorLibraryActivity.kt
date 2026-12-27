@@ -295,9 +295,9 @@ class AnchorLibraryActivity : Activity() {
             notifyUser(tr("หยุดการจับภาพเดิมก่อนเปิดผัง","End the current capture first."))
             return
         }
-        notifyUser(if (plan?.restorable == true) tr("แตะ W แล้วเปิดผังที่บันทึก ให้เห็นป้ายหรืออาคารเดิม",
-            "Tap W and open the saved map. Show a known landmark.")
-            else tr("แตะ W แล้วเลือกวางผังฟาร์ม","Open W and choose Map farm."))
+        notifyUser(if (plan?.restorable == true) tr("เปิดผังเดิมและหาตำแหน่ง ให้เห็นป้ายหรือสองจุดที่เคยสอน",
+            "Restore the farm. Show the board or two learned landmarks.")
+            else tr("แตะ W เพื่อตั้งค่าฟาร์ม","Open W to set up your farm."))
         startActivity(launch)
     }
 

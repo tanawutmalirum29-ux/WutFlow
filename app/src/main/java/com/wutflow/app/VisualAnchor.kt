@@ -134,8 +134,8 @@ internal class VisualAnchor(val pose: FarmPose, val candidates: Scene, val nearb
     }
 }
 
-internal enum class CalibrationLevel { LOCAL, MULTIPLE, RELOCATED, TRACKED, LOST, CONFLICT }
-internal data class AnchorVote(val pose: FarmPose, val weight: Int, val unique: Boolean, val matches: Int, val key: String? = null)
+internal enum class CalibrationLevel { LOCAL, MULTIPLE, RELOCATED, TRACKED, PENDING, LOST, CONFLICT }
+internal data class AnchorVote(val pose: FarmPose, val weight: Int, val unique: Boolean, val matches: Int, val key: String? = null, val fixed: Boolean = false)
 internal data class AnchorFix(val pose: FarmPose?, val count: Int, val level: CalibrationLevel, val accepted: List<AnchorVote> = emptyList())
 
 /** All accepted corrections change one camera transform. Object coordinates are immutable. */
@@ -155,9 +155,13 @@ internal object AnchorConsensus {
             return AnchorFix(null,0,CalibrationLevel.CONFLICT)
         val strongest = group.maxBy { it.weight }
         val local = prediction != null && agrees(prediction,strongest.pose)
-        // A weak, repeated object cannot establish a lost map by itself.
-        if (!local && (support < 4 || (group.size == 1 && (!strongest.unique || strongest.matches < 8))))
-            return AnchorFix(null,0,if (prediction == null) CalibrationLevel.LOST else CalibrationLevel.CONFLICT)
+        // A single movable object can give exactly the same pixels as a translated camera.
+        // Its many edge matches are one observation, even across several stationary frames.
+        if (!local && group.none { it.fixed }) {
+            val independent = group.distinctBy { it.key ?: it }
+            if (independent.size < 2 || strongest.weight < 4 || independent.none { it.unique && it.matches >= 8 })
+                return AnchorFix(null,0,if (prediction == null) CalibrationLevel.PENDING else CalibrationLevel.CONFLICT)
+        }
         if (group.size == 1 && support < 4) return AnchorFix(null,0,CalibrationLevel.TRACKED)
         val pose = FarmPose(group.sumOf { it.pose.x*it.weight }/support,
             group.sumOf { it.pose.y*it.weight }/support,group.sumOf { it.pose.scale*it.weight }/support)

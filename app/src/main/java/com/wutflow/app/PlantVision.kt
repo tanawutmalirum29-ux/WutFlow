@@ -28,7 +28,7 @@ object PlantVision {
         return PlantScan(points,empty,seeds,pickerVisible)
     }
 
-    private fun isSoil(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int): Boolean {
+    internal fun isSoil(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int): Boolean {
         var earth = 0
         var samples = 0
         var plant = 0
@@ -64,7 +64,7 @@ object PlantVision {
         return earth*100 >= samples*78 && plant*100 < samples*3 && ridged >= 3
     }
 
-    private fun selected(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int): Boolean {
+    internal fun selected(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int): Boolean {
         var edges = 0
         for (sx in intArrayOf(-1,1)) for (sy in intArrayOf(-1,1)) {
             var hits = 0

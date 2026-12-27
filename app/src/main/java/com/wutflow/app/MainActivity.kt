@@ -255,8 +255,8 @@ class MainActivity : Activity() {
             content.addBlock(ui.banner(), 14)
             val running = FloatingOverlayService.isRunning()
             card(content, tr("ผังฟาร์มและ AI", "Farm map and AI") + "  ·  " + BuildConfig.VERSION_NAME) {
-                addBlock(label(tr("แตะ W เลือกวางผังฟาร์มหรือครอบป้าย จัดกริดให้ตรงแล้วล็อกผังกับเกม หรือเลือกโปรไฟล์เก็บเกี่ยว",
-                    "Tap W for Map farm or Frame board. Align and lock the grid, or choose a harvest profile."), 15f, subtle), 14)
+                addBlock(label(tr("แตะ W เพื่อตั้งค่าฟาร์มครั้งแรกหรือเปิดผังเดิม อ่านข้าวรายช่องโดยเลื่อนและซูมเอง",
+                    "Tap W to set up or restore a farm. Pan and zoom manually to scan individual plots."), 15f, subtle), 14)
                 addBlock(button(if (running) tr("กลับเข้า Hay Day", "Return to Hay Day")
                     else tr("เปิด W และเข้าเกม", "Open W and game"), true) {
                     if (running) enterGame() else startOverlay()
