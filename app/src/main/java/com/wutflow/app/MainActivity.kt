@@ -254,13 +254,16 @@ class MainActivity : Activity() {
         } else {
             content.addBlock(ui.banner(), 14)
             val running = FloatingOverlayService.isRunning()
-            card(content, tr("ใช้งานในเกม", "In-game controls")) {
-                addBlock(label(tr("เปิด Hay Day แล้วแตะปุ่ม W ลอยบนจอ เลือกโปรไฟล์เพื่อเก็บเกี่ยวหรือปลูกข้าวสาลีในเกม",
-                    "Open Hay Day and tap the floating W to select a profile to harvest or sow wheat."), 15f, subtle), 14)
+            card(content, tr("ผังฟาร์มและ AI", "Farm map and AI") + "  ·  " + BuildConfig.VERSION_NAME) {
+                addBlock(label(tr("แตะ W เลือกวางผังฟาร์มหรือครอบป้าย จัดกริดให้ตรงแล้วล็อกผังกับเกม หรือเลือกโปรไฟล์เก็บเกี่ยว",
+                    "Tap W for Map farm or Frame board. Align and lock the grid, or choose a harvest profile."), 15f, subtle), 14)
                 addBlock(button(if (running) tr("กลับเข้า Hay Day", "Return to Hay Day")
                     else tr("เปิด W และเข้าเกม", "Open W and game"), true) {
                     if (running) enterGame() else startOverlay()
                 }.apply { isEnabled = !startingOverlay }, 0)
+                addBlock(button(tr("ความจำ AI","AI memory")) {
+                    startActivity(Intent(this@MainActivity,VisionMemoryActivity::class.java))
+                })
                 if (running) addBlock(button(tr("ปิดหน้าต่าง W", "Close W")) {
                     FloatingOverlayService.stop(this@MainActivity)
                 }, 0)
@@ -280,9 +283,6 @@ class MainActivity : Activity() {
             }
             content.addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
                 startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
-            })
-            content.addBlock(button(tr("ความจำ AI","AI memory")) {
-                startActivity(Intent(this@MainActivity,VisionMemoryActivity::class.java))
             })
             content.addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
                 startActivity(Intent(this,AnchorLibraryActivity::class.java))

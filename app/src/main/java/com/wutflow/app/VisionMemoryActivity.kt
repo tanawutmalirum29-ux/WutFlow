@@ -185,12 +185,12 @@ class VisionMemoryActivity : Activity() {
             }
             button(tr("ส่งออกความรู้ที่เลือก (.wfai)","Export selected knowledge (.wfai)")) { export(false) }
             button(tr("สร้างร่างรุ่น AI ใหม่","Draft a new AI version")) {
-                val input = EditText(this).apply { hint = "1.0.1"; setSingleLine() }
+                val input = EditText(this).apply { hint = "1.1.1"; setSingleLine() }
                 AlertDialog.Builder(this).setTitle(tr("รุ่นที่จะส่งไปลงนาม","Proposed version for signing"))
                     .setView(input).setPositiveButton(android.R.string.ok) { _,_ ->
                         val value = input.text.toString().trim()
                         if (value.matches(VERSION) && VisionReleases.newer(value,release.version)) export(false,value)
-                        else status.text = tr("ระบุรุ่นที่ใหม่กว่า เช่น 1.0.1","Enter a newer version, e.g. 1.0.1")
+                        else status.text = tr("ระบุรุ่นที่ใหม่กว่า เช่น 1.1.1","Enter a newer version, e.g. 1.1.1")
                     }.show()
             }
             button(tr("ส่งออกเฉพาะภาพวัตถุที่เลือก (ZIP)","Export selected object photos (ZIP)")) { export(true) }

@@ -211,31 +211,27 @@ internal class FarmOverlay(
             pen.color = Color.rgb(35,255,147)
             drawObject(cell,item)
         }
-        if (state.boardMatched && state.visible != null && state.reference != null) {
-            // Both shapes share a center. Only the solid outline uses today's measured rails.
-            val cx = (state.visible.cx * dw).toFloat()
-            val cy = (state.visible.cy * dh).toFloat()
-            fun board(frame: BoardFrame) {
-                val w = (frame.width * dw).toFloat()
-                val h = (frame.height * dh).toFloat()
-                val rise = w*.49f
-                path.reset()
-                path.moveTo(cx-w/2, cy-h/2+rise)
-                path.lineTo(cx+w/2, cy-h/2)
-                path.lineTo(cx+w/2, cy+h/2-rise)
-                path.lineTo(cx-w/2, cy+h/2)
-                path.close()
-                canvas.drawPath(path,pen)
+        fun drawBoard(box: BoardFrame, color: Int, dashed: Boolean) {
+            path.reset()
+            BoardGuide.corners(box,viewport).forEachIndexed { i,p ->
+                if (i == 0) path.moveTo(px(p),py(p)) else path.lineTo(px(p),py(p))
             }
+            path.close()
             pen.style = Paint.Style.STROKE
-            pen.color = Color.CYAN
-            pen.strokeWidth = density*1.5f
-            board(state.visible)
-            pen.color = Color.YELLOW
-            pen.strokeWidth = density
-            pen.pathEffect = guide
-            board(state.reference)
+            pen.color = color
+            pen.strokeWidth = density * if (dashed) 2f else 1.5f
+            pen.pathEffect = if (dashed) guide else null
+            canvas.drawPath(path,pen)
             pen.pathEffect = null
+        }
+        val target = state.reference
+        val seen = state.visible
+        if (state.boardMatched && seen != null && target != null) {
+            drawBoard(seen,Color.CYAN,false)
+            drawBoard(target.copy(cx=seen.cx,cy=seen.cy),Color.YELLOW,true)
+        } else {
+            val expected = state.pendingBoard ?: target?.transform(pose)
+            if (expected != null) drawBoard(expected,Color.rgb(38,183,255),true)
         }
         canvas.restore()
     }

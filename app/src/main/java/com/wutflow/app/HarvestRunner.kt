@@ -15,6 +15,7 @@ internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val th
     var recognizing: FarmObject? = null
     var recognition: Recognition? = null
     var gridVisible = false
+    var boardHint: BoardFrame? = null
     var target: FarmCell? = null
     var hint: LocationHint? = null
     var relocating: FarmCell? = null
@@ -44,7 +45,7 @@ internal class HarvestRunner(
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val search = MapSearch()
-    private val tracker = FarmTracker(request.farm?.board,request.farm?.restorable == true)
+    private val tracker = FarmTracker(request.farm?.board,request.farm?.restorable == true,request.boardHint)
     private val training = FarmLearning()
     private val cadence = FrameCadence()
     private var requestedAt = 0L

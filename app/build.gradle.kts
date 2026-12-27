@@ -26,7 +26,7 @@ val verifyReleaseSigning by tasks.registering {
     }
 }
 
-val visionVersion = providers.gradleProperty("visionVersion").orElse("1.0.0").get()
+val visionVersion = providers.gradleProperty("visionVersion").orElse("1.1.0").get()
 require(visionVersion.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
 val visionRoot = rootProject.file("wutflow-vision")
 val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
@@ -35,13 +35,13 @@ val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
         "preprocessing.json", "thresholds.json", "embeddings.bin", "LICENSE")
     inputs.property("aiVersion",visionVersion)
     from(folder) { include(files); into("vision") }
-    from(visionRoot.resolve("trial-public.der"))
+    from(visionRoot.resolve("release-public.der"))
     into(layout.buildDirectory.dir("visionAssets"))
     doFirst {
         files.forEach { check(folder.resolve(it).isFile) { "Missing AI file $it" } }
         val signature = Signature.getInstance("SHA256withECDSA")
         signature.initVerify(KeyFactory.getInstance("EC").generatePublic(
-            X509EncodedKeySpec(visionRoot.resolve("trial-public.der").readBytes())))
+            X509EncodedKeySpec(visionRoot.resolve("release-public.der").readBytes())))
         signature.update(folder.resolve("manifest.json").readBytes())
         check(signature.verify(folder.resolve("manifest.sig").readBytes()))
         val manifest = JsonSlurper().parse(folder.resolve("manifest.json")) as Map<*,*>

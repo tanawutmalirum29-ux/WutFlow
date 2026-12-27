@@ -33,6 +33,45 @@ internal class LivePlotOverlay(
     private var quad = viewport.defaultPlot()
     private var grid: FieldGrid? = null
     val tiled get() = grid != null
+    var board: BoardFrame? = null
+        private set
+    var editingBoard = false
+        private set
+    private var beforeBoard: BoardFrame? = null
+    private fun targets() = if (editingBoard) BoardGuide.corners(requireNotNull(board),viewport) else quad.corners
+
+    fun editBoard() {
+        beforeBoard = board
+        board = board ?: BoardGuide.initial(viewport)
+        editingBoard = true
+        refreshAll()
+    }
+
+    fun finishBoard(commit: Boolean) {
+        if (!commit) board = beforeBoard
+        editingBoard = false
+        refreshAll()
+    }
+
+    fun returnToBoard(box: BoardFrame) {
+        board = BoardGuide.fit(box,viewport)
+        editBoard()
+    }
+
+    fun clearBoard() {
+        board = null
+        editingBoard = false
+        refreshAll()
+    }
+
+    fun resizeBoard(scale: Double) {
+        board = BoardGuide.fit(requireNotNull(board),viewport,scale)
+        refreshAll()
+    }
+
+    fun boardSize(): String = board?.let {
+        "${(it.width*viewport.displayWidth).roundToInt()}×${(it.height*viewport.displayHeight).roundToInt()} px"
+    }.orEmpty()
     private var checks: Set<Int> = emptySet()
     private var soil: Set<Int> = emptySet()
     private var outline: View? = null
@@ -50,11 +89,7 @@ internal class LivePlotOverlay(
         outline?.invalidate()
     }
 
-    fun beginGrid(measured: Boolean = false): Boolean {
-        val preset = if (measured && kotlin.math.abs(viewport.displayWidth.toDouble()/viewport.displayHeight-1280.0/720.0) < .07)
-            WheatGrid.tile else quad
-        return applyGrid(FieldGrid.begin(preset,viewport))
-    }
+    fun beginGrid(): Boolean = applyGrid(FieldGrid.begin(quad,viewport))
 
     private fun applyGrid(next: FieldGrid?): Boolean {
         if (next == null) return false
@@ -79,6 +114,7 @@ internal class LivePlotOverlay(
     }
 
     private fun align() {
+        board = board?.let { BoardGuide.fit(it,viewport) }
         val prior = grid
         if (prior != null && prior.fits(viewport)) return
         if (prior != null) single()
@@ -173,7 +209,33 @@ internal class LivePlotOverlay(
                     paint.color = tint
                     paint.style = Paint.Style.STROKE
                 }
-                for ((index, p) in points.withIndex()) {
+                board?.let { box ->
+                    paint.style = Paint.Style.STROKE
+                    paint.color = Color.rgb(25,181,255)
+                    paint.strokeWidth = dp(3).toFloat()
+                    val rails = BoardGuide.corners(box,viewport).map(viewport::local)
+                    path.reset()
+                    rails.forEachIndexed { i,p ->
+                        if (i==0) path.moveTo(p.x.toFloat(),p.y.toFloat())
+                        else path.lineTo(p.x.toFloat(),p.y.toFloat())
+                    }
+                    path.close()
+                    canvas.drawPath(path,paint)
+                    val mid = (rails[0].x+rails[1].x)/2f
+                    val y = (rails[0].y+rails[2].y)/2f
+                    paint.style = Paint.Style.FILL
+                    paint.textSize = dp(13).toFloat()
+                    paint.textAlign = Paint.Align.CENTER
+                    val name = boardSize()
+                    val half = paint.measureText(name)/2+dp(5)
+                    paint.color = Color.rgb(0,38,64)
+                    canvas.drawRoundRect(mid-half,y-dp(11),mid+half,y+dp(11),6f,6f,paint)
+                    paint.color = Color.WHITE
+                    canvas.drawText(name,mid,y+dp(4),paint)
+                }
+                paint.style = Paint.Style.STROKE
+                paint.color = if (editingBoard) Color.rgb(25,181,255) else tint
+                for ((index, p) in targets().map(viewport::local).withIndex()) {
                     val h = handleCenter(index)
                     paint.strokeWidth = dp(2).toFloat()
                     canvas.drawLine(p.x.toFloat(), p.y.toFloat(), h.x.toFloat(), h.y.toFloat(), paint)
@@ -192,6 +254,7 @@ internal class LivePlotOverlay(
             val layout = layout(viewport.width, viewport.height, flags, "WutFlow Plot Outline", .45f)
             windowManager.addView(surface, layout)
             for (i in 0 until 4) addHandle(i)
+            if (editingBoard) handles.indices.forEach(::updateHandle)
             surface.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
                 alignToActualWindow(view)
             }
@@ -239,7 +302,7 @@ internal class LivePlotOverlay(
     /** Handles sit just outside the four actual vertices so a tiny plot's
      * corners remain separately draggable. The line ends at the true vertex. */
     private fun handleCenter(index: Int): OverlayPoint {
-        val p = viewport.local(quad.corners[index])
+        val p = viewport.local(targets()[index])
         val shift = dp(20)
         val offset = when (index) {
             0 -> OverlayPoint(0, -shift)
@@ -273,10 +336,12 @@ internal class LivePlotOverlay(
         var downY = 0f
         var anchor = viewport.pixel(quad.corners[index])
         var downGrid = grid
+        var downBoard = board
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downGrid = grid
+                    downBoard = board
                     downX = event.rawX
                     downY = event.rawY
                     anchor = viewport.pixel(quad.corners[index])
@@ -284,6 +349,12 @@ internal class LivePlotOverlay(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     showDetected(emptySet())
+                    if (editingBoard) {
+                        board = BoardGuide.drag(requireNotNull(downBoard),viewport,index,
+                            (event.rawX-downX).toDouble(),(event.rawY-downY).toDouble())
+                        refreshAll()
+                        return@setOnTouchListener true
+                    }
                     val original = downGrid
                     if (original != null) {
                         val dx = ((event.rawX-downX)*1_000_000.0/viewport.displayWidth).roundToInt()
@@ -319,6 +390,10 @@ internal class LivePlotOverlay(
 
     private fun updateHandle(index: Int) {
         val handle = handles.getOrNull(index) ?: return
+        handle.view.text = if (!editingBoard) (index+1).toString() else if (index==0 || index==3) "✥" else "↔"
+        handle.view.contentDescription = if (!editingBoard) "Plot corner ${index+1} • ลากจุดเพื่อปรับกรอบ"
+            else "Board corner ${index+1} • " + if (index==0 || index==3) "ย้ายป้าย" else "ย่อขยายป้าย"
+        (handle.view.background as? GradientDrawable)?.setColor(if (editingBoard) Color.rgb(4,82,139) else Color.rgb(16,81,68))
         val center = handleCenter(index)
         val size = handleSize()
         handle.layout.width = size

@@ -85,7 +85,7 @@ internal class VisionReleases(private val context: Context,
         }
         val raw = header("manifest.json",16384)
         val signature = header("manifest.sig",256)
-        val pinned = context.assets.open("trial-public.der").use { it.readBytes() }
+        val pinned = context.assets.open("release-public.der").use { it.readBytes() }
         val verifier = Signature.getInstance("SHA256withECDSA")
         verifier.initVerify(KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pinned)))
         verifier.update(raw)

@@ -224,8 +224,10 @@ class VisionDeviceTest {
                 assertTrue(runCatching { store.teachPhoto(app.cacheDir,first,preview,release) }.isFailure)
                 val state = VisionState(release,store.list(release.key))
                 assertEquals(2,state.personal.distinctBy { it.instance }.size)
-                assertEquals(1,state.index.labels.size)
-                assertTrue(state.live.labels.isEmpty())
+                assertEquals(1,state.personal.map { it.sample.label.id }.distinct().size)
+                assertEquals((release.global.samples.map { it.label.id } + preview.id).toSet(),
+                    state.index.labels.map { it.id }.toSet())
+                assertTrue(state.live.samples.none { it.label.state == "preview" })
                 assertNull(db.load())
                 val samples = state.personal.map { it.sample }
                 android.util.Log.i("WFAI","pens same scene cosine=${samples[0].vector.dot(samples[1].vector)}")
