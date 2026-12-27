@@ -13,7 +13,7 @@ internal data class Motion(val pose: FarmPose, val votes: Int, val error: Double
 internal class Scene(val w: Int, val h: Int, val points: List<Feature>) {
     val textured get() = points.size >= MIN_VOTES
 
-    fun match(to: Scene, landmark: Boolean = false, near: FarmPose? = null): Motion? {
+    fun match(to: Scene, landmark: Boolean = false, near: FarmPose? = null, distributed: Boolean = false): Motion? {
         if (w != to.w || h != to.h || !textured || !to.textured) return null
         val matches = ArrayList<Match>()
         // Require a mutual nearest match. A menu hiding half a field must not steal
@@ -53,6 +53,49 @@ internal class Scene(val w: Int, val h: Int, val points: List<Feature>) {
             val q = to.points[index]
             matches += Match(p.x, p.y, q.x-p.x, q.y-p.y)
         }
+        return fit(matches,landmark,distributed)
+    }
+
+    /** Sparse block-matching optical flow for short gaps in corner detection. Only an
+     * inter-frame prediction. Never use it as a saved landmark or a cold-start fix. */
+    fun flowTo(frame: HarvestFrame,mask: FrameMask?): Motion? {
+        if (frame.w!=w || frame.h!=h || points.size<18) return null
+        val matches = ArrayList<Match>()
+        fun luma(i: Int): Int {
+            val c = frame.rgb[i]
+            return ((c shr 16 and 255)+2*(c shr 8 and 255)+(c and 255))/4
+        }
+        val n=min(48,points.size)
+        for (i in 0 until n) {
+            val p=points[i*points.size/n]
+            if (p.x<16 || p.x>=w-16 || p.y<16 || p.y>=h-16) continue
+            if (mask!=null && p.x+16>=mask.left && p.x-16<=mask.right &&
+                p.y+16>=mask.top && p.y-16<=mask.bottom) continue
+            var best=Int.MAX_VALUE
+            var second=Int.MAX_VALUE
+            var bx=0
+            var by=0
+            for (dy in -6..6) for (dx in -6..6) {
+                var cost=0
+                for (k in 0..24) {
+                    val j=(p.y+dy+(k/5-2)*4)*w+p.x+dx+(k%5-2)*4
+                    val value=(2*luma(j)+luma(j+1)+luma(j-1)+luma(j+w)+luma(j-w))/6
+                    cost+=abs(value-p.samples[k])
+                    if (cost>=second) break
+                }
+                if (cost<best) {
+                    second=best
+                    best=cost
+                    bx=dx
+                    by=dy
+                } else if (cost<second) second=cost
+            }
+            if (best<250 && best*5L<second*4L) matches+=Match(p.x,p.y,bx,by)
+        }
+        return fit(matches,false,true)?.takeIf { it.votes>=14 && it.error<.9 && abs(it.pose.scale-1)<.02 }
+    }
+
+    private fun fit(matches: List<Match>,landmark: Boolean,distributed: Boolean): Motion? {
         if (matches.size < MIN_VOTES) return null
 
         // Fit translation + uniform zoom. Test a bounded set of distant pairs, not every triplet.
@@ -89,6 +132,12 @@ internal class Scene(val w: Int, val h: Int, val points: List<Feature>) {
         val spanY = if (landmark) max(9,(points.maxOf { it.y }-points.minOf { it.y })/3) else h/6
         if (good.maxOf { it.x }-good.minOf { it.x } < spanX ||
             good.maxOf { it.y }-good.minOf { it.y } < spanY) return null
+        if (distributed) {
+            // Repeated corners on one translated barn cannot prove that the whole scene moved.
+            if (good.maxOf { it.x }-good.minOf { it.x } < w*.38 ||
+                good.maxOf { it.y }-good.minOf { it.y } < h*.34 ||
+                good.map { it.x*4/w + 4*(it.y*4/h) }.distinct().size < 6) return null
+        }
         val cx = good.sumOf { it.x }.toDouble()/votes
         val cy = good.sumOf { it.y }.toDouble()/votes
         val slope = good.sumOf { (it.x-cx)*it.dx + (it.y-cy)*it.dy } /

@@ -38,9 +38,16 @@ class PrototypeDeviceTest {
         } while (SystemClock.elapsedRealtime() < end)
         return false
     }
-    private fun findText(text: String): UiObject2 =
-        device.wait(Until.findObject(By.text(text)), 8_000)
-            ?: error("Missing visible UI: " + text)
+    private fun findText(text: String): UiObject2 {
+        // Older Android versions append the localized on/off state to Switch text.
+        val selector = if (android.os.Build.VERSION.SDK_INT<30 &&
+            text in setOf("เก็บเกี่ยวอัตโนมัติ","เก็บต่อเนื่อง"))
+            By.clazz("android.widget.Switch").textStartsWith(text) else By.text(text)
+        return device.wait(Until.findObject(selector), 8_000) ?: run {
+            device.dumpWindowHierarchy(File(evidence, "missing-ui.xml"))
+            error("Missing visible UI: " + text)
+        }
+    }
     private fun click(text: String) { findText(text).click(); device.waitForIdle(1_000) }
     private fun main(debug: Boolean = true) {
         context.startActivity(Intent(context, MainActivity::class.java)
@@ -112,11 +119,17 @@ class PrototypeDeviceTest {
             assertTrue(eventually { visibleOverlay() })
             device.setOrientationLeft()
             assertTrue(eventually { device.displayWidth > device.displayHeight })
-            device.pressHome()
+            // AOSP 28's Home activity is locked to portrait even under setOrientationLeft.
+            if (android.os.Build.VERSION.SDK_INT>=30) device.pressHome()
             device.waitForIdle(1_000)
             openBubble()
             findText("เก็บเกี่ยวอัตโนมัติ")
             assertFalse(device.hasObject(By.text("Flow Studio")))
+            findText("วางผังฟาร์ม")
+            click("ตั้งค่าฟาร์มครั้งแรก")
+            findText("ตรวจจอและค้นหาป้าย")
+            shot("00-setup")
+            click("ยกเลิก")
             findText("วางผังฟาร์ม")
             shot("00-general-window")
             click("ครอบป้าย")
@@ -162,6 +175,77 @@ class PrototypeDeviceTest {
     }
 
     // Real overlay and hit testing on the test app, with a synthetic camera pose. No game required.
+    @Test fun migrationAndDraft() {
+        val name = "upgrade-"+java.util.UUID.randomUUID()+".db"
+        val draft = "staged-$name"
+        val farm = FarmPlan(FieldGrid(WheatGrid.tile),16.0/9,BoardFrame(.5,.4,.13,.25))
+        val tile = FarmCell(0,0)
+        val barn = FarmCell(-2,-1)
+        val empty = Scene(640,360,emptyList())
+        val anchor = VisualAnchor(FarmPose(),empty,empty,emptySet())
+        val path = File(context.filesDir,"$name-anchors/"+anchor.key+"/1/object.png")
+        val snapshot=SurveySnapshot(setOf(tile),mapOf(tile to CropRecord(WheatVisualState.EMPTY,130L,92)),
+            mapOf(anchor.key to ObjectVisit(151L,94,true)))
+        try {
+            path.parentFile!!.mkdirs()
+            path.writeBytes(byteArrayOf(1,2,3))
+            context.openOrCreateDatabase(name,0,null).use { db ->
+                VisionStore.create(db)
+                db.execSQL("CREATE TABLE farm (id INTEGER PRIMARY KEY, geometry TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE objects (x INTEGER, y INTEGER, kind TEXT, width INTEGER, height INTEGER, shape TEXT,features BLOB,anchor_id TEXT, identity TEXT,PRIMARY KEY(x,y))")
+                db.execSQL("CREATE TABLE drift (id INTEGER PRIMARY KEY,anchor_id TEXT,time INTEGER,dx REAL,dy REAL,zoom REAL)")
+                val old=org.json.JSONObject(farm.encode()).apply { remove("mapId") }
+                db.execSQL("INSERT INTO farm VALUES(1,?)",arrayOf(old.toString()))
+                db.execSQL("INSERT INTO objects VALUES(-2,-1,'BARN',1,1,'[]',?,?,NULL)",arrayOf<Any>(anchor.encode(),anchor.key))
+                db.execSQL("INSERT INTO ai_samples VALUES(1,'BARN',?,?,'x','x','x','','{}',?,NULL,NULL,NULL,1,1,1)",
+                    arrayOf(anchor.key,anchor.key,path.absolutePath))
+                db.execSQL("INSERT INTO ai_vectors VALUES(1,'model','1','sha','v',1,X'01020304')")
+                db.version=4
+            }
+            FarmStore(context,name).use { db ->
+                val loaded=requireNotNull(db.load())
+                assertEquals(5,db.readableDatabase.version)
+                assertEquals(anchor.key,loaded.places.getValue(barn).uid)
+                assertTrue(db.saveSurvey(loaded,snapshot))
+                assertFalse(db.saveSurvey(farm,SurveySnapshot()))
+            }
+            FarmStore(context,draft).use { db -> db.save(farm.copy(board=null)) }
+            FarmStore(context,name).use { db ->
+                val loaded=requireNotNull(db.load())
+                assertEquals(snapshot,loaded.survey)
+                val item=loaded.places.getValue(barn)
+                val moved=loaded.put(barn,null)!!.put(FarmCell(3,4),item.copy(rotation=2))!!
+                db.save(moved)
+                FarmStore(context,draft).use { staged ->
+                    assertTrue(runCatching { db.publish(farm.copy(board=null),staged) }.isFailure)
+                }
+            }
+            FarmStore(context,name).use { db ->
+                val recovered=requireNotNull(db.load())
+                val moved=recovered.places.getValue(FarmCell(3,4))
+                assertEquals(anchor.key,moved.uid)
+                assertEquals(2,moved.rotation)
+                assertTrue(path.readBytes().contentEquals(byteArrayOf(1,2,3)))
+                db.readableDatabase.rawQuery("SELECT hex(embedding_vector) FROM ai_vectors WHERE sample_id=1",null).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("01020304",it.getString(0))
+                }
+                FarmStore(context,draft).use { staged ->
+                    staged.save(farm)
+                    db.publish(farm,staged)
+                    assertTrue(staged.load()==null)
+                    assertEquals(farm.mapId,db.load()?.mapId)
+                    assertFalse(db.saveSurvey(recovered,snapshot))
+                }
+            }
+        } finally {
+            for (db in listOf(name,draft)) {
+                context.deleteDatabase(db)
+                File(context.filesDir,"$db-anchors").deleteRecursively()
+            }
+        }
+    }
+
     /** Exercise Canvas clipping, PNG decoding and SQLite together in a disposable private map. */
     private fun verifyAnchorStorage() {
         val view = LivePlotViewport(1280,720,0,0,1280,720)
@@ -359,6 +443,7 @@ class PrototypeDeviceTest {
             assertTrue(eventually { device.displayWidth > device.displayHeight })
             device.waitForIdle(1_000)
             verifyFarmOverlay()
+            migrationAndDraft()
             verifyAnchorStorage()
             verifyOfflineClassifier()
             openBubble()

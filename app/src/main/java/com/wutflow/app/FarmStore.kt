@@ -11,22 +11,27 @@ internal data class Drift(val time: Long, val dx: Double, val dy: Double, val zo
 
 /** The registry points only at complete, immutable sets of private crops. */
 internal class FarmStore(context: Context, name: String = "farm.db") :
-    SQLiteOpenHelper(context.applicationContext,name,null,4), java.io.Closeable {
+    SQLiteOpenHelper(context.applicationContext,name,null,5), java.io.Closeable {
     private val app = context.applicationContext
     private val primary = name == "farm.db"
     private val root = File(context.filesDir,"$name-anchors")
 
     override fun onCreate(db: SQLiteDatabase) {
         VisionStore.create(db)
+        createSurvey(db)
         db.execSQL("CREATE TABLE farm (id INTEGER PRIMARY KEY, geometry TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE objects (
             x INTEGER NOT NULL, y INTEGER NOT NULL, kind TEXT NOT NULL,
             width INTEGER NOT NULL, height INTEGER NOT NULL, shape TEXT NOT NULL,
-            features BLOB, anchor_id TEXT, identity TEXT, PRIMARY KEY(x,y))""")
+            features BLOB, anchor_id TEXT, identity TEXT, uid TEXT NOT NULL UNIQUE, rotation INTEGER NOT NULL, PRIMARY KEY(x,y))""")
         db.execSQL("""CREATE TABLE drift (
             id INTEGER PRIMARY KEY, anchor_id TEXT NOT NULL, time INTEGER NOT NULL,
             dx REAL NOT NULL, dy REAL NOT NULL, zoom REAL NOT NULL)""")
         db.execSQL("CREATE INDEX by_anchor ON drift(anchor_id,id)")
+    }
+
+    private fun createSurvey(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE survey (map_id TEXT PRIMARY KEY, payload BLOB NOT NULL)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -36,6 +41,13 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_samples'",null
             ).use { it.moveToFirst() }) VisionStore.create(db)
         if (oldVersion < 2) db.execSQL("ALTER TABLE objects ADD COLUMN identity TEXT")
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE objects ADD COLUMN uid TEXT")
+            db.execSQL("ALTER TABLE objects ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE objects SET uid=COALESCE(anchor_id, lower(hex(randomblob(16))))")
+            db.execSQL("CREATE UNIQUE INDEX by_object_id ON objects(uid)")
+            createSurvey(db)
+        }
     }
 
     fun load(): FarmPlan? = synchronized(gate) {
@@ -44,18 +56,74 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
             if (it.moveToFirst()) it.getString(0) else return null
         }
         var plan = requireNotNull(FarmPlan.decode(geometry))
-        db.rawQuery("SELECT x,y,kind,width,height,features,shape,identity FROM objects",null).use { rows ->
+        db.rawQuery("SELECT x,y,kind,width,height,features,shape,identity,uid,rotation FROM objects",null).use { rows ->
             require(rows.count <= FarmPlan.MAX_PLACES)
             while (rows.moveToNext()) {
                 val origin = FarmCell(rows.getInt(0),rows.getInt(1))
                 val obj = FarmObject(Place.valueOf(rows.getString(2)),rows.getInt(3),rows.getInt(4),
                     if (rows.isNull(5)) null else VisualAnchor.decode(rows.getBlob(5)),
                     decodeShape(JSONArray(rows.getString(6))),
-                    if (rows.isNull(7)) null else Identity.parse(org.json.JSONObject(rows.getString(7))))
+                    if (rows.isNull(7)) null else Identity.parse(org.json.JSONObject(rows.getString(7))),
+                    uid=rows.getString(8),rotation=rows.getInt(9))
                 plan = requireNotNull(plan.put(origin,obj))
             }
         }
-        plan
+        val survey = db.rawQuery("SELECT payload FROM survey WHERE map_id=?",arrayOf(plan.mapId)).use {
+            if (it.moveToFirst()) runCatching { SurveyCodec.decode(it.getBlob(0)) }.getOrNull() else null
+        }
+        if (survey==null) plan else plan.copy(survey=SurveyCodec.restrict(plan,survey))
+    }
+
+    private fun writeSurvey(db: SQLiteDatabase,id: String,snapshot: SurveySnapshot) {
+        db.execSQL("INSERT OR REPLACE INTO survey(map_id,payload) VALUES(?,?)",
+            arrayOf<Any>(id,SurveyCodec.encode(snapshot)))
+    }
+
+    fun saveSurvey(plan: FarmPlan,snapshot: SurveySnapshot): Boolean = synchronized(gate) {
+        val db = writableDatabase
+        val geometry = db.rawQuery("SELECT geometry FROM farm WHERE id=1",null).use {
+            if (it.moveToFirst()) it.getString(0) else return false
+        }
+        if (FarmPlan.decode(geometry)?.mapId != plan.mapId) return false
+        writeSurvey(db,plan.mapId,SurveyCodec.restrict(plan,snapshot))
+        true
+    }
+
+    // A draft never changes the active registry until the independent recovery check passes.
+    fun publish(plan: FarmPlan,source: FarmStore) = synchronized(gate) {
+        require(root!=source.root && !source.primary && plan.restorable)
+        val staged = requireNotNull(source.load())
+        require(staged.mapId==plan.mapId && staged.places.mapValues { it.value.anchor?.key } ==
+            plan.places.mapValues { it.value.anchor?.key })
+        val live = load()?.places.orEmpty().values.mapNotNull { it.anchor?.key }.toSet()
+        val copied = mutableListOf<File>()
+        try {
+            for (item in plan.places.values) {
+                val key = item.anchor?.key ?: continue
+                require(key !in live)
+                val dest = directory(key)
+                val src = source.directory(key)
+                require(src.isDirectory)
+                if (dest.exists()) check(dest.deleteRecursively()) // interrupted publication of this draft
+                copied.add(dest)
+                check(src.copyRecursively(dest))
+            }
+            save(plan)
+        } catch (e: Exception) {
+            copied.forEach { it.deleteRecursively() }
+            throw e
+        }
+        // An interrupted cleanup is harmless. The UI ignores a draft with the live map id.
+        runCatching {
+            val db = source.writableDatabase
+            db.beginTransaction()
+            try {
+                for (table in listOf("farm","objects","survey","drift")) db.delete(table,null,null)
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            source.root.deleteRecursively()
+        }
+        Unit
     }
 
     fun directory(key: String): File {
@@ -92,19 +160,23 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
                     arrayOf(plan.copy(places = emptyMap()).encode()))
                 if (fresh != null) {
                     val point = learned.cell
-                    val previous = db.rawQuery("SELECT anchor_id FROM objects WHERE x=? AND y=?",
-                        arrayOf(point.col.toString(),point.row.toString())).use {
+                    val previous = db.rawQuery("SELECT anchor_id FROM objects WHERE uid=?",
+                        arrayOf(plan.places.getValue(point).uid)).use {
                         if (it.moveToFirst()) it.getString(0) else null
                     }
                     if (previous != null && plan.places.values.none { it.anchor?.key == previous })
                         VisionStore.retain(db,previous,fresh,plan.places.getValue(point).label)
                 }
+                db.delete("survey",null,null)
+                writeSurvey(db,plan.mapId,SurveyCodec.restrict(plan,plan.survey))
                 db.delete("objects",null,null)
                 for ((cell,obj) in plan.places) {
                     db.insertOrThrow("objects",null,ContentValues().apply {
                         put("x",cell.col)
                         put("y",cell.row)
                         put("kind",obj.kind.name)
+                        put("uid",obj.uid)
+                        put("rotation",obj.rotation)
                         obj.identity?.let { put("identity",it.json().toString()) }
                         put("width",obj.columns)
                         put("height",obj.rows)
@@ -126,7 +198,8 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
             if (!committed && created) fresh?.deleteRecursively()
         }
         for (key in retired) directory(key).deleteRecursively()
-        if (primary) VisionBrain.refresh(app)
+        if (primary) runCatching { VisionBrain.refresh(app) }
+        Unit
     }
 
     fun saveComparison(plan: FarmPlan, sample: LearnedObject) = synchronized(gate) {
@@ -159,5 +232,8 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
         entries
     }
 
-    companion object { internal val gate = Any() }
+    companion object {
+        internal val gate = Any()
+        const val DRAFT = "farm-draft.db"
+    }
 }

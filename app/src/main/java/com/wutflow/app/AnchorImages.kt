@@ -47,6 +47,7 @@ internal class AnchorGeometry private constructor(
         return JSONObject().put("version",1).put("id","grid_${cell.col}_${cell.row}").put("type",item.kind.name).put("object",item.label.json())
             .put("displayPx",pair(displayWidth,displayHeight)).put("framePx",pair(w,h))
             .put("worldGrid",grid).put("reference",ref)
+            .put("instanceId",item.uid).put("rotationDegrees",item.rotation*90)
             .put("images",JSONObject().put("original","original.png").put("overlay","grid_overlay.png")
                 .put("object","object.png").put("context","context.png").put("edges","edges.png")).toString(2)
     }

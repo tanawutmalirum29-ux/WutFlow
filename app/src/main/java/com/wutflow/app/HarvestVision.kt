@@ -82,7 +82,7 @@ data class WheatPatch(val center: OverlayPoint, val cells: Int, val sweep: List<
 
 /** Textured, contiguous gold heads, separately verified sickle. No saved frame or fixed device coordinate. */
 object HarvestVision {
-    private fun wheat(c: Int): Boolean {
+    internal fun wheat(c: Int): Boolean {
         val r = c shr 16 and 255
         val g = c shr 8 and 255
         val b = c and 255

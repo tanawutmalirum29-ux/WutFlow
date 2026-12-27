@@ -57,7 +57,7 @@ internal class VisionStore(private val farm: FarmStore) {
             put("updated_at",System.currentTimeMillis())
         }
 
-        /** Preserve up to five distinct confirmed examples across re-teaching at the same point. */
+        /** Preserve up to five distinct confirmed examples across re-teaching and confirmed moves. */
         fun retain(db: SQLiteDatabase, old: String, fresh: File, label: Identity) {
             db.rawQuery("SELECT id,image_path FROM ai_samples WHERE anchor_id=? AND object_id=?",
                 arrayOf(old,label.id)).use { c ->
@@ -208,7 +208,7 @@ internal class VisionStore(private val farm: FarmStore) {
         for ((at,item) in pending) {
             val anchor = requireNotNull(item.anchor)
             val prior = existing[anchor.key].orEmpty()
-            val instance = prior.firstOrNull()?.instance ?: anchor.key
+            val instance = prior.firstOrNull()?.instance ?: item.uid
             val accepted = mutableListOf<Pair<File,VectorSample>>()
             val seen = mutableSetOf<String>()
             for (i in 1..5) {

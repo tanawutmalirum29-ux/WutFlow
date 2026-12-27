@@ -44,9 +44,12 @@ internal enum class Place(val th: String, val en: String, val weight: Int, val d
 
 internal data class FarmObject(val kind: Place, val columns: Int = 1, val rows: Int = 1,
                               val anchor: VisualAnchor? = null, val shape: Set<FarmCell> = emptySet(),
-                              val identity: Identity? = null) {
+                              val identity: Identity? = null,
+                              val uid: String = java.util.UUID.randomUUID().toString(),
+                              val rotation: Int = 0) {
     val label get() = identity ?: Identity.local(kind)
     init {
+        require(rotation in 0..3 && uid.length in 1..64)
         require(columns in 1..128 && rows in 1..128)
         require(if (shape.isEmpty()) columns*rows <= 512 else shape.size <= 512 && shape.all {
             it.col in 0 until columns && it.row in 0 until rows
@@ -118,7 +121,9 @@ internal fun decodeShape(data: JSONArray): Set<FarmCell> {
 
 internal data class FarmPlan(
     val field: FieldGrid, val aspect: Double, val board: BoardFrame? = null,
-    val places: Map<FarmCell, FarmObject> = emptyMap()
+    val places: Map<FarmCell, FarmObject> = emptyMap(),
+    val mapId: String = java.util.UUID.randomUUID().toString(),
+    val survey: SurveySnapshot = SurveySnapshot()
 ) {
     // Use the same averaged basis as FieldGrid.at, including the measured skew.
     private val origin = field.at(0.0, 0.0)
@@ -170,7 +175,17 @@ internal data class FarmPlan(
     }
 
     val landmarks = places.filterValues { it.kind.weight > 0 && it.anchor?.usable == true }
-    val restorable get() = board != null || landmarks.isNotEmpty()
+    // A road, a single movable barn, or one crop with many edges is not a cold-start fix.
+    val restorable get() = board != null || (landmarks.size >= 2 &&
+        landmarks.values.any { it.kind.weight >= 4 } && landmarks.values.map { it.anchor?.key }.distinct().size >= 2)
+    val wheatCells by lazy {
+        buildSet {
+            for (i in 0 until field.columns * field.rows) add(cellForIndex(i))
+            for ((cell,item) in places) {
+                if (item.kind.plot) addAll(item.cells(cell)) else removeAll(item.cells(cell).toSet())
+            }
+        }
+    }
 
     /** Numbered cells and marks appear in MediaProjection. Do not track their text as landmarks. */
     fun labelMask(pose: FarmPose, w: Int, h: Int): BooleanArray {
@@ -195,11 +210,11 @@ internal data class FarmPlan(
 
     /** Private map metadata only. This is separate from transferable screen calibrations and paths. */
     fun encode(): String {
-        return JSONObject().put("version", 1).put("aspect", aspect)
+        return JSONObject().put("version", 1).put("mapId",mapId).put("aspect", aspect)
             .put("seed", JSONArray(field.seed.corners.map { JSONArray(listOf(it.x, it.y)) }))
             .put("bounds", JSONArray(listOf(field.top, field.bottom, field.left, field.right)))
             .put("board", board?.let { JSONArray(listOf(it.cx,it.cy,it.width,it.height)) } ?: JSONObject.NULL)
-            .put("places", JSONArray(places.map { (cell, place) -> JSONArray(listOf(cell.col,cell.row,place.kind.name,place.columns,place.rows,place.shapeJson(),place.identity?.json() ?: JSONObject.NULL)) }))
+            .put("places", JSONArray(places.map { (cell, place) -> JSONArray(listOf(cell.col,cell.row,place.kind.name,place.columns,place.rows,place.shapeJson(),place.identity?.json() ?: JSONObject.NULL,place.uid,place.rotation)) }))
             .toString()
     }
 
@@ -227,12 +242,15 @@ internal data class FarmPlan(
                 }
                 val array = json.getJSONArray("places")
                 require(array.length() <= MAX_PLACES)
-                var plan = FarmPlan(field,json.getDouble("aspect"),board)
+                val id = json.optString("mapId","legacy-v4")
+                require(id.length in 1..64)
+                var plan = FarmPlan(field,json.getDouble("aspect"),board,mapId=id)
                 require(plan.usable)
                 for (i in 0 until array.length()) {
                     val a = array.getJSONArray(i)
                     val cell = FarmCell(a.getInt(0),a.getInt(1))
-                    plan = requireNotNull(plan.put(cell,FarmObject(Place.valueOf(a.getString(2)),a.getInt(3),a.getInt(4),shape=decodeShape(a.getJSONArray(5)),identity=a.optJSONObject(6)?.let(Identity::parse))))
+                    plan = requireNotNull(plan.put(cell,FarmObject(Place.valueOf(a.getString(2)),a.getInt(3),a.getInt(4),shape=decodeShape(a.getJSONArray(5)),identity=a.optJSONObject(6)?.let(Identity::parse),
+                        uid=a.optString(7,"cell-"+cell.col+"-"+cell.row),rotation=a.optInt(8,0))))
                 }
                 plan
             }.getOrNull()
