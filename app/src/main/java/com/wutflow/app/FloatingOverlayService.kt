@@ -458,7 +458,7 @@ class FloatingOverlayService : Service() {
                 wallTime = SystemClock.elapsedRealtime()
             }
         }
-        scroll.addView(content, ScrollView.LayoutParams(-1, -2))
+        scroll.addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
         main.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         return main
     }
@@ -536,6 +536,7 @@ class FloatingOverlayService : Service() {
 
     private fun openOwn(name: String) {
         val intent = Intent().setClassName(packageName, packageName + "." + name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (name == "FlowStudioActivity") intent.putExtra("thai", appPrefs.getBoolean("thai", true))
         try { startActivity(intent) } catch (_: RuntimeException) { openFailed() }
     }
 
