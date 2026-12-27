@@ -37,16 +37,20 @@ class OverlayBounds(screenWidth: Int, screenHeight: Int, windowWidth: Int, windo
  * alone has a revocable token, so a silently denied Activity launch can recover.
  */
 class OverlayCaptureGate {
-    private var sequence = 0L
+    private val random = java.security.SecureRandom()
+    private var previousToken = 0L
     private var consentToken = 0L
     private var suspended = false
 
     @Synchronized
     fun requestConsent(): Long? {
         if (suspended || consentToken != 0L) return null
-        sequence++
-        consentToken = sequence
-        return consentToken
+        // Avoid reusing an old Android consent intent's token after process restart.
+        var token: Long
+        do { token = random.nextLong() and Long.MAX_VALUE } while (token == 0L || token == previousToken)
+        previousToken = token
+        consentToken = token
+        return token
     }
 
     @Synchronized
