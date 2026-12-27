@@ -281,9 +281,15 @@ class ScreenCaptureService : Service() {
         height = (d.heightPixels*ratio).roundToInt().coerceAtLeast(1)
         dpi = d.densityDpi
     }
+    private fun debugReady(): Boolean = captureMode != CaptureMode.DEBUG ||
+        FloatingOverlayService.isDebugCaptureReady(this)
     private fun beginFrame() {
         if(cancelled || !active) return
         blockedReason()?.let { fail(it); return }
+        if (!debugReady()) {
+            fail("หน้าต่างและกรอบ Debug ยังไม่พร้อม ไม่บันทึกภาพ")
+            return
+        }
         try {
             metrics()
             val r = ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2)
@@ -297,6 +303,7 @@ class ScreenCaptureService : Service() {
     private fun captureFrame(source: ImageReader) {
         if(received || cancelled) { runCatching { source.acquireLatestImage()?.close() }; return }
         blockedReason()?.let { fail(it); return }
+        if (!debugReady()) { fail("หน้าต่าง Debug หายระหว่างแคป ไม่บันทึกภาพ"); return }
         val metrics = runCatching { realMetrics() }.getOrNull()
         if (metrics == null || sourceWidth != metrics.widthPixels || sourceHeight != metrics.heightPixels) {
             fail("ขนาดหน้าจอเปลี่ยนระหว่างแคป กรุณาลองใหม่"); return
