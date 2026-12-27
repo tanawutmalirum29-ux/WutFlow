@@ -30,7 +30,7 @@
             android:exported="false"
             android:theme="@style/Theme.WutFlow.CaptureConsent"
             android:excludeFromRecents="true"
-            android:finishOnTaskLaunch="true" />
+            android:taskAffinity="com.wutflow.app.capture" />
         <activity android:name=".CaptureStudioActivity" android:exported="false" />
         <activity android:name=".FlowStudioActivity" android:exported="false" />
         <service android:name=".FloatingOverlayService"
