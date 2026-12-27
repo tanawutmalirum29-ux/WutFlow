@@ -3,6 +3,7 @@ package com.wutflow.app
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -65,6 +66,12 @@ class MainActivity : Activity() {
             studioChoice = FarmAction.entries.firstOrNull { it.name == b.getString("studioChoice") } ?: FarmAction.PLANT
         }
         render(false)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Re-read actual permission and service state when returning from Android Settings.
+        if (scroll != null) render()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -200,16 +207,42 @@ class MainActivity : Activity() {
         parent.addBlock(label("0.1.0  •  P0", 13f, green, true), 5)
         parent.addBlock(label(tr("ทดลองวิธีคิดแบบ Workflow", "Try workflow thinking"), 24f, ink, true), 5)
         parent.addBlock(label(tr("สร้างลำดับงานจากข้อมูลจริง ทีละขั้น ตรวจสอบก่อนลงมือ", "Build a sequence from observations, checking every step before acting."), 14f, subtle), 14)
+        card(parent, tr("หน้าต่างลอย W", "Floating W")) {
+            val allowed = FloatingOverlayService.hasPermission(this@MainActivity)
+            val running = FloatingOverlayService.isRunning()
+            addBlock(label(if (running) tr("เปิดหน้าต่างลอยแล้ว", "Floating panel is running")
+                else if (allowed) tr("อนุญาตแล้ว • ยังไม่เปิด", "Permission granted • not running")
+                else tr("ต้องอนุญาตให้แสดงเหนือแอปอื่นก่อน", "Allow display over other apps first"), 14f, subtle))
+            addBlock(button(tr("ตั้งค่าสิทธิ์หน้าต่างลอย", "Overlay permission")) {
+                startActivity(FloatingOverlayService.permissionIntent(this@MainActivity))
+            })
+            addBlock(button(if (running) tr("หยุดหน้าต่างลอย", "Stop floating W")
+                else tr("เปิดหน้าต่างลอย", "Start floating W"), true) {
+                if (running) FloatingOverlayService.stop(this@MainActivity)
+                else if (allowed) FloatingOverlayService.start(this@MainActivity)
+                else startActivity(FloatingOverlayService.permissionIntent(this@MainActivity))
+                scroll?.postDelayed({ if (!isFinishing) render() }, 400)
+            }, 0)
+        }
+        card(parent, tr("Screen Capture Studio", "Screen Capture Studio")) {
+            addBlock(label(tr("จับภาพด้วยสิทธิ์ Android ตามที่เลือก • ภาพอยู่ในเครื่องเท่านั้น", "Capture with Android consent • Images stay on this device."), 14f, subtle))
+            addBlock(button(tr("เปิดคลังภาพและตรวจจับ", "Open capture studio"), true) {
+                startActivity(Intent(this@MainActivity, CaptureStudioActivity::class.java))
+            })
+            addBlock(button(tr("ถ่ายภาพหน้าจอ", "Capture screen")) {
+                startActivity(Intent(this@MainActivity, CaptureConsentActivity::class.java))
+            }, 0)
+        }
         card(parent, tr("ฟาร์มจำลอง WutFlow", "WutFlow farm sandbox")) {
             addBlock(label(tr("ทดลองปลูก เก็บเกี่ยว ผลิตอาหารสัตว์ เก็บไข่และขายด้วยข้อมูลจำลองในเครื่อง", "Plant, harvest, make feed, collect and sell eggs in a local sandbox."), 14f))
             addBlock(button(tr("เปิดฟาร์มจำลอง", "Open farm sandbox"), true) { page = 1; render(false) }, 0)
         }
         card(parent, tr("โปรไฟล์ Hay Day • อ่านอย่างเดียว", "Hay Day profile • read-only")) {
-            addBlock(label(tr("กรอกสิ่งที่เห็นเอง เพื่อรับคำแนะนำ ยังไม่อ่านภาพหรือแตะเกมจริง", "Enter observations yourself to get recommendations. No screen capture or game input yet."), 14f))
+            addBlock(label(tr("กรอกสิ่งที่เห็นหรือใช้คลังภาพช่วยตรวจสอบ เพื่อรับคำแนะนำ ไม่แตะเกมจริง", "Enter observations or inspect captured templates for recommendations. No game input."), 14f))
             addBlock(button(tr("เปิดตัวช่วยวางแผน", "Open observation planner")) { page = 2; render(false) }, 0)
         }
         card(parent, tr("ข้อมูลและสิทธิ์", "Privacy and permissions")) {
-            addBlock(label(tr("ทำงานในเครื่อง ไม่ใช้บัญชีเกม ไม่ส่งภาพ และยังไม่ขอสิทธิ์จับภาพหรือช่วยการเข้าถึง", "Local only: no game account, no image uploads, no capture or accessibility permissions yet."), 14f))
+            addBlock(label(tr("ทำงานในเครื่อง ไม่ใช้บัญชีเกม ไม่ส่งภาพ ขอสิทธิ์จับภาพและหน้าต่างลอยเฉพาะเมื่อคุณเลือก", "Local only: no game account, no image uploads. Overlay and capture require your explicit consent."), 14f))
             addBlock(button(tr("ตรวจสถานะเครื่อง", "View diagnostics")) { page = 3; render(false) }, 0)
         }
     }
@@ -406,7 +439,7 @@ class MainActivity : Activity() {
                 Advice.CHECK_PRODUCTION -> tr("ตรวจวัตถุดิบสำหรับผลิตอาหารสัตว์", "Check ingredients for producing feed.")
                 Advice.NO_CLEAR_TASK -> tr("ยังไม่พบงานที่ชัดเจน", "No clear task from these observations.")
             }, 17f, green, true))
-            addBlock(label(tr("คำแนะนำเท่านั้น คุณเป็นผู้ตัดสินใจและลงมือในเกมเอง WutFlow ไม่เปิดเกมหรือแตะเกมให้", "Advice only. You decide and act in the game yourself. WutFlow does not launch or control the game."), 13f, subtle))
+            addBlock(label(tr("คำแนะนำเท่านั้น คุณเป็นผู้ตัดสินใจและลงมือในเกมเอง WutFlow ไม่ส่งการแตะไปยังเกม", "Advice only. You decide and act in the game yourself; WutFlow does not send game input."), 13f, subtle))
             addBlock(button(tr("ล้างข้อมูล", "Clear observations")) { observed = ObservedFarm(); render(false) }, 0)
         }
     }
@@ -433,12 +466,14 @@ class MainActivity : Activity() {
         }
         card(parent, tr("สิทธิ์และความเป็นส่วนตัว", "Permissions and privacy")) {
             addBlock(label(tr("อินเทอร์เน็ต: ไม่ร้องขอ", "Internet: not requested")))
-            addBlock(label(tr("จับภาพหน้าจอ: ยังไม่เปิดใช้ (P1)", "Screen capture: not available (P1)")))
+            addBlock(label(tr("จับภาพหน้าจอ: ขออนุญาตต่อครั้ง", "Screen capture: per-session Android consent")))
+            addBlock(label(tr("หน้าต่างลอย: ", "Overlay: ") +
+                if (FloatingOverlayService.hasPermission(this@MainActivity)) tr("อนุญาต", "granted") else tr("ยังไม่อนุญาต", "not granted")))
             addBlock(label(tr("แตะหน้าจอผ่าน Accessibility: ยังไม่เปิดใช้ (P3)", "Accessibility gestures: not available (P3)")))
-            addBlock(label(tr("ข้อมูลจำลองและตัวเลือกอยู่ในแอป ไม่บันทึกภาพหรือรหัสผ่าน", "Sandbox state and settings remain local. No screenshots or passwords are stored."), 13f, subtle), 0)
+            addBlock(label(tr("ข้อมูลและภาพที่คุณเลือกบันทึกอยู่ในแอป ไม่เก็บรหัสผ่าน", "State and explicitly saved images remain local. No passwords are stored."), 13f, subtle), 0)
         }
         card(parent, tr("แผนงาน", "Milestones")) {
-            addBlock(label(tr("P0: ต้นแบบ Android / ฟาร์มจำลอง", "P0: Android prototype / farm sandbox"), 14f, green, true))
+            addBlock(label(tr("P0: ต้นแบบ Android / ฟาร์มจำลอง / Floating W", "P0: Android prototype / farm sandbox"), 14f, green, true))
             addBlock(label(tr("P1: จับภาพและตรวจภาพ • P2: Flow Studio • P3: ทดสอบการสัมผัสในพื้นที่ที่อนุญาต • P4: โปรไฟล์อ่านอย่างเดียว", "P1: capture/vision • P2: Flow Studio • P3: permitted touch testing • P4: read-only profile"), 13f, subtle), 0)
         }
     }
