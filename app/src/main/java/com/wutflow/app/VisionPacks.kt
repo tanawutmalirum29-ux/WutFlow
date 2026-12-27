@@ -167,6 +167,13 @@ internal class VisionPacks(filesDir: File,private val branch: String = "main",
             received += asset.bytes
         }
         identity(pack)
+        if (pack.files.any { it.role == "classifier" }) {
+            require(pack.category == "ai" && pack.files.count { it.role == "classifier" } == 1)
+            require(local().none { p -> p.id != pack.id && p.files.any { it.role == "classifier" } })
+            val labels = definition(pack).getJSONArray("labels")
+            require(labels.length() in 2..256)
+            repeat(labels.length()) { Identity.parse(labels.getJSONObject(it)) }
+        }
         commit(File(installed,pack.id),pack.source)
         prior?.let { retire(it) }
     }

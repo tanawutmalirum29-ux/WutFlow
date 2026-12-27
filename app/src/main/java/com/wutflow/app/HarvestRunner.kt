@@ -12,6 +12,9 @@ import kotlin.math.roundToInt
 internal enum class HarvestMode { AUTO, INSPECT, ONE_PASS, PLANT, MAP, LEARN }
 internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val thai: Boolean,
                               var mode: HarvestMode = HarvestMode.AUTO, var farm: FarmPlan? = null) {
+    var recognizing: FarmObject? = null
+    var recognition: Recognition? = null
+    var gridVisible = false
     var learning: FarmCell? = null
     var autoSave = false
     var compareOnly = false
@@ -32,7 +35,8 @@ internal class HarvestRunner(
     private val request: HarvestRequest,
     private val capture: () -> Unit,
     private val stop: (String) -> Unit,
-    private val hybrid: HybridVision = HybridVision()
+    private val hybrid: HybridVision = HybridVision(),
+    private val selection: SmartSelection? = null
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -98,7 +102,8 @@ internal class HarvestRunner(
         HarvestAccess.onLost = null
         HarvestAccess.onWindowChange = null
         main.removeCallbacksAndMessages(null)
-        worker.shutdownNow()
+        worker.execute { hybrid.neural?.close() }
+        worker.shutdown()
     }
 
     private fun next(delay: Long) {
@@ -125,7 +130,8 @@ internal class HarvestRunner(
 
     private data class Analysis(val reading: FarmReading?, val area: HarvestArea?,
                                 val patch: WheatPatch?, val soil: PlantScan?,
-                                val sample: LearnedObject? = null, val verification: Verification? = null)
+                                val sample: LearnedObject? = null, val verification: Verification? = null,
+                                val recognition: Recognition? = null)
 
     private fun learn(sample: LearnedObject?) {
         val updated = requireNotNull(request.pendingFarm)
@@ -174,7 +180,8 @@ internal class HarvestRunner(
         val pending = request.pendingFarm
         val cell = request.learning
         val registry = request.farm
-        val drawn = registry.takeIf { mode == HarvestMode.MAP }
+        val identifying = request.recognizing
+        val drawn = registry.takeIf { mode == HarvestMode.MAP && request.gridVisible }
         val planting = mode == HarvestMode.PLANT
         val inspect = mode == HarvestMode.INSPECT
         val bubble = FloatingOverlayService.bubbleBounds()
@@ -190,7 +197,10 @@ internal class HarvestRunner(
                 val reading = if (readOnly) null else tracker.read(frame, mask, drawn, registry,
                     acting = mode != HarvestMode.MAP && mode != HarvestMode.LEARN && !inspect)
                 val area = if (readOnly) request.area else reading?.pose?.area(request.area)
-                val sample = if (mode == HarvestMode.LEARN && bubble == null)
+                val choice = if (identifying != null && mode == HarvestMode.LEARN && bubble == null)
+                    selection?.inspect(frame,requireNotNull(reading),requireNotNull(registry),requireNotNull(cell),identifying,hybrid.extra,hybrid.neural,SystemClock.elapsedRealtime())
+                    else null
+                val sample = if (mode == HarvestMode.LEARN && bubble == null && identifying == null)
                     training.observe(frame,requireNotNull(reading),requireNotNull(pending),requireNotNull(cell),displayWidth,displayHeight) else null
                 val ready = mode != HarvestMode.MAP && mode != HarvestMode.LEARN && area != null &&
                     (reading == null || (reading.stable && reading.calibrated && reading.scaleSafe && !reading.frozen))
@@ -200,7 +210,7 @@ internal class HarvestRunner(
                 val verification = if (registry != null && reading != null && (ready || mode == HarvestMode.MAP))
                     hybrid.verify(registry,frame,reading,SystemClock.elapsedRealtime(),mode,
                         patch?.indices.orEmpty(),soil?.empty.orEmpty(),mask) else null
-                Analysis(reading,area,patch,soil,sample,verification)
+                Analysis(reading,area,patch,soil,sample,verification,choice)
             }
             bitmap.recycle()
             main.post {
@@ -209,7 +219,7 @@ internal class HarvestRunner(
                     end(tr("ตรวจภาพไม่ทัน • หยุดแล้ว", "Stale frame. Stopped."))
                     return@post
                 }
-                val (reading,area,patch,soil,sample,verification) = result.getOrThrow()
+                val (reading,area,patch,soil,sample,verification,choice) = result.getOrThrow()
                 if (reading != null) {
                     request.reading = reading
                     if (request.mode == mode) request.verification = verification
@@ -222,6 +232,18 @@ internal class HarvestRunner(
                         return@post
                     }
                     if (mode == HarvestMode.LEARN) {
+                        if (identifying != null) {
+                            if (choice == null && ++frames < 7) { next(220); return@post }
+                            request.recognition = choice
+                            request.recognizing = null
+                            finish(when {
+                                choice == null -> tr("ให้เห็นครบทุกช่องแล้วลองใหม่","Show all cells and retry")
+                                choice.selected != null -> tr("ตรวจพบ • ยืนยันก่อนบันทึก","Review the suggestion before saving")
+                                choice.options.isEmpty() -> tr("เลือกชนิดเอง หรือเพิ่มชุดในคลังข้อมูลเกม","Choose a type or install a game pack")
+                                else -> tr("ยังไม่แน่ใจ • เลือกจากรายการ","Uncertain • select a candidate")
+                            })
+                            return@post
+                        }
                         learn(sample)
                         return@post
                     }

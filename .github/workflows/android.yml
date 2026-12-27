@@ -45,6 +45,23 @@ jobs:
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
 
+      - name: Build isolated grid test APK for pull requests
+        if: github.event_name == 'pull_request'
+        run: |
+          ./gradlew --no-daemon --console=plain -PwutflowSideBySide=true :app:assembleDebug
+          mkdir -p trial
+          cp app/build/outputs/apk/debug/app-debug.apk trial/WutFlow-Grid-Test.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify trial/WutFlow-Grid-Test.apk
+          "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging trial/WutFlow-Grid-Test.apk | grep -F "package: name='com.wutflow.app.gridtest'"
+          (cd trial && sha256sum WutFlow-Grid-Test.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'pull_request'
+        with:
+          name: WutFlow-Grid-Test
+          retention-days: 14
+          if-no-files-found: error
+          path: trial/
+
   release:
     # Run signing in parallel with debug checks; both must pass for the workflow.
     # Secrets are not provided to pull-request code or arbitrary branch builds.

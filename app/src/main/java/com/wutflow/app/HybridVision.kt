@@ -20,8 +20,8 @@ internal data class Verification(val decision: Decision,val checked: Int = 0,
 
 /** Vision owns the camera and the gesture plan. This independent classifier can only veto a
  * proposed action. Never feed its predictions back into the user's training data. */
-internal class HybridVision(load: () -> List<Prototype> = { emptyList() }) {
-    private val extra by lazy(load)
+internal class HybridVision(val neural: LiteClassifier? = null,load: () -> List<Prototype> = { emptyList() }) {
+    val extra by lazy(load)
     private var trained: FarmPlan? = null
     private var model = ObjectClassifier(emptyList())
     private var next = 0L
@@ -41,35 +41,47 @@ internal class HybridVision(load: () -> List<Prototype> = { emptyList() }) {
             lastPose = null
             lastResult = Verification(Decision.CV_ONLY)
         }
-        if (model.labels.size < 2) return Verification(Decision.CV_ONLY)
+        if (model.labels.size < 2 && neural?.labels.isNullOrEmpty()) return Verification(Decision.CV_ONLY)
         val passive = mode == HarvestMode.MAP
         val visible = reading.corrections.keys
         if (passive && (visible.isEmpty() || (pose == lastPose && visible == lastLabels)))
             return lastResult.takeIf { lastPose == pose }
         if (now < next) return if (passive) null else Verification(Decision.DEFER)
         var checked = 0
+        var neuralUsed = false
         fun compare(at: FarmCell,item: FarmObject,want: Place): Verification? {
-            if (model.labels.none { ObjectClassifier.compatible(want,it) }) return null
+            val local = model.labels.size >= 2 && model.labels.any { ObjectClassifier.compatible(want,it) }
+            val network = !neuralUsed && neural?.labels?.any { ObjectClassifier.compatible(want,it.kind) } == true
+            if (!local && !network) return null
             val geometry = AnchorGeometry.from(farm,at,pose,frame.w,frame.h,item)
                 ?: return if (passive) null else Verification(Decision.UNCERTAIN,checked,want)
-            val box = geometry.crop
+            val box = if (network) geometry.subject else geometry.crop
             if (mask != null && box.x <= mask.right && box.x+box.width >= mask.left &&
                 box.y <= mask.bottom && box.y+box.height >= mask.top)
                 return if (passive) null else Verification(Decision.UNCERTAIN,checked,want)
             checked++
+            if (network) {
+                neuralUsed = true
+                val name = neural?.predict(frame,box,now)?.identity
+                    ?: return Verification(Decision.UNCERTAIN,checked,want)
+                if (!ObjectClassifier.compatible(want,name.kind) ||
+                    (item.identity != null && item.label.category != "local" && !item.label.id.startsWith("custom.") &&
+                        item.label.id != name.id)) return Verification(Decision.CONFLICT,checked,want,name.kind)
+            }
+            if (!local) return null
             val found = model.predict(ObjectFeatures.describe(frame,geometry.polygons))
                 ?: return Verification(Decision.UNCERTAIN,checked,want)
             return if (ObjectClassifier.compatible(want,found)) null
                 else Verification(Decision.CONFLICT,checked,want,found)
         }
         fun runChecks(): Verification {
-            for ((at,item) in farm.landmarks) {
-                if (item.anchor?.key !in visible || checked == 3) continue
-                compare(at,item,item.kind)?.let { return it }
-            }
             if (!passive) {
                 for (i in ripe) compare(farm.cellForIndex(i),single,Place.RIPE)?.let { return it }
                 for (i in empty) compare(farm.cellForIndex(i),single,Place.SOIL)?.let { return it }
+            }
+            for ((at,item) in farm.landmarks) {
+                if (item.anchor?.key !in visible || checked == 3) continue
+                compare(at,item,item.kind)?.let { return it }
             }
             return if (checked == 0) Verification(Decision.CV_ONLY) else Verification(Decision.MATCH,checked)
         }

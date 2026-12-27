@@ -318,7 +318,7 @@ class ScreenCaptureService : Service() {
                     received = false
                     blankFrames = 0
                     beginFrame()
-                }, ::fail, HybridVision { FarmModels.load(filesDir) })
+                }, ::fail, HybridVision(LiteClassifier(filesDir)) { FarmModels.load(filesDir) + VisionPacks(filesDir).models() }, SmartSelection(filesDir))
                 runner = live
                 FloatingOverlayService.restoreAfterCapture(this)
                 live.start()
