@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.os.SystemClock
+import android.view.WindowManager
+import java.util.concurrent.atomic.AtomicReference
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -132,6 +134,44 @@ class PrototypeDeviceTest {
         } finally { cleanup() }
     }
 
+    // Real overlay and hit testing on the test app, with a synthetic camera pose. No game required.
+    private fun verifyFarmOverlay() {
+        val display = requireNotNull(context.getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.getDisplay(android.view.Display.DEFAULT_DISPLAY))
+        val base = context.createDisplayContext(display)
+        val ui = if (android.os.Build.VERSION.SDK_INT >= 30)
+            base.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null) else base
+        val manager = requireNotNull(ui.getSystemService(WindowManager::class.java))
+        val w = device.displayWidth
+        val h = device.displayHeight
+        val view = LivePlotViewport(w,h,0,0,w,h)
+        val farm = FarmPlan(requireNotNull(FieldGrid.begin(WheatGrid.tile,view)),w.toDouble()/h)
+            .mark(FarmCell(1,-3),Place.HOUSE)!!
+        val pose = FarmPose(.08,-.12)
+        val hit = AtomicReference<FarmCell?>()
+        lateinit var layer: FarmOverlay
+        instrumentation.runOnMainSync {
+            layer = FarmOverlay(ui, manager, view, true) { hit.set(it) }
+            layer.update(farm,FarmReading(pose,null,null,true,24,false),emptySet(),emptySet())
+            layer.show(false)
+        }
+        try {
+            assertTrue(eventually { layer.isAttachedToWindow && layer.width > 0 })
+            fun passThrough() = (layer.layoutParams as WindowManager.LayoutParams).flags and
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0
+            assertTrue(passThrough())
+            shot("02a-locked-grid")
+            instrumentation.runOnMainSync { layer.show(true) }
+            instrumentation.waitForIdleSync()
+            assertFalse(passThrough())
+            val center = view.pixel(pose.project(farm.field.at(0.0,0.0)))
+            device.click(center.x,center.y)
+            assertTrue("Cell ID survives camera shift",eventually { hit.get() == FarmCell(0,0) })
+            instrumentation.runOnMainSync { layer.show(false) }
+            assertTrue(passThrough())
+        } finally { instrumentation.runOnMainSync { layer.hide() } }
+    }
+
     @Test fun overlayPortraitLandscape() {
         try {
             device.setOrientationNatural()
@@ -170,12 +210,16 @@ class PrototypeDeviceTest {
             device.setOrientationLeft()
             assertTrue(eventually { device.displayWidth > device.displayHeight })
             device.waitForIdle(1_000)
+            verifyFarmOverlay()
             openBubble()
             click("กรอบแปลงใหญ่")
             assertTrue(eventually { device.executeShellCommand("dumpsys window windows").contains("WutFlow Plot Outline") })
             shot("02b-field")
             openBubble()
             findText("เก็บจริง 1 รอบ")
+            click("ล็อกผังกับเกม")
+            assertTrue(eventually { device.hasObject(By.textContains("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")) })
+            assertFalse(ScreenCaptureService.active)
             click("ตรวจปลูก • ข้าวสาลี")
             assertTrue(eventually { device.hasObject(By.textContains("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")) })
             assertFalse(ScreenCaptureService.active)

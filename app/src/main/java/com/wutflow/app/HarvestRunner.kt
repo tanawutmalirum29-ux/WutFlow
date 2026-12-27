@@ -9,9 +9,11 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal enum class HarvestMode { AUTO, INSPECT, ONE_PASS, PLANT }
+internal enum class HarvestMode { AUTO, INSPECT, ONE_PASS, PLANT, MAP }
 internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val thai: Boolean,
-                              val mode: HarvestMode = HarvestMode.AUTO) {
+                              var mode: HarvestMode = HarvestMode.AUTO, var farm: FarmPlan? = null) {
+    var reading: FarmReading? = null
+    var focus: String? = null
     var detected: Set<Int> = emptySet()
     var emptySoil: Set<Int> = emptySet()
 }
@@ -24,10 +26,12 @@ internal class HarvestRunner(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
-    private val cycle = HarvestCycle(request.repeat)
-    private val planting = request.mode == HarvestMode.PLANT
-    private val plantCycle = PlantCycle()
-    private val readOnly = request.mode == HarvestMode.INSPECT
+    private val tracker = FarmTracker(request.farm?.board)
+    private var focus = FocusGuard()
+    private var cycle = HarvestCycle(request.repeat)
+    private var plantCycle = PlantCycle()
+    private var capturedMode = request.mode
+    private val readOnly = request.mode == HarvestMode.INSPECT && request.farm == null
     private var closed = false
     private var started = false
     private var startupPolls = 0
@@ -45,6 +49,20 @@ internal class HarvestRunner(
         if (closed) return
         close()
         stop(message)
+    }
+
+    private fun finish(message: String) {
+        if (request.farm == null) { end(message); return }
+        // Return to passive tracking in the same projection. Starting another task is explicit.
+        request.mode = HarvestMode.MAP
+        frames = 0
+        before = 0
+        swept = false
+        cycle = HarvestCycle(false)
+        plantCycle = PlantCycle()
+        focus = FocusGuard()
+        FloatingOverlayService.mapTaskEnded(request, message)
+        next(150)
     }
 
     fun start() {
@@ -76,9 +94,13 @@ internal class HarvestRunner(
             }
             started = true
             main.postDelayed(timeout, 4000)
+            capturedMode = request.mode
             capture()
         },delay)
     }
+
+    private data class Analysis(val reading: FarmReading?, val area: HarvestArea?,
+                                val patch: WheatPatch?, val soil: PlantScan?)
 
     fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int) {
         if (!valid() || (!readOnly && !HarvestAccess.foreground())) { bitmap.recycle(); end(lost); return }
@@ -91,6 +113,17 @@ internal class HarvestRunner(
         width = displayWidth
         height = displayHeight
         val taken = SystemClock.elapsedRealtime()
+        val mode = request.mode
+        if (mode != capturedMode) {
+            // A frame requested before dismissing the map controls is not a clean field scan.
+            bitmap.recycle()
+            next(150)
+            return
+        }
+        val drawn = request.farm.takeIf { mode == HarvestMode.MAP }
+        val planting = mode == HarvestMode.PLANT
+        val inspect = mode == HarvestMode.INSPECT
+        val bubble = FloatingOverlayService.bubbleBounds()
         worker.execute {
             val fw = bitmap.width
             val fh = bitmap.height
@@ -98,18 +131,46 @@ internal class HarvestRunner(
                 val pixels = IntArray(fw*fh)
                 bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
                 val frame = HarvestFrame(fw,fh,pixels)
-                val soil = if (planting || readOnly) PlantVision.inspect(frame,request.area) else null
-                val patch = if (planting) null else HarvestVision.inspect(frame,request.area)
-                patch to soil
+                val mask = bubble?.let { FrameMask(it.left*fw/displayWidth-10, it.top*fh/displayHeight-10,
+                    it.right*fw/displayWidth+10, it.bottom*fh/displayHeight+10) }
+                val reading = if (readOnly) null else tracker.read(frame, mask, drawn)
+                val area = if (readOnly) request.area else reading?.pose?.area(request.area)
+                val ready = mode != HarvestMode.MAP && area != null &&
+                    (reading == null || (reading.stable && reading.zoomOK))
+                val soil = if (ready && (planting || inspect)) PlantVision.inspect(frame,requireNotNull(area)) else null
+                val patch = if (ready && !planting) HarvestVision.inspect(frame,requireNotNull(area)) else null
+                Analysis(reading,area,patch,soil)
             }
             bitmap.recycle()
             main.post {
-                if (!valid()) { end(lost); return@post }
+                if (!valid() || (!readOnly && !HarvestAccess.foreground())) { end(lost); return@post }
                 if (result.isFailure || SystemClock.elapsedRealtime()-taken > 1100L) {
                     end(tr("ตรวจภาพไม่ทัน • หยุดแล้ว", "Stale frame. Stopped."))
                     return@post
                 }
-                val (patch,soil) = result.getOrThrow()
+                val (reading,area,patch,soil) = result.getOrThrow()
+                if (reading != null) {
+                    request.reading = reading
+                    if (request.farm != null) FloatingOverlayService.mapFrame(request)
+                    // The user may have started an action while the last overlay frame was in flight.
+                    if (mode != request.mode) { next(140); return@post }
+                    if (mode == HarvestMode.MAP) { next(95); return@post }
+                    val status = focus.check(reading,area)
+                    focus.lastShift?.let { request.focus = it.report(width,height,request.thai) }
+                    if (status != FocusGuard.Result.READY) {
+                        when (status) {
+                            FocusGuard.Result.WAIT -> next(125)
+                            FocusGuard.Result.ZOOM -> finish(tr("ซูมต่างจากตอนล็อก • ปรับให้ตรงป้าย", "Zoom changed. Match the board."))
+                            FocusGuard.Result.CLIPPED -> finish(tr("กรอบพ้นจอ • เลื่อนให้เห็นทั้งแปลง", "Bring the entire field into view."))
+                            else -> finish(tr("ติดตามกล้องไม่ได้ • หยุดแล้ว", "Camera tracking lost. Stopped."))
+                        }
+                        return@post
+                    }
+                    focus.movement?.let {
+                        cycle.relocate(it,fw,fh)
+                        if (soil != null) plantCycle.relocate(soil.points)
+                    }
+                }
                 request.detected = patch?.indices.orEmpty()
                 request.emptySoil = soil?.empty.orEmpty()
                 val count = if (planting) request.emptySoil.size else request.detected.size
@@ -118,18 +179,18 @@ internal class HarvestRunner(
                     if (patch?.sickle != null) tr(" • พบเคียว", " • Sickle visible") else tr(" • ไม่พบเคียว", " • No sickle")
                 if (request.mode == HarvestMode.INSPECT) {
                     // A read-only test returns here, before the gesture planner is consulted.
-                    end(summary + tr(" • ดินว่าง ", " • Empty ") + request.emptySoil.size +
+                    finish(summary + tr(" • ดินว่าง ", " • Empty ") + request.emptySoil.size +
                         tr(" • ไม่ได้แตะ", " • No touch"))
                     return@post
                 }
                 if (request.mode == HarvestMode.ONE_PASS && (++frames > 12 || (patch == null && frames == 1))) {
-                    end(summary + tr(" • ไม่พบแปลงที่พร้อม", " • No stable field"))
+                    finish(summary + tr(" • ไม่พบแปลงที่พร้อม", " • No stable field"))
                     return@post
                 }
                 when (val step = if (planting) plantCycle.inspect(requireNotNull(soil)) else cycle.inspect(patch,fh)) {
                     HarvestCycle.Step.Scan -> next(1250)
                     HarvestCycle.Step.Confirm -> next(230)
-                    is HarvestCycle.Step.Stop -> end(when (step.reason) {
+                    is HarvestCycle.Step.Stop -> finish(when (step.reason) {
                         "done" -> if (swept && total > 0) tr("ลากแล้ว • ข้าวสุก ", "Dragged • Ripe ") +
                             before + " → " + count + "/" + total else tr("จบรอบเก็บเกี่ยว", "Harvest pass complete")
                         "planted" -> tr("ลากปลูกแล้ว • ดินว่าง ", "Sowing drag • Empty ") + before + " → " + count + "/" + total
@@ -145,10 +206,10 @@ internal class HarvestRunner(
                         if (!swept && (planting || step.points.size > 1)) before = maxOf(before,count)
                         val path = step.points.map { OverlayPoint(
                             (it.x.toDouble()*width/fw).roundToInt(),(it.y.toDouble()*height/fh).roundToInt()) }
-                        val bubble = FloatingOverlayService.bubbleBounds()
-                        if (bubble == null || path.any { it.x !in 1 until width || it.y !in 1 until height ||
-                                bubble.contains(it.x,it.y) } || path.zipWithNext().any { (a,b) ->
-                                Rect.intersects(bubble,Rect(minOf(a.x,b.x),minOf(a.y,b.y),maxOf(a.x,b.x)+1,maxOf(a.y,b.y)+1))
+                        val controls = FloatingOverlayService.bubbleBounds()
+                        if (controls == null || path.any { it.x !in 1 until width || it.y !in 1 until height ||
+                                controls.contains(it.x,it.y) } || path.zipWithNext().any { (a,b) ->
+                                Rect.intersects(controls,Rect(minOf(a.x,b.x),minOf(a.y,b.y),maxOf(a.x,b.x)+1,maxOf(a.y,b.y)+1))
                             }) {
                             end(tr("ย้าย W ให้พ้นแปลงแล้วเปิดใหม่", "Move W away from the field and retry."))
                             return@post
@@ -157,7 +218,8 @@ internal class HarvestRunner(
                             if (valid()) {
                                 if (ok) {
                                     if (path.size > 1) swept = true
-                                    next(if (path.size == 1) 450 else 800)
+                                    focus.afterGesture(tap = path.size == 1)
+                                    next(if (path.size == 1) 210 else 650)
                                 }
                                 else end(tr("การแตะถูกยกเลิก", "Gesture cancelled"))
                             }

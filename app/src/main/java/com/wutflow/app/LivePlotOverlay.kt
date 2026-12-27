@@ -65,6 +65,10 @@ internal class LivePlotOverlay(
         return true
     }
 
+    fun field() = grid
+    fun scale(factor: Double) = applyGrid(grid?.scaled(factor, viewport))
+    fun restore(field: FieldGrid) = applyGrid(field.takeIf { it.fits(viewport) })
+
     fun resize(edge: Int,delta: Int) = applyGrid(grid?.resize(edge,delta,viewport))
 
     fun single() {

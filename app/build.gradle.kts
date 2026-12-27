@@ -25,10 +25,12 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId = "com.wutflow.app"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
+        manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.2.1"
+        versionCode = 8
+        versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
@@ -43,6 +45,14 @@ android {
         }
     }
     buildTypes {
+        debug {
+            // Optional isolated test build for devices that already have the signed release.
+            if (providers.gradleProperty("wutflowSideBySide").orNull == "true") {
+                applicationIdSuffix = ".gridtest"
+                manifestPlaceholders["appLabel"] = "WutFlow Grid Test"
+                manifestPlaceholders["accessLabel"] = "WutFlow Grid Test • Hay Day"
+            }
+        }
         release {
             isMinifyEnabled = false
             if (releaseSigningReady) {

@@ -140,6 +140,14 @@ class PlantCycle {
     private var terminal: HarvestCycle.Step.Stop? = null
     private fun stop(reason: String) = HarvestCycle.Step.Stop(reason).also { terminal = it }
 
+    /** Only a verified camera transform may change points without changing cell identities. */
+    internal fun relocate(points: List<OverlayPoint>) {
+        val prior = previous ?: return
+        if (points.size != prior.points.size || points == prior.points) return
+        previous = prior.copy(points = points)
+        lastSeed = null
+    }
+
     fun inspect(scan: PlantScan): HarvestCycle.Step {
         terminal?.let { return it }
         val prior = previous

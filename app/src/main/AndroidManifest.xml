@@ -17,7 +17,7 @@
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_wutflow"
-        android:label="@string/app_name"
+        android:label="${appLabel}"
         android:supportsRtl="true"
         android:theme="@style/Theme.WutFlow">
         <activity android:name=".MainActivity" android:exported="true">
@@ -31,14 +31,14 @@
             android:exported="false"
             android:theme="@style/Theme.WutFlow.CaptureConsent"
             android:excludeFromRecents="true"
-            android:taskAffinity="com.wutflow.app.capture" />
+            android:taskAffinity="${applicationId}.capture" />
         <activity android:name=".CaptureStudioActivity" android:exported="false" />
         <activity android:name=".FlowStudioActivity" android:exported="false" />
         <activity android:name=".HayDayProfileActivity" android:exported="false" />
         <activity android:name=".PlotCalibrationActivity" android:exported="false" />
         <activity android:name=".ProfileTransferActivity" android:exported="false" />
         <service android:name=".HarvestAccess" android:exported="true"
-            android:label="WutFlow • Hay Day"
+            android:label="${accessLabel}"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

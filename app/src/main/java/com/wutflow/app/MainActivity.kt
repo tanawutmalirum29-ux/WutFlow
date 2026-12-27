@@ -256,8 +256,8 @@ class MainActivity : Activity() {
                 addBlock(label((if (overlay) "✓  " else "1.  ") + tr("แสดง W เหนือเกม", "Display W over the game"), 15f, ink, true))
                 if (!overlay) addBlock(button(tr("อนุญาตหน้าต่างลอย", "Allow overlay")) { requestPermission() })
                 addBlock(label((if (access) "✓  " else "2.  ") + tr("การช่วยเหลือพิเศษ • WutFlow", "Accessibility • WutFlow"), 15f, ink, true))
-                addBlock(label(tr("เมื่อสั่งจาก W แอปจะตรวจว่า Hay Day อยู่ด้านหน้า วิเคราะห์ภาพสดในเครื่อง แตะแปลงแล้วลากเคียวหรือเมล็ดข้าวสาลี ไม่มีการเก็บภาพระหว่างทำงาน",
-                    "When enabled from W, the app checks that Hay Day is in front, analyzes live frames locally, taps plots and drags the sickle or wheat seed. Live frames are not saved."), 13f, subtle))
+                addBlock(label(tr("W ตรวจว่า Hay Day อยู่ด้านหน้าและวิเคราะห์ภาพสดในเครื่องโดยไม่เก็บภาพ ขณะล็อกผังจะติดตามกล้องต่อเนื่อง การแตะและลากในเกมเกิดเฉพาะเมื่อสั่งเก็บหรือปลูก",
+                    "W checks that Hay Day is in front. Grid lock tracks the camera locally without saving frames. Only harvest and sow actions send gestures."), 13f, subtle))
                 addBlock(button(tr("ตั้งค่าการช่วยเหลือพิเศษ", "Accessibility settings")) {
                     runCatching { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                         .onFailure { Toast.makeText(this@MainActivity, tr("เปิดการตั้งค่า Android ด้วยตนเอง", "Open Android settings manually"), Toast.LENGTH_LONG).show() }

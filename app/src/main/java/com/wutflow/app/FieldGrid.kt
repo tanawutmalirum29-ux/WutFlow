@@ -50,6 +50,15 @@ data class FieldGrid(
         }
     }
 
+    fun scaled(factor: Double, view: LivePlotViewport): FieldGrid? {
+        if (factor !in 0.5..2.0) return null
+        val anchor = at(0.0,0.0)
+        val pose = FarmPose((1-factor)*anchor.x/1e6, (1-factor)*anchor.y/1e6, factor)
+        val next = copy(seed = pose.project(seed))
+        val m = LivePlotMeasurement(view, next.seed)
+        return next.takeIf { it.fits(view) && m.width >= 32 && m.height >= 20 }
+    }
+
     fun move(dx: Int,dy: Int,view: LivePlotViewport): FieldGrid {
         val bounds = outer.corners + seed.corners
         val start = view.fromScreen(view.left,view.top)
