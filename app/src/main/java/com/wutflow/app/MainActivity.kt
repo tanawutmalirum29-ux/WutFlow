@@ -384,7 +384,7 @@ class MainActivity : Activity() {
         val result = workflow.execute(farm)
         if (commit) { farm = result.state; lastResult = result.failure; lastSuccess = result.failure == null; dryRun = null }
         studioStatus = tr("สำเร็จ ", "Completed ") + "${result.completed}/${workflow.actions.size}" +
-            if (result.failure != null) " • " + messageLabel(result.failure) else "" 
+            if (result.failure != null) " • " + messageLabel(result.failure) else ""
         if (!commit) studioStatus = studioStatus.orEmpty() + tr(" • ยังไม่เปลี่ยนฟาร์ม", " • Farm unchanged")
         render()
     }
