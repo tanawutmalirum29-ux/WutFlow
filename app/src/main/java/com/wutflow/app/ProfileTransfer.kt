@@ -114,17 +114,15 @@ object PortableProfileJson {
 object ProfileTransferZip {
     const val MANIFEST="profile.json"
     const val ASSETS="assets.json"
-    const val MAX_ENTRIES=200
+    const val MAX_ENTRIES=CaptureTransferCodec.MAX_ENTRIES+2
     const val MAX_EXPANDED=18*1024*1024
     private const val MAX_COMPRESSED=20*1024*1024
-    private val assetName=Regex("(templates|references)/[A-Za-z0-9_-]{1,180}\\.png")
     data class Archive(val profile:PortableProfile,val assets:CaptureTransfer)
-    fun allowed(name:String)=name==MANIFEST||name==ASSETS||assetName.matches(name)
+    fun allowed(name:String)=name==MANIFEST||name==ASSETS||CaptureTransferCodec.entryLimit(name)!=null
     private fun limit(name:String):Int=when{
         name==MANIFEST->PortableProfileJson.MAX_BYTES
-        name==ASSETS->512*1024
-        name.startsWith("templates/")->1024*1024
-        else->12*1024*1024
+        name==ASSETS->CaptureTransferCodec.MAX_METADATA_BYTES
+        else->CaptureTransferCodec.entryLimit(name)?:error("Unexpected image entry")
     }
     private class BoundedInput(private val source:InputStream):InputStream(){
         private var count=0L
@@ -171,7 +169,6 @@ object ProfileTransferZip {
     }
     fun write(output:OutputStream,archive:Archive){
         validateAssets(archive.profile,archive.assets)
-        require(CaptureTransferCodec.decode(archive.assets.metadata,archive.assets.entries)!=null)
         val all=linkedMapOf(MANIFEST to PortableProfileJson.encode(archive.profile).toByteArray(Charsets.UTF_8),
             ASSETS to archive.assets.metadata.toByteArray(Charsets.UTF_8)) + archive.assets.entries
         require(all.size<=MAX_ENTRIES&&all.keys.all(::allowed)&&all.values.sumOf{it.size.toLong()}<=MAX_EXPANDED)
