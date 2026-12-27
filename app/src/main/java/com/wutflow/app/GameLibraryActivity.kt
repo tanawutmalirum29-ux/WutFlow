@@ -20,7 +20,7 @@ class GameLibraryActivity : Activity() {
     private fun tr(th: String,en: String) = if (thai) th else en
     private val worker = Executors.newSingleThreadExecutor()
     private val packs by lazy {
-        VisionPacks(filesDir,if (BuildConfig.DEBUG) "codex/farm-world-grid" else "main")
+        VisionPacks(filesDir,if (BuildConfig.APPLICATION_ID.endsWith(".gridtest")) "codex/farm-world-grid" else "main")
     }
     private val ink = Color.rgb(20,57,49)
     private val green = Color.rgb(19,109,83)
@@ -66,7 +66,9 @@ class GameLibraryActivity : Activity() {
                         val pct = (100L*bytes/pack.bytes).toInt()
                         if (pct != last) {
                             last = pct
-                            runOnUiThread { status.text = "${i+1}/${batch.size}  ${pack.id}   $pct%" }
+                            runOnUiThread {
+                                status.text = String.format(Locale.getDefault(),"%d/%d  %s   %d%%",i+1,batch.size,pack.id,pct)
+                            }
                         }
                     }
                 }
@@ -106,7 +108,8 @@ class GameLibraryActivity : Activity() {
     private fun total() {
         val bytes = catalog.filter { it.id in selected }.sumOf { it.bytes.toLong() }
         download.isEnabled = selected.isNotEmpty() && !busy
-        download.text = tr("ดาวน์โหลดที่เลือก","Download selection") + "   ${selected.size}   ·   " + size(bytes)
+        download.text = String.format(Locale.getDefault(),tr("ดาวน์โหลด %d รายการ   ·   %s",
+            "Download %d packs   ·   %s"),selected.size,size(bytes))
     }
     private fun render() {
         body.removeAllViews()
@@ -146,7 +149,8 @@ class GameLibraryActivity : Activity() {
             val state = if (old == null) "" else if (needsUpdate(pack)) tr(" • มีอัปเดต"," • Update")
                 else tr(" • ในเครื่อง"," • Installed")
             body.addView(CheckBox(this).apply {
-                text = "$name   ·   v${pack.version}$state\n$type   ·   ${size(pack.bytes.toLong())}"
+                text = String.format(Locale.getDefault(),"%s   ·   v%d%s%n%s   ·   %s",
+                    name,pack.version,state,type,size(pack.bytes.toLong()))
                 setTextColor(ink)
                 textSize = 15f
                 isChecked = pack.id in selected

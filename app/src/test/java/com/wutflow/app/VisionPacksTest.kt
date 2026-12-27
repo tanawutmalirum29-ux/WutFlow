@@ -84,6 +84,28 @@ class VisionPacksTest {
         assertNull(SmartSelection.decide(listOf(good.first().copy(shapeMatches=false)),null,emptyList()).selected)
     }
 
+    @Test fun movingABuildingRequiresTwoSightingsAndNeverMutatesTheCamera() {
+        val viewport = LivePlotViewport(1280,720,0,0,1280,720)
+        val farm = FarmPlan(FieldGrid.begin(WheatGrid.tile,viewport)!!,16.0/9)
+        val origin = FarmCell(-2,-2)
+        val plan = farm.mark(origin,Place.BARN,2,2)!!
+        val target = FarmCell(0,-3)
+        val before = plan.field.at(-2.0,-2.0)
+        val after = plan.field.at(0.0,-3.0)
+        val change = FarmPose((after.x-before.x)/1e6,(after.y-before.y)/1e6)
+        val camera = FarmPose(.12,-.07,1.08)
+        val search = MapSearch()
+        val seen = search.locate(plan,origin,camera,change.then(camera))
+        assertEquals(target,seen)
+        assertNull(search.confirm(origin,seen))
+        assertEquals(target,search.confirm(origin,seen))
+        assertNull(search.confirm(origin,null))
+        assertNull(search.locate(plan.mark(target,Place.SILO)!!,origin,camera,change.then(camera)))
+        assertNull(search.locate(plan,origin,camera,change.copy(scale=1.4).then(camera)))
+        assertEquals(origin,plan.owner(origin))
+        assertNull(plan.owner(target))
+    }
+
     @Test fun tallObjectExtendsAboveBaseAndDoesNotChangeLockedCells() {
         val viewport = LivePlotViewport(1280,720,0,0,1280,720)
         val farm = FarmPlan(FieldGrid.begin(WheatGrid.tile,viewport)!!,16.0/9)

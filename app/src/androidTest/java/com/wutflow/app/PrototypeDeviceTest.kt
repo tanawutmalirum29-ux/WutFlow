@@ -170,6 +170,9 @@ class PrototypeDeviceTest {
                     assertEquals(original.width,grid.width)
                     assertFalse(grid.sameAs(original))
                     assertEquals(original.height,read("edges.png").height)
+                    val subject = read("object.png")
+                    assertTrue(subject.height > original.height)
+                    assertTrue(read("context.png").height >= subject.height)
                     assertTrue(read("context.png").width > original.width)
                     assertEquals(0,original.getPixel(0,0))
                     val polygon = sample.pictures.first().geometry.polygons.first()
@@ -184,6 +187,14 @@ class PrototypeDeviceTest {
                         assertEquals("examples.csv",paths.last())
                         assertEquals(6,paths.size)
                     }
+                    val full = java.io.ByteArrayOutputStream()
+                    FarmModels.exportReferences(db,full)
+                    java.util.zip.ZipInputStream(full.toByteArray().inputStream()).use { input ->
+                        val files = generateSequence { input.nextEntry?.name }.toList()
+                        assertEquals(5,files.count { it.endsWith("/anchor.json") })
+                        assertEquals(5,files.count { it.endsWith("/grid_overlay.png") })
+                        assertEquals(5,files.count { it.endsWith("/object.png") })
+                    }
                     db.save(farm)
                     assertFalse(db.directory(id).exists())
                     assertTrue(db.history(id).isEmpty())
@@ -193,6 +204,39 @@ class PrototypeDeviceTest {
             context.deleteDatabase(database)
             File(context.filesDir,"$database-anchors").deleteRecursively()
         }
+    }
+
+    /** Synthetic mean of the three RGB channels. Only the test APK contains this 512-byte graph. */
+    private fun verifyOfflineClassifier() {
+        val root = File(context.cacheDir,"model-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            val labels = listOf(Place.BARN,Place.TREE,Place.WATER).map { Identity.local(it).json() }
+            val metadata = Identity("ai.rgb","ทดสอบ","Test","ai",Place.OTHER).json().put("version",1)
+                .put("labels",org.json.JSONArray(labels)).toString().toByteArray()
+            val graph = instrumentation.context.assets.open("mean_rgb.tflite").use { it.readBytes() }
+            val content = mapOf("object.json" to metadata,"mean_rgb.tflite" to graph)
+            val files = content.map { (name,data) ->
+                val hash = java.security.MessageDigest.getInstance("SHA-256").digest(data)
+                    .joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
+                org.json.JSONObject().put("path","models/$name").put("bytes",data.size).put("sha256",hash)
+                    .put("role",if (name.endsWith(".json")) "definition" else "classifier")
+            }
+            val pack = GamePack.parse(org.json.JSONObject(String(metadata)).put("files",org.json.JSONArray(files))
+                .put("bytes",metadata.size+graph.size))
+            val store = VisionPacks(root) { url,_,receive ->
+                receive(content.getValue(url.substringAfterLast('/')).inputStream(),false)
+            }
+            store.install(pack)
+            LiteClassifier(root).use { classifier ->
+                fun read(rgb: Int,ms: Long) = classifier.predict(HarvestFrame(64,48,IntArray(64*48) { rgb }),
+                    CropRegion(4,4,36,32),ms)?.identity?.kind
+                assertEquals(Place.BARN,read(0xff0000,1000))
+                assertNull(read(0x00ff00,1001))
+                assertEquals(Place.TREE,read(0x00ff00,1500))
+                assertNull(read(0x999999,2000))
+            }
+            store.remove(pack)
+        } finally { root.deleteRecursively() }
     }
 
     private fun verifyFarmOverlay() {
@@ -272,6 +316,7 @@ class PrototypeDeviceTest {
             device.waitForIdle(1_000)
             verifyFarmOverlay()
             verifyAnchorStorage()
+            verifyOfflineClassifier()
             openBubble()
             click("กรอบแปลงใหญ่")
             assertTrue(eventually { device.executeShellCommand("dumpsys window windows").contains("WutFlow Plot Outline") })

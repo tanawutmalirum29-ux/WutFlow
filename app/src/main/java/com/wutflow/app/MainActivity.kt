@@ -331,7 +331,7 @@ class MainActivity : Activity() {
             addBlock(button(tr("เปิดตัวช่วยวางแผน", "Open observation planner")) { page = 1; render(false) }, 0)
         }
         card(parent, tr("ข้อมูลและสิทธิ์", "Privacy and permissions")) {
-            addBlock(label(tr("ทำงานในเครื่อง ไม่ใช้บัญชีเกม ไม่ส่งภาพ ขอสิทธิ์จับภาพและหน้าต่างลอยเฉพาะเมื่อคุณเลือก", "On-device vision. No game image uploads. Explicit catalog requests contact GitHub."), 14f))
+            addBlock(label(tr("ตรวจภาพในเครื่อง ไม่มีการส่งภาพฟาร์ม เชื่อมต่อ GitHub เมื่อกดตรวจคลังหรือดาวน์โหลดเท่านั้น", "On-device vision. No game image uploads. Explicit catalog requests contact GitHub."), 14f))
             addBlock(button(tr("ตรวจสถานะเครื่อง", "View diagnostics")) { page = 2; render(false) }, 0)
         }
     }

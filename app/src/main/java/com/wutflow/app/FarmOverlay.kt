@@ -196,8 +196,19 @@ internal class FarmOverlay(
         for (p in selection) polygon(farm.field.cell(p.col,p.row))
         preview?.let { (cell,item) ->
             pen.style = Paint.Style.STROKE
+            val geometry = AnchorGeometry.from(farm,cell,pose,dw,dh,item)
+            fun outline(box: CropRegion,color: Int) {
+                pen.color = color
+                pen.strokeWidth = 1.4f*density
+                canvas.drawRect(box.x.toFloat(),box.y.toFloat(),(box.x+box.width).toFloat(),
+                    (box.y+box.height).toFloat(),pen)
+            }
+            if (geometry != null) {
+                outline(geometry.context,Color.rgb(46,175,255))
+                outline(geometry.subject,Color.rgb(255,211,32))
+            }
             pen.strokeWidth = 3*density
-            pen.color = Color.rgb(255,219,64)
+            pen.color = Color.rgb(35,255,147)
             drawObject(cell,item)
         }
         if (state.boardMatched && state.visible != null && state.reference != null) {

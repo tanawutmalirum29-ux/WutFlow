@@ -819,9 +819,11 @@ class FloatingOverlayService : Service() {
         expanded = false
     }
 
-    private fun setPlace(cell: FarmCell, item: FarmObject?, compareOnly: Boolean = false) {
+    private fun setPlace(cell: FarmCell, item: FarmObject?, compareOnly: Boolean = false, moveFrom: FarmCell? = null) {
         val request = harvest ?: return
-        val updated = request.farm?.put(cell,item)
+        val plan = request.farm ?: return
+        val updated = if (moveFrom == null) plan.put(cell,item) else
+            if (cell in plan.places || moveFrom !in plan.places) null else plan.put(moveFrom,null)?.put(cell,item)
         when {
             saving -> result = tr("กำลังบันทึก…","Saving…")
             request.learned != null -> result = tr("กดบันทึกผังอีกครั้งก่อนแก้จุดอื่น","Retry saving before editing another mark.")
@@ -835,6 +837,7 @@ class FloatingOverlayService : Service() {
             else -> {
                 selectedCell = null
                 if (item != null) {
+                    request.relocating = moveFrom
                     request.compareOnly = compareOnly
                     request.pendingFarm = updated
                     request.learning = cell
@@ -892,6 +895,16 @@ class FloatingOverlayService : Service() {
         content.addView(text(title + "  ·  " + draft.count + tr(" ช่อง"," cells"),14f,light))
         content.addView(text(result ?: tr("เลือกชนิดด้านล่าง • เริ่มจากช่องบนสุด ขยายตามลูกศร",
             "Choose a type below. Start at the top cell and grow along the arrows."),12f,cream))
+        if (harvest?.farm?.places?.containsKey(cell) == true) {
+            content.line(button(tr("ค้นหาตำแหน่งบนผัง","Find on farm")) {
+                harvest?.target = cell
+                harvest?.hint = null
+                selectedCell = null
+                result = null
+                expanded = false
+                showOverlay()
+            })
+        }
         val recognition = harvest?.recognition
         fun choose(id: Identity) {
             draft = draft.copy(kind=id.kind,identity=id,anchor=null)
@@ -963,6 +976,30 @@ class FloatingOverlayService : Service() {
     private fun buildFarmControls(content: LinearLayout) {
         val request = harvest ?: return
         val farm = request.farm ?: return
+        val target = request.target
+        val item = farm.places[target]
+        if (target != null && item != null) {
+            content.addView(text(item.label.name(thai)+"  X ${target.col}  Y ${target.row}",15f,light))
+            plotReadout = text("",13f).also { content.addView(it) }
+            content.line(button(tr("ยืนยันตำแหน่งที่ย้าย","Confirm moved location")) {
+                val hint = request.hint
+                if (hint?.moved == true && hint.expected == target && cameraReady() && request.verification?.blocked != true)
+                    setPlace(requireNotNull(hint.cell),item.copy(anchor=null),moveFrom=target)
+                else {
+                    result = tr("ต้องเห็นขอบที่จุดใหม่และจุดอ้างอิงอื่นก่อน","Verify the new edges and an independent landmark first")
+                    updateMapStatus()
+                }
+            })
+            content.line(button(tr("จบการค้นหา","End search")) {
+                request.target = null
+                request.hint = null
+                result = null
+                showOverlay()
+            })
+            content.addView(text(tr("ย่อแผงแล้วลากภาพตามลูกศร • เปิดแผงเพื่อยืนยันก่อนบันทึกจุดใหม่",
+                "Minimize and drag the scene as indicated. Confirm any change here."),12f,light))
+            return
+        }
         if (registryPage >= 0) { listObjects(content,farm); return }
         selectedCell?.let { objectEditor(content,it); return }
         content.addView(text(tr("ผังล็อก", "Locked farm") + "  ·  ${farm.field.columns}×${farm.field.rows}  ·  " +
@@ -1037,7 +1074,13 @@ class FloatingOverlayService : Service() {
                 else -> zoom
             }
             val bubble = currentView as? Button ?: return
-            val title = if (debugMode || showGuides || picking) "W\n$label" else "W"
+            val hint = request.hint
+            val title = if (hint != null) when {
+                hint.moved -> "W\n?"
+                hint.cell != null -> "W\n✓"
+                else -> "W\n"+(if (hint.dx>0) "→" else if (hint.dx<0) "←" else "")+
+                    (if (hint.dy>0) "↓" else if (hint.dy<0) "↑" else "")
+            } else if (debugMode || showGuides || picking) "W\n$label" else "W"
             if (bubble.text.toString() != title) bubble.text = title
             bubble.setTextColor(if (state?.zoomOK == true) Color.WHITE else Color.rgb(255,189,103))
             return
@@ -1072,7 +1115,7 @@ class FloatingOverlayService : Service() {
             tr("คลาดเคลื่อน ", "Fit error ") + error + "  ·  " +
                 String.format(java.util.Locale.US,"%.1f",seconds) + tr(" วิที่แล้ว"," s ago")
         }
-        plotReadout?.text = listOfNotNull("$zoom  ·  $message", score, board, since, request.verification?.report(thai), result, shift).joinToString("\n")
+        plotReadout?.text = listOfNotNull("$zoom  ·  $message", request.hint?.message(thai), score, board, since, request.verification?.report(thai), result, shift).joinToString("\n")
     }
 
     private fun beginField() {

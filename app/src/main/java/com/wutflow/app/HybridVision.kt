@@ -80,7 +80,7 @@ internal class HybridVision(val neural: LiteClassifier? = null,load: () -> List<
                 for (i in empty) compare(farm.cellForIndex(i),single,Place.SOIL)?.let { return it }
             }
             for ((at,item) in farm.landmarks) {
-                if (item.anchor?.key !in visible || checked == 3) continue
+                if (item.anchor?.key !in visible || checked >= 3) continue
                 compare(at,item,item.kind)?.let { return it }
             }
             return if (checked == 0) Verification(Decision.CV_ONLY) else Verification(Decision.MATCH,checked)
