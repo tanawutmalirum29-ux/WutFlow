@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from knowledge import ROOT, DEFAULTS, PRE, Embedder, fingerprint, version, encode, check, label, pack, merge
+from knowledge import ROOT, DEFAULTS, PRE, Embedder, fingerprint, version, encode, check, label, pack, merge, add_label
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("version", type=version)
@@ -30,7 +30,7 @@ if args.sources:
     source, labels, samples, vectors = merge(args.sources)
     check(source == spec, "re-embed reviewed crops using new model first")
     for obj in labels:
-        check(catalog.setdefault(obj["id"], obj) == obj, "label conflict: " + obj["id"])
+        add_label(catalog, obj)
 thresholds = json.loads(args.thresholds.read_bytes()) if args.thresholds else DEFAULTS
 check(0 < thresholds["medium"] < thresholds["high"] <= 1 and 0 < thresholds["margin"] <= 1, "thresholds")
 files = pack(spec, list(catalog.values()), samples, vectors, {

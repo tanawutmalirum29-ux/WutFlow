@@ -119,6 +119,7 @@ class VisionMemoryActivity : Activity() {
             tr("ส่วนตัว","Personal")+" ${rows.size} · ~${data.used/1024} KiB")
         if (state.index.samples.isEmpty()) label(tr("ยังไม่มีตัวอย่าง เปิดผัง เลือกกริด แล้วตรวจชื่อก่อนยืนยัน",
             "No examples yet. Open the map, select cells and confirm an object."))
+        button(tr("สอนจากภาพพรีวิวคอกสัตว์","Teach from a pen layout preview")) { picker(5) }
         button(tr("ทดสอบจากภาพในเครื่อง","Test local image")) { picker(1) }
         button(tr("สร้างเวกเตอร์ใหม่จากภาพ","Rebuild from photos")) {
             runTask { app,_ -> VisionBrain.load(app,rebuild=true); tr("สร้างใหม่แล้ว","Rebuilt") }
@@ -241,11 +242,78 @@ class VisionMemoryActivity : Activity() {
         confirm(message+" · "+selected.size) { picker(if (photos) 3 else 2) }
     }
 
+    private fun preview(frame: HarvestFrame,state: VisionState) {
+        val choices = state.release.global.labels.filter { it.kind == Place.COW_PEN || it.kind == Place.CHICKEN_PEN }
+        val box = VisionCropView(this,frame)
+        val message = TextView(this).apply {
+            setTextColor(ink)
+            text = tr("ลากกรอบให้ครบหนึ่งคอก แล้วกดชื่อเพื่อยืนยัน • ไม่บันทึกพิกัด",
+                "Outline one pen, then confirm its type. No farm coordinates are stored.")
+        }
+        val panel = column().apply {
+            setPadding(dp(10),dp(10),dp(10),dp(10))
+            setBackgroundColor(Color.WHITE)
+            addView(message)
+            addView(box,LinearLayout.LayoutParams(-1,0,1f))
+        }
+        val buttons = LinearLayout(this)
+        val dialog = android.app.Dialog(this)
+        fun action(title: String, label: Identity?) {
+            buttons.addView(Button(this).apply {
+                text = title; isAllCaps = false
+                setOnClickListener {
+                    if (busy) return@setOnClickListener
+                    val crop = box.crop()
+                    if (crop == null) {
+                        message.text = tr("กรุณาลากกรอบรอบวัตถุ","Drag a box around the object first")
+                        return@setOnClickListener
+                    }
+                    busy = true
+                    message.text = tr("กำลังอ่านภาพ…","Reading crop…")
+                    VisionBrain.task(this@VisionMemoryActivity,{ app,current ->
+                        if (label == null) {
+                            val found = current.index.search(current.release.key,current.release.engine.extract(crop))
+                            (found.best?.name(thai) ?: tr("ยังไม่แน่ใจ","Uncertain"))+" · "+
+                                found.choices.joinToString { it.label.name(thai)+" "+String.format(Locale.US,"%.3f",it.cosine) }
+                        } else {
+                            val name = label.copy(state="preview",states=(label.states+"preview").distinct())
+                            FarmStore(app).use { VisionStore(it).teachPhoto(app.filesDir,crop,name,current.release) }
+                            VisionBrain.load(app)
+                            tr("บันทึกเฉพาะภาพตัดแล้ว • ลากกรอบถัดไป","Crop saved • outline the next pen")
+                        }
+                    }) { result ->
+                        runOnUiThread {
+                            busy = false
+                            if (isDestroyed || isFinishing) return@runOnUiThread
+                            if (!dialog.isShowing) { runTask(); return@runOnUiThread }
+                            if (label != null && result.isSuccess) box.clear()
+                            message.text = result.getOrElse { tr("ภาพซ้ำ ไม่ชัด หรือบันทึกไม่สำเร็จ","Duplicate, blurry or could not save") }
+                        }
+                    }
+                }
+            },LinearLayout.LayoutParams(0,-2,1f))
+        }
+        action(tr("ทดสอบ","Test"),null)
+        for (type in choices) action(type.name(thai),type)
+        panel.addView(buttons)
+        panel.addView(Button(this).apply {
+            text = tr("เสร็จสิ้น","Done")
+            setOnClickListener { dialog.dismiss() }
+        })
+        dialog.setContentView(panel)
+        dialog.setOnDismissListener {
+            box.release()
+            if (!isDestroyed && !isFinishing && !busy) runTask()
+        }
+        dialog.show()
+        dialog.window?.setLayout(-1,-1)
+    }
+
     private fun picker(code: Int) {
         val write = code == 2 || code == 3
         val intent = Intent(if (write) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY,true)
-        intent.type = if (code == 1) "image/*" else if (write) "application/zip" else "*/*"
+        intent.type = if (code == 1 || code == 5) "image/*" else if (write) "application/zip" else "*/*"
         if (write) intent.putExtra(Intent.EXTRA_TITLE,if (code == 2) "knowledge.wfai" else "objects.zip")
         runCatching { startActivityForResult(intent,code) }.onFailure { status.text = tr("ไม่มีตัวเลือกไฟล์","No file picker") }
     }
@@ -254,7 +322,21 @@ class VisionMemoryActivity : Activity() {
     override fun onActivityResult(request: Int,result: Int,data: Intent?) {
         super.onActivityResult(request,result,data)
         val uri = data?.data ?: return
-        if (result != RESULT_OK || uri.scheme != "content" || (!developer && request != 1)) return
+        if (result != RESULT_OK || uri.scheme != "content" || (!developer && request !in listOf(1,5))) return
+        if (request == 5) {
+            busy = true
+            VisionBrain.task(this,{ app,state ->
+                requireNotNull(app.contentResolver.openInputStream(uri)).use(::readObject) to state
+            }) { task ->
+                runOnUiThread {
+                    busy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    task.onSuccess { preview(it.first,it.second) }
+                        .onFailure { status.text = tr("อ่านไฟล์ภาพไม่ได้","Could not read image") }
+                }
+            }
+            return
+        }
         val ids = selected.toSet()
         runTask { app,state ->
             val resolver = app.contentResolver

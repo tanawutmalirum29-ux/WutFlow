@@ -1,6 +1,5 @@
 """WFAI v1. Archives contain only reviewed labels and unit vectors, never farm rows."""
 import hashlib
-import io
 import json
 import re
 import zipfile
@@ -131,6 +130,13 @@ def load(path):
     return model, labels, samples, vectors
 
 
+def add_label(labels, obj):
+    previous = labels.setdefault(obj["id"], obj)
+    # A newer catalog can add states like "preview" to a known type.
+    check(dict(previous, states=obj["states"]) == obj, "conflicting label: " + obj["id"])
+    labels[obj["id"]] = label(dict(obj, states=list(dict.fromkeys(previous["states"] + obj["states"]))))
+
+
 def merge(paths):
     model, labels, samples, matrices = None, {}, [], []
     for path in paths:
@@ -138,7 +144,7 @@ def merge(paths):
         check(model is None or model == spec, "different model/preprocessing: re-embed originals")
         model = spec
         for obj in names:
-            check(labels.setdefault(obj["id"], obj) == obj, "conflicting label: " + obj["id"])
+            add_label(labels, obj)
         samples.extend(records)
         check(len(samples) <= MAX, "too many samples")
         matrices.append(matrix)

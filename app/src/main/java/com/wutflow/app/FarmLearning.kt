@@ -22,7 +22,7 @@ internal class FarmLearning {
     fun observe(frame: HarvestFrame, reading: FarmReading, plan: FarmPlan, cell: FarmCell,
                 displayWidth: Int, displayHeight: Int): LearnedObject? {
         val pose = reading.pose
-        if (!reading.stable || !reading.scaleSafe || reading.confidence < 85 || pose == null || reading.frozen) {
+        if (!reading.calibrated || !reading.stable || !reading.scaleSafe || reading.confidence < 85 || pose == null || reading.frozen) {
             reset()
             return null
         }

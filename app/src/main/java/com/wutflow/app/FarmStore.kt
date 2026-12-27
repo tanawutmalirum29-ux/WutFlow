@@ -11,7 +11,7 @@ internal data class Drift(val time: Long, val dx: Double, val dy: Double, val zo
 
 /** The registry points only at complete, immutable sets of private crops. */
 internal class FarmStore(context: Context, name: String = "farm.db") :
-    SQLiteOpenHelper(context.applicationContext,name,null,3), java.io.Closeable {
+    SQLiteOpenHelper(context.applicationContext,name,null,4), java.io.Closeable {
     private val app = context.applicationContext
     private val primary = name == "farm.db"
     private val root = File(context.filesDir,"$name-anchors")
@@ -30,7 +30,11 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 3) VisionStore.create(db)
+        // The parallel grid trial also used v3 for a different 1024-D embedding table.
+        // Keep its data intact. Index only original crops under the current model key.
+        if (oldVersion < 4 && !db.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_samples'",null
+            ).use { it.moveToFirst() }) VisionStore.create(db)
         if (oldVersion < 2) db.execSQL("ALTER TABLE objects ADD COLUMN identity TEXT")
     }
 

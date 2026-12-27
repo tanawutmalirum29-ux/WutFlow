@@ -20,7 +20,7 @@ class GameLibraryActivity : Activity() {
     private fun tr(th: String,en: String) = if (thai) th else en
     private val worker = Executors.newSingleThreadExecutor()
     private val packs by lazy {
-        VisionPacks(filesDir,if (BuildConfig.APPLICATION_ID.endsWith(".gridtest")) "codex/smart-vision-040" else "main")
+        VisionPacks(filesDir,if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID != "com.wutflow.app") "codex/smart-vision-040" else "main")
     }
     private val ink = Color.rgb(20,57,49)
     private val green = Color.rgb(19,109,83)

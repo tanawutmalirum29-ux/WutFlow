@@ -42,7 +42,7 @@ internal class HybridVision(val neural: LiteClassifier? = null,load: () -> List<
             lastResult = Verification(Decision.CV_ONLY)
         }
         // Passive map frames contain grid lines. Run embeddings only on clean action frames.
-        val vectorIndex = if (mode == HarvestMode.MAP) null else VisionBrain.state?.index
+        val vectorIndex = if (mode == HarvestMode.MAP) null else VisionBrain.state?.live
         if (model.labels.size < 2 && neural?.labels.isNullOrEmpty() && vectorIndex?.labels.isNullOrEmpty())
             return Verification(Decision.CV_ONLY)
         val passive = mode == HarvestMode.MAP
@@ -74,7 +74,7 @@ internal class HybridVision(val neural: LiteClassifier? = null,load: () -> List<
                     (item.identity != null && item.label.id != prediction.id) ||
                     (item.label.state.isNotEmpty() && prediction.state.isNotEmpty() && item.label.state != prediction.state)))
                     return Verification(Decision.CONFLICT,checked,want,prediction.kind)
-                if (prediction == null && (item.identity != null || found.choices.isNotEmpty()))
+                if (prediction == null)
                     return Verification(Decision.UNCERTAIN,checked,want)
             }
             if (network) {

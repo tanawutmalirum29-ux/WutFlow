@@ -157,6 +157,7 @@ class FloatingOverlayService : Service() {
         super.onCreate()
         captureHidden = captureGate.isSuspended()
         active = this
+        if (VisionBrain.state == null) VisionBrain.refresh(applicationContext)
         pendingEdit = nextEdit
         nextEdit = null
         farmWorker.execute {

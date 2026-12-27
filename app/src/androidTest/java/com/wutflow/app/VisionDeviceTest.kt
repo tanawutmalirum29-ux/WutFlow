@@ -111,4 +111,176 @@ class VisionDeviceTest {
         assertEquals(identity,medium.choices.first().label)
         assertTrue(state.index.search(key,engine.extract(photo("unknown.jpg"))).choices.isEmpty())
     }
+
+    /** Inject the byte transport only. The release, signature and interpreter are real. */
+    @Test fun signedUpdate() {
+        assumeTrue(args.getString("phase") == "update")
+        val source = File(app.filesDir,"upgrade")
+        val target = "1.0.2"
+        var fault = "signature"
+        var resumed = false
+        val requests = mutableListOf<String>()
+        val repo = VisionReleases(app) { url,offset,receive ->
+            val name = url.substringAfterLast('/')
+            requests += name
+            val data = File(source,name).readBytes()
+            if (name == "manifest.sig" && fault == "signature") data[0] = 0
+            if (name == "thresholds.json" && fault == "checksum") data[0] = 0
+            val length = if (name == "thresholds.json" && fault == "disconnect") 10 else data.size-offset
+            if (offset > 0) resumed = true
+            receive(data.inputStream(offset,length),offset > 0)
+        }
+        val baseline = repo.original
+        repo.activate(baseline,true)
+        for (mode in listOf("signature","checksum","disconnect")) {
+            fault = mode
+            assertTrue(runCatching { repo.open(target,true).close() }.isFailure)
+            assertEquals(baseline,repo.current)
+        }
+        fault = ""
+        repo.open(target,true).use { newer ->
+            assertTrue(resumed)
+            assertFalse("unchanged model must not download","model.tflite" in requests)
+            repo.open(baseline).use { old ->
+                assertNotEquals(old.key,newer.key)
+                assertEquals(old.key.checksum,newer.key.checksum)
+                FarmStore(app,"qa-vision.db").use { farm ->
+                    val store = VisionStore(farm)
+                    val oldRow = store.list(old.key).single()
+                    store.index(newer,false)
+                    val row = store.list(newer.key).single()
+                    assertEquals(oldRow.instance,row.instance)
+                    assertEquals(oldRow.sample.label,row.sample.label)
+                    assertEquals(1.0,oldRow.sample.vector.dot(row.sample.vector),.001)
+                    assertTrue(runCatching {
+                        File(app.filesDir,"qa.wfai").inputStream().use { Knowledge.read(it,newer.key) }
+                    }.isFailure)
+                }
+            }
+            repo.activate(target)
+        }
+        repo.open(repo.current).use { assertEquals(target,it.version) }
+        repo.activate(repo.previous)
+        assertEquals(baseline,repo.current)
+        repo.activate(baseline,true)
+        assertTrue(runCatching { repo.open(target).close() }.isFailure)
+        repo.open(target,true).use { assertEquals(target,it.version) }
+        repo.activate(baseline,true)
+    }
+
+    @Test fun separateTrialSchemaIsPreserved() {
+        val name = "qa-legacy-grid.db"
+        app.deleteDatabase(name)
+        FarmStore(app,name).use { db ->
+            db.writableDatabase.apply {
+                execSQL("DROP TABLE ai_vectors")
+                execSQL("DROP TABLE ai_scanned")
+                execSQL("DROP TABLE ai_samples")
+                execSQL("CREATE TABLE embeddings(anchor_id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,features BLOB NOT NULL)")
+                execSQL("INSERT INTO embeddings VALUES('legacy','incompatible',zeroblob(4096))")
+                version = 3
+            }
+        }
+        FarmStore(app,name).use { db ->
+            assertEquals(4,db.readableDatabase.version)
+            assertTrue(db.readableDatabase.rawQuery("SELECT 1 FROM embeddings",null).use { it.moveToFirst() })
+            assertEquals(0,db.readableDatabase.rawQuery("SELECT * FROM ai_vectors",null).use { it.count })
+        }
+        app.deleteDatabase(name)
+    }
+
+    @Test fun publicGameCrops() {
+        assumeTrue(args.getString("phase") == "web")
+        val name = "qa-public-images.db"
+        app.deleteDatabase(name)
+        val repo = VisionReleases(app)
+        fun region(file: String, left: Int, top: Int, right: Int, bottom: Int): HarvestFrame {
+            val bitmap = requireNotNull(android.graphics.BitmapFactory.decodeFile(File(app.filesDir,file).path))
+            try {
+                fun px(n: Int) = (n*bitmap.width+400)/800
+                val w = px(right)-px(left)
+                val h = px(bottom)-px(top)
+                val rgb = IntArray(w*h)
+                bitmap.getPixels(rgb,0,w,px(left),px(top),w,h)
+                return HarvestFrame(w,h,rgb)
+            } finally { bitmap.recycle() }
+        }
+        repo.open(repo.original).use { release ->
+            val engine = release.engine
+            val truck = Identity.local(Place.TRUCK)
+            val example = VectorSample(truck,engine.extract(region("farm1.jpg",309,170,437,271)),1.0)
+            val live = VectorIndex(release.key,listOf(example),release.thresholds)
+            val held = live.search(release.key,engine.extract(region("farm4.jpg",576,271,683,353)))
+            android.util.Log.i("WFAI","truck cosine=${held.choices.firstOrNull()?.cosine} ms=${engine.elapsedMs}")
+            assertEquals(truck,held.best)
+            val type = release.global.labels.single { it.kind == Place.CHICKEN_PEN }
+            val preview = type.copy(state="preview",states=(type.states+"preview").distinct())
+            val first = region("farm7.jpg",350,31,686,225)
+            val second = region("farm7.jpg",122,92,456,298)
+            FarmStore(app,name).use { db ->
+                val store = VisionStore(db)
+                store.teachPhoto(app.cacheDir,first,preview,release)
+                store.teachPhoto(app.cacheDir,second,preview,release)
+                assertTrue(runCatching { store.teachPhoto(app.cacheDir,first,preview,release) }.isFailure)
+                val state = VisionState(release,store.list(release.key))
+                assertEquals(2,state.personal.distinctBy { it.instance }.size)
+                assertEquals(1,state.index.labels.size)
+                assertTrue(state.live.labels.isEmpty())
+                assertNull(db.load())
+                val samples = state.personal.map { it.sample }
+                android.util.Log.i("WFAI","pens same scene cosine=${samples[0].vector.dot(samples[1].vector)}")
+                for (row in state.personal) {
+                    store.delete(row.row)
+                    assertFalse(requireNotNull(row.image).exists())
+                }
+            }
+        }
+        app.deleteDatabase(name)
+    }
+
+    /** Optional, locally supplied reference and probe crops. No real farm files in the test APK. */
+    @Test fun teachPreviewTypes() {
+        assumeTrue(args.getString("phase") == "pensA")
+        val name = "qa-pens.db"
+        app.deleteDatabase(name)
+        val repo = VisionReleases(app)
+        repo.open(repo.original).use { release ->
+            FarmStore(app,name).use { db ->
+                val store = VisionStore(db)
+                for (kind in listOf("chicken","cow")) {
+                    val type = release.global.labels.single { it.id == "animal.$kind" }
+                    val preview = type.copy(state="preview",states=(type.states+"preview").distinct())
+                    store.teachPhoto(app.cacheDir,photo("${kind}1.png"),preview,release)
+                }
+                val rows = store.list(release.key)
+                assertEquals(2,rows.size)
+                assertNull(db.load())
+                File(app.filesDir,"pens.wfai").outputStream().use { output ->
+                    Knowledge.write(output,release.key,rows.map { it.sample })
+                }
+                for (row in rows) store.delete(row.row)
+            }
+        }
+        app.deleteDatabase(name)
+    }
+
+    @Test fun recognizeOtherPensOffline() {
+        assumeTrue(args.getString("phase") == "pensB")
+        val state = VisionBrain.load(app)
+        assertTrue(state.personal.isEmpty())
+        assertTrue(state.live.samples.isEmpty())
+        FarmStore(app).use { assertNull(it.load()) }
+        val engine = state.release.engine
+        for (kind in listOf("chicken","cow")) {
+            assertFalse(File(app.filesDir,"${kind}1.png").exists())
+            for (i in 2..3) {
+                val feature = engine.extract(photo("$kind$i.png"))
+                val result = state.index.search(state.release.key,feature)
+                android.util.Log.i("WFAI","$kind$i: ${result.choices.map { it.cosine }} ms=${engine.elapsedMs}")
+                assertEquals("animal.$kind",result.best?.id)
+            }
+        }
+        val unknown = state.index.search(state.release.key,engine.extract(photo("other.png")))
+        assertTrue(unknown.choices.isEmpty())
+    }
 }

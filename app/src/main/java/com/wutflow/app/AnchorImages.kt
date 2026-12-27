@@ -20,6 +20,13 @@ internal class AnchorGeometry private constructor(
     val polygons: List<GridPolygon>, val boundary: List<OverlayPoint>, val crop: CropRegion,
     val context: CropRegion, val margin: Int, val subject: CropRegion
 ) {
+    // Low pens need the fence and coop. Exclude the extra sky used for tall machinery.
+    // This only changes the suggestion crop, never the stored anchor or projection.
+    fun penPreview(): CropRegion {
+        val height = (crop.width*.7).roundToInt().coerceIn(crop.height,subject.height)
+        return CropRegion(crop.x,crop.y+crop.height-height,crop.width,height)
+    }
+
     fun metadata(displayWidth: Int, displayHeight: Int): String {
         fun pair(x: Int,y: Int) = JSONArray(listOf(x,y))
         fun points(p: List<OverlayPoint>) = JSONArray(p.map { pair(it.x-crop.x,it.y-crop.y) })

@@ -1,6 +1,9 @@
 import java.security.spec.X509EncodedKeySpec
 import java.security.Signature
 import java.security.KeyFactory
+import java.security.MessageDigest
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
 }
@@ -30,6 +33,7 @@ val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
     val folder = visionRoot.resolve("releases/$visionVersion")
     val files = listOf("manifest.json", "manifest.sig", "model.tflite", "labels.json", "objects.json",
         "preprocessing.json", "thresholds.json", "embeddings.bin", "LICENSE")
+    inputs.property("aiVersion",visionVersion)
     from(folder) { include(files); into("vision") }
     from(visionRoot.resolve("trial-public.der"))
     into(layout.buildDirectory.dir("visionAssets"))
@@ -40,6 +44,15 @@ val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
             X509EncodedKeySpec(visionRoot.resolve("trial-public.der").readBytes())))
         signature.update(folder.resolve("manifest.json").readBytes())
         check(signature.verify(folder.resolve("manifest.sig").readBytes()))
+        val manifest = JsonSlurper().parse(folder.resolve("manifest.json")) as Map<*,*>
+        check(manifest["ai_version"] == visionVersion)
+        val inventory = manifest["files"] as Map<*,*>
+        for (name in files.drop(2)) {
+            val entry = inventory[name] as Map<*,*>
+            val data = folder.resolve(name).readBytes()
+            val hash = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+            check(entry["bytes"] == data.size && entry["sha256"] == hash) { "AI integrity failure: $name" }
+        }
     }
 }
 
@@ -72,8 +85,9 @@ android {
     buildTypes {
         debug {
             // Optional isolated test build for devices that already have the signed release.
-            if (providers.gradleProperty("wutflowSideBySide").orNull == "true") {
-                applicationIdSuffix = ".gridtest"
+            val visionTrial = providers.gradleProperty("wutflowVisionTrial").orNull == "true"
+            if (visionTrial || providers.gradleProperty("wutflowSideBySide").orNull == "true") {
+                applicationIdSuffix = if (visionTrial) ".visiontest" else ".gridtest"
                 manifestPlaceholders["appLabel"] = "WutFlow Smart Vision Test"
                 manifestPlaceholders["accessLabel"] = "WutFlow Smart Vision Test • Hay Day"
             }

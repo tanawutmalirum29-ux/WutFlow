@@ -83,7 +83,9 @@ internal data class Knowledge(val labels: List<Identity>, val samples: List<Vect
             val vectors = ByteArrayOutputStream()
             for ((i,sample) in selected.withIndex()) {
                 val type = sample.label.copy(state="")
-                require(labels.put(type.id,type)?.let { it == type } != false)
+                val prior = labels[type.id] ?: type
+                require(prior.copy(states=type.states) == type)
+                labels[type.id] = type.copy(states=(prior.states+type.states).distinct())
                 require((0 until i).none { sample.vector.dot(selected[it].vector) >= .999 })
                 items.put(JSONObject().put("id",type.id).put("state",sample.label.state)
                     .put("confirmed",true).put("quality",sample.quality))

@@ -4,11 +4,12 @@
   "name_en": "Cow pasture",
   "category": "animal",
   "kind": "COW_PEN",
-  "version": 1,
+  "version": 2,
   "states": [
     "idle",
     "hungry",
-    "ready"
+    "ready",
+    "preview"
   ],
   "grid_anchor": "base_center",
   "references": []

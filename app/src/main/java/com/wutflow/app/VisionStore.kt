@@ -45,6 +45,7 @@ internal class VisionStore(private val farm: FarmStore) {
                 model_checksum TEXT NOT NULL, preprocessing_version TEXT NOT NULL,
                 embedding_dimension INTEGER NOT NULL, embedding_vector BLOB NOT NULL,
                 PRIMARY KEY(sample_id,model_id,model_version,model_checksum,preprocessing_version,embedding_dimension))""")
+            db.execSQL("CREATE INDEX ai_by_anchor ON ai_samples(anchor_id)")
             db.execSQL("CREATE TABLE ai_scanned(anchor_id TEXT PRIMARY KEY)")
             db.execSQL("""CREATE TRIGGER remove_vectors AFTER DELETE ON ai_samples
                 BEGIN DELETE FROM ai_vectors WHERE sample_id=OLD.id; END""")
@@ -72,8 +73,8 @@ internal class VisionStore(private val farm: FarmStore) {
         }
 
         fun relabel(db: SQLiteDatabase, anchor: String, label: Identity) {
-            db.update("ai_samples",identityValues(label),"anchor_id=? AND label<>?",
-                arrayOf(anchor,label.json().toString()))
+            db.update("ai_samples",identityValues(label),"anchor_id=? AND (object_id<>? OR name_th<>? OR name_en<>?)",
+                arrayOf(anchor,label.id,label.th,label.en))
         }
 
         fun retire(db: SQLiteDatabase, anchor: String) {
@@ -113,7 +114,13 @@ internal class VisionStore(private val farm: FarmStore) {
     }
 
     fun delete(row: Long) {
-        db.delete("ai_samples","id=?",arrayOf(row.toString()))
+        val args = arrayOf(row.toString())
+        val photo = db.rawQuery("SELECT image_path FROM ai_samples WHERE id=?",args).use {
+            if (it.moveToFirst() && !it.isNull(0)) File(it.getString(0)) else null
+        }
+        db.delete("ai_samples","id=?",args)
+        // Keep camera anchors intact. This file is only present after a re-teach.
+        if (photo?.name == "confirmed-$row.png" || photo?.parentFile?.name == "vision-photos") photo?.delete()
     }
 
     fun rename(old: Identity, th: String, en: String) {
@@ -133,6 +140,28 @@ internal class VisionStore(private val farm: FarmStore) {
         }
     }
 
+    /** A manually cropped preview has no camera calibration and no farm coordinates. */
+    fun teachPhoto(root: File, frame: HarvestFrame, label: Identity, release: VisionRelease) {
+        val quality = frame.sharpness()
+        require(quality >= .1 && label.state == "preview")
+        val example = VectorSample(label,release.engine.extract(frame),quality)
+        val existing = list(release.key)
+        require(existing.size < 4096 && existing.none { it.sample.vector.dot(example.vector) >= .999 })
+        val id = UUID.randomUUID().toString()
+        val dir = File(root,"vision-photos").apply { mkdirs() }
+        val image = File(dir,"$id.png")
+        val bitmap = android.graphics.Bitmap.createBitmap(frame.rgb,frame.w,frame.h,android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            image.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)) }
+            db.beginTransaction()
+            try {
+                insert(example,release.key,id,ContentValues().apply { put("image_path",image.path) })
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        } catch (e: Exception) { image.delete(); throw e }
+        finally { bitmap.recycle() }
+    }
+
     fun import(samples: List<VectorSample>, key: ModelKey): Int {
         val all = list(key).map { it.sample }.toMutableList()
         val before = all.size
@@ -142,7 +171,7 @@ internal class VisionStore(private val farm: FarmStore) {
                 val same = all.firstOrNull { it.vector.dot(sample.vector) >= .999 }
                 if (same != null) { require(same.label == sample.label); continue }
                 require(all.size < 4096 && all.none { it.label.id == sample.label.id &&
-                    it.label.copy(state="") != sample.label.copy(state="") })
+                    it.label.copy(state="",states=sample.label.states) != sample.label.copy(state="") })
                 insert(sample,key,UUID.randomUUID().toString())
                 all += sample
             }
@@ -161,6 +190,7 @@ internal class VisionStore(private val farm: FarmStore) {
             while (c.moveToNext()) missing += c.getLong(0) to File(c.getString(1))
         }
         for ((row,file) in missing) {
+            if (!file.isFile) continue
             val frame = file.inputStream().use(::readObject)
             val values = release.engine.extract(frame)
             synchronized(FarmStore.gate) {
@@ -188,7 +218,7 @@ internal class VisionStore(private val farm: FarmStore) {
                 if (!file.isFile) continue
                 val data = file.readBytes()
                 if (!seen.add(data.sha256())) continue
-                val frame = data.inputStream().use(::readObject)
+                val frame = runCatching { data.inputStream().use(::readObject) }.getOrNull() ?: continue
                 val quality = frame.sharpness()
                 if (quality < .1) continue
                 val values = release.engine.extract(frame)

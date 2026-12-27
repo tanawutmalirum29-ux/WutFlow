@@ -4,11 +4,12 @@
   "name_en": "Chicken coop",
   "category": "animal",
   "kind": "CHICKEN_PEN",
-  "version": 1,
+  "version": 2,
   "states": [
     "idle",
     "hungry",
-    "ready"
+    "ready",
+    "preview"
   ],
   "grid_anchor": "base_center",
   "references": []

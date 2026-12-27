@@ -3,6 +3,7 @@ package com.wutflow.app
 import android.content.Context
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.KeyFactory
@@ -17,10 +18,11 @@ internal class VisionRelease(val version: String, val database: String, val key:
 }
 
 /** Only the signed manifest can choose the content hashes. GitHub supplies no URLs or code paths. */
-internal class VisionReleases(private val context: Context) {
+internal class VisionReleases(private val context: Context,
+    private val fetch: (String,Int,(InputStream,Boolean)->Unit)->Unit = VisionPacks.Companion::fetch) {
     private val prefs = context.getSharedPreferences("vision-release",Context.MODE_PRIVATE)
     private val cache = File(context.filesDir,"vision-releases").apply { mkdirs() }
-    private val branch = if (BuildConfig.APPLICATION_ID.endsWith(".gridtest")) "codex/smart-vision-040" else "main"
+    private val branch = if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID != "com.wutflow.app") "codex/smart-vision-040" else "main"
     private val base = "https://raw.githubusercontent.com/tanawutmalirum29-ux/WutFlow/$branch/wutflow-vision/"
     private val limits = mapOf("model.tflite" to 10_000_000,"LICENSE" to 100_000,
         "preprocessing.json" to 4096,"thresholds.json" to 4096,"objects.json" to 1_000_000,
@@ -28,12 +30,16 @@ internal class VisionReleases(private val context: Context) {
     private fun asset(name: String) = context.assets.open("vision/$name").use { it.readBytes() }
     private val bundled by lazy { JSONObject(asset("manifest.json").decodeToString()) }
     val original get() = bundled.getString("ai_version")
-    val current get() = prefs.getString("current",null) ?: original
+    val current get(): String {
+        val stored = prefs.getString("current",null) ?: return original
+        // A newer APK may ship a newer baseline. Do not silently pin an older download.
+        return if (prefs.getString("baseline",null) != original && newer(original,stored)) original else stored
+    }
     val previous get() = prefs.getString("previous",null) ?: original
 
     private fun remote(path: String, limit: Int): ByteArray {
         var data: ByteArray? = null
-        VisionPacks.fetch(base+path,0) { stream,_ -> data = stream.limited(limit) }
+        fetch(base+path,0) { stream,_ -> data = stream.limited(limit) }
         return requireNotNull(data)
     }
     fun latest() = JSONObject(remote("latest.json",1024).decodeToString()).getString("version")
@@ -48,7 +54,7 @@ internal class VisionReleases(private val context: Context) {
         val temp = File(cache,"$hash.part")
         if (temp.length() >= size) temp.delete()
         if (size == 0) return byteArrayOf()
-        VisionPacks.fetch(base+path,temp.length().toInt()) { stream,append ->
+        fetch(base+path,temp.length().toInt()) { stream,append ->
             FileOutputStream(temp,append).use { output ->
                 var received = temp.length()
                 val buffer = ByteArray(32768)
@@ -130,7 +136,7 @@ internal class VisionReleases(private val context: Context) {
     fun activate(version: String, remove: Boolean = false) {
         require(!remove || version == original)
         val old = current
-        check(prefs.edit().putString("current",version)
+        check(prefs.edit().putString("baseline",original).putString("current",version)
             .putString("previous",if (remove) original else old).commit())
         if (remove) cache.listFiles()?.forEach { it.delete() }
     }

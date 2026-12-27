@@ -209,8 +209,20 @@ internal class HarvestRunner(
                 val choice = if (identifying != null && mode == HarvestMode.LEARN && bubble == null)
                     selection?.inspect(frame,requireNotNull(reading),requireNotNull(registry),requireNotNull(cell),identifying,hybrid.extra,hybrid.neural,SystemClock.elapsedRealtime())
                     else null
-                val sample = if (mode == HarvestMode.LEARN && bubble == null && identifying == null)
+                val captured = if (mode == HarvestMode.LEARN && bubble == null && identifying == null)
                     training.observe(frame,requireNotNull(reading),requireNotNull(pending),requireNotNull(cell),displayWidth,displayHeight) else null
+                // A weak re-teach must leave the last confirmed anchor untouched. New objects
+                // have no prior label, so they still learn from one explicit confirmation.
+                val sample = captured?.takeIf { learned ->
+                    val old = registry?.places?.get(request.relocating ?: learned.cell)
+                    val geometry = learned.pictures.last().geometry
+                    val expected = geometry.item.label
+                    if (old?.anchor == null || request.compareOnly) true
+                    else if (VisionBrain.state?.live?.labels?.any { it.id == expected.id } == true)
+                        VisionBrain.inspect(frame,geometry,expected.ground)?.best?.id == expected.id
+                    else true
+                }
+                if (captured != null && sample == null) training.reset()
                 val ready = mode != HarvestMode.MAP && mode != HarvestMode.LEARN && area != null &&
                     (reading == null || (reading.stable && reading.calibrated && reading.scaleSafe && !reading.frozen))
                 val soil = if (ready && (planting || inspect)) PlantVision.inspect(frame,requireNotNull(area)) else null

@@ -6,6 +6,9 @@ import java.util.concurrent.Executors
 
 internal data class VisionState(val release: VisionRelease, val personal: List<Personal>) {
     val index = VectorIndex(release.key, personal.map { it.sample } + release.global.samples,release.thresholds)
+    // Empty layout previews can suggest a type. They must never authorize an action.
+    val previews = VectorIndex(release.key,index.samples.filter { it.label.state == "preview" },release.thresholds)
+    val live = VectorIndex(release.key,index.samples.filterNot { it.label.state == "preview" },release.thresholds)
 }
 
 /** One process-wide CPU interpreter. Serialized maintenance never runs on the UI or gesture thread. */
@@ -56,12 +59,13 @@ internal object VisionBrain {
         }
     }
 
-    /** A selection may need two different crops. Only a deliberate selection performs both. */
+    /** Only a deliberate selection can consult empty-pen layout previews. */
     fun inspect(frame: HarvestFrame, geometry: AnchorGeometry, ground: Boolean? = null): Neighbors? =
         synchronized(lock) {
             val current = state ?: return null
-            val index = current.index
-            if (index.samples.isEmpty()) return null
+            val index = current.live
+            val preview = ground == null && current.previews.samples.isNotEmpty()
+            if (index.samples.isEmpty() && !preview) return null
             val now = SystemClock.elapsedRealtime()
             if (now < next) return null
             next = now+500
@@ -71,6 +75,10 @@ internal object VisionBrain {
                 if (ground != null && ground != base) continue
                 val vector = engine.extract(frame,if (base) geometry.crop else geometry.subject)
                 matches += index.search(index.key,vector,base).choices
+            }
+            if (preview) {
+                val vector = engine.extract(frame,geometry.penPreview())
+                matches += current.previews.search(index.key,vector).choices
             }
             VectorIndex.rank(matches,index.thresholds)
         }

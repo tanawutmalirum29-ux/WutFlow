@@ -42,7 +42,7 @@ internal class SmartSelection(private val files: File) {
         known += lookup.values
         known += plan.places.values.mapNotNull { it.identity }
         VisionBrain.state?.let {
-            known += it.index.labels
+            known += it.index.labels.map { candidate -> candidate.copy(state="") }
             known += it.release.global.labels
         }
         for ((obj,error) in nearest) {
@@ -90,10 +90,12 @@ internal class SmartSelection(private val files: File) {
         if (match != null) results += match
         val decision = decide(results,ai,known.distinctBy { it.id })
         val vectors = VisionBrain.inspect(frame,g)
-        val best = vectors?.best
+        if (vectors == null && VisionBrain.state?.index?.samples?.isNotEmpty() == true) return null
+        // A visually similar reference cannot assert the current animal or crop state.
+        val best = vectors?.best?.copy(state="")
         val conflict = (match != null && decision.selected?.id != match.identity.id) ||
             (best != null && ((ai != null && !ObjectClassifier.compatible(best.kind,ai)) ||
-            results.any { it.similarity >= 85 && (!ObjectClassifier.compatible(it.identity.kind,best.kind) ||
+            results.any { it.similarity >= 85 && (!it.shapeMatches || !ObjectClassifier.compatible(it.identity.kind,best.kind) ||
                 (it.identity.category != "local" && it.identity.id != best.id) ||
                 (it.identity.state.isNotEmpty() && best.state.isNotEmpty() && it.identity.state != best.state)) }))
         val selected = when {
@@ -101,7 +103,9 @@ internal class SmartSelection(private val files: File) {
             vectors != null -> best
             else -> decision.selected
         }
-        return decision.copy(selected=selected,candidates=vectors?.choices.orEmpty(),conflict=conflict)
+        return decision.copy(selected=selected,candidates=vectors?.choices.orEmpty().map {
+            it.copy(label=it.label.copy(state=""))
+        },conflict=conflict)
     }
     companion object {
         fun decide(raw: List<Suggestion>,ai: Place?,known: List<Identity>): Recognition {
