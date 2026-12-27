@@ -179,6 +179,31 @@ class PrototypeDeviceTest {
         } finally { cleanup() }
     }
 
+    @Test fun hayDayFeatureMenu() {
+        try {
+            device.setOrientationNatural()
+            main()
+            fun scrollTo(label: String) {
+                repeat(7) {
+                    if (device.hasObject(By.text(label))) return
+                    device.swipe(device.displayWidth / 2, (device.displayHeight * .84).toInt(),
+                        device.displayWidth / 2, (device.displayHeight * .25).toInt(), 16)
+                }
+                assertTrue("Missing visible control " + label, device.hasObject(By.text(label)))
+            }
+            scrollTo("เลือกเกม")
+            click("เลือกเกม")
+            click("เลือก Hay Day")
+            click("ทดลองอัตโนมัติในฟาร์มจำลอง")
+            scrollTo("รัน 1 รอบ")
+            click("รัน 1 รอบ")
+            assertTrue("One bounded crop cycle completed", eventually {
+                device.hasObject(By.textContains("เสร็จครบหนึ่งรอบ"))
+            })
+            shot("08-hayday-first-feature")
+        } finally { cleanup() }
+    }
+
     private fun cleanup() {
             context.stopService(Intent(context, FloatingOverlayService::class.java))
             context.stopService(Intent(context, ScreenCaptureService::class.java))

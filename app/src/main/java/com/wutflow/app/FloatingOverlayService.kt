@@ -522,7 +522,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun startRun() {
-        if (profile == 2) { openOwn("HayDayProfileActivity"); return }
+        if (profile == 2) { openOwn("HayDayProfileActivity", directHayDay = true); return }
         if (run.status == OverlayRunStatus.PAUSED) {
             run.resume()
         } else {
@@ -590,11 +590,11 @@ class FloatingOverlayService : Service() {
         showOverlay()
     }
 
-    private fun openOwn(name: String) {
+    private fun openOwn(name: String, directHayDay: Boolean = false) {
         val intent = Intent().setClassName(packageName, packageName + "." + name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (name == "FlowStudioActivity" || name == "HayDayProfileActivity")
             intent.putExtra("thai", appPrefs.getBoolean("thai", true))
-        if (name == "HayDayProfileActivity") intent.putExtra("openHayDay", true)
+        if (name == "HayDayProfileActivity") intent.putExtra("openHayDay", directHayDay)
         val capture = name == "CaptureConsentActivity"
         var token = 0L
         if (capture) {
