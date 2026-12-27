@@ -4,9 +4,12 @@
 
 ## การสร้างแอป
 - เมื่อเปิด PR ไปยัง `main`: CI รัน unit tests, lint และสร้าง APK **debug** โดยไม่เข้าถึงกุญแจ release
-- เมื่อ push เข้า `main` หรือกด **Run workflow** บน `main` ใน Actions: หลัง debug ผ่าน จึงสร้าง APK **release** ที่เซ็นด้วยกุญแจเดิมโดยอัตโนมัติ
+- เมื่อ push เข้า `main` หรือกด **Run workflow** บน `main` ใน Actions: สร้าง APK **release** ที่เซ็นด้วยกุญแจเดิมโดยอัตโนมัติ ควบคู่กับ debug checks; ต้องผ่านทั้งสอง job ก่อนเผยแพร่
 - ดาวน์โหลด `WutFlow.apk` จาก artifact `WutFlow-signed-<commit>` ของ workflow ที่สำเร็จ พร้อม `SHA256SUMS.txt`, `signer.txt`, และ `source-commit.txt`
 - `signing/sha256.txt` คือ fingerprint SHA-256 ของ **ใบรับรองสาธารณะ** ที่อนุญาต ไม่ใช่กุญแจลับ การเปลี่ยนลายเซ็นทำให้ติดตั้งทับไม่ได้ จึงให้ build ล้มเหลวเมื่อไม่ตรงกัน ห้ามเปลี่ยนไฟล์นี้เพื่อกลบปัญหาลายเซ็น
+
+## เผยแพร่ Releases อัตโนมัติ
+หลัง main Build/Unit/Lint และตรวจ APK ลายเซ็น/แฮชผ่าน ระบบจะเผยแพร่ `WutFlow-<version>.apk` ลง [GitHub Releases](https://github.com/tanawutmalirum29-ux/WutFlow/releases) โดยอัตโนมัติสำหรับเลขรุ่นใหม่ ตรวจเลขรุ่นและ package จาก APK จริง พร้อมดาวน์โหลดกลับมาเทียบไบต์. เพิ่ม `versionName` และ `versionCode` ใน app/build.gradle.kts เมื่อแก้แอป; ไม่เขียนทับ APK เดิมหรือ tag เก่า. รุ่น 0.x เป็น pre-release สำหรับทดลอง.
 
 ## GitHub Actions Secrets
 ตั้ง Repository secrets ครั้งเดียวใน Settings → Secrets and variables → Actions:

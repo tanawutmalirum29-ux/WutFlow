@@ -36,13 +36,28 @@ import kotlin.math.roundToInt
  * permission; no reused MediaProjection tokens or automatic screen capture.
  */
 class CaptureConsentActivity : Activity() {
-    companion object { private const val REQUEST = 418 }
+    companion object {
+        private const val REQUEST = 418
+        const val EXTRA_FROM_OVERLAY = "wutflow.capture.fromOverlay"
+    }
+    private var accepted = false
+    private fun closeConsent() {
+        // Main-app captures close only this activity; a capture from the
+        // floating panel removes its isolated task so Android resumes the
+        // previous app, not WutFlow's main activity.
+        if (intent.getBooleanExtra(EXTRA_FROM_OVERLAY, false) && isTaskRoot)
+            finishAndRemoveTask()
+        else finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0,0)
+    }
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         if(savedInstanceState != null) return
         if(ScreenCaptureService.active) {
             Toast.makeText(this,"กำลังแคปภาพอยู่",Toast.LENGTH_SHORT).show()
-            finish()
+            accepted = true
+            closeConsent()
             return
         }
         val manager = requireNotNull(getSystemService(MediaProjectionManager::class.java))
@@ -60,14 +75,19 @@ class CaptureConsentActivity : Activity() {
             val service = Intent(this, ScreenCaptureService::class.java)
                 .putExtra(ScreenCaptureService.EXTRA_RESULT,resultCode)
                 .putExtra(ScreenCaptureService.EXTRA_DATA,data)
-            try { startForegroundService(service) } catch(e: Exception) {
+            try { startForegroundService(service); accepted = true } catch(e: Exception) {
                 CaptureStore.setStatus(this,"เปิดการแคปภาพไม่สำเร็จ")
                 Toast.makeText(this,"เปิดการแคปภาพไม่สำเร็จ",Toast.LENGTH_SHORT).show()
             }
         } else CaptureStore.setStatus(this,"ยกเลิกสิทธิ์แคปภาพ")
-        finish()
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0,0)
+        if (!accepted) FloatingOverlayService.restoreAfterCapture(this)
+        closeConsent()
+    }
+    override fun onDestroy() {
+        // If a denied/cancelled dialog closes without a service, never leave
+        // the W bubble permanently hidden. A running service restores it later.
+        if (isFinishing && !accepted) FloatingOverlayService.restoreAfterCapture(this)
+        super.onDestroy()
     }
 }
 
@@ -138,7 +158,7 @@ class ScreenCaptureService : Service() {
             projection?.registerCallback(callback,main)
             FloatingOverlayService.suspendForCapture(this)
             // Consent UI/activity and overlay must disappear before any captured frame.
-            main.postDelayed({ beginFrame() },450)
+            main.postDelayed({ beginFrame() },650)
             main.postDelayed({ if(!received) fail("แคปภาพไม่สำเร็จหรือหน้าจอไม่ได้อนุญาต") },6500)
         } catch(e: Exception) { fail("เปิดการแคปภาพไม่สำเร็จ") }
         return START_NOT_STICKY

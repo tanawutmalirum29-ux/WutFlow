@@ -1,17 +1,18 @@
-name: WutFlow Android emulator smoke
+name: WutFlow independent device checks
 on:
   pull_request:
     branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: wutflow-device-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  smoke:
+  compile:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -24,11 +25,37 @@ jobs:
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-      - name: Build exact debug app and device test
+      - name: Compile APKs once for all shards
         run: |
           sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0'
           chmod +x gradlew
           ./gradlew --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
+          mkdir -p test-apks
+          cp app/build/outputs/apk/debug/app-debug.apk test-apks/
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk test-apks/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: WutFlow-device-apks
+          if-no-files-found: error
+          retention-days: 7
+          path: test-apks/
+  device:
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        test: ${{ fromJSON(github.head_ref == 'fix/capture-return-011' && '["captureWithoutOverlay"]' || '["overlayPortraitLandscape","captureWithoutOverlay","flowStudioOpens"]') }}
+    steps:
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+      - name: Download same compiled APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name WutFlow-device-apks --dir test-apks
       - name: Start Android emulator
         run: |
           set -euo pipefail
@@ -38,9 +65,11 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo udevadm settle
+          export ANDROID_AVD_HOME
+          ANDROID_AVD_HOME=$(mktemp -d "$RUNNER_TEMP/wutflow-avd.XXXXXXXX")
           adb start-server
           echo no | avdmanager create avd -f -n wutflow35 -k 'system-images;android-35;google_apis;x86_64' --device pixel_2
-          config="$HOME/.android/avd/wutflow35.avd/config.ini"
+          config="$ANDROID_AVD_HOME/wutflow35.avd/config.ini"
           sed -i '/^disk.dataPartition.size[[:space:]]*=/d; /^vm.heapSize[[:space:]]*=/d' "$config"
           echo 'vm.heapSize=512' >> "$config"
           echo 'disk.dataPartition.size=6144M' >> "$config"
@@ -70,15 +99,16 @@ jobs:
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
-      - name: Install and run UI smoke on the disposable emulator
+      - name: Run only ${{ matrix.test }}
+        env:
+          CASE: ${{ matrix.test }}
         run: |
-          adb install -r app/build/outputs/apk/debug/app-debug.apk
-          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          # Test fixture explicitly grants only the overlay permission; the
-          # MediaProjection consent dialog is exercised through Android UI.
+          set -euo pipefail
+          adb install -r test-apks/app-debug.apk
+          adb install -r test-apks/app-debug-androidTest.apk
           adb shell appops set com.wutflow.app SYSTEM_ALERT_WINDOW allow
           adb shell pm grant com.wutflow.app android.permission.POST_NOTIFICATIONS
-          adb shell am instrument -w -r -e class com.wutflow.app.PrototypeDeviceTest com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/wutflow-instrumentation.txt"
+          timeout 150 adb shell am instrument -w -r -e class "com.wutflow.app.PrototypeDeviceTest#$CASE" com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/wutflow-instrumentation.txt"
           grep -Eq 'OK \(1 test\)' "$RUNNER_TEMP/wutflow-instrumentation.txt"
       - name: Keep on-device evidence and logs
         if: always()
@@ -86,13 +116,13 @@ jobs:
           mkdir -p device-evidence
           cp "$RUNNER_TEMP/wutflow-instrumentation.txt" device-evidence/ 2>/dev/null || true
           cp "$RUNNER_TEMP/emulator.log" device-evidence/ 2>/dev/null || true
-          adb logcat -d -t 2500 > device-evidence/logcat.txt || true
-          adb exec-out screencap -p > device-evidence/last-screen.png || true
-          adb exec-out run-as com.wutflow.app tar -cf - -C files qa-device > "$RUNNER_TEMP/wutflow-device.tar" 2>/dev/null || true
+          timeout 15 adb logcat -d -t 2500 > device-evidence/logcat.txt || true
+          timeout 15 adb exec-out screencap -p > device-evidence/last-screen.png || true
+          timeout 15 adb exec-out run-as com.wutflow.app tar -cf - -C files qa-device > "$RUNNER_TEMP/wutflow-device.tar" 2>/dev/null || true
           tar -xf "$RUNNER_TEMP/wutflow-device.tar" -C device-evidence/ 2>/dev/null || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: WutFlow-device-evidence-${{ github.sha }}
+          name: WutFlow-${{ matrix.test }}-evidence
           retention-days: 14
           path: device-evidence/

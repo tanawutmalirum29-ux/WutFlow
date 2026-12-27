@@ -537,7 +537,20 @@ class FloatingOverlayService : Service() {
     private fun openOwn(name: String) {
         val intent = Intent().setClassName(packageName, packageName + "." + name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (name == "FlowStudioActivity") intent.putExtra("thai", appPrefs.getBoolean("thai", true))
-        try { startActivity(intent) } catch (_: RuntimeException) { openFailed() }
+        val capture = name == "CaptureConsentActivity"
+        if (capture) {
+            // Use a distinct short-lived task; never bring WutFlow's main
+            // activity to the foreground behind the Android consent dialog.
+            intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                .putExtra(CaptureConsentActivity.EXTRA_FROM_OVERLAY, true)
+        }
+        try {
+            startActivity(intent)
+            if (capture) suspendCapture()
+        } catch (_: RuntimeException) {
+            if (capture) restoreCapture()
+            openFailed()
+        }
     }
 
     private fun launchTarget() {

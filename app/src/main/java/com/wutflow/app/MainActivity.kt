@@ -214,7 +214,7 @@ class MainActivity : Activity() {
     }
 
     private fun home(parent: LinearLayout) {
-        parent.addBlock(label("0.1.0  •  P0", 13f, green, true), 5)
+        parent.addBlock(label("${BuildConfig.VERSION_NAME}  •  P0", 13f, green, true), 5)
         parent.addBlock(label(tr("ทดลองวิธีคิดแบบ Workflow", "Try workflow thinking"), 24f, ink, true), 5)
         parent.addBlock(label(tr("สร้างลำดับงานจากข้อมูลจริง ทีละขั้น ตรวจสอบก่อนลงมือ", "Build a sequence from observations, checking every step before acting."), 14f, subtle), 14)
         card(parent, tr("หน้าต่างลอย W", "Floating W")) {
