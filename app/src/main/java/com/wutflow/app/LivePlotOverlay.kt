@@ -32,6 +32,7 @@ internal class LivePlotOverlay(
     private var viewport = currentViewport()
     private var quad = viewport.defaultPlot()
     private var outline: View? = null
+    private var interactive = true
     private data class Handle(val view: TextView, val layout: WindowManager.LayoutParams)
     private val handles = mutableListOf<Handle>()
 
@@ -45,12 +46,15 @@ internal class LivePlotOverlay(
     }
 
     fun rebuild() {
+        val mode = interactive
         hide()
-        show()
+        show(mode)
     }
 
-    fun show() {
-        if (outline != null) return
+    fun show(allowDragging: Boolean = true) {
+        if (outline != null && interactive == allowDragging) return
+        if (outline != null) hide()
+        interactive = allowDragging
         val next = currentViewport()
         viewport = next
         quad = viewport.clamp(quad)
@@ -203,8 +207,10 @@ internal class LivePlotOverlay(
                 else -> true
             }
         }
-        val params = layout(size, size, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, "WutFlow Plot Corner " + (index + 1))
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            (if (interactive) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        val params = layout(size, size, flags, "WutFlow Plot Corner " + (index + 1))
         val center = handleCenter(index)
         params.x = center.x - size / 2
         params.y = center.y - size / 2
