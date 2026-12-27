@@ -65,7 +65,17 @@ class MainActivity : Activity() {
             workflow = WorkflowPlan.decode(b.getString("workflow", "")) ?: WorkflowPlan()
             studioChoice = FarmAction.entries.firstOrNull { it.name == b.getString("studioChoice") } ?: FarmAction.PLANT
         }
+        if (intent.getIntExtra(FloatingOverlayService.EXTRA_PAGE, -1) == 2) page = 2
         render(false)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getIntExtra(FloatingOverlayService.EXTRA_PAGE, -1) == 2) {
+            page = 2
+            render(false)
+        }
     }
 
     override fun onResume() {
@@ -231,6 +241,12 @@ class MainActivity : Activity() {
             })
             addBlock(button(tr("ถ่ายภาพหน้าจอ", "Capture screen")) {
                 startActivity(Intent(this@MainActivity, CaptureConsentActivity::class.java))
+            }, 0)
+        }
+        card(parent, tr("Flow Studio", "Flow Studio")) {
+            addBlock(label(tr("จัดชุดคำสั่งด้วยขั้นตอน เงื่อนไข และภาพตัวอย่าง ทดลองก่อนรันในฟาร์มจำลอง", "Edit steps, conditions and image templates. Preview before running in the sandbox."), 14f, subtle))
+            addBlock(button(tr("เปิด Flow Studio", "Open Flow Studio"), true) {
+                startActivity(Intent(this@MainActivity, FlowStudioActivity::class.java).putExtra("thai", thai))
             }, 0)
         }
         card(parent, tr("ฟาร์มจำลอง WutFlow", "WutFlow farm sandbox")) {
