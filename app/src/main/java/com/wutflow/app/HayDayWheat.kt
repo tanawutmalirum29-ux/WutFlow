@@ -129,6 +129,15 @@ object HayDayWheatInspector {
         }
         return out
     }
+    // An unused slot may be empty. A partially configured or ambiguous plot is never ready.
+    fun ready(sets: List<WheatTemplateSet>, templates: Map<String, WheatTemplateInfo>): Boolean {
+        val assigned = sets.filter { it != WheatTemplateSet() }
+        return sets.size <= HayDayWheatCycle.MAX_PLOTS && assigned.isNotEmpty() &&
+            assigned.all { validate(it, templates) == null } &&
+            assigned.map { templates.getValue(it.ready!!).profile }.distinct().size == 1 &&
+            overlappingSlots(assigned, templates).isEmpty()
+    }
+
     fun unknown(reason: WheatUnknownReason, evidence:List<WheatEvidence> = emptyList()) =
         WheatPlotAnalysis(WheatVisualState.UNKNOWN,WheatRecommendation.OBSERVE_AGAIN,reason,evidence)
     fun classify(evidence: List<WheatEvidence>): WheatPlotAnalysis {

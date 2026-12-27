@@ -99,6 +99,23 @@ class FloatingOverlayService : Service() {
     private val light = Color.rgb(181, 220, 197)
     private val red = Color.rgb(170, 43, 38)
 
+    // A timer owns the entire window for this session. It never builds Debug controls.
+    private var timer: CropTimer? = null
+    private val timerTick = object : Runnable {
+        override fun run() {
+            if (stopping) return
+            val clock = timer ?: return
+            refreshTimer(clock)
+            val now = SystemClock.elapsedRealtime()
+            if (clock.remainingSeconds(now) > 0L) {
+                handler.postDelayed(this, 1000L - (now - clock.startedMs) % 1000L)
+            } else {
+                // Leave the check mark visible briefly, then release the foreground service.
+                handler.postDelayed({ emergencyStop() }, 30_000L)
+            }
+        }
+    }
+
     private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) emergencyStop()
@@ -179,6 +196,15 @@ class FloatingOverlayService : Service() {
             return START_NOT_STICKY
         }
         if (!foreground) {
+            val cropName = intent?.getStringExtra(EXTRA_CROP)
+            val crop = Crop.entries.firstOrNull { it.name == cropName }
+            // Drop late starts after a mode change, including a pending permission round trip.
+            if ((crop == null) != appPrefs.getBoolean(DEBUG_MODE, false) ||
+                (cropName != null && crop == null)) {
+                emergencyStop()
+                return START_NOT_STICKY
+            }
+            timer = crop?.let { CropTimer(it, SystemClock.elapsedRealtime()) }
             try {
                 val notification = createNotification()
                 if (Build.VERSION.SDK_INT >= 34)
@@ -204,7 +230,14 @@ class FloatingOverlayService : Service() {
         else if (captureHidden && pendingLaunchToken == 0L) restoreCapture()
         else if (currentView == null && !captureHidden) showOverlay()
         handler.removeCallbacks(guard)
-        if (!stopping) handler.post(guard)
+        if (!stopping) {
+            handler.post(guard)
+            if (timer != null) {
+                handler.removeCallbacks(timerTick)
+                handler.post(timerTick)
+            }
+            notifyState()
+        }
         return START_NOT_STICKY
     }
 
@@ -220,7 +253,10 @@ class FloatingOverlayService : Service() {
 
     override fun onDestroy() {
         stopping = true
-        if (active === this) active = null
+        if (active === this) {
+            active = null
+            notifyState()
+        }
         run.stop()
         handler.removeCallbacksAndMessages(null)
         livePlot?.hide()
@@ -301,7 +337,7 @@ class FloatingOverlayService : Service() {
             Intent(this, FloatingOverlayService::class.java).setAction(ACTION_EMERGENCY),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val app = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_wutflow)
@@ -416,7 +452,7 @@ class FloatingOverlayService : Service() {
         val (screenWidth, screenHeight) = safeScreen()
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
         val width = min(screenWidth, dp(if (expanded) listOf(236, 280, 320)[scale] else listOf(48, 56, 64)[scale]))
-        val height = min(screenHeight, dp(if (expanded) 520 else listOf(48, 56, 64)[scale]))
+        val height = min(screenHeight, dp(if (expanded) (if (timer == null) 520 else 210) else listOf(48, 56, 64)[scale]))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
         var p = position()
         if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
@@ -439,7 +475,7 @@ class FloatingOverlayService : Service() {
         currentView = view
         try {
             windowManager.addView(view, layout)
-            refreshStatus()
+            timer?.let { refreshTimer(it) } ?: refreshStatus()
             refreshMetrics()
             refreshPlotReadout()
         } catch (_: RuntimeException) {
@@ -452,7 +488,7 @@ class FloatingOverlayService : Service() {
         selectTarget = false
         showOverlay()
     }.apply {
-        textSize = 23f
+        textSize = if (timer != null) 14f else 23f
         background = rounded(ink, 40)
         contentDescription = tr("WutFlow เปิดแผงควบคุม ลากเพื่อย้าย", "WutFlow open controls; drag to move")
         dragHandle(this)
@@ -472,7 +508,13 @@ class FloatingOverlayService : Service() {
         main.addView(bar, LinearLayout.LayoutParams(-1, dp(40)))
         val scroll = ScrollView(overlayContext).apply { isFillViewport = false; clipToPadding = false }
         val content = column()
-        if (selectTarget) {
+        val clock = timer
+        if (clock != null) {
+            content.addView(text("Hay Day  ·  " + clock.crop.label(appPrefs.getBoolean("thai", true)), 15f, light))
+            statusView = text("", 20f).also { content.addView(it) }
+            content.addView(text(tr("เช็กแปลงและเก็บเกี่ยวเอง", "Check the field and harvest manually")))
+            content.line(button(tr("ปิดใช้งาน", "Turn off"), red) { emergencyStop() })
+        } else if (selectTarget) {
             content.addView(text(tr("เลือกแอปเป้าหมายด้วยตัวเอง", "Choose a target app explicitly"), 14f))
             content.line(button(tr("กลับ", "Back")) { selectTarget = false; showOverlay() })
             val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -551,6 +593,19 @@ class FloatingOverlayService : Service() {
         scroll.addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
         main.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         return main
+    }
+
+    private fun refreshTimer(clock: CropTimer) {
+        val now = SystemClock.elapsedRealtime()
+        val done = clock.remainingSeconds(now) == 0L
+        val remaining = if (done) tr("ครบเวลาแล้ว", "Time is up") else clock.display(now)
+        statusView?.text = remaining
+        (currentView as? Button)?.apply {
+            text = if (done) "✓" else remaining
+            contentDescription = "WutFlow " + clock.crop.label(appPrefs.getBoolean("thai", true)) +
+                " • " + remaining + tr(" แตะเพื่อเปิดแผง", " Tap to open controls")
+            if (done) background = rounded(green, 40)
+        }
     }
 
     private fun buildPlotControls(content: LinearLayout) {
@@ -709,7 +764,7 @@ class FloatingOverlayService : Service() {
 
     private fun openMain(page: Int = -1) {
         val intent = Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         if (page >= 0) intent.putExtra(EXTRA_PAGE, page)
         try { startActivity(intent) } catch (_: RuntimeException) { openFailed() }
         expanded = false
@@ -839,6 +894,15 @@ class FloatingOverlayService : Service() {
     }
 
     companion object {
+        const val DEBUG_MODE = "debug_mode"
+        private const val EXTRA_CROP = "timer_crop"
+        // Registered only while the activity is resumed. All access is on the main looper.
+        private val listeners = mutableSetOf<() -> Unit>()
+        fun observe(listener: () -> Unit) { listeners.add(listener) }
+        fun unobserve(listener: () -> Unit) { listeners.remove(listener) }
+        private fun notifyState() { listeners.toList().forEach { it() } }
+        fun currentTimer(): CropTimer? = active?.takeUnless { it.stopping }?.timer
+
         private const val CHANNEL = "wutflow_overlay"
         private const val NOTIFICATION_ID = 1201
         private const val ACTION_EMERGENCY = "com.wutflow.app.overlay.EMERGENCY"
@@ -850,10 +914,12 @@ class FloatingOverlayService : Service() {
         fun hasPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
         fun permissionIntent(context: Context) = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:" + context.packageName))
-        fun start(context: Context): Boolean {
+        fun start(context: Context, crop: Crop? = null): Boolean {
             if (!hasPermission(context)) return false
             return try {
-                context.startForegroundService(Intent(context, FloatingOverlayService::class.java))
+                context.startForegroundService(Intent(context, FloatingOverlayService::class.java).apply {
+                    if (crop != null) putExtra(EXTRA_CROP, crop.name)
+                })
                 true
             } catch (_: RuntimeException) { false }
         }

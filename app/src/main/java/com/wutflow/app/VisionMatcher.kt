@@ -16,7 +16,7 @@ data class NormalizedRoi(val left: Double, val top: Double, val right: Double, v
 data class TemplateMatch(val score: Double, val found: Boolean, val bounds: NormalizedRoi)
 
 /** A bounded local RGB template matcher. No neural model, network, or touch injection.
- *  Searches a coarse lattice at 0.8..1.5x, then refines only the best candidate.
+ *  Searches a coarse lattice at 0.8..1.5x, then refines the best candidate at each scale.
  */
 object VisionMatcher {
     const val MAX_EDGE = 360
@@ -27,7 +27,7 @@ object VisionMatcher {
             require(width in 1..MAX_EDGE && height in 1..MAX_EDGE && rgb.size == width * height)
         }
     }
-    private data class Candidate(val x: Int, val y: Int, val w: Int, val h: Int, val score: Double, val step: Int)
+    private data class Candidate(val x: Int, val y: Int, val w: Int, val h: Int, val score: Double)
     private fun sampledPixels(template: Pixels): IntArray = IntArray(SAMPLE * SAMPLE) { i ->
         val px = ((i % SAMPLE + .5) * template.width / SAMPLE).toInt().coerceIn(0, template.width-1)
         val py = ((i / SAMPLE + .5) * template.height / SAMPLE).toInt().coerceIn(0, template.height-1)
@@ -74,32 +74,39 @@ object VisionMatcher {
             return min(color,structure)
         }
         var best: Candidate? = null
-        fun inspect(x: Int, y: Int, w: Int, h: Int, step: Int) {
+        fun inspect(x: Int, y: Int, w: Int, h: Int) {
             val s = score(x,y,w,h)
-            if (best == null || s > best!!.score) best = Candidate(x,y,w,h,s,step)
+            if (best == null || s > best!!.score) best = Candidate(x,y,w,h,s)
         }
+        var result: Candidate? = null
         for (scale in scales) {
+            best = null
             val w = (nominalWidth*scale).roundToInt().coerceAtLeast(4)
             val h = (nominalHeight*scale).roundToInt().coerceAtLeast(4)
             if (w > x1-x0 || h > y1-y0) continue
             val step = max(2, min(w,h)/12)
             var y = y0
             while (true) {
+                if (Thread.currentThread().isInterrupted) return null
                 var x = x0
                 while (true) {
-                    inspect(x,y,w,h,step)
+                    inspect(x,y,w,h)
                     if (x == x1-w) break
                     x = min(x+step,x1-w)
                 }
                 if (y == y1-h) break
                 y = min(y+step,y1-h)
             }
+            val coarse = best ?: continue
+            for (y in max(y0, coarse.y-step)..min(y1-h, coarse.y+step)) {
+                if (Thread.currentThread().isInterrupted) return null
+                for (x in max(x0, coarse.x-step)..min(x1-w, coarse.x+step)) inspect(x,y,w,h)
+            }
+            val refined = best ?: continue
+            if (result == null || refined.score > result.score) result = refined
+            if (result.score == 1.0) break
         }
-        val coarse = best ?: return null
-        for (y in max(y0, coarse.y-coarse.step)..min(y1-coarse.h, coarse.y+coarse.step))
-            for (x in max(x0, coarse.x-coarse.step)..min(x1-coarse.w, coarse.x+coarse.step))
-                inspect(x,y,coarse.w,coarse.h,coarse.step)
-        val result = best ?: return null
+        result ?: return null
         return TemplateMatch(result.score, result.score >= threshold, NormalizedRoi(
             result.x.toDouble()/frame.width, result.y.toDouble()/frame.height,
             (result.x+result.w).toDouble()/frame.width, (result.y+result.h).toDouble()/frame.height

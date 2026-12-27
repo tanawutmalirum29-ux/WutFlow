@@ -1,0 +1,35 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="340dp" android:height="120dp"
+    android:viewportWidth="340" android:viewportHeight="120">
+    <!-- Morning sky, distant ridge and pasture -->
+    <path android:fillColor="#D6F2F3" android:pathData="M0,0H340V120H0Z"/>
+    <path android:fillColor="#FFE699" android:pathData="M277,35a23,23 0,1 1,46 0a23,23 0,1 1,-46 0"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M172,26q0,-6 8,-6q3,-13 16,-7q4,2 5,6q10,-1 11,7Z M299,40q0,-5 7,-5q4,-12 15,-6q3,2 4,5q9,-1 10,6Z M134,57q1,-6 7,-5q9,-17 20,0q6,-1 8,5Z"/>
+    <path android:fillColor="#A0D9CC" android:pathData="M93,94Q180,34 239,62Q295,36 340,52V120H0Z"/>
+    <path android:fillColor="#70B7A2" android:pathData="M0,69Q73,93 151,72Q221,43 285,71L340,61V120H0Z"/>
+    <path android:fillColor="#B0D974" android:pathData="M0,81Q61,48 160,82Q250,103 340,73V120H0Z"/>
+    <path android:fillColor="#79BE68" android:pathData="M0,72Q100,65 204,106L200,120H0Z"/>
+    <!-- Poplars -->
+    <path android:fillColor="#34876C" android:pathData="M181,81q-12,-1 -6,-22q8,-30 14,2q5,21 -8,20 M201,78q-9,-1 -6,-27q7,-24 13,4q4,22 -7,23 M318,77q-12,-1 -7,-22q6,-26 14,0q7,23 -7,22"/>
+    <path android:fillColor="#196551" android:pathData="M181,53l2,32h-4Z M201,49l2,33h-4Z M318,52l2,28h-4Z"/>
+    <!-- Silo with metal seams -->
+    <path android:fillColor="#FFF5DA" android:pathData="M212,38h28v45h-28Z"/>
+    <path android:fillColor="#E5C999" android:pathData="M229,38h11v45h-11Z"/>
+    <path android:fillColor="#61808A" android:pathData="M210,40c1,-19 29,-19 32,0Z M210,40h32v3h-32Z M211,50h30v2h-30Z M211,60h30v2h-30Z M211,70h30v2h-30Z"/>
+    <!-- Red gambrel barn -->
+    <path android:fillColor="#803D39" android:pathData="M244,35h37l16,10l12,20h-46Z"/>
+    <path android:fillColor="#AD4434" android:pathData="M265,62h40v24h-40Z"/>
+    <path android:fillColor="#E96846" android:pathData="M219,61l10,-16l16,-9l17,10l10,15v25h-53Z"/>
+    <path android:strokeColor="#FFF2CF" android:strokeWidth="3" android:fillColor="@android:color/transparent" android:pathData="M220,61v24h84v-22 M271,61v24 M218,62h88"/>
+    <path android:strokeColor="#394F53" android:strokeWidth="5" android:strokeLineJoin="round" android:strokeLineCap="round" android:fillColor="@android:color/transparent" android:pathData="M215,63l12,-19l18,-10h36l17,10l11,19h-35l-12,-19l-17,-10"/>
+    <path android:fillColor="#FFF2CF" android:pathData="M239,45h12v12h-12Z M232,64h26v22h-26Z M278,67h8v9h-8Z M291,67h8v9h-8Z"/>
+    <path android:fillColor="#40555A" android:pathData="M241,47h8v8h-8Z M234,66h22v18h-22Z M280,69h4v5h-4Z M293,69h4v5h-4Z"/>
+    <path android:strokeColor="#FFF2CF" android:strokeWidth="2" android:fillColor="@android:color/transparent" android:pathData="M234,66l22,18 M234,84l22,-18 M245,66v18"/>
+    <!-- Wheat field, furrows and fence -->
+    <path android:fillColor="#FFD56D" android:pathData="M82,120Q207,68 340,87V120Z"/>
+    <path android:fillColor="#EFAF46" android:pathData="M112,120Q159,97 229,87Q174,97 139,120Z M163,120Q199,97 243,87Q210,98 189,120Z M213,120Q224,99 256,87Q233,101 235,120Z M256,120Q249,100 268,87Q259,102 279,120Z M305,120Q273,98 283,87Q284,101 330,120Z"/>
+    <path android:fillColor="#419768" android:pathData="M0,88Q89,74 183,120H0Z M238,120Q303,92 340,92V120Z"/>
+    <path android:fillColor="#266D54" android:pathData="M0,101q9,-17 21,-4q2,-22 19,-18q13,2 15,14q12,-5 16,6q15,-5 21,10l51,11H0Z M277,120q4,-13 21,-12q7,-21 27,-11q3,-15 15,-16v39Z"/>
+    <path android:strokeColor="#FFEDC0" android:strokeWidth="3.5" android:strokeLineCap="round" android:fillColor="@android:color/transparent" android:pathData="M79,87l74,15 M79,94l74,15 M85,84v16 M105,88v17 M126,92v17 M146,96v17"/>
+    <path android:fillColor="#FCE07F" android:pathData="M18,110h4v4h-4Z M32,103h4v4h-4Z M55,111h5v5h-5Z M312,108h5v5h-5Z M327,103h4v4h-4Z"/>
+</vector>

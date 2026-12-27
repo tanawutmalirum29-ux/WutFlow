@@ -50,4 +50,34 @@ class VisionMatcherTest {
         assertFalse(result.found)
         assertEquals(0.0,result.score,.001)
     }
+
+    @Test fun weakerScaleDecoyDoesNotHideAnOffGridMatch() {
+        // The exact 16px copy is one pixel off the even coarse grid. A reduced copy
+        // on the grid scores better initially, but cannot pass the final threshold.
+        val frame = IntArray(64 * 40) { 0xff808080.toInt() }
+        val template = IntArray(16 * 16)
+        for (y in 0..15) for (x in 0..15) {
+            val color = if (x % 2 == 0 && y % 2 == 0) 0xff808080.toInt() else pattern(x, y)
+            template[y * 16 + x] = color
+            frame[(y + 7) * 64 + x + 31] = color
+        }
+        for (y in 0..7) for (x in 0..7) {
+            val dx = 2 + ((x + .5) * 13 / 8).toInt()
+            val dy = 2 + ((y + .5) * 13 / 8).toInt()
+            frame[dy * 64 + dx] = pattern(x * 2 + 1, y * 2 + 1) xor 0x080808
+        }
+        val match = VisionMatcher.match(VisionMatcher.Pixels(64, 40, frame),
+            VisionMatcher.Pixels(16, 16, template), 16, 16, NormalizedRoi.FULL, .999)!!
+        assertTrue(match.found)
+        assertEquals(31.0 / 64, match.bounds.left, .0001)
+    }
+
+    @Test fun cancelledSearchReturnsUnknownAndPreservesInterrupt() {
+        val t = template()
+        Thread.currentThread().interrupt()
+        try {
+            assertNull(VisionMatcher.match(t, t, 16, 16, NormalizedRoi.FULL, .9))
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally { Thread.interrupted() }
+    }
 }

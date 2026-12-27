@@ -16,10 +16,26 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
     private var page = 0
     private var thai = true
+    private var debug = false
+    private var pendingCrop: Crop? = null
+    private var startingOverlay = false
+    private var quickStatus: TextView? = null
+    private val general by lazy {
+        GeneralSession(applicationContext, { render() }, { quickStatus?.text = generalStatus() })
+    }
+    private fun generalStatus(): String = if (startingOverlay) tr("กำลังเปิด…", "Starting…") else general.status(thai)
+
+    private val overlayListener: () -> Unit = {
+        if (startingOverlay && !FloatingOverlayService.isRunning()) overlayError()
+        startingOverlay = false
+        if (debug) render() else general.overlayChanged()
+    }
+
     private var farm = FarmState()
     private var lastResult: FarmMessage? = null
     private var lastSuccess = true
@@ -40,7 +56,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         thai = getPreferences(Context.MODE_PRIVATE).getBoolean("thai", true)
+        debug = getPreferences(MODE_PRIVATE).getBoolean(FloatingOverlayService.DEBUG_MODE, false)
         savedInstanceState?.let { b ->
+            pendingCrop = Crop.entries.firstOrNull { it.name == b.getString("pendingCrop") }
             page = b.getInt("page").coerceIn(0, 3)
             val plots = b.getStringArrayList("plots")?.mapNotNull { raw ->
                 Plot.entries.firstOrNull { it.name == raw }
@@ -65,14 +83,14 @@ class MainActivity : Activity() {
             workflow = WorkflowPlan.decode(b.getString("workflow", "")) ?: WorkflowPlan()
             studioChoice = FarmAction.entries.firstOrNull { it.name == b.getString("studioChoice") } ?: FarmAction.PLANT
         }
-        if (intent.getIntExtra(FloatingOverlayService.EXTRA_PAGE, -1) == 2) page = 2
+        if (debug && intent.getIntExtra(FloatingOverlayService.EXTRA_PAGE, -1) == 2) page = 2
         render(false)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getIntExtra(FloatingOverlayService.EXTRA_PAGE, -1) == 2) {
+        if (debug && intent.getIntExtra(FloatingOverlayService.EXTRA_PAGE, -1) == 2) {
             page = 2
             render(false)
         }
@@ -80,11 +98,71 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // Re-read actual permission and service state when returning from Android Settings.
-        if (scroll != null) render()
+        FloatingOverlayService.observe(overlayListener)
+        startingOverlay = false
+        if (!debug) {
+            general.resume()
+            val requested = pendingCrop
+            pendingCrop = null
+            if (requested != null) {
+                if (FloatingOverlayService.hasPermission(this)) startOverlay(requested)
+                else overlayError()
+            }
+        }
+        render()
+    }
+
+    override fun onPause() {
+        FloatingOverlayService.unobserve(overlayListener)
+        general.pause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        general.destroy()
+        super.onDestroy()
+    }
+
+    private fun changeMode(useDebug: Boolean) {
+        if (debug == useDebug || startingOverlay) return
+        general.pause()
+        pendingCrop = null
+        FloatingOverlayService.stop(this)
+        debug = useDebug
+        page = 0
+        getPreferences(MODE_PRIVATE).edit().putBoolean(FloatingOverlayService.DEBUG_MODE, debug).apply()
+        if (!debug) general.resume()
+        render(false)
+    }
+
+    private fun overlayError() {
+        Toast.makeText(this, tr("เปิดหน้าต่างลอยไม่ได้ ตรวจสิทธิ์แสดงเหนือแอปอื่น",
+            "Could not start. Check display over other apps permission."), Toast.LENGTH_LONG).show()
+    }
+
+    private fun requestPermission(crop: Crop? = null) {
+        pendingCrop = crop
+        try {
+            startActivity(FloatingOverlayService.permissionIntent(this))
+        } catch (_: RuntimeException) {
+            pendingCrop = null
+            overlayError()
+        }
+    }
+
+    private fun startOverlay(crop: Crop? = null) {
+        if (startingOverlay) return
+        if (!FloatingOverlayService.hasPermission(this)) {
+            requestPermission(crop)
+            return
+        }
+        startingOverlay = FloatingOverlayService.start(this, crop)
+        if (!startingOverlay) overlayError()
+        render()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pendingCrop", pendingCrop?.name)
         outState.putInt("page", page)
         outState.putString("workflow", workflow.encode())
         outState.putString("studioChoice", studioChoice.name)
@@ -175,48 +253,74 @@ class MainActivity : Activity() {
                 insets
             }
         }
-        val header = column().apply {
-            setBackgroundColor(ink)
-            setPadding(dp(15), dp(12), dp(15), dp(12))
-            val top = row()
-            val titles = column().apply {
-                addBlock(label("WutFlow", 25f, white, true), 4)
-                addBlock(label("SEE  •  DECIDE  •  EXECUTE", 10f, Color.rgb(178, 216, 195), true), 0)
-            }
-            top.addCell(titles, 3f)
-            top.addCell(button(if (thai) "EN" else "ไทย") {
-                thai = !thai
-                getPreferences(Context.MODE_PRIVATE).edit().putBoolean("thai", thai).apply()
-                render()
-            }, last = true)
-            addBlock(top, 0)
-        }
-        root.addBlock(header, 0)
-        val nav = row().apply { setPadding(dp(10), dp(10), dp(10), dp(4)) }
-        listOf(tr("หน้าหลัก", "Home"), tr("จำลอง", "Farm"), tr("โปรไฟล์", "Profile"), tr("ระบบ", "System")).forEachIndexed { i, name ->
-            nav.addCell(button(name, page == i) { page = i; render(false) }, last = i == 3)
-        }
-        root.addBlock(nav, 4)
+        val ui = LauncherViews(this, thai)
+        val header = ui.header(debug, {
+            thai = !thai
+            getPreferences(MODE_PRIVATE).edit().putBoolean("thai", thai).apply()
+            render()
+        }, ::changeMode)
+        val config = resources.configuration
+        val compact = config.screenHeightDp < 500 || config.fontScale > 1.4f
         val frame = ScrollView(this).apply { isFillViewport = true }
         scroll = frame
-        val content = column().apply { setPadding(dp(12), dp(4), dp(12), dp(18)) }
-        when (page) {
-            0 -> home(content)
-            1 -> simulator(content)
-            2 -> profile(content)
-            else -> diagnostics(content)
-        }
-        frame.addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
+        val body = column()
+        (if (compact) body else root).addBlock(header, 0)
+        val margin = maxOf(16, (config.screenWidthDp - 520) / 2)
+        val content = column().apply { setPadding(dp(margin), dp(2), dp(margin), dp(12)) }
+        body.addBlock(content, 0)
+        frame.addView(body, android.widget.FrameLayout.LayoutParams(-1, -2))
         root.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+        quickStatus = null
+        if (debug) {
+            val nav = row()
+            listOf(tr("หน้าหลัก", "Home"), tr("จำลอง", "Farm"), tr("โปรไฟล์", "Profile"), tr("ระบบ", "System")).forEachIndexed { i, name ->
+                nav.addCell(button(name, page == i) { page = i; render(false) }, last = i == 3)
+            }
+            content.addBlock(nav, 12)
+            when (page) {
+                0 -> home(content)
+                1 -> simulator(content)
+                2 -> profile(content)
+                else -> diagnostics(content)
+            }
+        } else {
+            content.addBlock(ui.banner(), 14)
+            val active = general.active
+            val ready = !general.loading && !startingOverlay
+            general.profiles.forEach { profile ->
+                content.addBlock(ui.profileCard(profile, general.selected == profile, ready && !active) {
+                    general.select(profile)
+                }, 10)
+            }
+            val controls = column().apply {
+                setPadding(dp(margin), dp(8), dp(margin), dp(16))
+                quickStatus = label(generalStatus(), 14f, if (active) green else subtle, active).apply {
+                    gravity = Gravity.CENTER
+                    includeFontPadding = true
+                }
+                addBlock(quickStatus!!, 9)
+                addBlock(ui.power(active, ready) { toggleProfile() }, 0)
+            }
+            (if (compact) body else root).addBlock(controls, 0)
+        }
         setContentView(root)
         root.requestApplyInsets()
         frame.post { frame.scrollTo(0, previousY) }
     }
 
+    private fun toggleProfile() {
+        if (startingOverlay || general.loading) return
+        if (general.active) {
+            if (FloatingOverlayService.currentTimer() != null) FloatingOverlayService.stop(this)
+            else general.pause()
+            render()
+            return
+        }
+        val selected = general.selected
+        if (selected is QuickProfile.Timer) startOverlay(selected.crop) else general.startLocal()
+    }
+
     private fun home(parent: LinearLayout) {
-        parent.addBlock(label("${BuildConfig.VERSION_NAME}  •  P0", 13f, green, true), 5)
-        parent.addBlock(label(tr("ทดลองวิธีคิดแบบ Workflow", "Try workflow thinking"), 24f, ink, true), 5)
-        parent.addBlock(label(tr("สร้างลำดับงานจากข้อมูลจริง ทีละขั้น ตรวจสอบก่อนลงมือ", "Build a sequence from observations, checking every step before acting."), 14f, subtle), 14)
         card(parent, tr("หน้าต่างลอย W", "Floating W")) {
             val allowed = FloatingOverlayService.hasPermission(this@MainActivity)
             val running = FloatingOverlayService.isRunning()
@@ -224,15 +328,13 @@ class MainActivity : Activity() {
                 else if (allowed) tr("อนุญาตแล้ว • ยังไม่เปิด", "Permission granted • not running")
                 else tr("ต้องอนุญาตให้แสดงเหนือแอปอื่นก่อน", "Allow display over other apps first"), 14f, subtle))
             addBlock(button(tr("ตั้งค่าสิทธิ์หน้าต่างลอย", "Overlay permission")) {
-                startActivity(FloatingOverlayService.permissionIntent(this@MainActivity))
+                requestPermission()
             })
             addBlock(button(if (running) tr("หยุดหน้าต่างลอย", "Stop floating W")
                 else tr("เปิดหน้าต่างลอย", "Start floating W"), true) {
                 if (running) FloatingOverlayService.stop(this@MainActivity)
-                else if (allowed) FloatingOverlayService.start(this@MainActivity)
-                else startActivity(FloatingOverlayService.permissionIntent(this@MainActivity))
-                scroll?.postDelayed({ if (!isFinishing) render() }, 400)
-            }, 0)
+                else startOverlay()
+            }.apply { isEnabled = !startingOverlay }, 0)
         }
         card(parent, tr("Screen Capture Studio", "Screen Capture Studio")) {
             addBlock(label(tr("จับภาพด้วยสิทธิ์ Android ตามที่เลือก • ภาพอยู่ในเครื่องเท่านั้น", "Capture with Android consent • Images stay on this device."), 14f, subtle))
@@ -500,6 +602,12 @@ class MainActivity : Activity() {
                 if (FloatingOverlayService.hasPermission(this@MainActivity)) tr("อนุญาต", "granted") else tr("ยังไม่อนุญาต", "not granted")))
             addBlock(label(tr("แตะหน้าจอผ่าน Accessibility: ยังไม่เปิดใช้ (P3)", "Accessibility gestures: not available (P3)")))
             addBlock(label(tr("ข้อมูลและภาพที่คุณเลือกบันทึกอยู่ในแอป ไม่เก็บรหัสผ่าน", "State and explicitly saved images remain local. No passwords are stored."), 13f, subtle), 0)
+        }
+        card(parent, tr("เครดิตภาพ", "Artwork credits")) {
+            addBlock(label("Twemoji v14.0.2 © Twitter, Inc and other contributors • CC BY 4.0\n" +
+                "https://github.com/twitter/twemoji\nhttps://creativecommons.org/licenses/by/4.0/", 13f, subtle).apply {
+                setTextIsSelectable(true)
+            }, 0)
         }
         card(parent, tr("แผนงาน", "Milestones")) {
             addBlock(label(tr("P0: ต้นแบบ Android / ฟาร์มจำลอง / Floating W", "P0: Android prototype / farm sandbox"), 14f, green, true))

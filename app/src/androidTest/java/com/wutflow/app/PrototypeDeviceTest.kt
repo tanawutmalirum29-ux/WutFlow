@@ -40,10 +40,14 @@ class PrototypeDeviceTest {
         device.wait(Until.findObject(By.text(text)), 8_000)
             ?: error("Missing visible UI: " + text)
     private fun click(text: String) { findText(text).click(); device.waitForIdle(1_000) }
-    private fun main() {
+    private fun main(debug: Boolean = true) {
         context.startActivity(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
-        assertTrue("Main screen", device.wait(Until.hasObject(By.text("หน้าหลัก")), 8_000))
+        findText("Debug")
+        if (debug) {
+            if (!device.hasObject(By.text("หน้าหลัก"))) click("Debug")
+            assertTrue("Debug screen", device.wait(Until.hasObject(By.text("หน้าหลัก")), 8_000))
+        }
     }
     private fun visibleOverlay(): Boolean =
         device.executeShellCommand("dumpsys window windows").lineSequence()
@@ -83,10 +87,56 @@ class PrototypeDeviceTest {
         }
         return error.toDouble() / count.coerceAtLeast(1)
     }
+    @Test fun generalProfiles() {
+        try {
+            device.setOrientationNatural()
+            main(debug = false)
+            click("ทั่วไป")
+            findText("เปิดใช้งาน")
+            assertFalse(device.hasObject(By.text("เปิดหน้าต่างลอย")))
+            assertFalse(device.hasObject(By.text("โปรไฟล์")))
+            val farm = device.wait(Until.findObject(By.descStartsWith("ฟาร์มจำลอง,")), 5_000)
+                ?: error("Missing sandbox profile")
+            farm.click()
+            findText("จำลองในแอป 1 รอบ • หยุดเมื่อออกจากหน้า")
+            shot("00-general-sandbox")
+            click("เปิดใช้งาน")
+            click("ปิดใช้งาน")
+            findText("หยุดแล้ว")
+            click("เปิดใช้งาน")
+            assertTrue("Farm finished", eventually { device.hasObject(By.textContains("เหรียญ 10")) })
+            assertFalse(visibleOverlay())
+            click("Debug")
+            findText("เปิดหน้าต่างลอย")
+            click("ทั่วไป")
+            assertTrue("Restored farm", eventually { device.hasObject(By.descStartsWith("ฟาร์มจำลอง,").checked(true)) })
+        } finally { cleanup() }
+    }
+
     @Test fun overlayPortraitLandscape() {
         try {
             device.setOrientationNatural()
-            main()
+            main(debug = false)
+            click("ทั่วไป")
+            val corn = device.wait(Until.findObject(By.descStartsWith("Hay Day  ·  ข้าวโพด,")), 5_000)
+                ?: error("Missing corn profile")
+            corn.click()
+            shot("00-general-home")
+            click("เปิดใช้งาน")
+            assertTrue("General timer visible", eventually { visibleOverlay() })
+            val timer = device.wait(Until.findObject(By.descStartsWith("WutFlow ข้าวโพด")), 5_000)
+                ?: error("Timer did not use selected crop")
+            timer.click()
+            findText("เช็กแปลงและเก็บเกี่ยวเอง")
+            assertFalse(device.hasObject(By.text("Flow Studio")))
+            shot("00-general-timer")
+            click("WutFlow • ลากย้าย / แตะย่อ")
+            click("ปิดใช้งาน")
+            assertTrue("Timer stopped", eventually { !visibleOverlay() })
+            click("เปิดใช้งาน")
+            assertTrue(eventually { visibleOverlay() })
+            click("Debug")
+            assertTrue("Changing modes stops the timer", eventually { !visibleOverlay() })
             click("เปิดหน้าต่างลอย")
             assertTrue("Real overlay window", eventually { visibleOverlay() })
             assertTrue(device.displayHeight > device.displayWidth)

@@ -2,7 +2,6 @@ package com.wutflow.app
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -61,7 +60,7 @@ class HayDayProfileActivity : Activity() {
         thai=intent.getBooleanExtra("thai",true)
         page=if(intent.getBooleanExtra("openHayDay",false))1 else 0
         store=CaptureStore(applicationContext)
-        restoreConfigurations()
+        configurations=wheatSets()
         savedInstanceState?.let{b->
             page=b.getInt("page",page).coerceIn(0,3)
             plotEditor=b.getInt("plotEditor").coerceIn(0,5)
@@ -249,24 +248,26 @@ class HayDayProfileActivity : Activity() {
         WheatOutcome.BLOCKED_SEED->tr("ไม่มีเมล็ด","No seed")
     }
 
-    private fun prefs()=getSharedPreferences("hayday_wheat_templates_v1",Context.MODE_PRIVATE)
-    private fun restoreConfigurations(){
-        configurations=List(6){i->WheatTemplateSet(prefs().getString("${i}_READY",null),
-            prefs().getString("${i}_GROWING",null),prefs().getString("${i}_EMPTY",null))}
-    }
     private fun saveConfiguration(index:Int,set:WheatTemplateSet){
         configurations=configurations.mapIndexed{i,old->if(i==index)set else old}
-        prefs().edit().apply{
+        wheatPreferences().edit().apply{
             HayDayWheatInspector.knownStates.forEach{s->putString("${index}_${s.name}",set.idFor(s))}
         }.apply()
-        analyses=null;render()
+        analyses=null;status="";render()
     }
-    private fun infos()=catalog.associate{it.id to WheatTemplateInfo(it.id,it.profile,it.threshold,it.roi)}
+    private fun infos()=catalog.wheatInfo()
     private fun refreshCatalog(){
         val token=generation
         worker.execute{
             val templates=runCatching{store.templates()}.getOrElse{emptyList()}
-            runOnUiThread{if(token==generation&&!busy&&page==3&&!isDestroyed){catalog=templates;render()}}
+            val missing=image?.isFile==false
+            runOnUiThread{
+                if(token==generation&&!busy&&page==3&&!isDestroyed){
+                    if(missing || catalog!=templates){analyses=null;status=""}
+                    if(missing)image=null
+                    catalog=templates;render()
+                }
+            }
         }
     }
     private fun refreshFromStudio(){
@@ -320,10 +321,10 @@ class HayDayProfileActivity : Activity() {
             runOnUiThread{
                 if(token!=generation||busy||page!=3||isDestroyed)return@runOnUiThread
                 if(files.isEmpty()){notice(tr("ยังไม่มีภาพใน Capture Studio","No saved captures"));return@runOnUiThread}
-                if(latest){image=files.first();analyses=null;render();return@runOnUiThread}
+                if(latest){image=files.first();analyses=null;status="";render();return@runOnUiThread}
                 AlertDialog.Builder(this).setTitle(tr("เลือกภาพ","Select capture"))
                     .setItems(files.map{DateFormat.getDateTimeInstance().format(Date(it.lastModified()))+" · "+it.name.takeLast(12)}.toTypedArray()){_,i->
-                        image=files[i];analyses=null;render()
+                        image=files[i];analyses=null;status="";render()
                     }.show()
             }
         }
@@ -346,29 +347,8 @@ class HayDayProfileActivity : Activity() {
         analyses=null;status=tr("กำลังวิเคราะห์","Analyzing");render()
         future=worker.submit{
             val all=runCatching{store.templates()}.getOrElse{emptyList()}
-            val info=all.associate{it.id to WheatTemplateInfo(it.id,it.profile,it.threshold,it.roi)}
-            val overlap=HayDayWheatInspector.overlappingSlots(sets,info)
-            val results=mutableListOf<WheatPlotAnalysis>()
-            for((index,set) in sets.withIndex()){
-                if(Thread.currentThread().isInterrupted)return@submit
-                val error=HayDayWheatInspector.validate(set,info)
-                val result=when{
-                    !snapshot.isFile->HayDayWheatInspector.unknown(WheatUnknownReason.NO_IMAGE)
-                    error!=null->HayDayWheatInspector.unknown(error)
-                    index in overlap->HayDayWheatInspector.unknown(WheatUnknownReason.OVERLAPPING_PLOTS)
-                    else->{
-                        val evidence=mutableListOf<WheatEvidence>()
-                        for(state in HayDayWheatInspector.knownStates){
-                            if(Thread.currentThread().isInterrupted)return@submit
-                            val id=set.idFor(state)?:continue
-                            val match=runCatching{store.match(id,snapshot)}.getOrNull()?:continue
-                            evidence+=WheatEvidence(state,match.score,info.getValue(id).threshold,match.found)
-                        }
-                        HayDayWheatInspector.classify(evidence)
-                    }
-                }
-                results+=result
-                runOnUiThread{if(token==generation&&busy&&!isDestroyed)notice(tr("ตรวจแล้ว ","Analyzed ")+(index+1)+"/6")}
+            val results=store.inspectWheat(snapshot,sets,all){ count ->
+                runOnUiThread{if(token==generation&&busy&&!isDestroyed)notice(tr("ตรวจแล้ว ","Analyzed ")+count+"/6")}
             }
             runOnUiThread{
                 if(token!=generation||isDestroyed)return@runOnUiThread
