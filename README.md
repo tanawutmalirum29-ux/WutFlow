@@ -5,11 +5,15 @@ See. Decide. Execute.
 แอป Android อเนกประสงค์สำหรับสร้าง workflow จากภาพหน้าจอ โดยไม่ต้องใช้ AI เป็นหลัก ประมวลผลในเครื่อง ไม่ต้องรูท และเน้น Hay Day เป็นโปรไฟล์แรก
 
 ## Development
-- Native Kotlin, package `com.wutflow.app`, planned version `0.1.0`
+- Native Kotlin, package `com.wutflow.app`, version `0.1.0`
 - Vision, Flow Studio, Rule Engine, Touch Engine, Profile Library, Live Monitor, optional AI Lite
 - Target devices: Vivo V2026 and OPPO A5x (verify exact variants before benchmarking)
 - Hay Day: read-only analysis and recommendations first; automated gestures tested in our simulator and authorized apps only.
 - [แผนพัฒนาทั้งหมด / Roadmap](docs/ROADMAP.md)
 
 ## Status
-Planning only. Android source, APK, CI and device benchmarks are not yet available. Start with milestone P0 in the roadmap.
+**ต้นแบบ P0 / 0.1.0**: หน้าหลัก, จัดการโปรไฟล์, Flow Studio แบบจำกัดขอบเขต, ตรวจสิทธิ์ และฟาร์มจำลองแบบโต้ตอบได้. โปรไฟล์ Hay Day เป็นโหมดสังเกตและแนะนำเท่านั้น ยังไม่จับภาพหน้าจอหรือส่งคำสั่งไปยังเกมจริง.
+
+- [การสร้างและเซ็น APK อัตโนมัติ](docs/SIGNING.md)
+- [Android Builds ใน GitHub Actions](https://github.com/tanawutmalirum29-ux/WutFlow/actions)
+- สถานะเครื่องจริง: ยังไม่ทดสอบ Vivo หรือ OPPO; ไม่อ้างผลวัด performance จากเครื่องจริง.
