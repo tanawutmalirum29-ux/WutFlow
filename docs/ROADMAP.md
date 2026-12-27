@@ -1,12 +1,12 @@
 # WutFlow — แผนพัฒนา
-สถานะ 0.2.0 แยกโหมดทั่วไปและ Debug แล้ว เน้นเครื่องมืออ่านภาพและตัวจับเวลา แยกสิ่งที่มีในซอร์สออกจากผลทดสอบจริงในรายงานแต่ละรอบ
+สถานะ 0.2.1 แยกโหมดทั่วไปและ Debug ใช้ W สำหรับเลือกโปรไฟล์และเปิดเก็บเกี่ยวข้าวจากภาพสด ยังต้องยืนยันกับอุปกรณ์และเกมจริง
 
 ## เป้าหมาย
 แอป Android อเนกประสงค์สำหรับอ่านภาพหน้าจอ สร้าง workflow แบบไม่ใช้ AI และควบคุมการสัมผัสที่ผู้ใช้อนุญาต เน้น Hay Day เป็นโปรไฟล์แรก แต่ไม่ผูก core กับเกมใด ไม่ใช้ API เกม ไม่รูท ไม่แก้ APK ไม่ส่งภาพออกเครื่องโดยปริยาย
 Hay Day ห้ามบอตตามข้อกำหนด Supercell: https://supercell.com/en/terms-of-service/ ดังนั้นโปรไฟล์เกมจริงเริ่มแบบอ่านภาพและแนะนำเท่านั้น; ทดสอบพิกัดได้ภายในแอปเท่านั้น
 
 ## สถาปัตยกรรม
-- Kotlin native, Android SDK, UI ภาษาไทย/อังกฤษ, package com.wutflow.app, version 0.2.0; minSdk 26 เป็นข้อเสนอเริ่มต้น
+- Kotlin native, Android SDK, UI ภาษาไทย/อังกฤษ, package com.wutflow.app, version 0.2.1; minSdk 26 เป็นข้อเสนอเริ่มต้น
 - Capture: MediaProjection + foreground service, ขอความยินยอมตาม Android แต่ละรุ่น; หยุดเมื่อสิทธิ์ถูกถอนหรือจอล็อก; ไม่บันทึกภาพโดยอัตโนมัติ
 - Vision: pixel/color, ROI, template matching, multi-scale แบบจำกัดช่วง, confidence threshold; ใช้ OpenCV เฉพาะส่วนจำเป็น; OCR แบบ on-demand
 - Rule engine: state machine, conditions AND/OR, wait, timeout, bounded repeat, branch, cancellation, dry-run; ไม่มีการรันโค้ด arbitrary จากโปรไฟล์นำเข้า

@@ -130,7 +130,7 @@ internal class GeneralSession(
         worker.shutdownNow()
     }
 
-    fun status(thai: Boolean, now: Long = SystemClock.elapsedRealtime()): String {
+    fun status(thai: Boolean): String {
         fun tr(th: String, en: String) = if (thai) th else en
         if (loading) return tr("กำลังโหลดโปรไฟล์…", "Loading profiles…")
         if (stopped) return tr("หยุดแล้ว", "Stopped")

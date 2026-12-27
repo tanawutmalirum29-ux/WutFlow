@@ -70,7 +70,6 @@ class FloatingOverlayService : Service() {
     private var currentView: View? = null
     private var params: WindowManager.LayoutParams? = null
     private var geometry: OverlayBounds? = null
-    private var statusView: TextView? = null
     private var metricsView: TextView? = null
     private var livePlot: LivePlotOverlay? = null
     private var plotReadout: TextView? = null
@@ -358,7 +357,6 @@ class FloatingOverlayService : Service() {
         currentView = null
         params = null
         geometry = null
-        statusView = null
         metricsView = null
         plotReadout = null
         plotSaveButton = null
