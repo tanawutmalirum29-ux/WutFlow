@@ -72,6 +72,11 @@ class HayDayProfileActivity : Activity() {
             }
             selected=b.getIntArray("selected")?.filter{it in 0..5}?.toSet()?:selected
         }
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+            ) { navigateBack() }
+        }
         render(false)
     }
     override fun onResume(){
@@ -94,8 +99,12 @@ class HayDayProfileActivity : Activity() {
         out.putInt("coins",farm.coins);out.putInt("turns",farm.turns);out.putIntArray("selected",selected.toIntArray())
         super.onSaveInstanceState(out)
     }
-    @Deprecated("Use the in-app back control or system navigation")
-    override fun onBackPressed(){if(page==0)super.onBackPressed()else go(if(page==1)0 else 1)}
+    private fun navigateBack() { if(page==0) finish() else go(if(page==1)0 else 1) }
+    // Legacy fallback is used only on pre-33; Android 13+ registers the
+    // actual predictive-back callback above.
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Deprecated("Legacy Android 8–12 back navigation")
+    override fun onBackPressed(){navigateBack()}
     private fun demoFarm()=FarmState(plots=listOf(Plot.READY,Plot.GROWING,Plot.EMPTY,Plot.READY,Plot.READY,Plot.EMPTY),wheat=6)
     private fun tr(th:String,en:String)=if(thai)th else en
     private fun dp(n:Int)=(resources.displayMetrics.density*n+.5f).toInt()
