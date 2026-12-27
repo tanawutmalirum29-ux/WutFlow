@@ -98,8 +98,8 @@ class FloatingOverlayService : Service() {
         override fun run() {
             if (stopping) return
             val clock = timer ?: return
-            refreshTimer(clock)
             val now = SystemClock.elapsedRealtime()
+            refreshTimer(clock, now)
             if (clock.remainingSeconds(now) > 0L) {
                 handler.postDelayed(this, 1000L - (now - clock.startedMs) % 1000L)
             } else {
@@ -421,7 +421,7 @@ class FloatingOverlayService : Service() {
         val (screenWidth, screenHeight) = safeScreen()
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
         val width = min(screenWidth, dp(if (expanded) listOf(236, 280, 320)[scale] else listOf(48, 56, 64)[scale]))
-        val height = min(screenHeight, dp(if (expanded) (if (timer == null) 520 else 210) else listOf(48, 56, 64)[scale]))
+        val height = min(screenHeight, dp(if (expanded) (if (timer == null) 520 else 180) else listOf(48, 56, 64)[scale]))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
         var p = position()
         if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
@@ -444,7 +444,7 @@ class FloatingOverlayService : Service() {
         currentView = view
         try {
             windowManager.addView(view, layout)
-            timer?.let { refreshTimer(it) }
+            timer?.let { refreshTimer(it, SystemClock.elapsedRealtime()) }
             refreshMetrics()
             refreshPlotReadout()
         } catch (_: RuntimeException) {
@@ -545,8 +545,7 @@ class FloatingOverlayService : Service() {
         return main
     }
 
-    private fun refreshTimer(clock: CropTimer) {
-        val now = SystemClock.elapsedRealtime()
+    private fun refreshTimer(clock: CropTimer, now: Long) {
         val done = clock.remainingSeconds(now) == 0L
         val remaining = if (done) tr("ครบเวลาแล้ว", "Time is up") else clock.display(now)
         statusView?.text = remaining
@@ -556,6 +555,8 @@ class FloatingOverlayService : Service() {
                 " • " + remaining + tr(" แตะเพื่อเปิดแผง", " Tap to open controls")
             if (done) background = rounded(green, 40)
         }
+        // Sample once for both windows, even if rendering crosses a second boundary.
+        listeners.toList().forEach { it.onTimerTick(now) }
     }
 
     private fun buildPlotControls(content: LinearLayout) {
@@ -792,14 +793,19 @@ class FloatingOverlayService : Service() {
         }
     }
 
+    interface Listener {
+        fun onOverlayChanged()
+        fun onTimerTick(nowMs: Long)
+    }
+
     companion object {
         const val DEBUG_MODE = "debug_mode"
         private const val EXTRA_CROP = "timer_crop"
         // Registered only while the activity is resumed. All access is on the main looper.
-        private val listeners = mutableSetOf<() -> Unit>()
-        fun observe(listener: () -> Unit) { listeners.add(listener) }
-        fun unobserve(listener: () -> Unit) { listeners.remove(listener) }
-        private fun notifyState() { listeners.toList().forEach { it() } }
+        private val listeners = mutableSetOf<Listener>()
+        fun observe(listener: Listener) { listeners.add(listener) }
+        fun unobserve(listener: Listener) { listeners.remove(listener) }
+        private fun notifyState() { listeners.toList().forEach { it.onOverlayChanged() } }
         fun currentTimer(): CropTimer? = active?.takeUnless { it.stopping }?.timer
 
         private const val CHANNEL = "wutflow_overlay"

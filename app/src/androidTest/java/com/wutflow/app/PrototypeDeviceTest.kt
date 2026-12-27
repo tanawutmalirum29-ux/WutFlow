@@ -124,6 +124,12 @@ class PrototypeDeviceTest {
             timer.click()
             findText("เช็กแปลงและเก็บเกี่ยวเอง")
             assertFalse(device.hasObject(By.text("Flow Studio")))
+            val countdown = By.pkg(context.packageName).text(java.util.regex.Pattern.compile("[0-9]+:[0-9]{2}"))
+            val initial = device.wait(Until.findObject(countdown), 5_000)!!.text
+            assertTrue("Both windows update the same countdown", eventually {
+                val value = device.findObject(countdown)?.text
+                value != null && value != initial && device.hasObject(By.textContains("ข้าวโพด  ·  $value"))
+            })
             shot("00-general-timer")
             click("WutFlow • ลากย้าย / แตะย่อ")
             click("ปิดใช้งาน")

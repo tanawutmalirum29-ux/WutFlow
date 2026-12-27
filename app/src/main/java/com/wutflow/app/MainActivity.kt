@@ -26,14 +26,20 @@ class MainActivity : Activity() {
     private var startingOverlay = false
     private var quickStatus: TextView? = null
     private val general by lazy {
-        GeneralSession(applicationContext, { render() }, { quickStatus?.text = generalStatus() })
+        GeneralSession(applicationContext) { render() }
     }
     private fun generalStatus(): String = if (startingOverlay) tr("กำลังเปิด…", "Starting…") else general.status(thai)
 
-    private val overlayListener: () -> Unit = {
-        if (startingOverlay && !FloatingOverlayService.isRunning()) overlayError()
-        startingOverlay = false
-        if (debug) render() else general.overlayChanged()
+    private val overlayListener = object : FloatingOverlayService.Listener {
+        override fun onOverlayChanged() {
+            if (startingOverlay && !FloatingOverlayService.isRunning()) overlayError()
+            startingOverlay = false
+            if (debug) render() else general.overlayChanged()
+        }
+
+        override fun onTimerTick(nowMs: Long) {
+            if (!debug && !startingOverlay) quickStatus?.text = general.status(thai, nowMs)
+        }
     }
 
     private var observed = ObservedFarm()

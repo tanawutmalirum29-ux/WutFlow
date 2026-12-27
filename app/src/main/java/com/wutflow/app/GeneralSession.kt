@@ -10,8 +10,7 @@ import java.util.concurrent.Future
 /** General mode runs one selected profile at a time. Only a user-started crop timer outlives the UI. */
 internal class GeneralSession(
     private val context: Context,
-    private val redraw: () -> Unit,
-    private val updateStatus: () -> Unit
+    private val redraw: () -> Unit
 ) {
     private val prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
@@ -30,13 +29,6 @@ internal class GeneralSession(
         private set
     val active get() = inspecting ||
         FloatingOverlayService.currentTimer() != null
-
-    private val tick = object : Runnable {
-        override fun run() {
-            if (FloatingOverlayService.currentTimer() != null) handler.postDelayed(this, 500)
-            updateStatus()
-        }
-    }
 
     private fun loadProfiles(): List<QuickProfile> {
         val images = runCatching { context.imageProfiles(CaptureStore(context)) }.getOrDefault(emptyList())
@@ -64,10 +56,8 @@ internal class GeneralSession(
     }
 
     fun overlayChanged() {
-        handler.removeCallbacks(tick)
         FloatingOverlayService.currentTimer()?.let {
             selected = QuickProfile.Timer(it.crop)
-            handler.post(tick)
         }
         redraw()
     }
@@ -144,14 +134,13 @@ internal class GeneralSession(
         worker.shutdownNow()
     }
 
-    fun status(thai: Boolean): String {
+    fun status(thai: Boolean, now: Long = SystemClock.elapsedRealtime()): String {
         fun tr(th: String, en: String) = if (thai) th else en
         if (loading) return tr("กำลังโหลดโปรไฟล์…", "Loading profiles…")
         if (stopped) return tr("หยุดแล้ว", "Stopped")
         return when (val profile = selected) {
             is QuickProfile.Timer -> {
                 val timer = FloatingOverlayService.currentTimer()
-                val now = SystemClock.elapsedRealtime()
                 when {
                     timer == null && !FloatingOverlayService.hasPermission(context) ->
                         tr("ครั้งแรก ให้สิทธิ์แสดงเหนือแอปอื่น แล้วกลับมาเพื่อเริ่มจับเวลา",

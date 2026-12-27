@@ -1,5 +1,5 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="340dp" android:height="120dp"
+    android:width="170dp" android:height="60dp"
     android:viewportWidth="340" android:viewportHeight="120">
     <!-- Morning sky, distant ridge and pasture -->
     <path android:fillColor="#D6F2F3" android:pathData="M0,0H340V120H0Z"/>
