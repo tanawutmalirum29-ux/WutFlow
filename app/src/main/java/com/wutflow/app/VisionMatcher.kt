@@ -1,0 +1,88 @@
+package com.wutflow.app
+
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** Fractions of the complete captured frame, never screen-touch coordinates. */
+data class NormalizedRoi(val left: Double, val top: Double, val right: Double, val bottom: Double) {
+    fun valid(): Boolean = left.isFinite() && top.isFinite() && right.isFinite() &&
+        bottom.isFinite() && left >= 0 && top >= 0 && right <= 1 && bottom <= 1 &&
+        right > left && bottom > top
+    companion object { val FULL = NormalizedRoi(0.0, 0.0, 1.0, 1.0) }
+}
+
+data class TemplateMatch(val score: Double, val found: Boolean, val bounds: NormalizedRoi)
+
+/** A bounded local RGB template matcher. No neural model, network, or touch injection.
+ *  Searches a coarse lattice at 0.8..1.5x, then refines only the best candidate.
+ */
+object VisionMatcher {
+    const val MAX_EDGE = 360
+    private const val SAMPLE = 8
+    private val scales = doubleArrayOf(0.8, 1.0, 1.25, 1.5)
+    data class Pixels(val width: Int, val height: Int, val rgb: IntArray) {
+        init {
+            require(width in 1..MAX_EDGE && height in 1..MAX_EDGE && rgb.size == width * height)
+        }
+    }
+    private data class Candidate(val x: Int, val y: Int, val w: Int, val h: Int, val score: Double, val step: Int)
+    fun match(frame: Pixels, template: Pixels, nominalWidth: Int, nominalHeight: Int,
+              roi: NormalizedRoi, threshold: Double): TemplateMatch? {
+        if (!roi.valid() || !threshold.isFinite() || threshold !in 0.0..1.0 ||
+            nominalWidth < 4 || nominalHeight < 4) return null
+        val x0 = (roi.left * frame.width).roundToInt()
+        val y0 = (roi.top * frame.height).roundToInt()
+        val x1 = (roi.right * frame.width).roundToInt()
+        val y1 = (roi.bottom * frame.height).roundToInt()
+        val reference = IntArray(SAMPLE * SAMPLE) { i ->
+            val px = ((i % SAMPLE + .5) * template.width / SAMPLE).toInt().coerceIn(0, template.width-1)
+            val py = ((i / SAMPLE + .5) * template.height / SAMPLE).toInt().coerceIn(0, template.height-1)
+            template.rgb[py*template.width+px]
+        }
+        fun score(x: Int, y: Int, w: Int, h: Int): Double {
+            var loss = 0
+            for (i in reference.indices) {
+                val px = x + ((i % SAMPLE + .5) * w / SAMPLE).toInt().coerceIn(0, w-1)
+                val py = y + ((i / SAMPLE + .5) * h / SAMPLE).toInt().coerceIn(0, h-1)
+                val a = reference[i]
+                val b = frame.rgb[py*frame.width+px]
+                loss += abs((a shr 16 and 255)-(b shr 16 and 255)) +
+                    abs((a shr 8 and 255)-(b shr 8 and 255)) + abs((a and 255)-(b and 255))
+            }
+            return 1.0 - loss.toDouble() / (reference.size*765)
+        }
+        var best: Candidate? = null
+        fun inspect(x: Int, y: Int, w: Int, h: Int, step: Int) {
+            val s = score(x,y,w,h)
+            if (best == null || s > best!!.score) best = Candidate(x,y,w,h,s,step)
+        }
+        for (scale in scales) {
+            val w = (nominalWidth*scale).roundToInt().coerceAtLeast(4)
+            val h = (nominalHeight*scale).roundToInt().coerceAtLeast(4)
+            if (w > x1-x0 || h > y1-y0) continue
+            val step = max(2, min(w,h)/12)
+            var y = y0
+            while (true) {
+                var x = x0
+                while (true) {
+                    inspect(x,y,w,h,step)
+                    if (x == x1-w) break
+                    x = min(x+step,x1-w)
+                }
+                if (y == y1-h) break
+                y = min(y+step,y1-h)
+            }
+        }
+        val coarse = best ?: return null
+        for (y in max(y0, coarse.y-coarse.step)..min(y1-coarse.h, coarse.y+coarse.step))
+            for (x in max(x0, coarse.x-coarse.step)..min(x1-coarse.w, coarse.x+coarse.step))
+                inspect(x,y,coarse.w,coarse.h,coarse.step)
+        val result = best ?: return null
+        return TemplateMatch(result.score, result.score >= threshold, NormalizedRoi(
+            result.x.toDouble()/frame.width, result.y.toDouble()/frame.height,
+            (result.x+result.w).toDouble()/frame.width, (result.y+result.h).toDouble()/frame.height
+        ))
+    }
+}
