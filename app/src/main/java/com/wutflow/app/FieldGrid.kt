@@ -21,7 +21,7 @@ data class FieldGrid(
         return CalibrationPoint(axis(a.x,b.x,c.x,d.x),axis(a.y,b.y,c.y,d.y))
     }
 
-    private fun bounds(l: Int,t: Int,r: Int,b: Int) = CalibrationQuad(listOf(
+    internal fun bounds(l: Int,t: Int,r: Int,b: Int) = CalibrationQuad(listOf(
         at(l-.5,t-.5), at(r+.5,t-.5), at(r+.5,b+.5), at(l-.5,b+.5)
     ))
     val outer get() = bounds(left,top,right,bottom)

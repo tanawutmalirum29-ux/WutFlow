@@ -256,13 +256,16 @@ class MainActivity : Activity() {
                 addBlock(label((if (overlay) "✓  " else "1.  ") + tr("แสดง W เหนือเกม", "Display W over the game"), 15f, ink, true))
                 if (!overlay) addBlock(button(tr("อนุญาตหน้าต่างลอย", "Allow overlay")) { requestPermission() })
                 addBlock(label((if (access) "✓  " else "2.  ") + tr("การช่วยเหลือพิเศษ • WutFlow", "Accessibility • WutFlow"), 15f, ink, true))
-                addBlock(label(tr("W ตรวจว่า Hay Day อยู่ด้านหน้าและวิเคราะห์ภาพสดในเครื่องโดยไม่เก็บภาพ ขณะล็อกผังจะติดตามกล้องต่อเนื่อง การแตะและลากในเกมเกิดเฉพาะเมื่อสั่งเก็บหรือปลูก",
-                    "W checks that Hay Day is in front. Grid lock tracks the camera locally without saving frames. Only harvest and sow actions send gestures."), 13f, subtle))
+                addBlock(label(tr("W ตรวจว่า Hay Day อยู่ด้านหน้าและวิเคราะห์ภาพสดในเครื่อง เก็บเฉพาะภาพจุดอ้างอิงที่กดยืนยัน ขณะล็อกผังจะติดตามกล้องต่อเนื่อง การแตะและลากในเกมเกิดเฉพาะเมื่อสั่งเก็บหรือปลูก",
+                    "W checks that Hay Day is in front. Grid lock tracks the camera locally and saves only confirmed landmark crops. Only harvest and sow actions send gestures."), 13f, subtle))
                 addBlock(button(tr("ตั้งค่าการช่วยเหลือพิเศษ", "Accessibility settings")) {
                     runCatching { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                         .onFailure { Toast.makeText(this@MainActivity, tr("เปิดการตั้งค่า Android ด้วยตนเอง", "Open Android settings manually"), Toast.LENGTH_LONG).show() }
                 }, 0)
             }
+            content.addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
+                startActivity(Intent(this,AnchorLibraryActivity::class.java))
+            })
             content.addBlock(label(tr("ใช้ใน Android เครื่องเดียวกับเกม • การเล่นอัตโนมัติอาจทำให้บัญชีเกมถูกระงับ",
                 "Install on the same Android device as the game. Automation may result in account suspension."), 13f, subtle))
         }
@@ -286,6 +289,11 @@ class MainActivity : Activity() {
                 if (running) FloatingOverlayService.stop(this@MainActivity)
                 else startOverlay()
             }.apply { isEnabled = !startingOverlay }, 0)
+        }
+        card(parent, tr("ผังฟาร์ม", "Farm map")) {
+            addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
+                startActivity(Intent(this@MainActivity,AnchorLibraryActivity::class.java))
+            })
         }
         card(parent, tr("Screen Capture Studio", "Screen Capture Studio")) {
             addBlock(label(tr("Android 10 ขึ้นไปบันทึกในแอปและ Pictures/WutFlow", "Android 10+ saves to the app and Pictures/WutFlow."), 14f, subtle))

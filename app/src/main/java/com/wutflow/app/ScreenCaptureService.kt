@@ -218,6 +218,7 @@ class ScreenCaptureService : Service() {
     private var reader: ImageReader? = null
     private var received = false
     private var blankFrames = 0
+    private var lastLiveStamp = 0L
     @Volatile private var cancelled = false
     private var destroyed = false
     private var writing = false
@@ -400,6 +401,10 @@ class ScreenCaptureService : Service() {
         var bitmap: Bitmap? = null
         var readFailed = false
         try {
+            if (captureMode == CaptureMode.HARVEST && image.timestamp > 0) {
+                if (image.timestamp <= lastLiveStamp) return
+                lastLiveStamp = image.timestamp
+            }
             val plane = image.planes[0]
             plane.buffer.rewind()
             if (!FrameSample.visibleRgba(plane.buffer,width,height,plane.rowStride,plane.pixelStride)) {
@@ -430,7 +435,7 @@ class ScreenCaptureService : Service() {
         received = true
         detachReader()
         if (captureMode == CaptureMode.HARVEST) {
-            // Live frames must never reach the normal file/gallery pipeline.
+            // Reference crops stay in the private farm store. Full frames never enter the gallery pipeline.
             val live = runner
             if (live != null) live.receive(frame, sourceWidth, sourceHeight) else frame.recycle()
             return

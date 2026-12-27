@@ -29,7 +29,15 @@ internal object BoardVision {
 
     // The supplied board has two vertical rails and two parallel rails rising about
     // half a pixel per horizontal pixel. Color alone would also match wheat and UI icons.
-    fun find(f: HarvestFrame, mask: FrameMask? = null): BoardFrame? {
+    fun near(f: HarvestFrame, mask: FrameMask?, ref: BoardFrame?, prediction: FarmPose?, tick: Int): BoardFrame? {
+        if (ref == null || prediction == null || tick % 16 == 0) return find(f,mask)
+        val b = ref.transform(prediction)
+        val box = FrameMask(((b.cx-b.width*.7)*f.w).roundToInt()-16,((b.cy-b.height*.7)*f.h).roundToInt()-16,
+            ((b.cx+b.width*.7)*f.w).roundToInt()+16,((b.cy+b.height*.7)*f.h).roundToInt()+16)
+        return find(f,mask,box)
+    }
+
+    fun find(f: HarvestFrame, mask: FrameMask? = null, region: FrameMask? = null): BoardFrame? {
         val w = f.w
         val h = f.h
         if (h < 120 || w <= h) return null
@@ -43,10 +51,10 @@ internal object BoardVision {
         }
         val posts = ArrayList<Post>()
         val min = maxOf(12, h / 17)
-        for (x in 2 until w-2) {
+        for (x in maxOf(2,region?.left ?: 2) until minOf(w-2,region?.right ?: w)) {
             var top = -1
             var end = -1
-            for (y in 0 until h) {
+            for (y in maxOf(0,region?.top ?: 0) until minOf(h,region?.bottom ?: h)) {
                 if (gold(x,y)) {
                     if (top == -1) top = y
                     end = y

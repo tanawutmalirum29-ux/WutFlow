@@ -135,6 +135,58 @@ class PrototypeDeviceTest {
     }
 
     // Real overlay and hit testing on the test app, with a synthetic camera pose. No game required.
+    /** Exercise Canvas clipping, PNG decoding and SQLite together in a disposable private map. */
+    private fun verifyAnchorStorage() {
+        val view = LivePlotViewport(1280,720,0,0,1280,720)
+        val farm = FarmPlan(requireNotNull(FieldGrid.begin(WheatGrid.tile,view)),16.0/9)
+        val pose = FarmPose(.08,-.03)
+        val frame = HarvestFrame(640,360,IntArray(640*360) { 0xff498d26.toInt() })
+        val reading = FarmReading(pose,null,null,true,30,false)
+        val database = "test-${java.util.UUID.randomUUID()}.db"
+        try {
+            for (cells in listOf(setOf(FarmCell(0,0)),setOf(FarmCell(-2,-2),FarmCell(-1,-2),FarmCell(-2,-1)))) {
+                val (cell,item) = requireNotNull(FarmObject.group(cells,Place.COW_PEN))
+                val plan = requireNotNull(farm.put(cell,item))
+                val trainer = FarmLearning()
+                val sample = (1..5).firstNotNullOf { trainer.observe(frame,reading,plan,cell,1280,720) }
+                assertEquals(5,sample.pictures.size)
+                assertFalse("Flat grass must not become a landmark",sample.anchor.usable)
+                val id = sample.anchor.key
+                FarmStore(context,database).use { db ->
+                    db.save(requireNotNull(plan.put(cell,item.copy(anchor=sample.anchor))),sample)
+                    db.log(mapOf(id to Drift(1L,14.0,10.0,1.1)))
+                }
+                FarmStore(context,database).use { db ->
+                    val loaded = requireNotNull(db.load())
+                    assertEquals(cells,loaded.places.getValue(cell).cells(cell).toSet())
+                    assertEquals(id,loaded.places[cell]?.anchor?.key)
+                    assertEquals(14.0,db.history(id).single().dx,.001)
+                    val folder = File(db.directory(id),"1")
+                    val meta = org.json.JSONObject(File(folder,"anchor.json").readText())
+                    assertEquals(cells.size,meta.getJSONObject("worldGrid").getJSONArray("cells").length())
+                    fun read(name: String) = requireNotNull(BitmapFactory.decodeFile(File(folder,name).absolutePath))
+                    val original = read("original.png")
+                    val grid = read("grid_overlay.png")
+                    assertEquals(original.width,grid.width)
+                    assertFalse(grid.sameAs(original))
+                    assertEquals(original.height,read("edges.png").height)
+                    assertTrue(read("context.png").width > original.width)
+                    assertEquals(0,original.getPixel(0,0))
+                    val polygon = sample.pictures.first().geometry.polygons.first()
+                    val crop = sample.pictures.first().geometry.crop
+                    assertEquals(frame.rgb[0],original.getPixel(polygon.corners.sumOf { it.x }/4-crop.x,
+                        polygon.corners.sumOf { it.y }/4-crop.y))
+                    db.save(farm)
+                    assertFalse(db.directory(id).exists())
+                    assertTrue(db.history(id).isEmpty())
+                }
+            }
+        } finally {
+            context.deleteDatabase(database)
+            File(context.filesDir,"$database-anchors").deleteRecursively()
+        }
+    }
+
     private fun verifyFarmOverlay() {
         val display = requireNotNull(context.getSystemService(android.hardware.display.DisplayManager::class.java)
             ?.getDisplay(android.view.Display.DEFAULT_DISPLAY))
@@ -211,6 +263,7 @@ class PrototypeDeviceTest {
             assertTrue(eventually { device.displayWidth > device.displayHeight })
             device.waitForIdle(1_000)
             verifyFarmOverlay()
+            verifyAnchorStorage()
             openBubble()
             click("กรอบแปลงใหญ่")
             assertTrue(eventually { device.executeShellCommand("dumpsys window windows").contains("WutFlow Plot Outline") })

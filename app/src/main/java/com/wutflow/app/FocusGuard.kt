@@ -25,14 +25,14 @@ internal class FocusGuard {
     fun check(reading: FarmReading, area: HarvestArea?): Result {
         val pose = reading.pose
         movement = null
-        if (!reading.stable || pose == null || (gesture != null && ++fresh < 2)) {
-            if (!reading.stable) fresh = 0
+        if (!reading.stable || !reading.calibrated || reading.frozen || pose == null || (gesture != null && ++fresh < 2)) {
+            if (!reading.stable || reading.frozen || !reading.calibrated) fresh = 0
             return if (++polls < 14) Result.WAIT else Result.LOST
         }
         polls = 0
         if (tapped) gesture?.let { lastShift = it.inverse().then(pose) }
         gesture = null
-        if (!reading.zoomOK) return Result.ZOOM
+        if (!reading.scaleSafe) return Result.ZOOM
         if (area == null) return Result.CLIPPED
         val old = analyzed
         if (old != null && old != pose) movement = old.inverse().then(pose)

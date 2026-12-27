@@ -32,6 +32,7 @@
             android:theme="@style/Theme.WutFlow.CaptureConsent"
             android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.capture" />
+        <activity android:name=".AnchorLibraryActivity" android:exported="false" />
         <activity android:name=".CaptureStudioActivity" android:exported="false" />
         <activity android:name=".FlowStudioActivity" android:exported="false" />
         <activity android:name=".HayDayProfileActivity" android:exported="false" />

@@ -16,7 +16,7 @@ import android.view.WindowManager
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** The map is normally pass-through. Only the explicit one-cell picker accepts a touch. */
+/** The map is normally pass-through. Only the explicit cell picker accepts a touch. */
 @SuppressLint("ViewConstructor", "RtlHardcoded")
 internal class FarmOverlay(
     context: Context, private val manager: WindowManager,
@@ -51,6 +51,8 @@ internal class FarmOverlay(
     private var downX = 0f
     private var downY = 0f
     private var moved = false
+    private var selection = emptySet<FarmCell>()
+    private var preview: Pair<FarmCell,FarmObject>? = null
     private var picking = false
     private val expire = Runnable { if (picking) picked(null) }
 
@@ -69,6 +71,13 @@ internal class FarmOverlay(
         removeCallbacks(expire)
         picking = false
         if (parent != null) runCatching { manager.removeViewImmediate(this) }
+    }
+
+    fun preview(item: Pair<FarmCell,FarmObject>?, cells: Set<FarmCell>) {
+        if (preview == item && selection == cells) return
+        selection = cells
+        preview = item
+        invalidate()
     }
 
     fun update(plan: FarmPlan, reading: FarmReading?, ripe: Set<Int>, soil: Set<Int>) {
@@ -90,7 +99,7 @@ internal class FarmOverlay(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!picking) return false
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { downX = event.rawX; downY = event.rawY; moved = false }
+            MotionEvent.ACTION_DOWN -> { removeCallbacks(expire); postDelayed(expire,20000); downX = event.rawX; downY = event.rawY; moved = false }
             MotionEvent.ACTION_POINTER_DOWN -> moved = true
             MotionEvent.ACTION_MOVE -> if (abs(event.rawX-downX) > slop || abs(event.rawY-downY) > slop) moved = true
             MotionEvent.ACTION_CANCEL -> picked(null)
@@ -126,6 +135,10 @@ internal class FarmOverlay(
             path.close()
             canvas.drawPath(path,pen)
         }
+        fun drawObject(cell: FarmCell,item: FarmObject) {
+            if (item.shape.isEmpty()) polygon(item.footprint(farm.field,cell))
+            else for (p in item.cells(cell)) polygon(farm.field.cell(p.col,p.row))
+        }
         val corners = screenCorners.map { farm.cellAt(it,pose) }
         val left = corners.minOf { it.col }-1
         val right = corners.maxOf { it.col }+1
@@ -160,9 +173,16 @@ internal class FarmOverlay(
                 canvas.drawText((i+1).toString(),px(p),py(p)+4*density,pen)
             }
         }
-        for ((cell,place) in farm.places) {
-            if (cell.col !in left..right || cell.row !in top..bottom) continue
-            val p = at(cell.col.toDouble(),cell.row.toDouble())
+        for ((cell,item) in farm.places) {
+            if (cell.col+item.columns < left || cell.col > right ||
+                cell.row+item.rows < top || cell.row > bottom || cell == preview?.first) continue
+            val place = item.kind
+            pen.style = Paint.Style.STROKE
+            pen.strokeWidth = 2*density
+            pen.color = if (item.anchor?.usable == true) Color.rgb(52,209,255) else Color.WHITE
+            drawObject(cell,item)
+            pen.style = Paint.Style.FILL
+            val p = at(cell.col+(item.columns-1)/2.0,cell.row+(item.rows-1)/2.0)
             val title = if (thai) place.th else place.en
             val x = px(p)
             val y = py(p)
@@ -171,6 +191,15 @@ internal class FarmOverlay(
             canvas.drawRoundRect(x-radius,y-10*density,x+radius,y+10*density,6*density,6*density,pen)
             pen.color = Color.WHITE
             canvas.drawText(title,x,y+4*density,pen)
+        }
+        pen.style = Paint.Style.FILL
+        pen.color = Color.argb(155,64,212,255)
+        for (p in selection) polygon(farm.field.cell(p.col,p.row))
+        preview?.let { (cell,item) ->
+            pen.style = Paint.Style.STROKE
+            pen.strokeWidth = 3*density
+            pen.color = Color.rgb(255,219,64)
+            drawObject(cell,item)
         }
         if (state.boardMatched && state.visible != null && state.reference != null) {
             // Keep the target box at 100%, even while the board and lattice change scale.

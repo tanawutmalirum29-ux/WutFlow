@@ -221,6 +221,160 @@ class FarmTrackerTest {
         })
     }
 
+    private fun referencePlan(): FarmPlan {
+        val base = scene()
+        val edges = Scene.from(base,null,null,true)
+        var registry = farm
+        for ((cell,kind) in listOf(FarmCell(-4,-3) to Place.BARN,FarmCell(-1,-5) to Place.COW_PEN)) {
+            val obj = FarmObject(kind,3,3)
+            registry = registry.put(cell,obj)!!
+            val anchor = requireNotNull(VisualAnchor.learn(registry,cell,FarmPose(),List(4) { edges }))
+            val loaded = VisualAnchor.decode(anchor.encode())
+            assertArrayEquals(anchor.encode(),loaded.encode())
+            registry = registry.put(cell,obj.copy(anchor=loaded))!!
+        }
+        return registry
+    }
+
+    @Test fun multiCellItemsHaveOneOriginAndBlockOverlappingFootprints() {
+        val pen = FarmCell(-3,0)
+        val plan = farm.mark(pen,Place.CHICKEN_PEN,4,3)!!
+        assertEquals(pen,plan.owner(FarmCell(0,2)))
+        assertNull(plan.owner(FarmCell(1,2)))
+        assertTrue(plan.hasObstruction)
+        assertNull(plan.mark(FarmCell(-1,1),Place.SILO,2,2))
+        assertEquals(plan,FarmPlan.decode(plan.encode()))
+        assertEquals(farm,plan.mark(pen,null))
+    }
+
+    @Test fun learnsEdgesAndRelocalizesFromBuildingsAfterRestartWithoutBoard() {
+        val plan = referencePlan()
+        val tracker = FarmTracker(restoring=true)
+        val shifted = tracker.read(scene(14,10),registry=plan)
+        assertNotNull(shifted.pose)
+        assertEquals(CalibrationLevel.RELOCATED,shifted.level)
+        assertEquals(2,shifted.anchors)
+        assertEquals(14.0,shifted.pose!!.x*w,1.5)
+        assertEquals(10.0,shifted.pose.y*h,1.5)
+        assertEquals(grid,plan.field)
+        val other = FarmTracker(restoring=true)
+        val zoomed = other.read(scene(-32,-18,1.10),registry=plan)
+        assertNotNull(zoomed.pose)
+        assertEquals(1.10,zoomed.pose!!.scale,.025)
+        assertTrue(zoomed.scaleSafe)
+        assertFalse(zoomed.zoomOK)
+    }
+
+    @Test fun strongLandmarksOutvoteATreeButConflictingBuildingsAndLonePensFailClosed() {
+        val expected = FarmPose(.1,-.1,1.2)
+        val barn = AnchorVote(expected,6,true,18)
+        val pen = AnchorVote(expected.copy(x=.102),6,false,11)
+        val falseMatch = AnchorVote(FarmPose(-.3,.2),2,false,10)
+        val fix = AnchorConsensus.resolve(listOf(barn,pen,falseMatch),FarmPose(),w,h)
+        assertEquals(2,fix.count)
+        assertEquals(.101,fix.pose!!.x,.0001)
+        val clash = AnchorConsensus.resolve(listOf(barn,falseMatch.copy(weight=6)),FarmPose(),w,h)
+        assertEquals(CalibrationLevel.CONFLICT,clash.level)
+        assertNull(clash.pose)
+        assertNull(AnchorConsensus.resolve(listOf(pen),null,w,h).pose)
+        val cold = FarmTracker(restoring=true)
+        assertNull(cold.read(scene()).pose)
+    }
+
+    @Test fun frozenPicturesNeverReleaseTheNextCommand() {
+        val tracker = FarmTracker()
+        val frame = scene()
+        val focus = FocusGuard()
+        repeat(3) { tracker.read(frame,acting=true) }
+        val frozen = tracker.read(frame,acting=true)
+        assertTrue(frozen.frozen)
+        assertEquals(FocusGuard.Result.WAIT,focus.check(frozen,area))
+        assertEquals(FocusGuard.Result.WAIT,focus.check(frozen.copy(frozen=false,confidence=46),area))
+        assertEquals(FocusGuard.Result.READY,focus.check(frozen.copy(frozen=false,confidence=92),area))
+    }
+
+    @Test fun arbitraryLSelectionExcludesHoleAndRecordsEveryCornerRelativeToCrop() {
+        val cells = setOf(FarmCell(-2,-2),FarmCell(-1,-2),FarmCell(-2,-1))
+        val (start,item) = FarmObject.group(cells,Place.COW_PEN)!!
+        val plan = farm.put(start,item)!!
+        assertEquals(cells,item.cells(start).toSet())
+        assertNull(plan.owner(FarmCell(-1,-1)))
+        assertNotNull(plan.mark(FarmCell(-1,-1),Place.TREE))
+        assertEquals(plan,FarmPlan.decode(plan.encode()))
+        val pose = FarmPose(.08,-.03)
+        val geometry = AnchorGeometry.from(plan,start,pose,w,h)!!
+        val json = org.json.JSONObject(geometry.metadata(1280,720))
+        val ref = json.getJSONObject("reference")
+        assertEquals(1280,json.getJSONArray("displayPx").getInt(0))
+        assertEquals(640,json.getJSONArray("framePx").getInt(0))
+        assertEquals(geometry.margin,ref.getInt("searchMargin"))
+        assertTrue(geometry.context.width > geometry.crop.width)
+        assertEquals(3,json.getJSONObject("worldGrid").getJSONArray("cells").length())
+        for ((i,p) in geometry.boundary.withIndex()) {
+            val pair = ref.getJSONObject("corners").getJSONArray("ABCD"[i].toString())
+            assertEquals(p.x,pair.getInt(0)+geometry.crop.x)
+            assertEquals(p.y,pair.getInt(1)+geometry.crop.y)
+        }
+        assertNull(AnchorGeometry.from(plan,start,FarmPose(-1.0,0.0),w,h))
+        val single = farm.mark(FarmCell(0,0),Place.PLOT)!!
+        assertEquals(1,AnchorGeometry.from(single,FarmCell(0,0),FarmPose(),w,h)!!.polygons.size)
+    }
+
+    @Test fun edgeMapDetectsTheFenceInsteadOfFlatFaces() {
+        val image = IntArray(1600) { if (it%40 < 20) 0x202020 else 0xEEEEEE }
+        val edges = AnchorImages.edges(image,40,40)
+        assertEquals(0,edges[15*40+10] and 255)
+        assertEquals(255,edges[15*40+20] and 255)
+        assertEquals(0,edges.first() and 255)
+    }
+
+    @Test fun ignoresMovingAnimalsAndPersistsManualMasks() {
+        val origin = FarmCell(-4,-3)
+        val pen = farm.mark(origin,Place.PEN,3,3)!!
+        val photos = List(5) { i ->
+            val picture = scene()
+            for (y in 140..195) for (x in 155+i*10..193+i*10) picture.rgb[y*w+x] = 0xFFFFFF
+            Scene.from(picture,null,null,true)
+        }
+        assertNull(VisualAnchor.learn(pen,origin,FarmPose(),photos.take(2)))
+        val learned = VisualAnchor.learn(pen,origin,FarmPose(),photos)!!
+        assertTrue(learned.edges.points.none { it.x in 165..223 && it.y in 150..184 })
+        val edited = learned.mask(learned.automatic.drop(1).toSet())!!
+        assertEquals(learned.edges.points.size-1,edited.edges.points.size)
+        assertEquals(edited.enabled,VisualAnchor.decode(edited.encode()).enabled)
+        assertNull(learned.mask(setOf(1,2)))
+    }
+
+    @Test fun twoIdenticalPensNeedDistinctContextOrLocalEvidence() {
+        val anchor = referencePlan().landmarks.values.first().anchor!!
+        fun copy(p: Feature) = p.copy(x=p.x+160)
+        fun repeated(s: Scene) = Scene(w,h,s.points+s.points.map(::copy))
+        assertNull(anchor.edges.match(repeated(anchor.edges),landmark=true))
+        val context = anchor.nearby.match(Scene(w,h,anchor.nearby.points.map(::copy)),landmark=true)!!
+        val correct = anchor.edges.match(repeated(anchor.edges),landmark=true,near=context.pose)!!
+        assertEquals(160.0,correct.pose.x*w,.01)
+    }
+
+    @Test fun adjustsSamplingToMotionAndDeviceCost() {
+        val idle = FarmReading(FarmPose(),null,null,true,10,false)
+        val moving = idle.copy(stable=false)
+        assertTrue(FrameCadence().delay(idle,32,false)+32 in 2000..3000)
+        assertTrue(FrameCadence().delay(moving,32,false)+32 in 200..300)
+        assertTrue(FrameCadence().delay(idle,32,true)+32 in 200..300)
+        assertTrue(FrameCadence().delay(moving,440,false) >= 400)
+    }
+
+    @Test fun cleanSingleCellWithoutFeaturesCanKeepCropsButCannotRebaseWorld() {
+        val empty = Scene(w,h,emptyList())
+        val ref = VisualAnchor(FarmPose(),empty,empty,emptySet())
+        val restored = VisualAnchor.decode(ref.encode())
+        assertEquals(ref.key,restored.key)
+        assertFalse(restored.usable)
+        val plan = farm.put(FarmCell(0,0),FarmObject(Place.PLOT,anchor=restored))!!
+        assertFalse(plan.restorable)
+        assertTrue(plan.landmarks.isEmpty())
+    }
+
     @Test fun uniformGroundAndRepeatedFurrowsCannotJustifyAMotion() {
         val tracker = FarmTracker()
         tracker.read(scene())
