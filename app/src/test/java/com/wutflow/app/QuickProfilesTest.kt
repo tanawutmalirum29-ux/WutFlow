@@ -4,21 +4,9 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class QuickProfilesTest {
-    @Test fun countdownUsesActualElapsedTimeAndRoundsUpTheLastSecond() {
-        val clock = CropTimer(Crop.WHEAT, 500)
-        assertEquals("2:00", clock.display(500))
-        assertEquals("2:00", clock.display(1499))
-        assertEquals("1:59", clock.display(1500))
-        assertEquals("0:46", clock.display(75000))
-        assertEquals("0:01", clock.display(120499))
-        assertEquals("0:00", clock.display(120500))
-        assertEquals(0L, clock.remainingSeconds(1_000_000))
-        assertEquals("5:00", CropTimer(Crop.CORN, 500).display(500))
-    }
-
     @Test fun defaultProfilesHaveDistinctIds() {
         assertEquals(QuickProfile.defaults.size, QuickProfile.defaults.distinctBy { it.id }.size)
-        assertEquals("10:00", CropTimer(Crop.CARROT, 10).display(10))
+        assertTrue(QuickProfile.defaults.all { it is QuickProfile.Harvest })
     }
 
     @Test fun savedProfilesRequireACompleteReadOnlyImageFlow() {

@@ -12,10 +12,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.RadioButton
 import android.widget.TextView
-import java.text.DateFormat
-import java.util.Date
 
 /** The launcher is shared by both in-app modes and is independent of the APK build type. */
 internal class LauncherViews(private val context: Context, private val thai: Boolean) {
@@ -94,7 +91,7 @@ internal class LauncherViews(private val context: Context, private val thai: Boo
     }
 
     fun banner(): View {
-        val heading = tr("เลือกโปรไฟล์", "Choose a profile")
+        val heading = tr("W ลอยบนเกม", "Floating W")
         if (small || context.resources.configuration.fontScale > 1.2f ||
             context.resources.configuration.screenWidthDp < 340) return text(heading, 22f, ink, true)
         return FrameLayout(context).apply {
@@ -110,82 +107,4 @@ internal class LauncherViews(private val context: Context, private val thai: Boo
         }
     }
 
-    fun profileCard(profile: QuickProfile, checked: Boolean, enabled: Boolean, onClick: () -> Unit): View {
-        val title: String
-        val detail: String
-        val icon: Int
-        when (profile) {
-            is QuickProfile.Timer -> {
-                title = "Hay Day  ·  " + profile.crop.label(thai)
-                detail = tr("จับเวลาลอยบนจอ  ${profile.crop.minutes} นาที", "Floating timer  ·  ${profile.crop.minutes} min")
-                icon = when (profile.crop) {
-                    Crop.WHEAT -> R.drawable.profile_wheat
-                    Crop.CORN -> R.drawable.profile_corn
-                    Crop.CARROT -> R.drawable.profile_carrot
-                }
-            }
-            is QuickProfile.Observe -> {
-                title = profile.flow.name
-                val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                detail = tr("ตรวจภาพ  ·  ", "Image check  ·  ") + date.format(Date(profile.timestamp))
-                icon = R.drawable.profile_scroll
-            }
-            is QuickProfile.Inspect -> {
-                title = profile.name ?: tr("Hay Day  ·  ตรวจแปลง", "Hay Day  ·  Inspect plots")
-                val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                detail = tr("ภาพล่าสุด  ·  ", "Last capture  ·  ") + date.format(Date(profile.timestamp))
-                icon = R.drawable.profile_seedling
-            }
-        }
-        return line().apply {
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = ripple(rounded(if (checked) Color.rgb(232, 250, 238) else Color.WHITE, 20).apply {
-                setStroke(dp(if (checked) 2 else 1), if (checked) green else Color.rgb(217, 229, 221))
-            })
-            addView(ImageView(context).apply {
-                setImageResource(icon)
-                background = rounded(if (profile is QuickProfile.Timer) 0xFFFFEEC7.toInt() else 0xFFDFF1EC.toInt(), 15)
-                setPadding(dp(7), dp(7), dp(7), dp(7))
-            }, dp(48), dp(48))
-            addView(line(true).apply {
-                setPadding(dp(12), 0, dp(8), 0)
-                addView(text(title, 16f, ink, true))
-                addView(text(detail, 13f, muted))
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(ImageView(context).apply {
-                if (checked) setImageResource(R.drawable.ic_checked)
-                else background = rounded(Color.TRANSPARENT, 12).apply { setStroke(dp(2), 0xFFADBFBA.toInt()) }
-            }, dp(22), dp(22))
-            contentDescription = "$title, $detail"
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            accessibilityDelegate = object : View.AccessibilityDelegate() {
-                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
-                    super.onInitializeAccessibilityNodeInfo(host, info)
-                    info.className = RadioButton::class.java.name
-                    info.isCheckable = true
-                    @Suppress("DEPRECATION") // Boolean API on Android 8–15.
-                    info.isChecked = checked
-                }
-            }
-            isSelected = checked
-            setOnClickListener { onClick() }
-            isFocusable = true
-            isEnabled = enabled
-            if (!enabled && !checked) alpha = .58f
-        }
-    }
-
-    fun power(active: Boolean, enabled: Boolean, onClick: () -> Unit): View {
-        val caption = if (active) tr("ปิดใช้งาน", "Turn off") else tr("เปิดใช้งาน", "Turn on")
-        return action(caption, onClick).apply {
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_power, 0, 0, 0)
-            setPadding(dp(20), dp(12), dp(42), dp(12))
-            minHeight = dp(56)
-            background = ripple(rounded(if (active) Color.rgb(168, 51, 43) else green, 18))
-            isEnabled = enabled
-            if (!enabled) alpha = .55f
-        }
-    }
 }

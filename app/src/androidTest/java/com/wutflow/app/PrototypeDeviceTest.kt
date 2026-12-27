@@ -55,6 +55,19 @@ class PrototypeDeviceTest {
     private fun bubble(): UiObject2 = device.wait(
         Until.findObject(By.descContains("WutFlow เปิดแผงควบคุม")), 8_000)
         ?: error("Floating W bubble not accessible on emulator: " + device.currentPackageName + "; window=" + visibleOverlay())
+    // Rotation and the launcher's insets can replace the overlay window between lookup and click.
+    private fun openBubble() {
+        assertTrue("Tap the current W bubble", eventually(8_000) {
+            val current = device.findObject(By.descContains("WutFlow เปิดแผงควบคุม")) ?: return@eventually false
+            try {
+                current.click()
+                true
+            } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                false
+            }
+        })
+    }
+
     private fun shot(name: String): File = File(evidence, "$name.png").also {
         assertTrue("Screenshot $name", device.takeScreenshot(it))
     }
@@ -91,18 +104,31 @@ class PrototypeDeviceTest {
         try {
             device.setOrientationNatural()
             main(debug = false)
-            click("ทั่วไป")
-            findText("เปิดใช้งาน")
-            assertFalse(device.hasObject(By.text("เปิดหน้าต่างลอย")))
-            assertFalse(device.hasObject(By.text("โปรไฟล์")))
-            val carrot = By.descContains("แครอต,")
-            device.wait(Until.findObject(carrot.enabled(true)), 5_000)!!.click()
-            assertTrue(eventually { device.hasObject(By.descContains("แครอต,").checked(true)) })
-            click("Debug")
-            findText("เปิดหน้าต่างลอย")
-            click("ทั่วไป")
-            assertTrue("Restored profile", eventually { device.hasObject(By.descContains("แครอต,").checked(true)) })
-            assertFalse(visibleOverlay())
+            assertFalse(device.hasObject(By.text("เก็บเกี่ยวอัตโนมัติ")))
+            findText("เปิด W และเข้าเกม")
+            click("เปิด W และเข้าเกม")
+            assertTrue(eventually { visibleOverlay() })
+            device.setOrientationLeft()
+            assertTrue(eventually { device.displayWidth > device.displayHeight })
+            device.pressHome()
+            device.waitForIdle(1_000)
+            openBubble()
+            findText("เก็บเกี่ยวอัตโนมัติ")
+            assertFalse(device.hasObject(By.text("Flow Studio")))
+            shot("00-general-window")
+            device.wait(Until.findObject(By.descStartsWith("เลือกโปรไฟล์ • ")), 5_000)!!.click()
+            click("ข้าวสาลี • กลางจอ")
+            click("เก็บต่อเนื่อง")
+            click("เก็บเกี่ยวอัตโนมัติ")
+            findText("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")
+            assertFalse(ScreenCaptureService.active)
+            assertFalse(HarvestAccess.foreground())
+            click("WutFlow • ลากย้าย / แตะย่อ")
+            openBubble()
+            findText("ข้าวสาลี • กลางจอ   ▾")
+            assertFalse(findText("เก็บต่อเนื่อง").isChecked)
+            click("ปิด W")
+            assertTrue(eventually { !visibleOverlay() })
         } finally { cleanup() }
     }
 
@@ -110,34 +136,16 @@ class PrototypeDeviceTest {
         try {
             device.setOrientationNatural()
             main(debug = false)
-            click("ทั่วไป")
-            val corn = device.wait(Until.findObject(By.descContains("ข้าวโพด,").enabled(true)), 5_000)
-                ?: error("Missing corn profile")
-            corn.click()
-            findText("กดเปิดหลังปลูกเพื่อจับเวลาบนจอ • ไม่แตะเกม")
-            device.waitForIdle(1_000)
+            findText("เปิด W และเข้าเกม")
             shot("00-general-home")
-            click("เปิดใช้งาน")
-            assertTrue("General timer visible", eventually { visibleOverlay() })
-            val timer = device.wait(Until.findObject(By.descStartsWith("WutFlow ข้าวโพด")), 5_000)
-                ?: error("Timer did not use selected crop")
-            timer.click()
-            findText("เช็กแปลงและเก็บเกี่ยวเอง")
-            assertFalse(device.hasObject(By.text("Flow Studio")))
-            val countdown = By.pkg(context.packageName).text(java.util.regex.Pattern.compile("[0-9]+:[0-9]{2}"))
-            val initial = device.wait(Until.findObject(countdown), 5_000)!!.text
-            assertTrue("Both windows update the same countdown", eventually {
-                val value = device.findObject(countdown)?.text
-                value != null && value != initial && device.hasObject(By.textContains("ข้าวโพด  ·  $value"))
-            })
-            shot("00-general-timer")
+            click("เปิด W และเข้าเกม")
+            assertTrue("General W visible", eventually { visibleOverlay() })
+            openBubble()
+            findText("เก็บเกี่ยวอัตโนมัติ")
+            shot("00-general-panel")
             click("WutFlow • ลากย้าย / แตะย่อ")
-            click("ปิดใช้งาน")
-            assertTrue("Timer stopped", eventually { !visibleOverlay() })
-            click("เปิดใช้งาน")
-            assertTrue(eventually { visibleOverlay() })
             click("Debug")
-            assertTrue("Changing modes stops the timer", eventually { !visibleOverlay() })
+            assertTrue("Changing modes closes W", eventually { !visibleOverlay() })
             click("เปิดหน้าต่างลอย")
             assertTrue("Real overlay window", eventually { visibleOverlay() })
             assertTrue(device.displayHeight > device.displayWidth)
@@ -157,6 +165,26 @@ class PrototypeDeviceTest {
             click("หน้าหลัก")
             click("หยุดหน้าต่างลอย")
             assertTrue("Overlay actually closed", eventually { !visibleOverlay() })
+            click("เปิดหน้าต่างลอย")
+            assertTrue(eventually { visibleOverlay() })
+            device.setOrientationLeft()
+            assertTrue(eventually { device.displayWidth > device.displayHeight })
+            device.waitForIdle(1_000)
+            openBubble()
+            click("กรอบแปลงใหญ่")
+            assertTrue(eventually { device.executeShellCommand("dumpsys window windows").contains("WutFlow Plot Outline") })
+            shot("02b-field")
+            openBubble()
+            findText("เก็บจริง 1 รอบ")
+            click("ตรวจปลูก • ข้าวสาลี")
+            assertTrue(eventually { device.hasObject(By.textContains("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")) })
+            assertFalse(ScreenCaptureService.active)
+            click("ตรวจภาพสด")
+            consent()
+            assertTrue("Read-only result",eventually(20_000) { device.hasObject(By.textContains("ไม่ได้แตะ")) })
+            assertTrue(device.hasObject(By.textContains("ดินว่าง")))
+            assertFalse(ScreenCaptureService.active)
+            shot("02c-field-result")
         } finally { cleanup() }
     }
 
@@ -174,7 +202,7 @@ class PrototypeDeviceTest {
             device.pressHome()
             assertTrue("Disposable emulator launcher visible", eventually { device.currentPackageName != context.packageName })
             device.waitForIdle(1_000)
-            bubble().click()
+            openBubble()
             val capture = findText("แคปปกติ • ซ่อน W")
             val header = findText("WutFlow • ลากย้าย / แตะย่อ")
             val headerRect = Rect(header.visibleBounds)
@@ -208,7 +236,7 @@ class PrototypeDeviceTest {
             // Projection must remain alive after the first frame. Request a
             // second frame from the same actual overlay UI without consent.
             assertTrue("Persistent projection consent remains active", ScreenCaptureService.active)
-            if(!device.hasObject(By.text("แคปปกติ • ซ่อน W"))) bubble().click()
+            if(!device.hasObject(By.text("แคปปกติ • ซ่อน W"))) openBubble()
             click("แคปปกติ • ซ่อน W")
             assertTrue("Second capture uses the same permission", eventually(18_000) {
                 store.captureFiles().size == before + 2
@@ -289,14 +317,14 @@ class PrototypeDeviceTest {
             main()
             click("เปิดหน้าต่างลอย")
             assertTrue(eventually { visibleOverlay() })
-            bubble().click()
+            openBubble()
             click("Debug • กรอบแปลงเดียว")
             assertTrue("Live calibration outline attached", eventually {
                 device.executeShellCommand("dumpsys window windows").contains("WutFlow Plot Outline")
             })
             assertTrue("External fixture app visible", eventually { device.currentPackageName != context.packageName })
             shot("09-debug-live-outline")
-            bubble().click()
+            openBubble()
             click("แคป Debug • ติด W/กรอบ")
             consent()
             val store=CaptureStore(context)
