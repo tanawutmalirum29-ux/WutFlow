@@ -44,9 +44,9 @@ class CaptureStudioActivity : Activity() {
     private var files = emptyList<File>()
     private var objects = emptyList<CaptureTemplate>()
     private var selected: File? = null
-    private var generation = 0
+    @Volatile private var generation = 0
     private var busy = false
-    private var dead = false
+    @Volatile private var dead = false
     private val ink = Color.rgb(16,38,33)
     private var crop = NormalizedRoi.FULL
     private var roi = NormalizedRoi.FULL
@@ -175,10 +175,14 @@ class CaptureStudioActivity : Activity() {
         if(file == null) return
         val expected=generation
         worker.execute {
-            val image=runCatching { store.decodeCapture(file) }.getOrNull()
+            if (dead || expected != generation) return@execute
+            val image=runCatching { store.decodeCapture(file,1280) }.getOrNull()
             runOnUiThread {
                 if(dead || expected != generation) image?.recycle()
-                else preview.replaceBitmap(image)
+                else {
+                    preview.replaceBitmap(image)
+                    if (image == null) status.text="อ่านภาพไม่ได้ อาจถูกลบหรือไฟล์เสีย"
+                }
             }
         }
     }

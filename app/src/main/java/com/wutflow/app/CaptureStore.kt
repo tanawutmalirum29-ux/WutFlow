@@ -54,14 +54,48 @@ class CaptureStore(private val context: Context) {
     private fun ownedCapture(file: File): Boolean = runCatching {
         file.isFile && file.canonicalFile.parentFile == captures.canonicalFile && file.extension == "png"
     }.getOrDefault(false)
-    fun saveCapture(bitmap: Bitmap): File = synchronized(gate) {
-        require(bitmap.width <= MAX_EDGE && bitmap.height <= MAX_EDGE)
+    /** Compression does not make the file visible in the gallery. Only the
+     * current capture owner publishes on its main-thread completion check. */
+    fun prepareCapture(bitmap: Bitmap): File {
+        require(bitmap.width in 1..MAX_EDGE && bitmap.height in 1..MAX_EDGE)
         check(captureFiles().size < MAX_CAPTURES) { "คลังภาพเต็ม กรุณาลบภาพเก่าก่อน (สูงสุด $MAX_CAPTURES)" }
-        writeBitmap(bitmap,captures,"${System.currentTimeMillis()}-${UUID.randomUUID()}.png")
+        // Clean only abandoned unpublished temporaries, never gallery PNGs.
+        captures.listFiles()?.filter { it.isFile && it.name.endsWith(".png.pending") &&
+            System.currentTimeMillis()-it.lastModified() > 600000L }?.forEach { it.delete() }
+        val staged = File(captures,"${System.currentTimeMillis()}-${UUID.randomUUID()}.png.pending")
+        try {
+            staged.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+            return staged
+        } catch (t: Throwable) { staged.delete(); throw t }
     }
-    fun decodeCapture(file: File): Bitmap? {
+    private fun ownedPending(file: File): Boolean = runCatching {
+        file.isFile && file.canonicalFile.parentFile == captures.canonicalFile && file.name.endsWith(".png.pending")
+    }.getOrDefault(false)
+    fun discardPreparedCapture(file: File): Boolean = ownedPending(file) && file.delete()
+    fun publishCapture(prepared: File): File = synchronized(gate) {
+        require(ownedPending(prepared))
+        check(captureFiles().size < MAX_CAPTURES) { "คลังภาพเต็ม กรุณาลบภาพเก่าก่อน (สูงสุด $MAX_CAPTURES)" }
+        val target = File(captures,prepared.name.removeSuffix(".pending"))
+        check(!target.exists() && prepared.renameTo(target)) { "บันทึก PNG ไม่สำเร็จ" }
+        target
+    }
+    fun decodeCapture(file: File, maxDecodedEdge: Int = MAX_EDGE): Bitmap? {
         if (!ownedCapture(file)) return null
-        return BitmapFactory.decodeFile(file.absolutePath)
+        return boundedDecode(file,MAX_EDGE,maxDecodedEdge)
+    }
+    private fun boundedDecode(file: File, sourceCap: Int, targetEdge: Int): Bitmap? {
+        require(targetEdge in 1..sourceCap)
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath,opts)
+        if (opts.outWidth !in 1..sourceCap || opts.outHeight !in 1..sourceCap) return null
+        opts.inJustDecodeBounds = false
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888
+        opts.inSampleSize = 1
+        val maxSource = max(opts.outWidth,opts.outHeight)
+        // Keep enough source pixels to obtain the requested final edge with
+        // one bounded resampling pass, rather than decode a full screenshot.
+        while (maxSource / (opts.inSampleSize*2) >= targetEdge) opts.inSampleSize *= 2
+        return BitmapFactory.decodeFile(file.absolutePath,opts)
     }
     private fun writeBitmap(bitmap: Bitmap, dir: File, filename: String): File {
         val target = File(dir,filename)
@@ -120,7 +154,12 @@ class CaptureStore(private val context: Context) {
                 val scale = min(1.0, 360.0/max(cut.width,cut.height))
                 val small = Bitmap.createScaledBitmap(cut,(cut.width*scale).roundToInt().coerceAtLeast(1),
                     (cut.height*scale).roundToInt().coerceAtLeast(1),true)
-                try { writeBitmap(small,samples,filename) } finally { if(small !== cut) small.recycle() }
+                try {
+                    check(VisionMatcher.isInformative(pixels(small))) {
+                        "กรอบวัตถุไม่มีรายละเอียดพอ กรุณาเลือกบริเวณที่มีลวดลายหรือขอบที่ชัดเจน"
+                    }
+                    writeBitmap(small,samples,filename)
+                } finally { if(small !== cut) small.recycle() }
             } finally { if(cut !== original) cut.recycle() }
             val variant = CaptureVariant(filename,original.width,original.height, NormalizedRoi(
                 x.toDouble()/original.width,y.toDouble()/original.height,
@@ -154,12 +193,12 @@ class CaptureStore(private val context: Context) {
     }
     fun match(templateId: String, capture: File): TemplateMatch? {
         val t = templates().firstOrNull { it.id == templateId } ?: return null
-        val bitmap = decodeCapture(capture) ?: return null
+        val bitmap = decodeCapture(capture,VisionMatcher.MAX_EDGE) ?: return null
         val frame = try { pixels(bitmap) } finally { bitmap.recycle() }
         var best: TemplateMatch? = null
         t.variants.forEach { v ->
             val file = safeSample(v.filename) ?: return@forEach
-            val b = BitmapFactory.decodeFile(file.absolutePath) ?: return@forEach
+            val b = boundedDecode(file,VisionMatcher.MAX_EDGE,VisionMatcher.MAX_EDGE) ?: return@forEach
             val template = try { pixels(b) } finally { b.recycle() }
             val scale = min(frame.width.toDouble()/v.sourceWidth, frame.height.toDouble()/v.sourceHeight)
             val nominalW = ((v.crop.right-v.crop.left)*v.sourceWidth*scale).roundToInt()
