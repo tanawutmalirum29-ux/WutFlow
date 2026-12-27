@@ -32,9 +32,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** Transparent, explicitly launched consent gate. Each capture requests fresh
- * permission; no reused MediaProjection tokens or automatic screen capture.
- */
+/** Transparent consent gate. A token is exchanged once for a live projection. */
 class CaptureConsentActivity : Activity() {
     companion object {
         private const val REQUEST = 418
@@ -76,6 +74,10 @@ class CaptureConsentActivity : Activity() {
         val debug = intent.getBooleanExtra(EXTRA_DEBUG_CAPTURE,false)
         if (debug && !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false)) {
             CaptureStore.setStatus(this,"แคป Debug จากหน้าต่าง W เท่านั้น")
+            closeConsent()
+            return
+        }
+        if (ScreenCaptureService.requestShot(this, if(debug) CaptureMode.DEBUG else CaptureMode.NORMAL)) {
             closeConsent()
             return
         }
@@ -136,22 +138,44 @@ class CaptureConsentActivity : Activity() {
     }
 }
 
-/** Single-flight foreground MediaProjection session. One ImageReader and one
- * VirtualDisplay; no frame retained after writing selected full-frame PNG.
- * Projection, notification, display and reader are always disposed together.
- */
+/** A consent-scoped projection session. One VirtualDisplay is reused; its surface is detached between explicit screenshots. */
 class ScreenCaptureService : Service() {
     companion object {
         const val EXTRA_RESULT = "projection-result"
         const val EXTRA_DATA = "projection-data"
         private const val CHANNEL = "capture"
         private const val NOTICE_ID = 418
+        private const val ACTION_SHOT = "com.wutflow.app.CAPTURE_SHOT"
         private const val ACTION_STOP = "com.wutflow.app.CAPTURE_STOP"
         const val EXTRA_LEASE = "projection-lease"
         private val lease = CaptureLease()
-        val active: Boolean get() = lease.active
+        @Volatile private var sessionReady = false
+        val active: Boolean get() = sessionReady
+        fun requestShot(context: Context, mode: CaptureMode = CaptureMode.NORMAL): Boolean {
+            if (!sessionReady) return false
+            val token = lease.reserve(mode)
+            if (token == null) {
+                Toast.makeText(context,"กำลังแคปภาพอยู่",Toast.LENGTH_SHORT).show()
+                return true
+            }
+            FloatingOverlayService.suspendForCapture(context)
+            try {
+                context.startService(Intent(context,ScreenCaptureService::class.java)
+                    .setAction(ACTION_SHOT).putExtra(EXTRA_LEASE,token))
+                expireUnclaimedConsent(context.applicationContext,token)
+            } catch(e: Exception) {
+                releaseConsent(context,token)
+                CaptureStore.setStatus(context,"ส่งคำสั่งแคปไม่สำเร็จ")
+            }
+            return true
+        }
+        fun stopSession(context: Context) {
+            cancelPendingConsent(context)
+            CaptureStore.setStatus(context,"หยุดเซสชันแคปภาพแล้ว")
+            context.stopService(Intent(context,ScreenCaptureService::class.java))
+        }
         val captureInProgress: Boolean get() = lease.inProgress
-        fun reserveConsent(mode: CaptureMode = CaptureMode.NORMAL): Long? = lease.reserve(mode)
+        fun reserveConsent(mode: CaptureMode = CaptureMode.NORMAL): Long? = if(sessionReady) null else lease.reserve(mode)
         fun isConsentPending(token: Long): Boolean = lease.isPending(token)
         fun releaseConsent(context: Context, token: Long) {
             if (lease.releasePending(token)) FloatingOverlayService.restoreAfterCapture(context)
@@ -181,7 +205,9 @@ class ScreenCaptureService : Service() {
     private var received = false
     private var blankFrames = 0
     @Volatile private var cancelled = false
+    private var destroyed = false
     private var writing = false
+    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     private var receiverRegistered = false
     private var width = 0
     private var height = 0
@@ -195,7 +221,7 @@ class ScreenCaptureService : Service() {
     }
     private val callback = object : MediaProjection.Callback() {
         override fun onStop() {
-            if (!received) fail("หยุดแคปภาพ: ถอนสิทธิ์")
+            fail("หยุดแคปภาพ: ถอนสิทธิ์")
         }
         override fun onCapturedContentResize(width: Int, height: Int) {
             // Do not start another virtual display on a single-use token.
@@ -203,26 +229,39 @@ class ScreenCaptureService : Service() {
             // Some OEMs report app-content bounds excluding system insets
             // rather than display pixels. Reject orientation flips here and
             // actual display-size changes in captureFrame.
-            if (this@ScreenCaptureService.width > 0 && width > 0 && height > 0 &&
+            if (leaseToken != 0L && reader != null && this@ScreenCaptureService.width > 0 && width > 0 && height > 0 &&
                 ((width > height) != (this@ScreenCaptureService.width > this@ScreenCaptureService.height))) {
-                fail("หน้าจอหมุนระหว่างแคป กรุณาลองใหม่")
+                shotFailed("หน้าจอหมุนระหว่างแคป กรุณาลองใหม่")
             }
         }
     }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if(intent?.action == ACTION_STOP) {
-            if(leaseToken != 0L) fail("หยุดแคปภาพแล้ว") else stopSelf()
+            fail("หยุดเซสชันแคปภาพแล้ว")
             return START_NOT_STICKY
         }
-        if(leaseToken != 0L) return START_NOT_STICKY
+        if (leaseToken != 0L) return START_NOT_STICKY
         val token = intent?.getLongExtra(EXTRA_LEASE,0L) ?: 0L
-        val mode = lease.claimMode(token) ?: run { stopSelf(); return START_NOT_STICKY }
+        val mode = lease.claimMode(token) ?: run {
+            if(!sessionReady) stopSelf()
+            return START_NOT_STICKY
+        }
         leaseToken = token
         captureMode = mode
+        received = false
+        blankFrames = 0
+        writing = false
         try {
+            if (intent?.action == ACTION_SHOT) {
+                if (!sessionReady || display == null || cancelled) {
+                    fail("หมดเซสชันแคปภาพ กรุณาอนุญาตใหม่")
+                    return START_NOT_STICKY
+                }
+                scheduleShot(120L)
+                return START_NOT_STICKY
+            }
             createNotification()
-            CaptureStore.setStatus(this,if (captureMode == CaptureMode.DEBUG) "กำลังแคปภาพ Debug…" else "กำลังแคปภาพ…")
             blockedReason()?.let { fail(it); return START_NOT_STICKY }
             if (!receiverRegistered) {
                 val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
@@ -230,32 +269,49 @@ class ScreenCaptureService : Service() {
                 else @Suppress("DEPRECATION") registerReceiver(screenOff,filter)
                 receiverRegistered = true
             }
+            if(Build.VERSION.SDK_INT >= 29) {
+                val power = requireNotNull(getSystemService(PowerManager::class.java))
+                val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                    if(status >= PowerManager.THERMAL_STATUS_SEVERE) main.post { fail("เครื่องร้อนเกินไป หยุดเซสชันแคปภาพ") }
+                }
+                power.addThermalStatusListener(listener)
+                thermalListener = listener
+            }
             val result = intent?.getIntExtra(EXTRA_RESULT,Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
             val data = if(Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra(EXTRA_DATA,Intent::class.java)
                 else @Suppress("DEPRECATION") intent?.getParcelableExtra<Intent>(EXTRA_DATA)
             if(result != Activity.RESULT_OK || data == null) { fail("ไม่พบสิทธิ์แคปภาพ"); return START_NOT_STICKY }
             projection = requireNotNull(getSystemService(MediaProjectionManager::class.java)).getMediaProjection(result,data)
             projection?.registerCallback(callback,main)
-            FloatingOverlayService.suspendForCapture(this)
-            // Both modes hide overlay while the OS consent/task is visible.
-            // Debug then re-shows the actual W/plot surfaces under the held
-            // lease, before creating a VirtualDisplay. No painted-in frames.
-            main.postDelayed({
-                if (cancelled || leaseToken == 0L) return@postDelayed
-                blockedReason()?.let { fail(it); return@postDelayed }
-                if (captureMode == CaptureMode.DEBUG) {
-                    if (!FloatingOverlayService.showForDebugCapture(this)) {
-                        fail("แสดงหน้าต่าง Debug ไม่สำเร็จ ไม่บันทึกภาพ")
-                        return@postDelayed
-                    }
-                    main.postDelayed({ beginFrame() },650)
-                } else beginFrame()
-            },650)
-            main.postDelayed({ if(!received) fail(if (blankFrames > 0)
-                "ภาพว่างหรือมืดมาก ไม่บันทึกภาพ; ตรวจสิทธิ์และลองใหม่"
-                else "แคปภาพไม่สำเร็จหรือหน้าจอไม่ได้อนุญาต") },6500)
+            metrics()
+            // Android 14+ allows only one VirtualDisplay per projection. The
+            // surface can be detached while idle and resized/replaced per shot.
+            display = projection?.createVirtualDisplay("WutFlow capture session",width,height,dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,null,null)
+            check(display != null)
+            sessionReady = true
+            scheduleShot(650L)
         } catch(e: Exception) { fail("เปิดการแคปภาพไม่สำเร็จ") }
         return START_NOT_STICKY
+    }
+    private fun scheduleShot(delay: Long) {
+        CaptureStore.setStatus(this,if (captureMode == CaptureMode.DEBUG) "กำลังแคปภาพ Debug…" else "กำลังแคปภาพ…")
+        FloatingOverlayService.suspendForCapture(this)
+        val token = leaseToken
+        main.postDelayed({
+            if (cancelled || leaseToken != token) return@postDelayed
+            blockedReason()?.let { fail(it); return@postDelayed }
+            if (captureMode == CaptureMode.DEBUG) {
+                if (!FloatingOverlayService.showForDebugCapture(this)) {
+                    shotFailed("แสดงหน้าต่าง Debug ไม่สำเร็จ ไม่บันทึกภาพ")
+                    return@postDelayed
+                }
+                main.postDelayed({ if (leaseToken == token) beginFrame() },650)
+            } else beginFrame()
+        },delay)
+        main.postDelayed({ if(leaseToken == token && !received)
+            shotFailed(if (blankFrames > 0) "ภาพว่างหรือมืดมาก ไม่บันทึกภาพ; ตรวจสิทธิ์และลองใหม่"
+                else "แคปภาพไม่สำเร็จหรือหน้าจอไม่ได้อนุญาต") },6500)
     }
     private fun blockedReason(): String? {
         val power = getSystemService(PowerManager::class.java) ?: return "ไม่พบระบบจัดการพลังงาน"
@@ -284,10 +340,10 @@ class ScreenCaptureService : Service() {
     private fun debugReady(): Boolean = captureMode != CaptureMode.DEBUG ||
         FloatingOverlayService.isDebugCaptureReady(this)
     private fun beginFrame() {
-        if(cancelled || !active) return
+        if(cancelled || !active || leaseToken == 0L) return
         blockedReason()?.let { fail(it); return }
         if (!debugReady()) {
-            fail("หน้าต่างและกรอบ Debug ยังไม่พร้อม ไม่บันทึกภาพ")
+            shotFailed("หน้าต่างและกรอบ Debug ยังไม่พร้อม ไม่บันทึกภาพ")
             return
         }
         try {
@@ -295,18 +351,18 @@ class ScreenCaptureService : Service() {
             val r = ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2)
             reader = r
             r.setOnImageAvailableListener({ captureFrame(it) },main)
-            display = projection?.createVirtualDisplay("WutFlow single frame",width,height,dpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,r.surface,null,null)
-            check(display != null)
-        } catch(e: Exception) { fail("สร้างจอแคปภาพไม่สำเร็จ") }
+            val d = requireNotNull(display)
+            d.resize(width,height,dpi)
+            d.surface = r.surface
+        } catch(e: Exception) { fail("เชื่อมจอแคปภาพไม่สำเร็จ") }
     }
     private fun captureFrame(source: ImageReader) {
-        if(received || cancelled) { runCatching { source.acquireLatestImage()?.close() }; return }
+        if(received || cancelled || source !== reader || leaseToken == 0L) { runCatching { source.acquireLatestImage()?.close() }; return }
         blockedReason()?.let { fail(it); return }
-        if (!debugReady()) { fail("หน้าต่าง Debug หายระหว่างแคป ไม่บันทึกภาพ"); return }
+        if (!debugReady()) { shotFailed("หน้าต่าง Debug หายระหว่างแคป ไม่บันทึกภาพ"); return }
         val metrics = runCatching { realMetrics() }.getOrNull()
         if (metrics == null || sourceWidth != metrics.widthPixels || sourceHeight != metrics.heightPixels) {
-            fail("ขนาดหน้าจอเปลี่ยนระหว่างแคป กรุณาลองใหม่"); return
+            shotFailed("ขนาดหน้าจอเปลี่ยนระหว่างแคป กรุณาลองใหม่"); return
         }
         val image = try { source.acquireLatestImage() } catch(e: Exception) { null } ?: return
         var bitmap: Bitmap? = null
@@ -336,41 +392,55 @@ class ScreenCaptureService : Service() {
         } catch(e: Exception) { readFailed = true }
         catch(e: OutOfMemoryError) { readFailed = true }
         finally { runCatching { image.close() } }
-        if (readFailed) { bitmap?.recycle(); fail("อ่านภาพไม่สำเร็จหรือหน่วยความจำไม่พอ"); return }
+        if (readFailed) { bitmap?.recycle(); shotFailed("อ่านภาพไม่สำเร็จหรือหน่วยความจำไม่พอ"); return }
         val frame = bitmap ?: return
         if(cancelled) { frame.recycle(); return }
         received = true
-        // Release projection and display before disk compression. The key/lock
-        // receiver stays active until saving has ended.
-        releaseProjection()
+        detachReader()
         writing = true
+        val mode = captureMode
+        val dimensions = "${width}×${height}"
         writer.execute {
-            var file: java.io.File? = null
+            val store = CaptureStore(this)
+            var prepared: java.io.File? = null
+            var published: java.io.File? = null
+            var gallery: GalleryPublisher.Pending? = null
+            var galleryOk = false
             val error = runCatching {
-                if(!cancelled && blockedReason() == null) file = CaptureStore(this).prepareCapture(frame,captureMode)
+                if(!cancelled && blockedReason() == null) {
+                    prepared = store.prepareCapture(frame,mode)
+                    val p = requireNotNull(prepared)
+                    if(Build.VERSION.SDK_INT >= 29) gallery = runCatching { GalleryPublisher.stage(this,p) }.getOrNull()
+                    if(!cancelled && blockedReason() == null) {
+                        published = store.publishCapture(p)
+                        if(!cancelled && blockedReason() == null) {
+                            galleryOk = gallery?.let { runCatching { it.publish() }.getOrDefault(false) } ?: false
+                        }
+                    }
+                }
             }.exceptionOrNull()
             frame.recycle()
+            prepared?.let { store.discardPreparedCapture(it) }
+            if(!galleryOk) gallery?.discard()
             main.post {
                 writing = false
-                val blocked = blockedReason()
-                if(cancelled || blocked != null) {
-                    file?.let { CaptureStore(this).discardPreparedCapture(it) }
-                    if(!cancelled && blocked != null) CaptureStore.setStatus(this,blocked)
+                if(cancelled || blockedReason() != null) {
+                    published?.let { store.deleteCapture(it) }
+                    gallery?.discard()
+                    if (!cancelled) fail(blockedReason() ?: "หยุดแคปภาพ")
+                    else if(!destroyed) stopSelf()
+                    return@post
                 }
-                else if(error != null) CaptureStore.setStatus(this,error.message ?: "บันทึกภาพไม่สำเร็จ")
-                else if(file != null) {
-                    val prepared = file!!
-                    runCatching { CaptureStore(this).publishCapture(prepared) }
-                        .onSuccess { CaptureStore.setStatus(this,if(captureMode == CaptureMode.DEBUG)
-                            "แคปภาพ Debug แล้ว ${width}×${height} (ไม่ใช้วิเคราะห์)" else "แคปภาพแล้ว ${width}×${height}") }
-                        .onFailure {
-                            CaptureStore(this).discardPreparedCapture(prepared)
-                            CaptureStore.setStatus(this,it.message ?: "บันทึกภาพไม่สำเร็จ")
-                        }
+                val message = when {
+                    error != null -> error.message ?: "บันทึกภาพไม่สำเร็จ"
+                    published == null -> "ยกเลิกการบันทึกภาพ"
+                    else -> (if(mode == CaptureMode.DEBUG) "แคป Debug แล้ว (ไม่ใช้วิเคราะห์) " else "แคปภาพแล้ว ") +
+                        dimensions + if(galleryOk) " • แกลเลอรีและ WutFlow" else
+                            if(Build.VERSION.SDK_INT < 29) " • คลัง WutFlow (Android รุ่นเก่า)" else " • คลัง WutFlow; บันทึกแกลเลอรีไม่ได้"
                 }
-                else CaptureStore.setStatus(this,"ยกเลิกการบันทึกภาพ")
-                if(!cancelled) Toast.makeText(this,CaptureStore.status(this),Toast.LENGTH_SHORT).show()
-                stopSelf()
+                CaptureStore.setStatus(this,message)
+                Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
+                finishShot()
             }
         }
     }
@@ -380,41 +450,63 @@ class ScreenCaptureService : Service() {
         val stop = PendingIntent.getService(this,1,Intent(this,ScreenCaptureService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this,CHANNEL)
-            .setContentTitle(if(captureMode == CaptureMode.DEBUG) "WutFlow • Debug Capture" else "WutFlow • Screen Capture")
-            .setContentText("กำลังแคปภาพครั้งเดียวตามสิทธิ์ที่อนุญาต")
+            .setContentTitle("WutFlow • Screen Capture")
+            .setContentText("พร้อมแคปเมื่อสั่ง • หยุดเพื่อปิดสิทธิ์เซสชัน")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true).addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_menu_close_clear_cancel),"หยุด",stop).build())
             .build()
         if(Build.VERSION.SDK_INT >= 29) startForeground(NOTICE_ID,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         else startForeground(NOTICE_ID,notification)
     }
+    private fun finishShot() {
+        detachReader()
+        val token = leaseToken
+        leaseToken = 0L
+        if (lease.releaseActive(token)) FloatingOverlayService.restoreAfterCapture(this)
+    }
+    private fun shotFailed(message: String) {
+        if(cancelled || leaseToken == 0L || writing) return
+        CaptureStore.setStatus(this,message)
+        Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
+        finishShot()
+    }
     private fun fail(message: String) {
         if(cancelled) return
         cancelled = true
+        sessionReady = false
+        if (lease.cancelPending()) FloatingOverlayService.restoreAfterCapture(this)
         CaptureStore.setStatus(this,message)
         releaseProjection()
         if(!writing) stopSelf()
     }
-    private fun releaseProjection() {
+    private fun detachReader() {
         val r = reader; reader = null
+        runCatching { r?.setOnImageAvailableListener(null,null) }
+        runCatching { display?.surface = null }
+        runCatching { r?.close() }
+    }
+    private fun releaseProjection() {
+        detachReader()
         val d = display; display = null
         val p = projection; projection = null
-        runCatching { r?.setOnImageAvailableListener(null,null) }
         runCatching { d?.release() }
-        runCatching { r?.close() }
         runCatching { p?.unregisterCallback(callback) }
         runCatching { p?.stop() }
     }
     override fun onDestroy() {
-        if(!received || writing) cancelled = true
-        if(leaseToken != 0L && cancelled && CaptureStore.status(this).startsWith("กำลัง")) CaptureStore.setStatus(this,"หยุดแคปภาพแล้ว")
+        destroyed = true
+        cancelled = true
+        sessionReady = false
+        if (lease.cancelPending()) FloatingOverlayService.restoreAfterCapture(this)
+        if(CaptureStore.status(this).startsWith("กำลัง")) CaptureStore.setStatus(this,"หยุดเซสชันแคปภาพแล้ว")
         releaseProjection()
         if (lease.releaseActive(leaseToken)) FloatingOverlayService.restoreAfterCapture(this)
         leaseToken = 0L
         if(receiverRegistered) { unregisterReceiver(screenOff); receiverRegistered = false }
+        if(Build.VERSION.SDK_INT >= 29) thermalListener?.let {
+            getSystemService(PowerManager::class.java)?.removeThermalStatusListener(it)
+        }
         writer.shutdown()
-        // Do not remove the writer's final callback; it deletes output if
-        // capture was cancelled or stopped while compression was in progress.
         if(!writing) main.removeCallbacksAndMessages(null)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()

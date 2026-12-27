@@ -240,8 +240,9 @@ class MainActivity : Activity() {
                 startActivity(Intent(this@MainActivity, CaptureStudioActivity::class.java))
             })
             addBlock(button(tr("ถ่ายภาพหน้าจอ", "Capture screen")) {
-                startActivity(Intent(this@MainActivity, CaptureConsentActivity::class.java))
+                if (!ScreenCaptureService.requestShot(this@MainActivity)) startActivity(Intent(this@MainActivity, CaptureConsentActivity::class.java))
             })
+            addBlock(button(tr("หยุดสิทธิ์แคปภาพ","End capture session")) { ScreenCaptureService.stopSession(this@MainActivity) })
             addBlock(button(tr("คลังกรอบแปลง / Calibration", "Plot calibration library")) {
                 startActivity(Intent(this@MainActivity, PlotCalibrationActivity::class.java).putExtra("thai", thai))
             }, 0)
@@ -260,6 +261,9 @@ class MainActivity : Activity() {
             addBlock(label(tr("กรอกสิ่งที่เห็นหรือใช้คลังภาพช่วยตรวจสอบ เพื่อรับคำแนะนำ ไม่แตะเกมจริง", "Enter observations or inspect captured templates for recommendations. No game input."), 14f))
             addBlock(button(tr("เลือกเกม", "Choose a game"), true) {
                 startActivity(Intent(this@MainActivity, HayDayProfileActivity::class.java).putExtra("thai", thai))
+            })
+            addBlock(button(tr("แชร์ / นำเข้าโปรไฟล์", "Share / import profiles")) {
+                startActivity(Intent(this@MainActivity, ProfileTransferActivity::class.java).putExtra("thai", thai))
             })
             addBlock(button(tr("เปิดตัวช่วยวางแผน", "Open observation planner")) { page = 2; render(false) }, 0)
         }
@@ -491,7 +495,7 @@ class MainActivity : Activity() {
         }
         card(parent, tr("สิทธิ์และความเป็นส่วนตัว", "Permissions and privacy")) {
             addBlock(label(tr("อินเทอร์เน็ต: ไม่ร้องขอ", "Internet: not requested")))
-            addBlock(label(tr("จับภาพหน้าจอ: ขออนุญาตต่อครั้ง", "Screen capture: per-session Android consent")))
+            addBlock(label(tr("จับภาพหน้าจอ: ขออนุญาตครั้งเดียวต่อเซสชัน", "Screen capture: per-session Android consent")))
             addBlock(label(tr("หน้าต่างลอย: ", "Overlay: ") +
                 if (FloatingOverlayService.hasPermission(this@MainActivity)) tr("อนุญาต", "granted") else tr("ยังไม่อนุญาต", "not granted")))
             addBlock(label(tr("แตะหน้าจอผ่าน Accessibility: ยังไม่เปิดใช้ (P3)", "Accessibility gestures: not available (P3)")))

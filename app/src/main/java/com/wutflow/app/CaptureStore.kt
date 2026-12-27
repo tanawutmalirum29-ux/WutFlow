@@ -49,11 +49,13 @@ class CaptureStore(private val context: Context) {
     }
     // Analysis callers see only Normal captures. Debug screenshots are
     // deliberately opt-in for the local Capture Studio gallery.
-    fun captureFiles(includeDebug: Boolean = false): List<File> = captures.listFiles()?.filter {
-        it.isFile && it.extension == "png" && (includeDebug || CaptureMode.analysisEligible(it.name))
-    }?.sortedByDescending { it.lastModified() } ?: emptyList()
+    fun captureFiles(includeDebug: Boolean = false): List<File> = synchronized(gate) {
+        captures.listFiles()?.filter {
+            it.isFile && it.extension == "png" && (includeDebug || CaptureMode.analysisEligible(it.name))
+        }?.sortedByDescending { it.lastModified() } ?: emptyList()
+    }
     fun lastCapture(): File? = captureFiles().firstOrNull()
-    fun deleteCapture(file: File): Boolean = ownedCapture(file) && file.delete()
+    fun deleteCapture(file: File): Boolean = synchronized(gate) { ownedCapture(file) && file.delete() }
     private fun ownedCapture(file: File): Boolean = runCatching {
         file.isFile && file.canonicalFile.parentFile == captures.canonicalFile && file.extension == "png"
     }.getOrDefault(false)
@@ -175,6 +177,148 @@ class CaptureStore(private val context: Context) {
             updated
         } finally { original.recycle() }
     }
+
+    /** Export only IDs explicitly selected by the profile transfer UI.
+     * References are exact local Normal capture file names, never paths. */
+    fun exportTransfer(templateIds: Set<String>, referenceIds: Set<String>): CaptureTransfer = synchronized(gate) {
+        require(templateIds.size<=CaptureTransferCodec.MAX_TEMPLATES &&
+            referenceIds.size<=CaptureTransferCodec.MAX_REFERENCES)
+        val selected=templates().filter { it.id in templateIds }
+        require(selected.map { it.id }.toSet()==templateIds) { "ไม่พบเทมเพลตที่เลือก" }
+        require(selected.map { it.profile }.toSet().size<=1) { "เลือกเทมเพลตจากโปรไฟล์เดียวกัน" }
+        val entries=linkedMapOf<String,ByteArray>()
+        var total=0L
+        fun add(path:String,file:File) {
+            val limit=CaptureTransferCodec.entryLimit(path) ?: error("ชื่อไฟล์ภาพไม่ถูกต้อง")
+            val size=file.length()
+            require(size in 1..limit.toLong() && total+size<=CaptureTransferCodec.MAX_TOTAL_BYTES) {
+                "แพ็กภาพใหญ่เกินขนาด กรุณาลดจำนวนภาพอ้างอิง"
+            }
+            // Read exactly the checked number of bytes and reject changes.
+            val data=ByteArray(size.toInt())
+            file.inputStream().use { input ->
+                var at=0
+                while(at<data.size) {
+                    val n=input.read(data,at,data.size-at)
+                    require(n>0) { "ไฟล์ภาพเปลี่ยนระหว่างส่งออก" }
+                    at+=n
+                }
+                require(input.read()==-1) { "ไฟล์ภาพเปลี่ยนระหว่างส่งออก" }
+            }
+            require(entries.put(path,data)==null)
+            total+=data.size
+        }
+        for(t in selected)for(v in t.variants) {
+            require(CaptureTransferCodec.isSampleName(v.filename))
+            add("templates/${v.filename}",safeSample(v.filename) ?: error("ไม่พบภาพตัวอย่าง"))
+        }
+        for(id in referenceIds) {
+            require(CaptureTransferCodec.isReferenceName(id)) { "ภาพอ้างอิงต้องเป็นภาพปกติ ไม่ใช่ Debug" }
+            val file=File(captures,id);require(ownedCapture(file)) { "ไม่พบภาพอ้างอิงที่เลือก" }
+            add("references/$id",file)
+        }
+        CaptureTransferCodec.encode(selected,entries)
+    }
+
+    /** Validate first, then append a new copy of assets; never overwrite a
+     * local object or image. Existing source profile labels receive a unique
+     * Imported suffix. The callback applies the remapped profile settings;
+     * on an error all newly introduced files and metadata are rolled back.
+     * The caller must likewise roll back its own settings if it throws. */
+    fun importTransfer(transfer: CaptureTransfer, apply: (CaptureTransferIds)->Unit): CaptureTransferIds = synchronized(gate) {
+        val payload=CaptureTransferCodec.parse(transfer)
+        val old=templates()
+        require(old.size+payload.templates.size<=MAX_TEMPLATES) { "คลังวัตถุเต็ม ไม่ได้นำเข้า" }
+        require(captureFiles(includeDebug=true).size+payload.referenceIds.size<=MAX_CAPTURES) { "คลังภาพเต็ม ไม่ได้นำเข้า" }
+        val profileNames=old.map { it.profile }.toSet()
+        val source=payload.templates.firstOrNull()?.profile
+        var destination=source
+        if(source!=null && source in profileNames) {
+            var index=1
+            do {
+                val suffix=" (Imported $index)"
+                destination=source.take(60-suffix.length).trimEnd()+suffix
+                index++
+            } while(destination in profileNames)
+        }
+        val taken=old.map { it.id }.toMutableSet()
+        val templateMap=linkedMapOf<String,String>()
+        val referenceMap=linkedMapOf<String,String>()
+        val files=mutableListOf<File>()
+        val imported=mutableListOf<CaptureTemplate>()
+        val backup=File(root,"templates-import-${UUID.randomUUID()}.backup")
+        val hadData=data.isFile
+        var metadataPublished=false
+        var retainBackup=false
+        fun decoded(path:String,cap:Int):Bitmap {
+            val bytes=transfer.entries.getValue(path)
+            val options=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+            BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
+            require(options.outWidth in 1..cap && options.outHeight in 1..cap)
+            options.inJustDecodeBounds=false;options.inPreferredConfig=Bitmap.Config.ARGB_8888
+            val bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.size,options) ?: error("อ่าน PNG ไม่สำเร็จ")
+            if(bitmap.width !in 1..cap || bitmap.height !in 1..cap) { bitmap.recycle();error("ขนาด PNG ไม่ถูกต้อง") }
+            return bitmap
+        }
+        try {
+            // Preserve the original metadata as a rename-able backup so
+            // rollback doesn't need a new allocation/write on full storage.
+            if(payload.templates.isNotEmpty() && hadData) data.copyTo(backup)
+            for(t in payload.templates) {
+                var id=t.id
+                while(id in taken) id=UUID.randomUUID().toString()
+                taken.add(id);templateMap[t.id]=id
+                val variants=t.variants.map { v ->
+                    var filename:String
+                    do { filename="${UUID.randomUUID()}.png" } while(File(samples,filename).exists())
+                    val bitmap=decoded("templates/${v.filename}",VisionMatcher.MAX_EDGE)
+                    try {
+                        check(VisionMatcher.isInformative(pixels(bitmap))) { "ตัวอย่างวัตถุไม่ชัดเจน" }
+                        // Re-encode decoded pixels; no imported PNG metadata
+                        // or ancillary private fields are retained.
+                        files.add(writeBitmap(bitmap,samples,filename))
+                    } finally { bitmap.recycle() }
+                    v.copy(filename=filename)
+                }
+                imported.add(t.copy(id=id,profile=requireNotNull(destination),variants=variants))
+            }
+            for(id in payload.referenceIds) {
+                var filename:String
+                do { filename="${System.currentTimeMillis()}-${UUID.randomUUID()}.png" } while(File(captures,filename).exists())
+                val bitmap=decoded("references/$id",MAX_EDGE)
+                try {
+                    val expected=payload.referenceDimensions.getValue(id)
+                    require(bitmap.width==expected.first && bitmap.height==expected.second)
+                    files.add(writeBitmap(bitmap,captures,filename))
+                } finally { bitmap.recycle() }
+                referenceMap[id]=filename
+            }
+            if(imported.isNotEmpty()) {
+                saveMetadata(old+imported)
+                metadataPublished=true
+            }
+            val result=CaptureTransferIds(templateMap.toMap(),referenceMap.toMap())
+            apply(result)
+            return@synchronized result
+        } catch(failure:Throwable) {
+            // Do not remove images still referenced by metadata if a rare
+            // filesystem-level rollback failure prevents restoring the index.
+            var restored=true
+            if(metadataPublished) {
+                restored=if(hadData) backup.renameTo(data) else data.delete()
+                if(!restored) {
+                    retainBackup=true
+                    failure.addSuppressed(IllegalStateException("Template metadata rollback failed"))
+                }
+            }
+            if(restored) files.forEach { it.delete() }
+            throw failure
+        } finally {
+            // Keep a recovery backup only if the filesystem rejected rollback.
+            if(!retainBackup) backup.delete()
+        }
+    }
+
     fun deleteTemplate(id: String): Boolean = synchronized(gate) {
         val all = templates()
         val t = all.firstOrNull { it.id == id } ?: return@synchronized false

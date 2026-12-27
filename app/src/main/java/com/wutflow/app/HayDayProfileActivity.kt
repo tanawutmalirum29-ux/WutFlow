@@ -81,6 +81,7 @@ class HayDayProfileActivity : Activity() {
     }
     override fun onResume(){
         super.onResume()
+        if(!busy)restoreConfigurations()
         if(page==3&&!busy)refreshCatalog()
     }
     override fun onPause(){
@@ -172,6 +173,9 @@ class HayDayProfileActivity : Activity() {
             block(button(tr("วิเคราะห์ภาพ Hay Day ที่บันทึกไว้","Inspect saved Hay Day image")){go(3)})
             block(button(tr("ตั้งค่ากรอบแปลง / Calibration","Plot calibration")) {
                 startActivity(Intent(this@HayDayProfileActivity,PlotCalibrationActivity::class.java).putExtra("thai",thai))
+            })
+            block(button(tr("แชร์ / นำเข้าโปรไฟล์","Share / import profiles")) {
+                startActivity(Intent(this@HayDayProfileActivity,ProfileTransferActivity::class.java).putExtra("thai",thai))
             },0)
         }
         card(p,tr("ขอบเขตการใช้งาน","Execution boundary")){
