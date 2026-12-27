@@ -6,34 +6,34 @@
       "category": "animal",
       "name_th": "เล้าไก่",
       "name_en": "Chicken coop",
-      "version": 1,
+      "version": 2,
       "files": [
         {
           "path": "animals/chicken/object.json",
           "role": "definition",
           "state": "",
-          "bytes": 270,
-          "sha256": "88ba704506ea31d45d9ffe8e61d33359db405fab8f0eadca223c54c1bf486eea"
+          "bytes": 285,
+          "sha256": "b982fa2616c32e0aab059f7a40f1ff4dfcabad91c28bbbc56e19a138536829f3"
         }
       ],
-      "bytes": 270
+      "bytes": 285
     },
     {
       "id": "animal.cow",
       "category": "animal",
       "name_th": "คอกวัว",
       "name_en": "Cow pasture",
-      "version": 1,
+      "version": 2,
       "files": [
         {
           "path": "animals/cow/object.json",
           "role": "definition",
           "state": "",
-          "bytes": 258,
-          "sha256": "2e529f53cc3fded95a280e18db08a0a824e1b7e8abfab44fee86bbb5d04f16c1"
+          "bytes": 273,
+          "sha256": "d6dd16cd3edc470ad5a62dafd4b293b8e2566f7f8c6dbb498f758b1b9f40a3a7"
         }
       ],
-      "bytes": 258
+      "bytes": 273
     },
     {
       "id": "animal.pig",
@@ -273,5 +273,14 @@
       ],
       "bytes": 285
     }
-  ]
+  ],
+  "vision_ai": {
+    "id": "ai.mobilenetv3-small",
+    "category": "ai",
+    "name": "MobileNetV3 Small Vision",
+    "version": "1.1.0",
+    "manifest": "wutflow-vision/releases/1.1.0/manifest.json",
+    "bytes": 1893852,
+    "sha256": "f136606991d6b69cba4b2977bbe690296576d77ca268ae515553a150b3dec8b6"
+  }
 }

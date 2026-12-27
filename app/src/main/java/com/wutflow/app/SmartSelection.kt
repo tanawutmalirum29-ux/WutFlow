@@ -7,7 +7,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 internal data class Suggestion(val identity: Identity,val similarity: Int,val shapeMatches: Boolean = true)
-internal data class Recognition(val options: List<Suggestion>,val selected: Identity?,val known: List<Identity>)
+internal data class Recognition(val options: List<Suggestion>,val selected: Identity?,val known: List<Identity>,
+                                val candidates: List<Candidate> = emptyList(), val conflict: Boolean = false)
 
 /** Does not acquire a screen, persist the live frame or provide a camera correction. */
 internal class SmartSelection(private val files: File) {
@@ -17,7 +18,7 @@ internal class SmartSelection(private val files: File) {
     fun inspect(frame: HarvestFrame,reading: FarmReading,plan: FarmPlan,at: FarmCell,
                 item: FarmObject,extra: List<Prototype>,neural: LiteClassifier?,now: Long): Recognition? {
         val pose = reading.pose ?: return null
-        if (!reading.stable || !reading.scaleSafe || reading.confidence < 85) return null
+        if (!reading.calibrated || reading.frozen || !reading.stable || !reading.scaleSafe || reading.confidence < 85) return null
         val g = AnchorGeometry.from(plan,at,pose,frame.w,frame.h,item.copy(kind=Place.MACHINE)) ?: return null
         val features = ObjectFeatures.describe(frame,g.polygons)
         val ai = ObjectClassifier.train(plan,extra).predict(features)
@@ -40,6 +41,10 @@ internal class SmartSelection(private val files: File) {
         val lookup = definitions.associate { it.first.id to it.second }
         known += lookup.values
         known += plan.places.values.mapNotNull { it.identity }
+        VisionBrain.state?.let {
+            known += it.index.labels.map { candidate -> candidate.copy(state="") }
+            known += it.release.global.labels
+        }
         for ((obj,error) in nearest) {
             if (error > 75.0) continue
             val first = File(privateRoot,requireNotNull(obj.anchor).key+"/1")
@@ -84,7 +89,23 @@ internal class SmartSelection(private val files: File) {
         val match = neural?.predict(frame,g.subject,now)
         if (match != null) results += match
         val decision = decide(results,ai,known.distinctBy { it.id })
-        return if (match != null && match.identity.id != decision.selected?.id) decision.copy(selected=null) else decision
+        val vectors = VisionBrain.inspect(frame,g)
+        if (vectors == null && VisionBrain.state?.index?.samples?.isNotEmpty() == true) return null
+        // A visually similar reference cannot assert the current animal or crop state.
+        val best = vectors?.best?.copy(state="")
+        val conflict = (match != null && decision.selected?.id != match.identity.id) ||
+            (best != null && ((ai != null && !ObjectClassifier.compatible(best.kind,ai)) ||
+            results.any { it.similarity >= 85 && (!it.shapeMatches || !ObjectClassifier.compatible(it.identity.kind,best.kind) ||
+                (it.identity.category != "local" && it.identity.id != best.id) ||
+                (it.identity.state.isNotEmpty() && best.state.isNotEmpty() && it.identity.state != best.state)) }))
+        val selected = when {
+            conflict -> null
+            vectors != null -> best
+            else -> decision.selected
+        }
+        return decision.copy(selected=selected,candidates=vectors?.choices.orEmpty().map {
+            it.copy(label=it.label.copy(state=""))
+        },conflict=conflict)
     }
     companion object {
         fun decide(raw: List<Suggestion>,ai: Place?,known: List<Identity>): Recognition {

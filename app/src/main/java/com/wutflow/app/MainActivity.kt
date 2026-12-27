@@ -2,7 +2,6 @@ package com.wutflow.app
 
 import android.app.Activity
 import android.app.ActivityManager
-import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -19,6 +18,19 @@ import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
+    // Activity.getPreferences() uses the fully-qualified class name in suffixed APKs.
+    // Keep the service, launcher and libraries on the same file in every build variant.
+    private val settings by lazy {
+        val shared = getSharedPreferences("MainActivity",MODE_PRIVATE)
+        if (localClassName != "MainActivity") {
+            val legacy = getPreferences(MODE_PRIVATE)
+            for (key in listOf("thai",FloatingOverlayService.DEBUG_MODE)) {
+                if (!shared.contains(key) && legacy.contains(key))
+                    shared.edit().putBoolean(key,legacy.getBoolean(key,false)).apply()
+            }
+        }
+        shared
+    }
     private var page = 0
     private var thai = true
     private var debug = false
@@ -50,8 +62,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        thai = getPreferences(Context.MODE_PRIVATE).getBoolean("thai", true)
-        debug = getPreferences(MODE_PRIVATE).getBoolean(FloatingOverlayService.DEBUG_MODE, false)
+        // Let the launcher paint before the first LiteRT and SQLite warm-up.
+        val app = applicationContext
+        window.decorView.post { if (VisionBrain.state == null) VisionBrain.refresh(app) }
+        thai = settings.getBoolean("thai", true)
+        debug = settings.getBoolean(FloatingOverlayService.DEBUG_MODE, false)
         savedInstanceState?.let { b ->
             resumeOverlay = b.getBoolean("resumeOverlay")
             page = b.getInt("page").coerceIn(0, 2)
@@ -99,7 +114,7 @@ class MainActivity : Activity() {
         }
         debug = useDebug
         page = 0
-        getPreferences(MODE_PRIVATE).edit().putBoolean(FloatingOverlayService.DEBUG_MODE, debug).apply()
+        settings.edit().putBoolean(FloatingOverlayService.DEBUG_MODE, debug).apply()
         render(false)
     }
 
@@ -211,7 +226,7 @@ class MainActivity : Activity() {
         val ui = LauncherViews(this, thai)
         val header = ui.header(debug, {
             thai = !thai
-            getPreferences(MODE_PRIVATE).edit().putBoolean("thai", thai).apply()
+            settings.edit().putBoolean("thai", thai).apply()
             render()
         }, ::changeMode)
         val config = resources.configuration
@@ -239,13 +254,16 @@ class MainActivity : Activity() {
         } else {
             content.addBlock(ui.banner(), 14)
             val running = FloatingOverlayService.isRunning()
-            card(content, tr("ใช้งานในเกม", "In-game controls")) {
-                addBlock(label(tr("เปิด Hay Day แล้วแตะปุ่ม W ลอยบนจอ เลือกโปรไฟล์เพื่อเก็บเกี่ยวหรือปลูกข้าวสาลีในเกม",
-                    "Open Hay Day and tap the floating W to select a profile to harvest or sow wheat."), 15f, subtle), 14)
+            card(content, tr("ผังฟาร์มและ AI", "Farm map and AI") + "  ·  " + BuildConfig.VERSION_NAME) {
+                addBlock(label(tr("แตะ W เลือกวางผังฟาร์มหรือครอบป้าย จัดกริดให้ตรงแล้วล็อกผังกับเกม หรือเลือกโปรไฟล์เก็บเกี่ยว",
+                    "Tap W for Map farm or Frame board. Align and lock the grid, or choose a harvest profile."), 15f, subtle), 14)
                 addBlock(button(if (running) tr("กลับเข้า Hay Day", "Return to Hay Day")
                     else tr("เปิด W และเข้าเกม", "Open W and game"), true) {
                     if (running) enterGame() else startOverlay()
                 }.apply { isEnabled = !startingOverlay }, 0)
+                addBlock(button(tr("ความจำ AI","AI memory")) {
+                    startActivity(Intent(this@MainActivity,VisionMemoryActivity::class.java))
+                })
                 if (running) addBlock(button(tr("ปิดหน้าต่าง W", "Close W")) {
                     FloatingOverlayService.stop(this@MainActivity)
                 }, 0)
@@ -294,8 +312,14 @@ class MainActivity : Activity() {
             }.apply { isEnabled = !startingOverlay }, 0)
         }
         card(parent, tr("ผังฟาร์ม", "Farm map")) {
+            addBlock(button(tr("เทียบซูมจาก 2 ภาพ","Compare zoom from 2 images"),true) {
+                startActivity(Intent(this@MainActivity,ZoomCheckActivity::class.java))
+            })
             addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
                 startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
+            })
+            addBlock(button(tr("ความจำ AI","AI memory")) {
+                startActivity(Intent(this@MainActivity,VisionMemoryActivity::class.java))
             })
             addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
                 startActivity(Intent(this@MainActivity,AnchorLibraryActivity::class.java))

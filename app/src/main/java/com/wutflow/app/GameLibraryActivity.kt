@@ -20,7 +20,7 @@ class GameLibraryActivity : Activity() {
     private fun tr(th: String,en: String) = if (thai) th else en
     private val worker = Executors.newSingleThreadExecutor()
     private val packs by lazy {
-        VisionPacks(filesDir,if (BuildConfig.APPLICATION_ID.endsWith(".gridtest")) "codex/farm-world-grid" else "main")
+        VisionPacks(filesDir,if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID != "com.wutflow.app") "codex/smart-vision-040" else "main")
     }
     private val ink = Color.rgb(20,57,49)
     private val green = Color.rgb(19,109,83)
@@ -127,6 +127,14 @@ class GameLibraryActivity : Activity() {
             category = key; render()
         })
         body.addView(HorizontalScrollView(this).apply { addView(tabs) })
+        if (category.isEmpty() || category == "ai") {
+            val release = VisionBrain.state?.release
+            val info = release?.let { "v"+it.version+" · "+size(it.bytes.toLong())+" · "+tr("พร้อมใช้","Ready") }
+                ?: tr("ตรวจสถานะ","Check status")
+            body.addView(button("MobileNetV3 Small Vision · "+info) {
+                startActivity(android.content.Intent(this,VisionMemoryActivity::class.java))
+            })
+        }
         val items = catalog.filter { category.isEmpty() || it.category == category }
         body.addView(LinearLayout(this).apply {
             addView(button(tr("เลือกทั้งหมวด","Select category")) {
@@ -135,7 +143,7 @@ class GameLibraryActivity : Activity() {
             addView(button(tr("ล้างการเลือก","Clear selection"),ink) { selected.clear(); render() },
                 LinearLayout.LayoutParams(0,-2,1f))
         })
-        if (items.isEmpty()) body.addView(label(if (catalog.isEmpty()) tr("กดตรวจเวอร์ชันเพื่อรับรายการครั้งแรก",
+        if (items.isEmpty() && category != "ai") body.addView(label(if (catalog.isEmpty()) tr("กดตรวจเวอร์ชันเพื่อรับรายการครั้งแรก",
             "Check GitHub to download the initial catalog.") else tr("ยังไม่มีชุดในหมวดนี้","No packs in this category yet.")))
         for (pack in items) {
             val name = pack.name(thai)

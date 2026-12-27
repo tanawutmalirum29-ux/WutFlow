@@ -15,6 +15,7 @@ internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val th
     var recognizing: FarmObject? = null
     var recognition: Recognition? = null
     var gridVisible = false
+    var boardHint: BoardFrame? = null
     var target: FarmCell? = null
     var hint: LocationHint? = null
     var relocating: FarmCell? = null
@@ -44,7 +45,7 @@ internal class HarvestRunner(
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val search = MapSearch()
-    private val tracker = FarmTracker(request.farm?.board,request.farm?.restorable == true)
+    private val tracker = FarmTracker(request.farm?.board,request.farm?.restorable == true,request.boardHint)
     private val training = FarmLearning()
     private val cadence = FrameCadence()
     private var requestedAt = 0L
@@ -209,8 +210,20 @@ internal class HarvestRunner(
                 val choice = if (identifying != null && mode == HarvestMode.LEARN && bubble == null)
                     selection?.inspect(frame,requireNotNull(reading),requireNotNull(registry),requireNotNull(cell),identifying,hybrid.extra,hybrid.neural,SystemClock.elapsedRealtime())
                     else null
-                val sample = if (mode == HarvestMode.LEARN && bubble == null && identifying == null)
+                val captured = if (mode == HarvestMode.LEARN && bubble == null && identifying == null)
                     training.observe(frame,requireNotNull(reading),requireNotNull(pending),requireNotNull(cell),displayWidth,displayHeight) else null
+                // A weak re-teach must leave the last confirmed anchor untouched. New objects
+                // have no prior label, so they still learn from one explicit confirmation.
+                val sample = captured?.takeIf { learned ->
+                    val old = registry?.places?.get(request.relocating ?: learned.cell)
+                    val geometry = learned.pictures.last().geometry
+                    val expected = geometry.item.label
+                    if (old?.anchor == null || request.compareOnly) true
+                    else if (VisionBrain.state?.live?.labels?.any { it.id == expected.id } == true)
+                        VisionBrain.inspect(frame,geometry,expected.ground)?.best?.id == expected.id
+                    else true
+                }
+                if (captured != null && sample == null) training.reset()
                 val ready = mode != HarvestMode.MAP && mode != HarvestMode.LEARN && area != null &&
                     (reading == null || (reading.stable && reading.calibrated && reading.scaleSafe && !reading.frozen))
                 val soil = if (ready && (planting || inspect)) PlantVision.inspect(frame,requireNotNull(area)) else null
@@ -250,8 +263,9 @@ internal class HarvestRunner(
                             request.recognizing = null
                             finish(when {
                                 choice == null -> tr("ให้เห็นครบทุกช่องแล้วลองใหม่","Show all cells and retry")
+                                choice.conflict -> tr("ผลตรวจขัดแย้ง • ตรวจภาพและเลือกเอง","Conflicting results • review manually")
                                 choice.selected != null -> tr("ตรวจพบ • ยืนยันก่อนบันทึก","Review the suggestion before saving")
-                                choice.options.isEmpty() -> tr("เลือกชนิดเอง หรือเพิ่มชุดในคลังข้อมูลเกม","Choose a type or install a game pack")
+                                choice.candidates.isEmpty() -> tr("ยังไม่รู้จัก • ตั้งชื่อหรือเลือกชนิด","Unknown • name or select a type")
                                 else -> tr("ยังไม่แน่ใจ • เลือกจากรายการ","Uncertain • select a candidate")
                             })
                             return@post

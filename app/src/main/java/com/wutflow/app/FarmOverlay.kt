@@ -211,25 +211,27 @@ internal class FarmOverlay(
             pen.color = Color.rgb(35,255,147)
             drawObject(cell,item)
         }
-        if (state.boardMatched && state.visible != null && state.reference != null) {
-            // Keep the target box at 100%, even while the board and lattice change scale.
-            val cx = (state.visible.cx * dw).toFloat()
-            val cy = (state.visible.cy * dh).toFloat()
-            val w = (state.reference.width * dw).toFloat()
-            val h = (state.reference.height * dh).toFloat()
-            val rise = w*.49f
+        fun drawBoard(box: BoardFrame, color: Int, dashed: Boolean) {
             path.reset()
-            path.moveTo(cx-w/2, cy-h/2+rise)
-            path.lineTo(cx+w/2, cy-h/2)
-            path.lineTo(cx+w/2, cy+h/2-rise)
-            path.lineTo(cx-w/2, cy+h/2)
+            BoardGuide.corners(box,viewport).forEachIndexed { i,p ->
+                if (i == 0) path.moveTo(px(p),py(p)) else path.lineTo(px(p),py(p))
+            }
             path.close()
-            pen.color = tint
             pen.style = Paint.Style.STROKE
-            pen.strokeWidth = density
-            pen.pathEffect = guide
+            pen.color = color
+            pen.strokeWidth = density * if (dashed) 2f else 1.5f
+            pen.pathEffect = if (dashed) guide else null
             canvas.drawPath(path,pen)
             pen.pathEffect = null
+        }
+        val target = state.reference
+        val seen = state.visible
+        if (state.boardMatched && seen != null && target != null) {
+            drawBoard(seen,Color.CYAN,false)
+            drawBoard(target.copy(cx=seen.cx,cy=seen.cy),Color.YELLOW,true)
+        } else {
+            val expected = state.pendingBoard ?: target?.transform(pose)
+            if (expected != null) drawBoard(expected,Color.rgb(38,183,255),true)
         }
         canvas.restore()
     }

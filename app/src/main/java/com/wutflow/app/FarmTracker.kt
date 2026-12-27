@@ -10,15 +10,16 @@ internal data class FarmReading(
     val confidence: Int = 100, val anchors: Int = 0,
     val level: CalibrationLevel = CalibrationLevel.TRACKED, val frozen: Boolean = false,
     val errorFraction: Double? = null, val corrections: Map<String,FarmPose> = emptyMap(),
-    val recentAnchor: Boolean = false
+    val recentAnchor: Boolean = false, val pendingBoard: BoardFrame? = null
 ) {
-    val calibrated get() = pose != null && confidence >= 75 && level != CalibrationLevel.CONFLICT
+    val calibrated get() = pendingBoard == null && pose != null && confidence >= 75 && level != CalibrationLevel.CONFLICT
     val scaleSafe get() = zoomOK || (calibrated && (anchors > 0 || recentAnchor) && pose != null && (visible == null || boardMatched) && pose.scale in .55..1.65)
-    val zoomOK get() = pose != null && pose.scale in .96..1.04 && (visible == null || boardMatched)
+    val zoomOK get() = pendingBoard == null && pose != null && pose.scale in .96..1.04 && (visible == null || boardMatched)
 }
 
 /** One per projection, confined to the vision worker. No screenshot is kept between frames. */
-internal class FarmTracker(private val saved: BoardFrame? = null, private val restoring: Boolean = saved != null) {
+internal class FarmTracker(private val saved: BoardFrame? = null, private val restoring: Boolean = saved != null,
+                           private val hint: BoardFrame? = null) {
     private data class Key(val scene: Scene, val pose: FarmPose)
     private var reference = saved
     private var last: Key? = null
@@ -52,7 +53,10 @@ internal class FarmTracker(private val saved: BoardFrame? = null, private val re
         val local = prior?.scene?.match(scene)
         var pose = local?.let { prior.pose.then(it.pose) }
         var matches = local?.votes ?: 0
-        val board = BoardVision.near(frame,mask,reference,pose,tick)
+        // A hand-drawn outline is a search window, never a confirmed camera anchor.
+        val expected = if (reference == null) hint?.transform(pose ?: FarmPose()) else null
+        val board = if (expected == null) BoardVision.near(frame,mask,reference,pose,tick)
+            else BoardVision.near(frame,mask,expected,FarmPose(),1)?.takeIf { BoardGuide.matches(expected,it) }
         val anchor = board?.let { reference?.align(it) }
         // A fast fling can remove all overlap. Never rebase the world on the new screen.
         if (pose == null && anchor == null && first != null && first !== prior) {
@@ -94,7 +98,8 @@ internal class FarmTracker(private val saved: BoardFrame? = null, private val re
             previous = null
             still = 0
             return FarmReading(null,reference,board,false,0,false,confidence=0,
-                level=if (fix.level == CalibrationLevel.CONFLICT) fix.level else CalibrationLevel.LOST)
+                level=if (fix.level == CalibrationLevel.CONFLICT) fix.level else CalibrationLevel.LOST,
+                pendingBoard=if (reference == null) hint else null)
         }
         val old = previous
         val delta = old?.inverse()?.then(current)
@@ -134,6 +139,6 @@ internal class FarmTracker(private val saved: BoardFrame? = null, private val re
         }.toMap()
         return FarmReading(current,reference,board,still >= 2,matches,anchor != null || acquired,lastMove,
             confidence,count,if (acquired) CalibrationLevel.LOCAL else fix.level,repeated >= 1,
-            local?.error?.div(frame.w),shifts,recent)
+            local?.error?.div(frame.w),shifts,recent,if (reference == null) hint?.transform(current) else null)
     }
 }
