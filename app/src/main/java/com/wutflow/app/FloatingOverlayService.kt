@@ -193,6 +193,7 @@ class FloatingOverlayService : Service() {
             return START_NOT_STICKY
         }
         if (captureGate.isSuspended()) suspendCapture()
+        else if (captureHidden && pendingLaunchToken == 0L) restoreCapture()
         else if (currentView == null && !captureHidden) showOverlay()
         handler.removeCallbacks(guard)
         if (!stopping) handler.post(guard)
@@ -213,8 +214,10 @@ class FloatingOverlayService : Service() {
         handler.removeCallbacksAndMessages(null)
         detachWindow()
         stopCapture()
-        if (registered) unregisterReceiver(lockReceiver)
-        if (Build.VERSION.SDK_INT >= 29) thermalListener?.let { power.removeThermalStatusListener(it) }
+        if (registered) runCatching { unregisterReceiver(lockReceiver) }
+        if (Build.VERSION.SDK_INT >= 29) thermalListener?.let { listener ->
+            runCatching { power.removeThermalStatusListener(listener) }
+        }
         thermalListener = null
         if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
         foreground = false
@@ -237,7 +240,7 @@ class FloatingOverlayService : Service() {
     // Explicit component in this app. Capture service releases its MediaProjection on destruction.
     private fun stopCapture() {
         captureGate.invalidateConsent()
-        ScreenCaptureService.cancelPendingConsent(this)
+        runCatching { ScreenCaptureService.cancelPendingConsent(this) }
         try {
             stopService(Intent(this, ScreenCaptureService::class.java))
         } catch (_: RuntimeException) { /* already stopped or unavailable */ }
@@ -258,6 +261,7 @@ class FloatingOverlayService : Service() {
         handler.removeCallbacks(recoverPendingLaunch)
         pendingLaunchToken = 0L
         captureHidden = false
+        if (!foreground) return
         if (!hasPermission(this) || !power.isInteractive || keyguard.isKeyguardLocked || tooHot()) emergencyStop()
         else showOverlay()
     }
@@ -367,7 +371,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun showOverlay() {
-        if (stopping || captureHidden || captureGate.isSuspended()) return
+        if (!foreground || stopping || captureHidden || captureGate.isSuspended()) return
         try {
             replaceWindow()
         } catch (_: RuntimeException) {
@@ -375,6 +379,7 @@ class FloatingOverlayService : Service() {
         }
     }
 
+    @SuppressLint("RtlHardcoded")
     private fun replaceWindow() {
         detachWindow()
         val (screenWidth, screenHeight) = safeScreen()
@@ -389,7 +394,6 @@ class FloatingOverlayService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT).apply {
             // Drag coordinates are physical screen x/y, even on RTL devices.
-            @SuppressLint("RtlHardcoded")
             gravity = Gravity.TOP or Gravity.LEFT
             title = "WutFlow Floating"
             x = point.x
@@ -739,7 +743,7 @@ class FloatingOverlayService : Service() {
 
         /** Capture owner may suspend even when the overlay service is not running. */
         fun suspendForCapture(@Suppress("UNUSED_PARAMETER") context: Context) {
-            captureGate.suspend()
+            captureGate.hold()
             val service = active ?: return
             if (Looper.myLooper() == Looper.getMainLooper()) service.suspendCapture()
             else service.handler.post { if (captureGate.isSuspended()) service.suspendCapture() }
