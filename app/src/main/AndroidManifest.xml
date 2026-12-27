@@ -34,6 +34,7 @@
         <activity android:name=".CaptureStudioActivity" android:exported="false" />
         <activity android:name=".FlowStudioActivity" android:exported="false" />
         <activity android:name=".HayDayProfileActivity" android:exported="false" />
+        <activity android:name=".PlotCalibrationActivity" android:exported="false" />
         <service android:name=".FloatingOverlayService"
             android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

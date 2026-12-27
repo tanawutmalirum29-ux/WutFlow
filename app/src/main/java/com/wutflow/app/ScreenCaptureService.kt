@@ -39,6 +39,7 @@ class CaptureConsentActivity : Activity() {
     companion object {
         private const val REQUEST = 418
         const val EXTRA_FROM_OVERLAY = "wutflow.capture.fromOverlay"
+        const val EXTRA_DEBUG_CAPTURE = "wutflow.capture.debug"
     }
     private var accepted = false
     private var leaseToken = 0L
@@ -70,7 +71,15 @@ class CaptureConsentActivity : Activity() {
             if (!ScreenCaptureService.isConsentPending(leaseToken)) closeConsent()
             return
         }
-        leaseToken = ScreenCaptureService.reserveConsent() ?: run {
+        // Only the explicitly chosen overlay action can request a Debug
+        // frame. Studio/main capture remains Normal by default.
+        val debug = intent.getBooleanExtra(EXTRA_DEBUG_CAPTURE,false)
+        if (debug && !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false)) {
+            CaptureStore.setStatus(this,"แคป Debug จากหน้าต่าง W เท่านั้น")
+            closeConsent()
+            return
+        }
+        leaseToken = ScreenCaptureService.reserveConsent(if (debug) CaptureMode.DEBUG else CaptureMode.NORMAL) ?: run {
             Toast.makeText(this,"กำลังแคปภาพอยู่",Toast.LENGTH_SHORT).show()
             closeConsent()
             return
@@ -142,7 +151,7 @@ class ScreenCaptureService : Service() {
         private val lease = CaptureLease()
         val active: Boolean get() = lease.active
         val captureInProgress: Boolean get() = lease.inProgress
-        fun reserveConsent(): Long? = lease.reserve()
+        fun reserveConsent(mode: CaptureMode = CaptureMode.NORMAL): Long? = lease.reserve(mode)
         fun isConsentPending(token: Long): Boolean = lease.isPending(token)
         fun releaseConsent(context: Context, token: Long) {
             if (lease.releasePending(token)) FloatingOverlayService.restoreAfterCapture(context)
@@ -165,6 +174,7 @@ class ScreenCaptureService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val writer = Executors.newSingleThreadExecutor()
     private var leaseToken = 0L
+    private var captureMode = CaptureMode.NORMAL
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
@@ -207,11 +217,12 @@ class ScreenCaptureService : Service() {
         }
         if(leaseToken != 0L) return START_NOT_STICKY
         val token = intent?.getLongExtra(EXTRA_LEASE,0L) ?: 0L
-        if (!lease.claim(token)) { stopSelf(); return START_NOT_STICKY }
+        val mode = lease.claimMode(token) ?: run { stopSelf(); return START_NOT_STICKY }
         leaseToken = token
+        captureMode = mode
         try {
             createNotification()
-            CaptureStore.setStatus(this,"กำลังแคปภาพ…")
+            CaptureStore.setStatus(this,if (captureMode == CaptureMode.DEBUG) "กำลังแคปภาพ Debug…" else "กำลังแคปภาพ…")
             blockedReason()?.let { fail(it); return START_NOT_STICKY }
             if (!receiverRegistered) {
                 val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
@@ -226,8 +237,20 @@ class ScreenCaptureService : Service() {
             projection = requireNotNull(getSystemService(MediaProjectionManager::class.java)).getMediaProjection(result,data)
             projection?.registerCallback(callback,main)
             FloatingOverlayService.suspendForCapture(this)
-            // Consent UI/activity and overlay must disappear before any captured frame.
-            main.postDelayed({ beginFrame() },650)
+            // Both modes hide overlay while the OS consent/task is visible.
+            // Debug then re-shows the actual W/plot surfaces under the held
+            // lease, before creating a VirtualDisplay. No painted-in frames.
+            main.postDelayed({
+                if (cancelled || leaseToken == 0L) return@postDelayed
+                blockedReason()?.let { fail(it); return@postDelayed }
+                if (captureMode == CaptureMode.DEBUG) {
+                    if (!FloatingOverlayService.showForDebugCapture(this)) {
+                        fail("แสดงหน้าต่าง Debug ไม่สำเร็จ ไม่บันทึกภาพ")
+                        return@postDelayed
+                    }
+                    main.postDelayed({ beginFrame() },650)
+                } else beginFrame()
+            },650)
             main.postDelayed({ if(!received) fail(if (blankFrames > 0)
                 "ภาพว่างหรือมืดมาก ไม่บันทึกภาพ; ตรวจสิทธิ์และลองใหม่"
                 else "แคปภาพไม่สำเร็จหรือหน้าจอไม่ได้อนุญาต") },6500)
@@ -258,9 +281,15 @@ class ScreenCaptureService : Service() {
         height = (d.heightPixels*ratio).roundToInt().coerceAtLeast(1)
         dpi = d.densityDpi
     }
+    private fun debugReady(): Boolean = captureMode != CaptureMode.DEBUG ||
+        FloatingOverlayService.isDebugCaptureReady(this)
     private fun beginFrame() {
         if(cancelled || !active) return
         blockedReason()?.let { fail(it); return }
+        if (!debugReady()) {
+            fail("หน้าต่างและกรอบ Debug ยังไม่พร้อม ไม่บันทึกภาพ")
+            return
+        }
         try {
             metrics()
             val r = ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2)
@@ -274,6 +303,7 @@ class ScreenCaptureService : Service() {
     private fun captureFrame(source: ImageReader) {
         if(received || cancelled) { runCatching { source.acquireLatestImage()?.close() }; return }
         blockedReason()?.let { fail(it); return }
+        if (!debugReady()) { fail("หน้าต่าง Debug หายระหว่างแคป ไม่บันทึกภาพ"); return }
         val metrics = runCatching { realMetrics() }.getOrNull()
         if (metrics == null || sourceWidth != metrics.widthPixels || sourceHeight != metrics.heightPixels) {
             fail("ขนาดหน้าจอเปลี่ยนระหว่างแคป กรุณาลองใหม่"); return
@@ -317,7 +347,7 @@ class ScreenCaptureService : Service() {
         writer.execute {
             var file: java.io.File? = null
             val error = runCatching {
-                if(!cancelled && blockedReason() == null) file = CaptureStore(this).prepareCapture(frame)
+                if(!cancelled && blockedReason() == null) file = CaptureStore(this).prepareCapture(frame,captureMode)
             }.exceptionOrNull()
             frame.recycle()
             main.post {
@@ -331,7 +361,8 @@ class ScreenCaptureService : Service() {
                 else if(file != null) {
                     val prepared = file!!
                     runCatching { CaptureStore(this).publishCapture(prepared) }
-                        .onSuccess { CaptureStore.setStatus(this,"แคปภาพแล้ว ${width}×${height}") }
+                        .onSuccess { CaptureStore.setStatus(this,if(captureMode == CaptureMode.DEBUG)
+                            "แคปภาพ Debug แล้ว ${width}×${height} (ไม่ใช้วิเคราะห์)" else "แคปภาพแล้ว ${width}×${height}") }
                         .onFailure {
                             CaptureStore(this).discardPreparedCapture(prepared)
                             CaptureStore.setStatus(this,it.message ?: "บันทึกภาพไม่สำเร็จ")
@@ -349,7 +380,7 @@ class ScreenCaptureService : Service() {
         val stop = PendingIntent.getService(this,1,Intent(this,ScreenCaptureService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this,CHANNEL)
-            .setContentTitle("WutFlow • Screen Capture")
+            .setContentTitle(if(captureMode == CaptureMode.DEBUG) "WutFlow • Debug Capture" else "WutFlow • Screen Capture")
             .setContentText("กำลังแคปภาพครั้งเดียวตามสิทธิ์ที่อนุญาต")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true).addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_menu_close_clear_cancel),"หยุด",stop).build())

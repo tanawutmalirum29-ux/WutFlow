@@ -124,7 +124,7 @@ class PrototypeDeviceTest {
             assertTrue("Disposable emulator launcher visible", eventually { device.currentPackageName != context.packageName })
             device.waitForIdle(1_000)
             bubble().click()
-            val capture = findText("แคปหน้าจอ")
+            val capture = findText("แคปปกติ • ซ่อน W")
             val header = findText("WutFlow • ลากย้าย / แตะย่อ")
             val headerRect = Rect(header.visibleBounds)
             val overlaid = shot("04-overlay-on-target")
@@ -159,7 +159,8 @@ class PrototypeDeviceTest {
             // capture studio. Verify the studio reads the stored PNG.
             click("หยุดหน้าต่างลอย")
             assertTrue(eventually { !visibleOverlay() })
-            click("เปิดคลังภาพและตรวจจับ")
+            scrollTo("เปิดคลังภาพและตรวจจับ")
+        click("เปิดคลังภาพและตรวจจับ")
             assertTrue(device.wait(Until.hasObject(By.text("Screen Capture Studio")), 8_000))
             shot("06-capture-studio")
         } finally { cleanup() }
@@ -203,6 +204,49 @@ class PrototypeDeviceTest {
                 device.hasObject(By.textContains("เสร็จครบหนึ่งรอบ"))
             })
             shot("08-hayday-first-feature")
+        } finally { cleanup() }
+    }
+
+    private fun scrollTo(label: String) {
+        repeat(6) {
+            if(device.hasObject(By.text(label))) return
+            device.swipe(device.displayWidth / 2, (device.displayHeight * .81).toInt(),
+                device.displayWidth / 2, (device.displayHeight * .27).toInt(), 18)
+        }
+        assertTrue("Missing " + label, device.hasObject(By.text(label)))
+    }
+
+    @Test fun plotDebugCapture() {
+        try {
+            device.setOrientationNatural()
+            val target = listOf("com.google.android.calculator", "com.android.calculator2",
+                "com.google.android.deskclock", "com.android.deskclock", "com.android.chrome")
+                .firstOrNull { context.packageManager.getLaunchIntentForPackage(it) != null }
+                ?: error("No launchable emulator fixture app")
+            // Disposable emulator test preference only; normal users select their app in W.
+            context.getSharedPreferences("floating_overlay", android.content.Context.MODE_PRIVATE)
+                .edit().putString("target",target).putString("target_label","Emulator fixture").commit()
+            main()
+            click("เปิดหน้าต่างลอย")
+            assertTrue(eventually { visibleOverlay() })
+            bubble().click()
+            click("Debug • กรอบแปลงเดียว")
+            assertTrue("Live calibration outline attached", eventually {
+                device.executeShellCommand("dumpsys window windows").contains("WutFlow Plot Outline")
+            })
+            assertTrue("External fixture app visible", eventually { device.currentPackageName != context.packageName })
+            shot("09-debug-live-outline")
+            bubble().click()
+            click("แคป Debug • ติด W/กรอบ")
+            consent()
+            val store=CaptureStore(context)
+            assertTrue("Real debug capture stored", eventually(20_000) {
+                store.captureFiles(includeDebug=true).any { it.name.endsWith("-debug.png") }
+            })
+            val file = store.captureFiles(includeDebug=true).first { it.name.endsWith("-debug.png") }
+            assertFalse("Debug PNG excluded from analysis gallery", store.captureFiles().contains(file))
+            file.copyTo(File(evidence,"10-debug-captured.png"),overwrite=true)
+            assertTrue("Overlay restored after debug", eventually { visibleOverlay() })
         } finally { cleanup() }
     }
 

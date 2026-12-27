@@ -47,8 +47,11 @@ class CaptureStore(private val context: Context) {
         private fun json(r: NormalizedRoi): JSONObject = JSONObject()
             .put("l",r.left).put("t",r.top).put("r",r.right).put("b",r.bottom)
     }
-    fun captureFiles(): List<File> = captures.listFiles()?.filter { it.isFile && it.extension == "png" }
-        ?.sortedByDescending { it.lastModified() } ?: emptyList()
+    // Analysis callers see only Normal captures. Debug screenshots are
+    // deliberately opt-in for the local Capture Studio gallery.
+    fun captureFiles(includeDebug: Boolean = false): List<File> = captures.listFiles()?.filter {
+        it.isFile && it.extension == "png" && (includeDebug || CaptureMode.analysisEligible(it.name))
+    }?.sortedByDescending { it.lastModified() } ?: emptyList()
     fun lastCapture(): File? = captureFiles().firstOrNull()
     fun deleteCapture(file: File): Boolean = ownedCapture(file) && file.delete()
     private fun ownedCapture(file: File): Boolean = runCatching {
@@ -56,13 +59,13 @@ class CaptureStore(private val context: Context) {
     }.getOrDefault(false)
     /** Compression does not make the file visible in the gallery. Only the
      * current capture owner publishes on its main-thread completion check. */
-    fun prepareCapture(bitmap: Bitmap): File {
+    fun prepareCapture(bitmap: Bitmap, mode: CaptureMode = CaptureMode.NORMAL): File {
         require(bitmap.width in 1..MAX_EDGE && bitmap.height in 1..MAX_EDGE)
-        check(captureFiles().size < MAX_CAPTURES) { "คลังภาพเต็ม กรุณาลบภาพเก่าก่อน (สูงสุด $MAX_CAPTURES)" }
+        check(captureFiles(includeDebug=true).size < MAX_CAPTURES) { "คลังภาพเต็ม กรุณาลบภาพเก่าก่อน (สูงสุด $MAX_CAPTURES)" }
         // Clean only abandoned unpublished temporaries, never gallery PNGs.
         captures.listFiles()?.filter { it.isFile && it.name.endsWith(".png.pending") &&
             System.currentTimeMillis()-it.lastModified() > 600000L }?.forEach { it.delete() }
-        val staged = File(captures,"${System.currentTimeMillis()}-${UUID.randomUUID()}.png.pending")
+        val staged = File(captures,"${System.currentTimeMillis()}-${UUID.randomUUID()}${mode.suffix}.png.pending")
         try {
             staged.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
             return staged
@@ -74,7 +77,7 @@ class CaptureStore(private val context: Context) {
     fun discardPreparedCapture(file: File): Boolean = ownedPending(file) && file.delete()
     fun publishCapture(prepared: File): File = synchronized(gate) {
         require(ownedPending(prepared))
-        check(captureFiles().size < MAX_CAPTURES) { "คลังภาพเต็ม กรุณาลบภาพเก่าก่อน (สูงสุด $MAX_CAPTURES)" }
+        check(captureFiles(includeDebug=true).size < MAX_CAPTURES) { "คลังภาพเต็ม กรุณาลบภาพเก่าก่อน (สูงสุด $MAX_CAPTURES)" }
         val target = File(captures,prepared.name.removeSuffix(".pending"))
         check(!target.exists() && prepared.renameTo(target)) { "บันทึก PNG ไม่สำเร็จ" }
         target
@@ -134,6 +137,7 @@ class CaptureStore(private val context: Context) {
     }
     fun saveTemplate(file: File, name: String, profile: String, crop: NormalizedRoi,
                      searchRoi: NormalizedRoi, threshold: Double): CaptureTemplate = synchronized(gate) {
+        require(CaptureMode.analysisEligible(file.name)) { "ภาพ Debug ใช้ตรวจ UI เท่านั้น กรุณาแคปภาพปกติสำหรับเทมเพลต" }
         require(name.isNotBlank() && profile.isNotBlank() && name.length <= 60 && profile.length <= 60)
         require(crop.valid() && searchRoi.valid() && threshold.isFinite() && threshold in .5..1.0)
         val all = templates().toMutableList()
@@ -192,6 +196,7 @@ class CaptureStore(private val context: Context) {
         } finally { if(scaled !== bitmap) scaled.recycle() }
     }
     fun match(templateId: String, capture: File): TemplateMatch? {
+        if (!CaptureMode.analysisEligible(capture.name)) return null
         val t = templates().firstOrNull { it.id == templateId } ?: return null
         val bitmap = decodeCapture(capture,VisionMatcher.MAX_EDGE) ?: return null
         val frame = try { pixels(bitmap) } finally { bitmap.recycle() }
