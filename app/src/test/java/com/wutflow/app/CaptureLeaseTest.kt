@@ -39,4 +39,36 @@ class CaptureLeaseTest {
         assertTrue(lease.releaseActive(token))
         assertFalse(lease.releaseActive(token))
     }
+
+    @Test fun captureModeBelongsToConsentNotLaterRequest() {
+        val lease=CaptureLease()
+        val debug=lease.reserve(CaptureMode.DEBUG)!!
+        assertNull(lease.reserve(CaptureMode.NORMAL))
+        assertNull(lease.claimMode(debug+1))
+        assertEquals(CaptureMode.DEBUG,lease.claimMode(debug))
+        assertNull(lease.claimMode(debug))
+        assertTrue(lease.releaseActive(debug))
+        val normal=lease.reserve()!!
+        assertEquals(CaptureMode.NORMAL,lease.claimMode(normal))
+    }
+    @Test fun cancelledDebugConsentCannotLeakIntoNewNormalCapture() {
+        val lease=CaptureLease()
+        val debug=lease.reserve(CaptureMode.DEBUG)!!
+        assertTrue(lease.cancelPending())
+        val normal=lease.reserve()!!
+        assertNull(lease.claimMode(debug))
+        assertFalse(lease.releasePending(debug))
+        assertEquals(CaptureMode.NORMAL,lease.claimMode(normal))
+    }
+    @Test fun debugFilesAreExcludedFromAnalysisEvenAfterPublish() {
+        assertEquals("",CaptureMode.NORMAL.suffix)
+        assertEquals("-debug",CaptureMode.DEBUG.suffix)
+        assertTrue(CaptureMode.analysisEligible("1700-abc.png"))
+        assertFalse(CaptureMode.analysisEligible("1700-abc-debug.png"))
+        assertFalse(CaptureMode.analysisEligible("1700-abc-debug.png.pending"))
+        assertFalse(CaptureMode.analysisEligible("1700-abc.png.pending"))
+        assertTrue(CaptureMode.isDebugFilename("1700-abc-debug.png"))
+        assertTrue(CaptureMode.isDebugFilename("1700-abc-debug.png.pending"))
+        assertFalse(CaptureMode.isDebugFilename("1700-abc.png"))
+    }
 }
