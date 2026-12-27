@@ -90,7 +90,7 @@ class AnchorLibraryActivity : Activity() {
     }
 
     private fun notifyUser(value: String) = Toast.makeText(this,value,Toast.LENGTH_LONG).show()
-    private fun name(cell: FarmCell,obj: FarmObject) = tr(obj.kind.th,obj.kind.en) +
+    private fun name(cell: FarmCell,obj: FarmObject) = obj.label.name(thai) +
         "  ·  X ${cell.col}  Y ${cell.row}  ·  ${obj.columns}×${obj.rows}  ·  ${obj.count}" + tr(" ช่อง"," cells")
 
     private data class Record(val plan: FarmPlan?,val folder: File?,val history: List<Drift>, val extra: Int)
@@ -218,6 +218,13 @@ class AnchorLibraryActivity : Activity() {
         if (extra < 0) label(tr("อ่านโมเดลไม่ได้ • ลบหรือนำเข้าใหม่","Model unreadable • remove or reinstall."))
         if (count < 2 && extra <= 0) label(tr("ยืนยันอย่างน้อย 2 ประเภทเพื่อช่วยตรวจภาพ เช่น ดินว่างและถนน",
             "Teach at least two categories, such as soil and road."))
+        if (items.isNotEmpty()) button(tr("ส่งออกภาพอ้างอิงพร้อมพิกัด","Export references with coordinates")) {
+            AlertDialog.Builder(this).setMessage(tr(
+                "ไฟล์ ZIP มีภาพจริง ภาพรอบข้าง กริด และพิกัดฟาร์มส่วนตัว ตรวจสอบก่อนแชร์",
+                "This ZIP includes original images, context, overlays and private world coordinates. Review before sharing."))
+                .setNegativeButton(android.R.string.cancel,null)
+                .setPositiveButton(android.R.string.ok) { _,_ -> chooseTrainingFile(true,true) }.show()
+        }
         if (items.isNotEmpty()) button(tr("ส่งออกชุดฝึกในเครื่อง","Save training ZIP locally")) {
             AlertDialog.Builder(this).setMessage(tr(
                 "ส่งออกภาพต้นฉบับที่ตัดแล้วทุกจุด ชื่อประเภท และข้อมูลจำแนกภาพไปยังไฟล์ที่เลือก เก็บไฟล์นี้ไว้ส่วนตัว",
@@ -231,12 +238,12 @@ class AnchorLibraryActivity : Activity() {
         }
     }
 
-    private fun chooseTrainingFile(writing: Boolean) {
+    private fun chooseTrainingFile(writing: Boolean, privateMap: Boolean = false) {
         val request = Intent(if (writing) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY,true)
         request.type = if (writing) "application/zip" else "*/*"
-        if (writing) request.putExtra(Intent.EXTRA_TITLE,"WutFlow-training.zip")
-        runCatching { startActivityForResult(request,if (writing) 11 else 12) }
+        if (writing) request.putExtra(Intent.EXTRA_TITLE,if (privateMap) "WutFlow-references.zip" else "WutFlow-training.zip")
+        runCatching { startActivityForResult(request,if (privateMap) 13 else if (writing) 11 else 12) }
             .onFailure { notifyUser(tr("เปิดตัวเลือกไฟล์ไม่ได้","File picker unavailable")) }
     }
 
@@ -246,14 +253,16 @@ class AnchorLibraryActivity : Activity() {
         val uri = data?.data ?: return
         if (result != RESULT_OK || uri.scheme != "content") return
         when (request) {
-            11 -> worker.execute {
+            11,13 -> worker.execute {
                 val saved = runCatching {
                     FarmStore(this).use { db ->
-                        requireNotNull(contentResolver.openOutputStream(uri,"wt")).use { FarmModels.export(db,it) }
+                        requireNotNull(contentResolver.openOutputStream(uri,"wt")).use {
+                            if (request == 13) FarmModels.exportReferences(db,it) else FarmModels.export(db,it)
+                        }
                     }
                 }.isSuccess
                 runOnUiThread {
-                    if (!isDestroyed) notifyUser(if (saved) tr("บันทึกชุดฝึกแล้ว","Training set saved")
+                    if (!isDestroyed) notifyUser(if (saved) tr("บันทึก ZIP แล้ว","ZIP saved")
                         else tr("ส่งออกไม่สำเร็จ ตรวจพื้นที่ว่างและลบไฟล์ที่ไม่ครบ","Export failed. Check storage and discard partial files."))
                 }
             }
@@ -313,6 +322,20 @@ class AnchorLibraryActivity : Activity() {
     }
 
     private fun detail(cell: FarmCell,item: FarmObject,record: Record,token: Int) {
+        val identity = item.label
+        label(identity.id+"  ·  "+identity.category+"  "+identity.state)
+        button(tr("ตั้งชื่อส่วนตัว","Set private name"),ink) {
+            val field = android.widget.EditText(this).apply { setSingleLine(); setText(identity.name(thai)) }
+            AlertDialog.Builder(this).setView(field).setTitle(tr("ชื่อในฟาร์ม","Farm name"))
+                .setNegativeButton(android.R.string.cancel,null)
+                .setPositiveButton(android.R.string.ok) { _,_ ->
+                    val name = field.text.toString().trim()
+                    if (name.length in 1..60 && name.none(Char::isISOControl)) {
+                        val id = if (identity.id.startsWith("custom.")) identity.id else "custom."+java.util.UUID.randomUUID()
+                        update(cell,item,item.copy(identity=identity.copy(id=id,th=name,en=name)))
+                    } else notifyUser(tr("ใช้ชื่อ 1–60 ตัวอักษร","Use 1–60 characters"))
+                }.show()
+        }
         button(tr("แคปใหม่ในเกม","Recapture in game")) { openFarm(record.plan,cell) }
         button(tr("ลบจุดอ้างอิง","Remove landmark"),red) {
             AlertDialog.Builder(this).setMessage(tr("ลบจุดนี้ ภาพทั้งหมดและประวัติของจุดนี้หรือไม่",
@@ -330,11 +353,13 @@ class AnchorLibraryActivity : Activity() {
                 fun read(file: File) = requireNotNull(BitmapFactory.decodeFile(file.absolutePath))
                 val original = read(File(first,"original.png"))
                 val recent = read(File(root,"latest.png").takeIf { it.isFile } ?: File(last,"original.png"))
-                val pairs = listOf(tr("ต้นฉบับ","Original") to original,
+                val pairs = mutableListOf(tr("ต้นฉบับ","Original") to original,
                     tr("กริดและมุม","Grid and corners") to read(File(first,"grid_overlay.png")),
                     tr("ขอบ","Edges") to read(File(first,"edges.png")),
                     tr("ภาพล่าสุดที่ยืนยัน","Latest confirmed crop") to recent,
                     tr("ความต่างจากภาพแรก","Difference from first crop") to difference(original,recent))
+                val upright = File(first,"object.png")
+                if (upright.isFile) pairs.add(1,tr("ตัววัตถุเหนือฐาน","Object above base") to read(upright))
                 val meta = JSONObject(File(last,"anchor.json").readText()).getJSONObject("reference")
                 val origin = meta.getJSONArray("contextOrigin")
                 Triple(pairs,read(File(last,"context.png")),OverlayPoint(origin.getInt(0),origin.getInt(1)))

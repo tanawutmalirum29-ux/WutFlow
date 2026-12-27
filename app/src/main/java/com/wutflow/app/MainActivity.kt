@@ -263,6 +263,9 @@ class MainActivity : Activity() {
                         .onFailure { Toast.makeText(this@MainActivity, tr("เปิดการตั้งค่า Android ด้วยตนเอง", "Open Android settings manually"), Toast.LENGTH_LONG).show() }
                 }, 0)
             }
+            content.addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
+                startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
+            })
             content.addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
                 startActivity(Intent(this,AnchorLibraryActivity::class.java))
             })
@@ -291,6 +294,9 @@ class MainActivity : Activity() {
             }.apply { isEnabled = !startingOverlay }, 0)
         }
         card(parent, tr("ผังฟาร์ม", "Farm map")) {
+            addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
+                startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
+            })
             addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
                 startActivity(Intent(this@MainActivity,AnchorLibraryActivity::class.java))
             })
@@ -325,7 +331,7 @@ class MainActivity : Activity() {
             addBlock(button(tr("เปิดตัวช่วยวางแผน", "Open observation planner")) { page = 1; render(false) }, 0)
         }
         card(parent, tr("ข้อมูลและสิทธิ์", "Privacy and permissions")) {
-            addBlock(label(tr("ทำงานในเครื่อง ไม่ใช้บัญชีเกม ไม่ส่งภาพ ขอสิทธิ์จับภาพและหน้าต่างลอยเฉพาะเมื่อคุณเลือก", "Local only: no game account, no image uploads. Overlay and capture require your explicit consent."), 14f))
+            addBlock(label(tr("ทำงานในเครื่อง ไม่ใช้บัญชีเกม ไม่ส่งภาพ ขอสิทธิ์จับภาพและหน้าต่างลอยเฉพาะเมื่อคุณเลือก", "On-device vision. No game image uploads. Explicit catalog requests contact GitHub."), 14f))
             addBlock(button(tr("ตรวจสถานะเครื่อง", "View diagnostics")) { page = 2; render(false) }, 0)
         }
     }
@@ -379,7 +385,7 @@ class MainActivity : Activity() {
             addBlock(label("WutFlow ${BuildConfig.VERSION_NAME}"), 0)
         }
         card(parent, tr("สิทธิ์และความเป็นส่วนตัว", "Permissions and privacy")) {
-            addBlock(label(tr("อินเทอร์เน็ต: ไม่ร้องขอ", "Internet: not requested")))
+            addBlock(label(tr("อินเทอร์เน็ต • ใช้เมื่อตรวจคลังหรือดาวน์โหลดจาก GitHub", "Internet • explicit GitHub catalog checks and downloads")))
             addBlock(label(tr("จับภาพหน้าจอ: ขออนุญาตครั้งเดียวต่อเซสชัน", "Screen capture: per-session Android consent")))
             addBlock(label(tr("หน้าต่างลอย: ", "Overlay: ") +
                 if (FloatingOverlayService.hasPermission(this@MainActivity)) tr("อนุญาต", "granted") else tr("ยังไม่อนุญาต", "not granted")))

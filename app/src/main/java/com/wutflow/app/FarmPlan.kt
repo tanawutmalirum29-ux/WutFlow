@@ -43,7 +43,9 @@ internal enum class Place(val th: String, val en: String, val weight: Int, val d
 }
 
 internal data class FarmObject(val kind: Place, val columns: Int = 1, val rows: Int = 1,
-                              val anchor: VisualAnchor? = null, val shape: Set<FarmCell> = emptySet()) {
+                              val anchor: VisualAnchor? = null, val shape: Set<FarmCell> = emptySet(),
+                              val identity: Identity? = null) {
+    val label get() = identity ?: Identity.local(kind)
     init {
         require(columns in 1..128 && rows in 1..128)
         require(if (shape.isEmpty()) columns*rows <= 512 else shape.size <= 512 && shape.all {
@@ -197,7 +199,7 @@ internal data class FarmPlan(
             .put("seed", JSONArray(field.seed.corners.map { JSONArray(listOf(it.x, it.y)) }))
             .put("bounds", JSONArray(listOf(field.top, field.bottom, field.left, field.right)))
             .put("board", board?.let { JSONArray(listOf(it.cx,it.cy,it.width,it.height)) } ?: JSONObject.NULL)
-            .put("places", JSONArray(places.map { (cell, place) -> JSONArray(listOf(cell.col,cell.row,place.kind.name,place.columns,place.rows,place.shapeJson())) }))
+            .put("places", JSONArray(places.map { (cell, place) -> JSONArray(listOf(cell.col,cell.row,place.kind.name,place.columns,place.rows,place.shapeJson(),place.identity?.json() ?: JSONObject.NULL)) }))
             .toString()
     }
 
@@ -230,7 +232,7 @@ internal data class FarmPlan(
                 for (i in 0 until array.length()) {
                     val a = array.getJSONArray(i)
                     val cell = FarmCell(a.getInt(0),a.getInt(1))
-                    plan = requireNotNull(plan.put(cell,FarmObject(Place.valueOf(a.getString(2)),a.getInt(3),a.getInt(4),shape=decodeShape(a.getJSONArray(5)))))
+                    plan = requireNotNull(plan.put(cell,FarmObject(Place.valueOf(a.getString(2)),a.getInt(3),a.getInt(4),shape=decodeShape(a.getJSONArray(5)),identity=a.optJSONObject(6)?.let(Identity::parse))))
                 }
                 plan
             }.getOrNull()

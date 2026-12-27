@@ -18,7 +18,7 @@ internal data class GridPolygon(val cell: FarmCell,val corners: List<OverlayPoin
 internal class AnchorGeometry private constructor(
     val cell: FarmCell, val item: FarmObject, val pose: FarmPose, val w: Int, val h: Int,
     val polygons: List<GridPolygon>, val boundary: List<OverlayPoint>, val crop: CropRegion,
-    val context: CropRegion, val margin: Int
+    val context: CropRegion, val margin: Int, val subject: CropRegion
 ) {
     fun metadata(displayWidth: Int, displayHeight: Int): String {
         fun pair(x: Int,y: Int) = JSONArray(listOf(x,y))
@@ -34,13 +34,14 @@ internal class AnchorGeometry private constructor(
         val ref = JSONObject().put("zoom",pose.scale).put("translation",JSONArray(listOf(pose.x,pose.y)))
             .put("corners",corners).put("center",center).put("cropOrigin",pair(crop.x,crop.y))
             .put("cropSize",pair(crop.width,crop.height)).put("contextOrigin",pair(context.x,context.y))
+            .put("objectOrigin",pair(subject.x,subject.y)).put("objectSize",pair(subject.width,subject.height))
             .put("contextSize",pair(context.width,context.height)).put("searchMargin",margin)
             .put("coordinates","corners and center in crop pixels, origins in frame pixels, translation in frame fractions")
-        return JSONObject().put("version",1).put("id","grid_${cell.col}_${cell.row}").put("type",item.kind.name)
+        return JSONObject().put("version",1).put("id","grid_${cell.col}_${cell.row}").put("type",item.kind.name).put("object",item.label.json())
             .put("displayPx",pair(displayWidth,displayHeight)).put("framePx",pair(w,h))
             .put("worldGrid",grid).put("reference",ref)
             .put("images",JSONObject().put("original","original.png").put("overlay","grid_overlay.png")
-                .put("context","context.png").put("edges","edges.png")).toString(2)
+                .put("object","object.png").put("context","context.png").put("edges","edges.png")).toString(2)
     }
 
     companion object {
@@ -60,9 +61,13 @@ internal class AnchorGeometry private constructor(
             val crop = CropRegion(left,top,right-left+1,bottom-top+1)
             val pad = maxOf(6,maxOf(crop.width,crop.height)/4)
             val x = maxOf(0,left-pad)
-            val y = maxOf(0,top-pad)
+            // The upright part of a machine may rise above its ground footprint.
+            val lift = if (obj.kind.plot || obj.kind == Place.ROAD || obj.kind == Place.WATER) 0
+                else minOf(top,maxOf(crop.height*3/4,crop.width/2))
+            val subject = CropRegion(left,top-lift,crop.width,crop.height+lift)
+            val y = maxOf(0,subject.y-pad)
             val context = CropRegion(x,y,minOf(w,right+pad+1)-x,minOf(h,bottom+pad+1)-y)
-            return AnchorGeometry(cell,obj,pose,w,h,polygons,project(obj.footprint(plan.field,cell)),crop,context,pad)
+            return AnchorGeometry(cell,obj,pose,w,h,polygons,project(obj.footprint(plan.field,cell)),crop,context,pad,subject)
         }
     }
 }
@@ -80,7 +85,10 @@ internal object AnchorImages {
     fun render(f: HarvestFrame,g: AnchorGeometry,dw: Int,dh: Int): ReferencePicture {
         val box = g.crop
         val c = g.context
+        val objectBox = g.subject
         val files = mutableMapOf<String,ByteArray>()
+        files["object.png"] = png(Bitmap.createBitmap(f.rgb,objectBox.y*f.w+objectBox.x,f.w,
+            objectBox.width,objectBox.height,Bitmap.Config.ARGB_8888))
         files["context.png"] = png(Bitmap.createBitmap(f.rgb,c.y*f.w+c.x,f.w,c.width,c.height,Bitmap.Config.ARGB_8888))
         val region = Path()
         for (poly in g.polygons) {

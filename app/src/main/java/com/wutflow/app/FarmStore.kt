@@ -11,7 +11,7 @@ internal data class Drift(val time: Long, val dx: Double, val dy: Double, val zo
 
 /** The registry points only at complete, immutable sets of private crops. */
 internal class FarmStore(context: Context, name: String = "farm.db") :
-    SQLiteOpenHelper(context.applicationContext,name,null,1) {
+    SQLiteOpenHelper(context.applicationContext,name,null,2) {
     private val root = File(context.filesDir,"$name-anchors")
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -19,15 +19,16 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
         db.execSQL("""CREATE TABLE objects (
             x INTEGER NOT NULL, y INTEGER NOT NULL, kind TEXT NOT NULL,
             width INTEGER NOT NULL, height INTEGER NOT NULL, shape TEXT NOT NULL,
-            features BLOB, anchor_id TEXT, PRIMARY KEY(x,y))""")
+            features BLOB, anchor_id TEXT, identity TEXT, PRIMARY KEY(x,y))""")
         db.execSQL("""CREATE TABLE drift (
             id INTEGER PRIMARY KEY, anchor_id TEXT NOT NULL, time INTEGER NOT NULL,
             dx REAL NOT NULL, dy REAL NOT NULL, zoom REAL NOT NULL)""")
         db.execSQL("CREATE INDEX by_anchor ON drift(anchor_id,id)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
-        error("Unsupported farm database version")
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE objects ADD COLUMN identity TEXT")
+    }
 
     fun load(): FarmPlan? = synchronized(gate) {
         val db = readableDatabase
@@ -35,13 +36,14 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
             if (it.moveToFirst()) it.getString(0) else return null
         }
         var plan = requireNotNull(FarmPlan.decode(geometry))
-        db.rawQuery("SELECT x,y,kind,width,height,features,shape FROM objects",null).use { rows ->
+        db.rawQuery("SELECT x,y,kind,width,height,features,shape,identity FROM objects",null).use { rows ->
             require(rows.count <= FarmPlan.MAX_PLACES)
             while (rows.moveToNext()) {
                 val origin = FarmCell(rows.getInt(0),rows.getInt(1))
                 val obj = FarmObject(Place.valueOf(rows.getString(2)),rows.getInt(3),rows.getInt(4),
                     if (rows.isNull(5)) null else VisualAnchor.decode(rows.getBlob(5)),
-                    decodeShape(JSONArray(rows.getString(6))))
+                    decodeShape(JSONArray(rows.getString(6))),
+                    if (rows.isNull(7)) null else Identity.parse(org.json.JSONObject(rows.getString(7))))
                 plan = requireNotNull(plan.put(origin,obj))
             }
         }
@@ -68,7 +70,7 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
                 for ((i,picture) in learned.pictures.withIndex()) {
                     val slot = File(fresh,(i+1).toString())
                     check(slot.mkdir())
-                    for (file in listOf("original.png","grid_overlay.png","edges.png","context.png","anchor.json")) {
+                    for (file in listOf("original.png","grid_overlay.png","edges.png","context.png","object.png","anchor.json")) {
                         File(slot,file).writeBytes(picture.files.getValue(file))
                     }
                 }
@@ -86,6 +88,7 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
                         put("x",cell.col)
                         put("y",cell.row)
                         put("kind",obj.kind.name)
+                        obj.identity?.let { put("identity",it.json().toString()) }
                         put("width",obj.columns)
                         put("height",obj.rows)
                         put("shape",obj.shapeJson().toString())

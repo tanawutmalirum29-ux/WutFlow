@@ -56,6 +56,34 @@ internal object FarmModels {
         check(!file.exists() || file.delete())
     }
 
+    /** Separate opt-in archive for curating reference packs. Contains farm coordinates. */
+    fun exportReferences(store: FarmStore,output: OutputStream) {
+        val plan = requireNotNull(store.load())
+        var count = 0
+        ZipOutputStream(output.buffered()).use { zip ->
+            for ((_,item) in plan.places) {
+                val anchor = item.anchor ?: continue
+                val root = store.directory(anchor.key)
+                val id = ++count
+                for (slot in 1..5) {
+                    val folder = File(root,slot.toString())
+                    if (!folder.isDirectory) continue
+                    for (name in listOf("original.png","grid_overlay.png","object.png","edges.png","context.png","anchor.json")) {
+                        val source = File(folder,name)
+                        if (!source.isFile && name == "object.png") continue
+                        zip.putNextEntry(ZipEntry("object-$id/$slot/$name"))
+                        if (name == "anchor.json") {
+                            val json = org.json.JSONObject(source.readText()).put("object",item.label.json())
+                            zip.write(json.toString(2).toByteArray())
+                        } else source.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                }
+            }
+            check(count > 0)
+        }
+    }
+
     /** User-initiated export. Keep context, coordinates, camera history and overlay out of training. */
     fun export(store: FarmStore, output: OutputStream) {
         val plan = requireNotNull(store.load())

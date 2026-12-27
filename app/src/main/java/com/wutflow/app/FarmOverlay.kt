@@ -176,14 +176,13 @@ internal class FarmOverlay(
         for ((cell,item) in farm.places) {
             if (cell.col+item.columns < left || cell.col > right ||
                 cell.row+item.rows < top || cell.row > bottom || cell == preview?.first) continue
-            val place = item.kind
             pen.style = Paint.Style.STROKE
             pen.strokeWidth = 2*density
             pen.color = if (item.anchor?.usable == true) Color.rgb(52,209,255) else Color.WHITE
             drawObject(cell,item)
             pen.style = Paint.Style.FILL
             val p = at(cell.col+(item.columns-1)/2.0,cell.row+(item.rows-1)/2.0)
-            val title = if (thai) place.th else place.en
+            val title = item.label.name(thai)
             val x = px(p)
             val y = py(p)
             val radius = pen.measureText(title)/2 + 5*density
