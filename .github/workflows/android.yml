@@ -112,6 +112,15 @@ jobs:
           test "$actual" = "$expected" || { echo "::error::Release certificate does not match the pinned WutFlow certificate"; exit 1; }
           "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 4 distribution/WutFlow.apk
           (cd distribution && sha256sum WutFlow.apk > SHA256SUMS.txt)
+          "${ANDROID_HOME}/build-tools/37.0.0/aapt2" dump badging distribution/WutFlow.apk > distribution/apk-metadata.txt
+          python3 - <<'PY'
+          import re, json
+          from pathlib import Path
+          badging=Path("distribution/apk-metadata.txt").read_text()
+          m=re.search(r"^package: name='(.*?)' versionCode='(\\d+)' versionName='(\\d+\\.\\d+\\.\\d+)'",badging,re.M)
+          assert m and m.group(1)=="com.wutflow.app", "Invalid package/version metadata in signed APK"
+          Path("distribution/version.json").write_text(json.dumps({"package":m.group(1),"versionCode":int(m.group(2)),"versionName":m.group(3)})+"\\n")
+          PY
           printf '%s\n' "$GITHUB_SHA" > distribution/source-commit.txt
           cat distribution/signer.txt distribution/SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -120,3 +129,67 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           path: distribution/
+
+  publish:
+    name: Publish verified new version to GitHub Releases
+    needs: [debug, release]
+    if: github.repository == 'tanawutmalirum29-ux/WutFlow' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Download verified APK from this exact build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "WutFlow-signed-$GITHUB_SHA" --dir distribution
+      - name: Publish only an incremented app version (no asset replacement)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(cat distribution/source-commit.txt)" = "$GITHUB_SHA"
+          (cd distribution && sha256sum -c SHA256SUMS.txt)
+          version=$(python3 -c 'import json; print(json.load(open("distribution/version.json"))["versionName"])')
+          code=$(python3 -c 'import json; print(json.load(open("distribution/version.json"))["versionCode"])')
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $code =~ ^[1-9][0-9]*$ ]]
+          tag="v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if git diff --quiet "$tag" "$GITHUB_SHA" -- app/src/main app/build.gradle.kts build.gradle.kts settings.gradle.kts gradle.properties gradle/wrapper; then
+              echo "Release $tag already published; no application source changes."
+              exit 0
+            fi
+            echo "::error::Application changed with version $version already released. Increment versionName AND versionCode in app/build.gradle.kts; never overwrite the previous APK."
+            exit 1
+          fi
+          if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+            echo "::error::Tag exists without a matching release; refusing to replace it."; exit 1
+          fi
+          python3 - "$version" "$code" <<'PY'
+          import re, subprocess, sys
+          version=tuple(map(int,sys.argv[1].split(".")))
+          code=int(sys.argv[2])
+          for tag in subprocess.check_output(["git","tag","-l","v*"],text=True).splitlines():
+              if not re.fullmatch(r"v\d+\.\d+\.\d+",tag): continue
+              previous=tuple(map(int,tag[1:].split(".")))
+              if previous >= version: raise SystemExit("New version must be greater than "+tag)
+              text=subprocess.check_output(["git","show",tag+":app/build.gradle.kts"],text=True)
+              match=re.search(r"\bversionCode\s*=\s*(\d+)", text)
+              if not match or int(match.group(1)) >= code:
+                  raise SystemExit("versionCode must increase past "+tag)
+          PY
+          mv distribution/WutFlow.apk "distribution/WutFlow-$version.apk"
+          (cd distribution && sha256sum "WutFlow-$version.apk" > SHA256SUMS-release.txt)
+          notes="Android APK signed with the pinned WutFlow certificate. Debug build, unit tests, lint and release APK verification passed. Source: $GITHUB_SHA. Device checks are reported independently; read actual QA evidence before treating this as production-ready."
+          channel=()
+          if [[ $version == 0.* ]]; then channel=(--prerelease); fi
+          gh release create "$tag" "distribution/WutFlow-$version.apk" distribution/SHA256SUMS-release.txt distribution/signer.txt distribution/source-commit.txt distribution/version.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "WutFlow $version" --notes "$notes" "${channel[@]}"
+          mkdir -p verified-download
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "WutFlow-$version.apk" --dir verified-download
+          cmp "distribution/WutFlow-$version.apk" "verified-download/WutFlow-$version.apk"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url'
