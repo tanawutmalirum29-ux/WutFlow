@@ -47,7 +47,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        test: ${{ fromJSON(github.head_ref == 'fix/capture-return-011' && '["captureWithoutOverlay"]' || '["overlayPortraitLandscape","captureWithoutOverlay","flowStudioOpens"]') }}
+        test: ${{ fromJSON(github.head_ref == 'fix/capture-return-011' && '["captureWithoutOverlay"]' || github.head_ref == 'feat/hayday-profile-012' && '["overlayPortraitLandscape","captureWithoutOverlay","hayDayFeatureMenu"]' || '["overlayPortraitLandscape","captureWithoutOverlay","flowStudioOpens","hayDayFeatureMenu"]') }}
     steps:
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
         with:
