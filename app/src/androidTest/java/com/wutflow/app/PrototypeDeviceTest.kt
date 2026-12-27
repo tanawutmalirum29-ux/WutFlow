@@ -40,10 +40,14 @@ class PrototypeDeviceTest {
         device.wait(Until.findObject(By.text(text)), 8_000)
             ?: error("Missing visible UI: " + text)
     private fun click(text: String) { findText(text).click(); device.waitForIdle(1_000) }
-    private fun main() {
+    private fun main(debug: Boolean = true) {
         context.startActivity(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
-        assertTrue("Main screen", device.wait(Until.hasObject(By.text("หน้าหลัก")), 8_000))
+        findText("Debug")
+        if (debug) {
+            if (!device.hasObject(By.text("หน้าหลัก"))) click("Debug")
+            assertTrue("Debug screen", device.wait(Until.hasObject(By.text("หน้าหลัก")), 8_000))
+        }
     }
     private fun visibleOverlay(): Boolean =
         device.executeShellCommand("dumpsys window windows").lineSequence()
@@ -83,10 +87,57 @@ class PrototypeDeviceTest {
         }
         return error.toDouble() / count.coerceAtLeast(1)
     }
+    @Test fun generalProfiles() {
+        try {
+            device.setOrientationNatural()
+            main(debug = false)
+            click("ทั่วไป")
+            findText("เปิดใช้งาน")
+            assertFalse(device.hasObject(By.text("เปิดหน้าต่างลอย")))
+            assertFalse(device.hasObject(By.text("โปรไฟล์")))
+            val carrot = By.descContains("แครอต,")
+            device.wait(Until.findObject(carrot.enabled(true)), 5_000)!!.click()
+            assertTrue(eventually { device.hasObject(By.descContains("แครอต,").checked(true)) })
+            click("Debug")
+            findText("เปิดหน้าต่างลอย")
+            click("ทั่วไป")
+            assertTrue("Restored profile", eventually { device.hasObject(By.descContains("แครอต,").checked(true)) })
+            assertFalse(visibleOverlay())
+        } finally { cleanup() }
+    }
+
     @Test fun overlayPortraitLandscape() {
         try {
             device.setOrientationNatural()
-            main()
+            main(debug = false)
+            click("ทั่วไป")
+            val corn = device.wait(Until.findObject(By.descContains("ข้าวโพด,").enabled(true)), 5_000)
+                ?: error("Missing corn profile")
+            corn.click()
+            findText("กดเปิดหลังปลูกเพื่อจับเวลาบนจอ • ไม่แตะเกม")
+            device.waitForIdle(1_000)
+            shot("00-general-home")
+            click("เปิดใช้งาน")
+            assertTrue("General timer visible", eventually { visibleOverlay() })
+            val timer = device.wait(Until.findObject(By.descStartsWith("WutFlow ข้าวโพด")), 5_000)
+                ?: error("Timer did not use selected crop")
+            timer.click()
+            findText("เช็กแปลงและเก็บเกี่ยวเอง")
+            assertFalse(device.hasObject(By.text("Flow Studio")))
+            val countdown = By.pkg(context.packageName).text(java.util.regex.Pattern.compile("[0-9]+:[0-9]{2}"))
+            val initial = device.wait(Until.findObject(countdown), 5_000)!!.text
+            assertTrue("Both windows update the same countdown", eventually {
+                val value = device.findObject(countdown)?.text
+                value != null && value != initial && device.hasObject(By.textContains("ข้าวโพด  ·  $value"))
+            })
+            shot("00-general-timer")
+            click("WutFlow • ลากย้าย / แตะย่อ")
+            click("ปิดใช้งาน")
+            assertTrue("Timer stopped", eventually { !visibleOverlay() })
+            click("เปิดใช้งาน")
+            assertTrue(eventually { visibleOverlay() })
+            click("Debug")
+            assertTrue("Changing modes stops the timer", eventually { !visibleOverlay() })
             click("เปิดหน้าต่างลอย")
             assertTrue("Real overlay window", eventually { visibleOverlay() })
             assertTrue(device.displayHeight > device.displayWidth)
@@ -189,7 +240,10 @@ class PrototypeDeviceTest {
                     device.displayWidth / 2, (device.displayHeight * .3).toInt(), 20)
             }
             click("เปิด Flow Studio")
-            assertTrue(device.wait(Until.hasObject(By.textContains("Flow Studio")), 8_000))
+            // The launcher has the same title. Wait for controls unique to the editor.
+            findText("ตัวแก้ไขลำดับ • ในเครื่องเท่านั้น")
+            findText("คลังโปรไฟล์")
+            device.waitForIdle(1_000)
             shot("07-flow-studio")
         } finally { cleanup() }
     }
@@ -198,22 +252,16 @@ class PrototypeDeviceTest {
         try {
             device.setOrientationNatural()
             main()
-            fun scrollTo(label: String) {
-                repeat(7) {
-                    if (device.hasObject(By.text(label))) return
-                    device.swipe(device.displayWidth / 2, (device.displayHeight * .84).toInt(),
-                        device.displayWidth / 2, (device.displayHeight * .25).toInt(), 16)
-                }
-                assertTrue("Missing visible control " + label, device.hasObject(By.text(label)))
-            }
-            scrollTo("เลือกเกม")
-            click("เลือกเกม")
-            click("เลือก Hay Day")
-            click("ทดลองอัตโนมัติในฟาร์มจำลอง")
-            scrollTo("รัน 1 รอบ")
-            click("รัน 1 รอบ")
-            assertTrue("One bounded crop cycle completed", eventually {
-                device.hasObject(By.textContains("เสร็จครบหนึ่งรอบ"))
+            assertFalse(device.hasObject(By.text("จำลอง")))
+            scrollTo("ตั้งค่า Hay Day")
+            click("ตั้งค่า Hay Day")
+            click("วิเคราะห์ภาพ Hay Day ที่บันทึกไว้")
+            findText("อ่านภาพเท่านั้น • ไม่ควบคุมเกม")
+            assertFalse(device.hasObject(By.textContains("ฟาร์มจำลอง")))
+            scrollTo("วิเคราะห์ 6 แปลง")
+            click("วิเคราะห์ 6 แปลง")
+            assertTrue("No image stays unknown", eventually {
+                device.hasObject(By.text("ไม่มีภาพที่เลือก"))
             })
             shot("08-hayday-first-feature")
         } finally { cleanup() }

@@ -4,48 +4,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HayDayWheatTest {
-    @Test fun independentPlotsHarvestReplantAndSkipGrowing(){
-        val initial=FarmState(plots=listOf(Plot.READY,Plot.EMPTY,Plot.GROWING,Plot.READY,Plot.EMPTY,Plot.READY),wheat=6)
-        val run=HayDayWheatCycle.preview(initial,listOf(3,1,2,0,3))
-        assertEquals(WheatRunStatus.COMPLETE,run.status)
-        assertEquals(listOf(0,1,2,3),run.results.map{it.plotIndex})
-        assertEquals(listOf(WheatOutcome.HARVESTED_AND_REPLANTED,WheatOutcome.PLANTED_EMPTY,
-            WheatOutcome.SKIPPED_GROWING,WheatOutcome.HARVESTED_AND_REPLANTED),run.results.map{it.outcome})
-        assertEquals(7,run.farm.wheat)
-        assertEquals(listOf(Plot.GROWING,Plot.GROWING,Plot.GROWING,Plot.GROWING,Plot.EMPTY,Plot.READY),run.farm.plots)
-        assertEquals(6,initial.wheat);assertEquals(0,initial.turns)
-    }
-    @Test fun storageBlocksWithoutHarvestOrReplant(){
-        val state=FarmState(plots=listOf(Plot.READY,Plot.EMPTY),wheat=29)
-        val run=HayDayWheatCycle.preview(state,listOf(0,1))
-        assertEquals(WheatRunStatus.BLOCKED,run.status)
-        assertEquals(WheatOutcome.BLOCKED_STORAGE,run.results.single().outcome)
-        assertSame(state,run.farm)
-        assertSame(run,HayDayWheatCycle.step(run))
-    }
-    @Test fun emptyNeedsSeedButRipeCanSupplySeed(){
-        val empty=FarmState(plots=listOf(Plot.EMPTY),wheat=0)
-        assertEquals(WheatOutcome.BLOCKED_SEED,HayDayWheatCycle.preview(empty,listOf(0)).results.single().outcome)
-        val ripe=empty.copy(plots=listOf(Plot.READY))
-        val run=HayDayWheatCycle.preview(ripe,listOf(0))
-        assertEquals(1,run.farm.wheat);assertEquals(Plot.GROWING,run.farm.plots[0])
-    }
-    @Test fun selectionAndStopNeverRunLaterPlots(){
-        val state=FarmState(plots=listOf(Plot.READY,Plot.READY,Plot.EMPTY))
-        val first=HayDayWheatCycle.step(HayDayWheatCycle.start(state,listOf(0,1,2)))
-        val stopped=HayDayWheatCycle.stop(first)
-        assertEquals(WheatRunStatus.STOPPED,stopped.status)
-        assertEquals(listOf(Plot.GROWING,Plot.READY,Plot.EMPTY),stopped.farm.plots)
-        assertSame(stopped,HayDayWheatCycle.step(stopped))
-        assertEquals(WheatRunStatus.COMPLETE,HayDayWheatCycle.preview(state,emptyList()).status)
-    }
-    @Test fun exactWheatCapacityAndBlockedFollowUp(){
-        val state=FarmState(plots=listOf(Plot.READY,Plot.READY),wheat=28)
-        val run=HayDayWheatCycle.preview(state,listOf(0,1))
-        assertEquals(29,run.farm.wheat)
-        assertEquals(Plot.READY,run.farm.plots[1])
-        assertEquals(WheatRunStatus.BLOCKED,run.status)
-    }
     private val roi=NormalizedRoi(.1,.1,.3,.3)
     private fun info(id:String,region:NormalizedRoi=roi,profile:String="Hay Day")=WheatTemplateInfo(id,profile,.8,region)
     private val set=WheatTemplateSet("r","g","e")

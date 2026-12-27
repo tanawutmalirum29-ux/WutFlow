@@ -326,6 +326,8 @@ class CaptureStore(private val context: Context) {
         t.variants.forEach { safeSample(it.filename)?.delete() }
         true
     }
+    internal fun hasSample(template: CaptureTemplate) = template.variants.any { safeSample(it.filename) != null }
+
     private fun safeSample(name: String): File? = File(samples,name).takeIf {
         it.isFile && it.extension == "png" && it.canonicalFile.parentFile == samples.canonicalFile
     }
@@ -340,12 +342,21 @@ class CaptureStore(private val context: Context) {
         } finally { if(scaled !== bitmap) scaled.recycle() }
     }
     fun match(templateId: String, capture: File): TemplateMatch? {
-        if (!CaptureMode.analysisEligible(capture.name)) return null
         val t = templates().firstOrNull { it.id == templateId } ?: return null
-        val bitmap = decodeCapture(capture,VisionMatcher.MAX_EDGE) ?: return null
-        val frame = try { pixels(bitmap) } finally { bitmap.recycle() }
+        return matchFrame(t, analysisFrame(capture) ?: return null)
+    }
+
+    // One bounded RGB snapshot per analysis, even for six plots × three states.
+    internal fun analysisFrame(capture: File): VisionMatcher.Pixels? {
+        if (!CaptureMode.analysisEligible(capture.name)) return null
+        val bitmap = decodeCapture(capture, VisionMatcher.MAX_EDGE) ?: return null
+        return try { pixels(bitmap) } finally { bitmap.recycle() }
+    }
+
+    internal fun matchFrame(t: CaptureTemplate, frame: VisionMatcher.Pixels): TemplateMatch? {
         var best: TemplateMatch? = null
         t.variants.forEach { v ->
+            if (Thread.currentThread().isInterrupted) return null
             val file = safeSample(v.filename) ?: return@forEach
             val b = boundedDecode(file,VisionMatcher.MAX_EDGE,VisionMatcher.MAX_EDGE) ?: return@forEach
             val template = try { pixels(b) } finally { b.recycle() }

@@ -40,7 +40,6 @@ class FlowStudioActivity : Activity() {
     private var generation = 0
     private var busy = false
     private var runContinuous = false
-    private var farm = FarmState()
     private var gesture: GestureTrace? = null
     private var machine: FlowMachine? = null
     private var cursor: FlowCursor? = null
@@ -50,7 +49,6 @@ class FlowStudioActivity : Activity() {
     private var status = ""
     private var scroll: ScrollView? = null
     private var statusView: TextView? = null
-    private var sandboxView: TextView? = null
     private var pad: GesturePad? = null
     private var editor: EditText? = null
     private lateinit var templates: CaptureStore
@@ -148,19 +146,18 @@ class FlowStudioActivity : Activity() {
                 button(tr("รัน","Run"),true,!busy){run(true)}))
             controls(this,listOf(button(tr("หยุดทันที","Stop"),enabled=busy){cancel(tr("หยุดแล้ว","Stopped"))},
                 button(tr("เริ่มสถานะใหม่","Reset session"),enabled=!busy){
-                    farm=FarmState();gesture=null;invalidateCursor();status="";render()
+                    gesture=null;invalidateCursor();status="";render()
                 }))
-            sandboxView=label(sandboxStatus(),13f);block(sandboxView!!)
             if(profile.mode==FlowMode.SANDBOX) {
                 block(label(tr("พื้นที่ทดสอบ Tap/Swipe ในแอปเท่านั้น","Local tap/swipe demonstration pad"),12f))
-                pad=GesturePad(this@FlowStudioActivity).apply{trace=gesture;contentDescription=tr("พื้นที่แสดงพิกัดจำลอง","Virtual coordinate preview")}
+                pad=GesturePad(this@FlowStudioActivity).apply{trace=gesture;contentDescription=tr("พื้นที่ทดสอบพิกัด","Virtual coordinate preview")}
                 addView(pad,LinearLayout.LayoutParams(-1,dp(120)))
             }else pad=null
         }
         frame.addView(content,android.widget.FrameLayout.LayoutParams(-1,-2));root.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
         setContentView(root);root.requestApplyInsets();frame.post{frame.scrollTo(0,y)}
     }
-    private fun modeName(mode:FlowMode)=if(mode==FlowMode.SANDBOX)tr("ฟาร์มจำลอง","Sandbox")else tr("อ่านอย่างเดียว","Observe only")
+    private fun modeName(mode:FlowMode)=if(mode==FlowMode.SANDBOX)tr("ทดสอบพิกัด","Gesture pad")else tr("อ่านอย่างเดียว","Observe only")
     private fun switchMode(){
         syncName();val next=profile.copy(mode=if(profile.mode==FlowMode.SANDBOX)FlowMode.OBSERVE_ONLY else FlowMode.SANDBOX)
         applyProfile(next)
@@ -207,28 +204,8 @@ class FlowStudioActivity : Activity() {
             };parent.block(item,7)
         }
     }
-    private fun farmLabel(a:FarmAction)=when(a){
-        FarmAction.PLANT->tr("ปลูกข้าว","Plant")
-        FarmAction.WAIT->tr("เดินรอบฟาร์ม","Farm turn")
-        FarmAction.HARVEST->tr("เก็บเกี่ยว","Harvest")
-        FarmAction.MAKE_FEED->tr("ผลิตอาหาร","Make feed")
-        FarmAction.FEED_HEN->tr("ให้อาหารไก่","Feed hen")
-        FarmAction.COLLECT_EGG->tr("เก็บไข่","Collect egg")
-        FarmAction.SELL_EGG->tr("ขายไข่","Sell egg")
-    }
-    private fun factLabel(f:FarmFact)=when(f){
-        FarmFact.STORAGE_FREE->tr("คลังมีที่ว่าง","Storage has space")
-        FarmFact.CROP_READY->tr("พืชพร้อมเก็บ","Crop ready")
-        FarmFact.FEED_AVAILABLE->tr("มีอาหารสัตว์","Feed available")
-        FarmFact.EGG_READY->tr("ไข่พร้อมเก็บ","Egg ready")
-        FarmFact.HEN_HUNGRY->tr("ไก่หิว","Hen hungry")
-    }
-    private fun predicateLabel(p:FlowPredicate)=when(p){
-        is FlowPredicate.Farm->factLabel(p.fact)+" = "+if(p.expected)tr("ใช่","Yes")else tr("ไม่ใช่","No")
-        is FlowPredicate.Template->p.templateId+" = "+if(p.expected)tr("พบ","Found")else tr("ไม่พบ","Not found")
-    }
+    private fun predicateLabel(p:FlowPredicate)=p.templateId+" = "+if(p.expected)tr("พบ","Found")else tr("ไม่พบ","Missing")
     private fun nodeLabel(n:FlowNode)=when(n){
-        is FlowNode.Action->farmLabel(n.action)
         is FlowNode.Wait->tr("รอ ","Wait ")+n.milliseconds+" ms"
         is FlowNode.Tap->"Tap (${n.x}, ${n.y})"
         is FlowNode.Swipe->"Swipe (${n.x}, ${n.y}) → (${n.endX}, ${n.endY}) · ${n.milliseconds} ms"
@@ -238,17 +215,15 @@ class FlowStudioActivity : Activity() {
     }
     private fun chooseNew(path:List<Int>){
         val candidates=mutableListOf<FlowNode>(FlowNode.Wait(500),FlowNode.Detect("template"))
-        if(profile.mode==FlowMode.SANDBOX)candidates.addAll(0,listOf(FlowNode.Action(FarmAction.PLANT),FlowNode.Tap(500,500),FlowNode.Swipe(200,500,800,500,300)))
+        if(profile.mode==FlowMode.SANDBOX)candidates.addAll(0,listOf(FlowNode.Tap(500,500),FlowNode.Swipe(200,500,800,500,300)))
         if(path.size<FlowLimits.MAX_DEPTH)candidates.addAll(listOf(
-            FlowNode.If(if(profile.mode==FlowMode.SANDBOX)FlowPredicate.Farm(FarmFact.CROP_READY)else FlowPredicate.Template("template"),emptyList()),
+            FlowNode.If(FlowPredicate("template"),emptyList()),
             FlowNode.Repeat(2,emptyList())))
         AlertDialog.Builder(this).setTitle(tr("เลือกประเภทขั้น","Choose node type"))
             .setItems(candidates.map{nodeLabel(it)}.toTypedArray()){_,which->editNode(candidates[which]){n->mutate(path){it+n}}}.show()
     }
     private fun editNode(node:FlowNode,done:(FlowNode)->Unit){
         when(node){
-            is FlowNode.Action->AlertDialog.Builder(this).setTitle(tr("งานในฟาร์มจำลอง","Sandbox action"))
-                .setItems(FarmAction.entries.map(::farmLabel).toTypedArray()){_,i->done(FlowNode.Action(FarmAction.entries[i]))}.show()
             is FlowNode.Wait->numbers(listOf("ms"),listOf(node.milliseconds),listOf(100..10_000)){done(FlowNode.Wait(it[0]))}
             is FlowNode.Tap->numbers(listOf("X 0..1000","Y 0..1000"),listOf(node.x,node.y),List(2){0..1000}){done(FlowNode.Tap(it[0],it[1]))}
             is FlowNode.Swipe->numbers(listOf("X","Y","End X","End Y","ms"),listOf(node.x,node.y,node.endX,node.endY,node.milliseconds),List(4){0..1000}+listOf(100..2000)){
@@ -289,19 +264,10 @@ class FlowStudioActivity : Activity() {
         }
     }
     private fun choosePredicate(done:(FlowPredicate)->Unit){
-        fun truth(foundLabel:String,absentLabel:String,accept:(Boolean)->Unit){
-            AlertDialog.Builder(this).setTitle(tr("เงื่อนไขที่ต้องการ","Expected condition")).setItems(arrayOf(foundLabel,absentLabel)){_,i->accept(i==0)}.show()
+        chooseTemplate { id ->
+            AlertDialog.Builder(this).setTitle(tr("เงื่อนไขที่ต้องการ","Expected condition"))
+                .setItems(arrayOf(tr("พบ","Found"),tr("ไม่พบ","Not found"))){_,i -> done(FlowPredicate(id,i==0))}.show()
         }
-        if(profile.mode==FlowMode.OBSERVE_ONLY){
-            chooseTemplate{id->truth(tr("พบ","Found"),tr("ไม่พบ","Not found")){v->done(FlowPredicate.Template(id,v))}}
-            return
-        }
-        AlertDialog.Builder(this).setTitle(tr("ชนิดข้อมูล","Condition source"))
-            .setItems(arrayOf(tr("ข้อมูลฟาร์มจำลอง","Sandbox fact"),tr("ภาพเทมเพลตที่บันทึก","Saved template"))){_,i->
-                if(i==0)AlertDialog.Builder(this).setTitle(tr("เลือกข้อมูล","Choose fact"))
-                    .setItems(FarmFact.entries.map(::factLabel).toTypedArray()){_,j->truth(tr("ใช่","Yes"),tr("ไม่ใช่","No")){v->done(FlowPredicate.Farm(FarmFact.entries[j],v))}}.show()
-                else chooseTemplate{id->truth(tr("พบ","Found"),tr("ไม่พบ","Not found")){v->done(FlowPredicate.Template(id,v))}}
-            }.show()
     }
 
     private fun prefs()=getSharedPreferences("flow_profile_library_v1",Context.MODE_PRIVATE)
@@ -390,20 +356,18 @@ class FlowStudioActivity : Activity() {
             return result
         }
     }
-    private fun sandboxStatus()=tr("ฟาร์มจำลอง: ข้าว ","Sandbox: wheat ")+farm.wheat+
-        tr(" • อาหาร "," • feed ")+farm.feed+tr(" • ไข่ "," • eggs ")+farm.eggs+tr(" • เหรียญ "," • coins ")+farm.coins
     private fun statusText(c:FlowCursor,total:Int)=tr("ขั้น ","Steps ")+c.executed+"/"+total+
         " · "+c.status.name+" · "+c.lastMessage
     private fun preview(){
         syncName();val validation=FlowCompiler.validate(profile)
         if(!validation.valid){notice(validation.message.orEmpty());return}
-        val engine=FlowMachine(profile);val localFarm=farm;val localGesture=gesture
+        val engine=FlowMachine(profile);val localGesture=gesture
         val d=DetectionSession();busy=true;generation++;val token=generation;render()
         future=worker.submit{
-            val result=engine.preview(engine.initial(localFarm,localGesture),d::detect){Thread.currentThread().isInterrupted}
+            val result=engine.preview(engine.initial(localGesture),d::detect){Thread.currentThread().isInterrupted}
             runOnUiThread{
                 if(token!=generation||isDestroyed)return@runOnUiThread
-                busy=false;status=tr("Dry run, ฟาร์มไม่เปลี่ยน: ","Dry run, farm unchanged: ")+statusText(result,engine.instructionCount);render()
+                busy=false;status=tr("ผลทดลอง • ","Preview • ")+statusText(result,engine.instructionCount);render()
             }
         }
     }
@@ -411,7 +375,7 @@ class FlowStudioActivity : Activity() {
         syncName();val validation=FlowCompiler.validate(profile)
         if(!validation.valid){notice(validation.message.orEmpty());return}
         if(machine==null||cursor?.status!=FlowStatus.RUNNING){
-            machine=FlowMachine(profile);cursor=machine!!.initial(farm,gesture);detection=DetectionSession()
+            machine=FlowMachine(profile);cursor=machine!!.initial(gesture);detection=DetectionSession()
         }
         busy=true;runContinuous=continuous;generation++;render();advance(generation)
     }
@@ -425,8 +389,8 @@ class FlowStudioActivity : Activity() {
             val next=engine.step(current,d::detect)
             runOnUiThread{
                 if(token!=generation||isDestroyed||!busy)return@runOnUiThread
-                cursor=next;farm=next.farm;gesture=next.gesture
-                notice(statusText(next,engine.instructionCount));sandboxView?.text=sandboxStatus();pad?.trace=gesture;pad?.invalidate()
+                cursor=next;gesture=next.gesture
+                notice(statusText(next,engine.instructionCount));pad?.trace=gesture;pad?.invalidate()
                 val after=Runnable{
                     if(token!=generation||!busy)return@Runnable
                     if(runContinuous&&next.status==FlowStatus.RUNNING)advance(token)else finishRun(engine,next)

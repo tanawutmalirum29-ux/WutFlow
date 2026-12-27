@@ -3,6 +3,7 @@ package com.wutflow.app
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -57,29 +58,49 @@ class CaptureStudioActivity : Activity() {
     private fun field(hintText: String, initial: String) = EditText(this).apply {
         hint=hintText; setText(initial); setSingleLine(); setTextColor(ink)
     }
-    private fun button(label: String, click: () -> Unit) = Button(this).apply {
-        text=label; isAllCaps=false; setOnClickListener { click() }
+    private fun button(label: String, primary: Boolean = false, destructive: Boolean = false, click: () -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        minimumWidth = 0
+        minWidth = 0
+        minHeight = dp(48)
+        setTextColor(when {
+            destructive -> Color.rgb(143, 37, 31)
+            primary -> Color.WHITE
+            else -> ink
+        })
+        backgroundTintList = ColorStateList.valueOf(when {
+            destructive -> Color.rgb(255, 229, 224)
+            primary -> Color.rgb(30, 121, 83)
+            else -> Color.rgb(216, 238, 226)
+        })
+        setOnClickListener { click() }
     }
     private fun toast(s:String) = Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store=CaptureStore(this)
         val root = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(12),dp(12),dp(24)); setBackgroundColor(0xfff1f6f2.toInt()) }
-        val scroller = ScrollView(this).apply { isFillViewport=true; addView(root) }
+        val scroller = ScrollView(this).apply {
+            fitsSystemWindows = true
+            isFillViewport = true
+            addView(root)
+        }
         setContentView(scroller)
         root.addView(line("Screen Capture Studio",23f))
-        root.addView(line("ภาพเก็บในเครื่อง · แคปปกติจากปุ่ม W จะซ่อน UI; แคป Debug จะรวม W และกรอบคาลิเบรตไว้ตรวจตำแหน่ง (ไม่ใช้วิเคราะห์)"))
+        root.addView(line("แคปปกติจะซ่อน W และกรอบเพื่อใช้ตรวจภาพ แคป Debug จะเก็บทั้งสองอย่างไว้ดูตำแหน่ง ภาพทั้งหมดเก็บในเครื่อง"))
         val actions = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
-        actions.addView(button("กลับ") { finish() })
-        actions.addView(button("แคปหน้าจอ") {
+        fun actionSize() = LinearLayout.LayoutParams(0, -2, 1f)
+        actions.addView(button("กลับ") { finish() }, actionSize())
+        actions.addView(button("แคปหน้าจอ", primary = true) {
             // Return to the prior screen after consent; the W overlay is the
             // recommended entrypoint for capturing a different application.
             if (!ScreenCaptureService.requestShot(this)) startActivity(Intent(this,CaptureConsentActivity::class.java))
             finish()
-        })
-        actions.addView(button("รีเฟรช") { loadGallery() })
-        root.addView(button("หยุดสิทธิ์แคปภาพ") { ScreenCaptureService.stopSession(this) })
+        }, actionSize())
+        actions.addView(button("รีเฟรช") { loadGallery() }, actionSize())
         root.addView(actions)
+        root.addView(button("หยุดสิทธิ์แคปภาพ") { ScreenCaptureService.stopSession(this) })
         status=line(CaptureStore.status(this))
         root.addView(status)
         gallery=Spinner(this)
@@ -102,7 +123,7 @@ class CaptureStudioActivity : Activity() {
             crop=NormalizedRoi.FULL;roi=NormalizedRoi.FULL;preview.resetSelection()
         },LinearLayout.LayoutParams(0,-2,1f))
         root.addView(tools)
-        root.addView(button("ลบภาพต้นฉบับที่เลือก") {
+        root.addView(button("ลบภาพต้นฉบับที่เลือก", destructive = true) {
             val file=selected ?: return@button
             if(busy) return@button
             AlertDialog.Builder(this).setTitle("ลบภาพนี้?")
@@ -116,7 +137,7 @@ class CaptureStudioActivity : Activity() {
         root.addView(line("โปรไฟล์"));root.addView(profile)
         root.addView(line("วัตถุ (ชื่อและโปรไฟล์เดิม = เพิ่มตัวอย่าง)"));root.addView(name)
         root.addView(line("ความมั่นใจขั้นต่ำ (%)"));root.addView(threshold)
-        root.addView(button("บันทึกตัวอย่างวัตถุ") {
+        root.addView(button("บันทึกตัวอย่างวัตถุ", primary = true) {
             val file=selected ?: return@button toast("กรุณาเลือกภาพ")
             if(CaptureMode.isDebugFilename(file.name)) return@button toast("กรุณาเลือกภาพปกติ ไม่ใช่ Debug")
             val n=name.text.toString().trim();val p=profile.text.toString().trim();val th=threshold.text.toString().toDoubleOrNull()?.div(100)
@@ -128,7 +149,7 @@ class CaptureStudioActivity : Activity() {
         })
         templates=Spinner(this)
         root.addView(line("คลังวัตถุในโปรไฟล์"));root.addView(templates)
-        root.addView(button("ทดสอบตรวจจับในภาพที่เลือก") {
+        root.addView(button("ทดสอบตรวจจับในภาพที่เลือก", primary = true) {
             val file=selected ?: return@button toast("กรุณาเลือกภาพ")
             if(CaptureMode.isDebugFilename(file.name)) return@button toast("กรุณาเลือกภาพปกติ ไม่ใช่ Debug")
             val obj=objects.getOrNull(templates.selectedItemPosition) ?: return@button toast("กรุณาเลือกวัตถุ")
@@ -143,7 +164,7 @@ class CaptureStudioActivity : Activity() {
                 }
             }
         })
-        root.addView(button("ลบวัตถุ/ตัวอย่างที่เลือก") {
+        root.addView(button("ลบวัตถุ/ตัวอย่างที่เลือก", destructive = true) {
             if(busy) return@button
             val obj=objects.getOrNull(templates.selectedItemPosition) ?: return@button
             AlertDialog.Builder(this).setTitle("ลบ ${obj.name}?").setMessage("ลบตัวอย่างทุกภาพของวัตถุ")

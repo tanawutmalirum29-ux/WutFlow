@@ -27,40 +27,6 @@ class OverlayModelsTest {
         assertEquals(OverlayPosition(1f, .5f), bounds.dock(OverlayPosition(.5f, .5f)))
         assertEquals(OverlayPosition(), OverlayPosition(Float.NaN, Float.NaN).safe())
     }
-    @Test fun sandboxRunPausesResumesAndStopsWithoutExternalActions() {
-        val run = OverlaySandboxRun()
-        val plan = WorkflowPlan(listOf(FarmAction.PLANT, FarmAction.WAIT, FarmAction.HARVEST))
-        assertTrue(run.start(plan))
-        run.tick()
-        assertEquals(1, run.completed)
-        run.pause()
-        run.tick()
-        assertEquals(1, run.completed)
-        assertTrue(run.resume())
-        run.tick()
-        assertEquals(2, run.completed)
-        run.stop()
-        val state = run.farm
-        run.tick()
-        assertEquals(state, run.farm)
-        assertEquals(OverlayRunStatus.STOPPED, run.status)
-    }
-    @Test fun sandboxStopsOnFailureAndCompletesFinitePlan() {
-        val run = OverlaySandboxRun()
-        assertFalse(run.start(WorkflowPlan()))
-        assertTrue(run.start(WorkflowPlan(listOf(FarmAction.HARVEST, FarmAction.PLANT))))
-        run.tick()
-        assertEquals(OverlayRunStatus.FAILED, run.status)
-        assertEquals(0, run.completed)
-        assertEquals(FarmMessage.NO_RIPE_PLOT, run.failure)
-        run.tick()
-        assertEquals(0, run.completed)
-        assertTrue(run.start(WorkflowPlan(listOf(FarmAction.PLANT))))
-        run.tick()
-        assertEquals(OverlayRunStatus.COMPLETE, run.status)
-        assertEquals(1, run.completed)
-        assertFalse(run.resume())
-    }
     @Test fun captureGateSurvivesOverlayServiceLifetimeAndRejectsDuplicateConsent() {
         val gate = OverlayCaptureGate()
         gate.hold() // Capture began before W was enabled.
@@ -100,24 +66,5 @@ class OverlayModelsTest {
         assertNull(gate.requestConsent())
         assertTrue(gate.release())
         assertNotNull(gate.requestConsent())
-    }
-    @Test fun changingProfileClearsPreviousRunButNeverInterruptsActiveRun() {
-        val run = OverlaySandboxRun()
-        assertTrue(run.start(WorkflowPlan(listOf(FarmAction.PLANT))))
-        assertFalse(run.clearFinished())
-        run.pause()
-        assertFalse(run.clearFinished())
-        run.stop()
-        assertTrue(run.clearFinished())
-        assertEquals(OverlayRunStatus.IDLE, run.status)
-        assertEquals(FarmState(), run.farm)
-        assertEquals(0, run.completed)
-        assertTrue(run.plan.actions.isEmpty())
-        assertNull(run.failure)
-        assertTrue(run.start(WorkflowPlan(listOf(FarmAction.PLANT))))
-        run.tick()
-        assertEquals(OverlayRunStatus.COMPLETE, run.status)
-        assertTrue(run.clearFinished())
-        assertEquals(OverlayRunStatus.IDLE, run.status)
     }
 }
