@@ -240,7 +240,10 @@ class PrototypeDeviceTest {
                     device.displayWidth / 2, (device.displayHeight * .3).toInt(), 20)
             }
             click("เปิด Flow Studio")
-            assertTrue(device.wait(Until.hasObject(By.textContains("Flow Studio")), 8_000))
+            // The launcher has the same title. Wait for controls unique to the editor.
+            findText("ตัวแก้ไขลำดับ • ในเครื่องเท่านั้น")
+            findText("คลังโปรไฟล์")
+            device.waitForIdle(1_000)
             shot("07-flow-studio")
         } finally { cleanup() }
     }

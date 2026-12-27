@@ -274,11 +274,6 @@ class MainActivity : Activity() {
             (if (compact) body else root).addBlock(controls, 0)
         }
         setContentView(root)
-        // Android 15+ draws the light page background behind the transparent status bar.
-        if (Build.VERSION.SDK_INT >= 35) {
-            val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-            window.insetsController?.setSystemBarsAppearance(light, light)
-        }
         root.requestApplyInsets()
         frame.post { frame.scrollTo(0, previousY) }
     }
