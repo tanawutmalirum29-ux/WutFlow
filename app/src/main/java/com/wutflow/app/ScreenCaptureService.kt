@@ -45,7 +45,7 @@ class CaptureConsentActivity : Activity() {
             finish()
             return
         }
-        val manager = getSystemService(MediaProjectionManager::class.java)
+        val manager = requireNotNull(getSystemService(MediaProjectionManager::class.java))
         val request = if (Build.VERSION.SDK_INT >= 34) {
             manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
         } else manager.createScreenCaptureIntent()
@@ -123,7 +123,7 @@ class ScreenCaptureService : Service() {
             createNotification()
             active = true
             CaptureStore.setStatus(this,"กำลังแคปภาพ…")
-            if(!unlocked()) { fail("หน้าจอล็อก ไม่แคปภาพ"); return START_NOT_STICKY }
+            blockedReason()?.let { fail(it); return START_NOT_STICKY }
             if (!receiverRegistered) {
                 val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
                 if(Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff,filter,Context.RECEIVER_NOT_EXPORTED)
@@ -134,7 +134,7 @@ class ScreenCaptureService : Service() {
             val data = if(Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra(EXTRA_DATA,Intent::class.java)
                 else @Suppress("DEPRECATION") intent?.getParcelableExtra<Intent>(EXTRA_DATA)
             if(result != Activity.RESULT_OK || data == null) { fail("ไม่พบสิทธิ์แคปภาพ"); return START_NOT_STICKY }
-            projection = getSystemService(MediaProjectionManager::class.java).getMediaProjection(result,data)
+            projection = requireNotNull(getSystemService(MediaProjectionManager::class.java)).getMediaProjection(result,data)
             projection?.registerCallback(callback,main)
             FloatingOverlayService.suspendForCapture(this)
             // Consent UI/activity and overlay must disappear before any captured frame.
@@ -143,10 +143,16 @@ class ScreenCaptureService : Service() {
         } catch(e: Exception) { fail("เปิดการแคปภาพไม่สำเร็จ") }
         return START_NOT_STICKY
     }
-    private fun unlocked(): Boolean = getSystemService(PowerManager::class.java).isInteractive &&
-        !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    private fun blockedReason(): String? {
+        val power = getSystemService(PowerManager::class.java) ?: return "ไม่พบระบบจัดการพลังงาน"
+        val keyguard = getSystemService(KeyguardManager::class.java) ?: return "ไม่พบสถานะหน้าจอ"
+        if(!power.isInteractive || keyguard.isKeyguardLocked) return "หน้าจอล็อก ไม่แคปภาพ"
+        if(Build.VERSION.SDK_INT >= 29 && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
+            return "เครื่องร้อนเกินไป หยุดแคปภาพ"
+        return null
+    }
     private fun metrics() {
-        val manager = getSystemService(WindowManager::class.java)
+        val manager = requireNotNull(getSystemService(WindowManager::class.java))
         val d = DisplayMetrics()
         @Suppress("DEPRECATION")
         manager.defaultDisplay.getRealMetrics(d)
@@ -156,7 +162,8 @@ class ScreenCaptureService : Service() {
         dpi = d.densityDpi
     }
     private fun beginFrame() {
-        if(cancelled || !active || !unlocked()) { fail("หน้าจอล็อกหรือยกเลิกการแคป"); return }
+        if(cancelled || !active) return
+        blockedReason()?.let { fail(it); return }
         try {
             metrics()
             val r = ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2)
@@ -169,7 +176,7 @@ class ScreenCaptureService : Service() {
     }
     private fun captureFrame(source: ImageReader) {
         if(received || cancelled) { runCatching { source.acquireLatestImage()?.close() }; return }
-        if(!unlocked()) { fail("หน้าจอล็อก ไม่แคปภาพ"); return }
+        blockedReason()?.let { fail(it); return }
         val image = try { source.acquireLatestImage() } catch(e: Exception) { null } ?: return
         var bitmap: Bitmap? = null
         try {
@@ -202,12 +209,16 @@ class ScreenCaptureService : Service() {
         writer.execute {
             var file: java.io.File? = null
             val error = runCatching {
-                if(!cancelled && unlocked()) file = CaptureStore(this).saveCapture(frame)
+                if(!cancelled && blockedReason() == null) file = CaptureStore(this).saveCapture(frame)
             }.exceptionOrNull()
             frame.recycle()
             main.post {
                 writing = false
-                if(cancelled || !unlocked()) { file?.let { CaptureStore(this).deleteCapture(it) } }
+                val blocked = blockedReason()
+                if(cancelled || blocked != null) {
+                    file?.let { CaptureStore(this).deleteCapture(it) }
+                    if(!cancelled && blocked != null) CaptureStore.setStatus(this,blocked)
+                }
                 else if(error != null) CaptureStore.setStatus(this,error.message ?: "บันทึกภาพไม่สำเร็จ")
                 else if(file != null) CaptureStore.setStatus(this,"แคปภาพแล้ว ${width}×${height}")
                 else CaptureStore.setStatus(this,"ยกเลิกการบันทึกภาพ")
@@ -217,7 +228,7 @@ class ScreenCaptureService : Service() {
         }
     }
     private fun createNotification() {
-        val nm = getSystemService(NotificationManager::class.java)
+        val nm = requireNotNull(getSystemService(NotificationManager::class.java))
         nm.createNotificationChannel(NotificationChannel(CHANNEL,"WutFlow Capture",NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this,1,Intent(this,ScreenCaptureService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
