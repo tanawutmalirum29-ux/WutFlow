@@ -21,7 +21,7 @@ data class FieldGrid(
         return CalibrationPoint(axis(a.x,b.x,c.x,d.x),axis(a.y,b.y,c.y,d.y))
     }
 
-    private fun bounds(l: Int,t: Int,r: Int,b: Int) = CalibrationQuad(listOf(
+    internal fun bounds(l: Int,t: Int,r: Int,b: Int) = CalibrationQuad(listOf(
         at(l-.5,t-.5), at(r+.5,t-.5), at(r+.5,b+.5), at(l-.5,b+.5)
     ))
     val outer get() = bounds(left,top,right,bottom)
@@ -48,6 +48,15 @@ data class FieldGrid(
             val pos = view.local(p)
             pos.x in 0 until view.width && pos.y in 0 until view.height
         }
+    }
+
+    fun scaled(factor: Double, view: LivePlotViewport): FieldGrid? {
+        if (factor !in 0.5..2.0) return null
+        val anchor = at(0.0,0.0)
+        val pose = FarmPose((1-factor)*anchor.x/1e6, (1-factor)*anchor.y/1e6, factor)
+        val next = copy(seed = pose.project(seed))
+        val m = LivePlotMeasurement(view, next.seed)
+        return next.takeIf { it.fits(view) && m.width >= 32 && m.height >= 20 }
     }
 
     fun move(dx: Int,dy: Int,view: LivePlotViewport): FieldGrid {

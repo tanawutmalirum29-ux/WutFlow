@@ -1,0 +1,15 @@
+{
+  "id": "machine.dairy",
+  "name_th": "เครื่องผลิตนม",
+  "name_en": "Dairy",
+  "category": "machine",
+  "kind": "MACHINE",
+  "version": 1,
+  "states": [
+    "idle",
+    "working",
+    "ready"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

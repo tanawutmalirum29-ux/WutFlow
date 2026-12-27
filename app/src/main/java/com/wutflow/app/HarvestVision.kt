@@ -7,7 +7,8 @@ import kotlin.math.roundToInt
 
 /** Coordinates are relative to the game display inside Android. */
 data class HarvestArea(val id: String, val name: String, val quad: CalibrationQuad, val aspect: Double? = null,
-    val centers: List<CalibrationPoint> = emptyList(), val tileWidth: Double = 0.0, val tileHeight: Double = 0.0) {
+    val centers: List<CalibrationPoint> = emptyList(), val tileWidth: Double = 0.0, val tileHeight: Double = 0.0,
+    val lattice: FieldGrid? = null) {
     fun title(thai: Boolean) = when (this) {
         redfinger -> if (thai) "ข้าวสาลี • 160×90" else "Wheat • 160×90"
         screen -> if (thai) "ข้าวสาลี • ทั้งแปลง" else "Wheat • visible field"
@@ -42,19 +43,19 @@ object WheatGrid {
     ))
 
     private val grid = FieldGrid(tile)
-    fun point(width: Int,height: Int,col: Int,row: Int): OverlayPoint {
-        val p = grid.at(col.toDouble(),row.toDouble())
+    fun point(width: Int,height: Int,col: Int,row: Int, field: FieldGrid = grid): OverlayPoint {
+        val p = field.at(col.toDouble(),row.toDouble())
         return OverlayPoint((p.x*width.toDouble()/1_000_000).roundToInt(),(p.y*height.toDouble()/1_000_000).roundToInt())
     }
 
-    fun route(w: Int,h: Int,ripe: (Int,Int) -> Boolean): List<OverlayPoint> {
+    fun route(w: Int,h: Int,field: FieldGrid = grid,ripe: (Int,Int) -> Boolean): List<OverlayPoint> {
         if (abs(w.toDouble()/h/(1280.0/720.0)-1) > .04) return emptyList()
         val points = ArrayList<OverlayPoint>()
         var reverse = false
         for (row in -14..14) {
             val line = ArrayList<OverlayPoint>()
             for (col in -14..14) {
-                val p = point(w,h,col,row)
+                val p = point(w,h,col,row,field)
                 if (p.x !in w/8 until w*7/8 || p.y !in h*13/100 until h*85/100 || !ripe(p.x,p.y)) continue
                 // Check a cross inside this diamond. Empty neighbors must stay out of the path.
                 val dx = max(1,w/80)
@@ -185,12 +186,12 @@ object HarvestVision {
         val cy = top+(bottom-top)*3/5
         val center = point(best.minBy { abs(it%cols-cx)+abs(it/cols-cy) })
         val tool = sickle(frame,left*tile,top*tile,(right+1)*tile,(bottom+1)*tile)
-        if (area == HarvestArea.redfinger || area.centers.isNotEmpty()) {
+        if (area.id == HarvestArea.redfinger.id || area.centers.isNotEmpty()) {
             val ripe = BooleanArray(mask.size)
             for (index in best) ripe[index] = true
             fun mature(x: Int,y: Int) = x in 0 until cols*tile && y in 0 until rows*tile &&
                 ripe[(y/tile)*cols+x/tile] && wheat(frame.rgb[y*w+x])
-            val route = if (area.centers.isEmpty()) WheatGrid.route(w,h,::mature) else {
+            val route = if (area.centers.isEmpty()) WheatGrid.route(w,h,area.lattice ?: FieldGrid(WheatGrid.tile),::mature) else {
                 // Only generated centers of the saved grid are eligible, never imported gesture paths.
                 area.centers.map { p -> OverlayPoint((p.x*w/1e6).roundToInt(),(p.y*h/1e6).roundToInt()) }
                     .filter { mature(it.x,it.y) }.distinct().take(22)
@@ -280,6 +281,12 @@ class HarvestCycle(private val repeat: Boolean) {
     private var ended: Step.Stop? = null
     private fun stop(reason: String) = Step.Stop(reason).also { ended = it }
 
+    /** Recheck the tool in two fresh frames, keeping the same selected world patch. */
+    internal fun relocate(motion: FarmPose, w: Int, h: Int) {
+        val prior = candidate ?: return
+        candidate = prior.copy(center = motion.project(prior.center,w,h), sickle = null)
+    }
+
     fun inspect(patch: WheatPatch?, height: Int): Step {
         ended?.let { return it }
         val previous = candidate
@@ -302,6 +309,8 @@ class HarvestCycle(private val repeat: Boolean) {
             return Step.Scan
         }
         if (previous == null) { candidate = patch; return Step.Confirm }
+        if (tapped && previous.indices.isNotEmpty() && patch.indices.none { it in previous.indices })
+            return stop("moved")
         val shifted = abs(patch.center.x-previous.center.x)+abs(patch.center.y-previous.center.y)
         if (shifted > height/9 || patch.cells !in previous.cells/2..previous.cells*2) {
             if (tapped) return stop("moved")

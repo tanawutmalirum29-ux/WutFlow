@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">WutFlow</string>
-    <string name="harvest_access_description">ตรวจชื่อแอปที่อยู่ด้านหน้าและแตะแปลง ลากเคียวหรือเมล็ดข้าวสาลี เฉพาะเมื่อสั่งเก็บเกี่ยวหรือตรวจปลูกใน W และ Hay Day อยู่บนจอ ไม่อ่านข้อความหรือส่งภาพออกจากเครื่อง</string>
+    <string name="harvest_access_description">ตรวจว่า Hay Day อยู่ด้านหน้าระหว่างล็อกผัง เก็บเกี่ยว และปลูก แตะแปลงและลากเครื่องมือเฉพาะเมื่อสั่งเก็บเกี่ยวหรือปลูกจาก W ไม่อ่านข้อความหรือส่งภาพออกจากเครื่อง</string>
 </resources>

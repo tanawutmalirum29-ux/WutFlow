@@ -1,0 +1,14 @@
+{
+  "id": "building.shop",
+  "name_th": "ร้านค้าริมทาง",
+  "name_en": "Roadside shop",
+  "category": "building",
+  "kind": "SHOP",
+  "version": 1,
+  "states": [
+    "idle",
+    "active"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

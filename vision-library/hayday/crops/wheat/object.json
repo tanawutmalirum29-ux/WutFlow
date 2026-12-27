@@ -1,0 +1,16 @@
+{
+  "id": "crop.wheat",
+  "name_th": "ข้าวสาลี",
+  "name_en": "Wheat",
+  "category": "crop",
+  "kind": "PLOT",
+  "version": 1,
+  "states": [
+    "soil",
+    "planted",
+    "growing",
+    "ripe"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

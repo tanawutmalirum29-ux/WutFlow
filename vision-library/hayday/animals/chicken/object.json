@@ -1,0 +1,15 @@
+{
+  "id": "animal.chicken",
+  "name_th": "เล้าไก่",
+  "name_en": "Chicken coop",
+  "category": "animal",
+  "kind": "CHICKEN_PEN",
+  "version": 1,
+  "states": [
+    "idle",
+    "hungry",
+    "ready"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

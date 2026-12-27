@@ -1,0 +1,16 @@
+{
+  "id": "crop.corn",
+  "name_th": "ข้าวโพด",
+  "name_en": "Corn",
+  "category": "crop",
+  "kind": "PLOT",
+  "version": 1,
+  "states": [
+    "soil",
+    "planted",
+    "growing",
+    "ripe"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

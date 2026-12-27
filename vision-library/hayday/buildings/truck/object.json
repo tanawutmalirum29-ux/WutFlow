@@ -1,0 +1,14 @@
+{
+  "id": "building.truck",
+  "name_th": "รถส่งสินค้า",
+  "name_en": "Delivery truck",
+  "category": "building",
+  "kind": "TRUCK",
+  "version": 1,
+  "states": [
+    "idle",
+    "active"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

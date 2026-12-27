@@ -1,0 +1,15 @@
+{
+  "id": "machine.bakery",
+  "name_th": "เตาอบ",
+  "name_en": "Bakery",
+  "category": "machine",
+  "kind": "BAKERY",
+  "version": 1,
+  "states": [
+    "idle",
+    "working",
+    "ready"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

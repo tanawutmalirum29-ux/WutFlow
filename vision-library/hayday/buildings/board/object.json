@@ -1,0 +1,14 @@
+{
+  "id": "building.board",
+  "name_th": "ป้ายคำสั่งซื้อ",
+  "name_en": "Order board",
+  "category": "building",
+  "kind": "BOARD",
+  "version": 1,
+  "states": [
+    "idle",
+    "active"
+  ],
+  "grid_anchor": "base_center",
+  "references": []
+}

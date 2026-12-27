@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.os.SystemClock
+import android.view.WindowManager
+import java.util.concurrent.atomic.AtomicReference
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -115,6 +117,7 @@ class PrototypeDeviceTest {
             openBubble()
             findText("เก็บเกี่ยวอัตโนมัติ")
             assertFalse(device.hasObject(By.text("Flow Studio")))
+            findText("วางผังฟาร์ม")
             shot("00-general-window")
             device.wait(Until.findObject(By.descStartsWith("เลือกโปรไฟล์ • ")), 5_000)!!.click()
             click("ข้าวสาลี • กลางจอ")
@@ -129,7 +132,178 @@ class PrototypeDeviceTest {
             assertFalse(findText("เก็บต่อเนื่อง").isChecked)
             click("ปิด W")
             assertTrue(eventually { !visibleOverlay() })
+            device.setOrientationNatural()
+            main(debug = false)
+            scrollTo("คลังข้อมูลเกม")
+            click("คลังข้อมูลเกม")
+            findText("ตรวจเวอร์ชันจาก GitHub")
+            findText("กดตรวจเวอร์ชันเพื่อรับรายการครั้งแรก")
+            shot("00-offline-catalog")
+            device.pressBack()
+            scrollTo("คลังภาพอ้างอิงฟาร์ม")
+            click("คลังภาพอ้างอิงฟาร์ม")
+            findText("+ เพิ่มจุดอ้างอิงในเกม")
+            shot("00-private-library")
         } finally { cleanup() }
+    }
+
+    // Real overlay and hit testing on the test app, with a synthetic camera pose. No game required.
+    /** Exercise Canvas clipping, PNG decoding and SQLite together in a disposable private map. */
+    private fun verifyAnchorStorage() {
+        val view = LivePlotViewport(1280,720,0,0,1280,720)
+        val farm = FarmPlan(requireNotNull(FieldGrid.begin(WheatGrid.tile,view)),16.0/9)
+        val pose = FarmPose(.08,-.03)
+        val frame = HarvestFrame(640,360,IntArray(640*360) { 0xff498d26.toInt() })
+        val reading = FarmReading(pose,null,null,true,30,false)
+        val database = "test-${java.util.UUID.randomUUID()}.db"
+        try {
+            for (cells in listOf(setOf(FarmCell(0,0)),setOf(FarmCell(-2,-2),FarmCell(-1,-2),FarmCell(-2,-1)))) {
+                val (cell,item) = requireNotNull(FarmObject.group(cells,Place.COW_PEN))
+                val plan = requireNotNull(farm.put(cell,item))
+                val trainer = FarmLearning()
+                val sample = (1..5).firstNotNullOf { trainer.observe(frame,reading,plan,cell,1280,720) }
+                assertEquals(5,sample.pictures.size)
+                assertFalse("Flat grass must not become a landmark",sample.anchor.usable)
+                val id = sample.anchor.key
+                FarmStore(context,database).use { db ->
+                    db.save(requireNotNull(plan.put(cell,item.copy(anchor=sample.anchor))),sample)
+                    db.log(mapOf(id to Drift(1L,14.0,10.0,1.1)))
+                }
+                FarmStore(context,database).use { db ->
+                    val loaded = requireNotNull(db.load())
+                    assertEquals(cells,loaded.places.getValue(cell).cells(cell).toSet())
+                    assertEquals(id,loaded.places[cell]?.anchor?.key)
+                    assertEquals(14.0,db.history(id).single().dx,.001)
+                    val folder = File(db.directory(id),"1")
+                    val meta = org.json.JSONObject(File(folder,"anchor.json").readText())
+                    assertEquals(cells.size,meta.getJSONObject("worldGrid").getJSONArray("cells").length())
+                    fun read(name: String) = requireNotNull(BitmapFactory.decodeFile(File(folder,name).absolutePath))
+                    val original = read("original.png")
+                    val grid = read("grid_overlay.png")
+                    assertEquals(original.width,grid.width)
+                    assertFalse(grid.sameAs(original))
+                    assertEquals(original.height,read("edges.png").height)
+                    val subject = read("object.png")
+                    assertTrue(subject.height > original.height)
+                    assertTrue(read("context.png").height >= subject.height)
+                    assertTrue(read("context.png").width > original.width)
+                    assertEquals(0,original.getPixel(0,0))
+                    val polygon = sample.pictures.first().geometry.polygons.first()
+                    val crop = sample.pictures.first().geometry.crop
+                    assertEquals(frame.rgb[0],original.getPixel(polygon.corners.sumOf { it.x }/4-crop.x,
+                        polygon.corners.sumOf { it.y }/4-crop.y))
+                    val archive = java.io.ByteArrayOutputStream()
+                    FarmModels.export(db,archive)
+                    java.util.zip.ZipInputStream(archive.toByteArray().inputStream()).use { input ->
+                        val paths = generateSequence { input.nextEntry?.name }.toList()
+                        assertEquals(5,paths.count { it.startsWith("images/COW_PEN/") })
+                        assertEquals("examples.csv",paths.last())
+                        assertEquals(6,paths.size)
+                    }
+                    val full = java.io.ByteArrayOutputStream()
+                    FarmModels.exportReferences(db,full)
+                    java.util.zip.ZipInputStream(full.toByteArray().inputStream()).use { input ->
+                        val files = generateSequence { input.nextEntry?.name }.toList()
+                        assertEquals(5,files.count { it.endsWith("/anchor.json") })
+                        assertEquals(5,files.count { it.endsWith("/grid_overlay.png") })
+                        assertEquals(5,files.count { it.endsWith("/object.png") })
+                    }
+                    db.save(farm)
+                    assertFalse(db.directory(id).exists())
+                    assertTrue(db.history(id).isEmpty())
+                }
+            }
+        } finally {
+            context.deleteDatabase(database)
+            File(context.filesDir,"$database-anchors").deleteRecursively()
+        }
+    }
+
+    /** Synthetic mean of the three RGB channels. Only the test APK contains this 512-byte graph. */
+    private fun verifyOfflineClassifier() {
+        val root = File(context.cacheDir,"model-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            val labels = listOf(Place.BARN,Place.TREE,Place.WATER).map { Identity.local(it).json() }
+            val metadata = Identity("ai.rgb","ทดสอบ","Test","ai",Place.OTHER).json().put("version",1)
+                .put("labels",org.json.JSONArray(labels)).toString().toByteArray()
+            val graph = instrumentation.context.assets.open("mean_rgb.tflite").use { it.readBytes() }
+            val content = mapOf("object.json" to metadata,"mean_rgb.tflite" to graph)
+            val files = content.map { (name,data) ->
+                val hash = java.security.MessageDigest.getInstance("SHA-256").digest(data)
+                    .joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
+                org.json.JSONObject().put("path","models/$name").put("bytes",data.size).put("sha256",hash)
+                    .put("role",if (name.endsWith(".json")) "definition" else "classifier")
+            }
+            val pack = GamePack.parse(org.json.JSONObject(String(metadata)).put("files",org.json.JSONArray(files))
+                .put("bytes",metadata.size+graph.size))
+            val store = VisionPacks(root) { url,_,receive ->
+                receive(content.getValue(url.substringAfterLast('/')).inputStream(),false)
+            }
+            store.install(pack)
+            LiteClassifier(root).use { classifier ->
+                fun read(rgb: Int,ms: Long) = classifier.predict(HarvestFrame(64,48,IntArray(64*48) { rgb }),
+                    CropRegion(4,4,36,32),ms)?.identity?.kind
+                assertEquals(Place.BARN,read(0xff0000,1000))
+                assertNull(read(0x00ff00,1001))
+                assertEquals(Place.TREE,read(0x00ff00,1500))
+                assertNull(read(0x999999,2000))
+            }
+            store.remove(pack)
+        } finally { root.deleteRecursively() }
+    }
+
+    private fun verifyFarmOverlay() {
+        val display = requireNotNull(context.getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.getDisplay(android.view.Display.DEFAULT_DISPLAY))
+        val base = context.createDisplayContext(display)
+        val ui = if (android.os.Build.VERSION.SDK_INT >= 30)
+            base.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null) else base
+        val manager = requireNotNull(ui.getSystemService(WindowManager::class.java))
+        val w = device.displayWidth
+        val h = device.displayHeight
+        val view = LivePlotViewport(w,h,0,0,w,h)
+        val farm = FarmPlan(requireNotNull(FieldGrid.begin(WheatGrid.tile,view)),w.toDouble()/h)
+            .mark(FarmCell(1,-3),Place.HOUSE)!!
+        val pose = FarmPose(.08,-.12)
+        val hit = AtomicReference<FarmCell?>()
+        lateinit var layer: FarmOverlay
+        instrumentation.runOnMainSync {
+            layer = FarmOverlay(ui, manager, view, true) { hit.set(it) }
+            layer.update(farm,FarmReading(pose,null,null,true,24,false),emptySet(),emptySet())
+            layer.show(false)
+        }
+        try {
+            assertTrue(eventually { layer.isAttachedToWindow && layer.width > 0 })
+            fun passThrough() = (layer.layoutParams as WindowManager.LayoutParams).flags and
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0
+            assertTrue(passThrough())
+            // Being attached does not mean SurfaceFlinger has presented this translucent frame.
+            // Look for the green-blue field outline in the actual composited display.
+            val screen = view.pixel(pose.project(farm.field.at(0.0,0.0)))
+            assertTrue("Visible grid in Android screenshot",eventually {
+                val image = BitmapFactory.decodeFile(shot("02a-locked-grid").path)
+                try {
+                    var outline = 0
+                    for (y in maxOf(0,screen.y-h/3) until minOf(image.height,screen.y+h/3) step 2)
+                        for (x in maxOf(0,screen.x-w/4) until minOf(image.width,screen.x+w/4) step 2) {
+                            val rgb = image.getPixel(x,y)
+                            val red = rgb shr 16 and 255
+                            val green = rgb shr 8 and 255
+                            val blue = rgb and 255
+                            if (green-red > 76 && blue-red > 55 && green > 135) outline++
+                        }
+                    outline > 80
+                } finally { image.recycle() }
+            })
+            instrumentation.runOnMainSync { layer.show(true) }
+            instrumentation.waitForIdleSync()
+            assertFalse(passThrough())
+            val center = view.pixel(pose.project(farm.field.at(0.0,0.0)))
+            device.click(center.x,center.y)
+            assertTrue("Cell ID survives camera shift",eventually { hit.get() == FarmCell(0,0) })
+            instrumentation.runOnMainSync { layer.show(false) }
+            assertTrue(passThrough())
+        } finally { instrumentation.runOnMainSync { layer.hide() } }
     }
 
     @Test fun overlayPortraitLandscape() {
@@ -170,12 +344,18 @@ class PrototypeDeviceTest {
             device.setOrientationLeft()
             assertTrue(eventually { device.displayWidth > device.displayHeight })
             device.waitForIdle(1_000)
+            verifyFarmOverlay()
+            verifyAnchorStorage()
+            verifyOfflineClassifier()
             openBubble()
             click("กรอบแปลงใหญ่")
             assertTrue(eventually { device.executeShellCommand("dumpsys window windows").contains("WutFlow Plot Outline") })
             shot("02b-field")
             openBubble()
             findText("เก็บจริง 1 รอบ")
+            click("ล็อกผังกับเกม")
+            assertTrue(eventually { device.hasObject(By.textContains("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")) })
+            assertFalse(ScreenCaptureService.active)
             click("ตรวจปลูก • ข้าวสาลี")
             assertTrue(eventually { device.hasObject(By.textContains("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")) })
             assertFalse(ScreenCaptureService.active)
