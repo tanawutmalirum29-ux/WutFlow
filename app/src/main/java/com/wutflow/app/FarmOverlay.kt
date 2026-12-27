@@ -212,23 +212,29 @@ internal class FarmOverlay(
             drawObject(cell,item)
         }
         if (state.boardMatched && state.visible != null && state.reference != null) {
-            // Keep the target box at 100%, even while the board and lattice change scale.
+            // Both shapes share a center. Only the solid outline uses today's measured rails.
             val cx = (state.visible.cx * dw).toFloat()
             val cy = (state.visible.cy * dh).toFloat()
-            val w = (state.reference.width * dw).toFloat()
-            val h = (state.reference.height * dh).toFloat()
-            val rise = w*.49f
-            path.reset()
-            path.moveTo(cx-w/2, cy-h/2+rise)
-            path.lineTo(cx+w/2, cy-h/2)
-            path.lineTo(cx+w/2, cy+h/2-rise)
-            path.lineTo(cx-w/2, cy+h/2)
-            path.close()
-            pen.color = tint
+            fun board(frame: BoardFrame) {
+                val w = (frame.width * dw).toFloat()
+                val h = (frame.height * dh).toFloat()
+                val rise = w*.49f
+                path.reset()
+                path.moveTo(cx-w/2, cy-h/2+rise)
+                path.lineTo(cx+w/2, cy-h/2)
+                path.lineTo(cx+w/2, cy+h/2-rise)
+                path.lineTo(cx-w/2, cy+h/2)
+                path.close()
+                canvas.drawPath(path,pen)
+            }
             pen.style = Paint.Style.STROKE
+            pen.color = Color.CYAN
+            pen.strokeWidth = density*1.5f
+            board(state.visible)
+            pen.color = Color.YELLOW
             pen.strokeWidth = density
             pen.pathEffect = guide
-            canvas.drawPath(path,pen)
+            board(state.reference)
             pen.pathEffect = null
         }
         canvas.restore()

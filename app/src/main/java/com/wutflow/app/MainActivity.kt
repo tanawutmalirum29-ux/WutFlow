@@ -298,6 +298,9 @@ class MainActivity : Activity() {
             }.apply { isEnabled = !startingOverlay }, 0)
         }
         card(parent, tr("ผังฟาร์ม", "Farm map")) {
+            addBlock(button(tr("เทียบซูมจาก 2 ภาพ","Compare zoom from 2 images"),true) {
+                startActivity(Intent(this@MainActivity,ZoomCheckActivity::class.java))
+            })
             addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
                 startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
             })

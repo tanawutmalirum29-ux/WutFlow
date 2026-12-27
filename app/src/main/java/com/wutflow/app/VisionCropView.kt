@@ -17,6 +17,11 @@ internal class VisionCropView(context: Context, private val frame: HarvestFrame)
     private val bitmap = Bitmap.createBitmap(frame.rgb,frame.w,frame.h,Bitmap.Config.ARGB_8888)
     private val bounds = RectF()
     private val selection = Rect()
+    var reference: CropRegion? = null
+    var changed: ((CropRegion?) -> Unit)? = null
+    fun box(): CropRegion? = if (selection.isEmpty) null else
+        CropRegion(selection.left,selection.top,selection.width(),selection.height())
+    private val guide = android.graphics.DashPathEffect(floatArrayOf(10f,6f),0f)
     private var startX = 0
     private var startY = 0
     private val line = Paint().apply {
@@ -35,16 +40,25 @@ internal class VisionCropView(context: Context, private val frame: HarvestFrame)
     override fun onDraw(canvas: Canvas) {
         canvas.drawBitmap(bitmap,null,bounds,null)
         if (!selection.isEmpty) {
-            canvas.save()
-            canvas.translate(bounds.left,bounds.top)
-            canvas.scale(bounds.width()/frame.w,bounds.height()/frame.h)
-            canvas.drawRect(selection,line)
-            canvas.restore()
+            val sx = bounds.width()/frame.w
+            val sy = bounds.height()/frame.h
+            canvas.drawRect(bounds.left+selection.left*sx,bounds.top+selection.top*sy,
+                bounds.left+selection.right*sx,bounds.top+selection.bottom*sy,line)
+            reference?.let { ref ->
+                val cx = bounds.left+selection.exactCenterX()*sx
+                val cy = bounds.top+selection.exactCenterY()*sy
+                line.color = Color.YELLOW
+                line.pathEffect = guide
+                canvas.drawRect(cx-ref.width*sx/2,cy-ref.height*sy/2,cx+ref.width*sx/2,cy+ref.height*sy/2,line)
+                line.color = Color.CYAN
+                line.pathEffect = null
+            }
         }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (bounds.isEmpty || !isEnabled) return false
         val x = ((event.x-bounds.left)*frame.w/bounds.width()).roundToInt().coerceIn(0,frame.w)
         val y = ((event.y-bounds.top)*frame.h/bounds.height()).roundToInt().coerceIn(0,frame.h)
         when (event.actionMasked) {
@@ -56,8 +70,12 @@ internal class VisionCropView(context: Context, private val frame: HarvestFrame)
                 selection.set(minOf(startX,x),minOf(startY,y),maxOf(startX,x),maxOf(startY,y))
                 if (event.actionMasked == MotionEvent.ACTION_UP) parent.requestDisallowInterceptTouchEvent(false)
             }
-            MotionEvent.ACTION_CANCEL -> selection.setEmpty()
+            MotionEvent.ACTION_CANCEL -> {
+                selection.setEmpty()
+                parent.requestDisallowInterceptTouchEvent(false)
+            }
         }
+        if (event.actionMasked != MotionEvent.ACTION_MOVE) changed?.invoke(box())
         invalidate()
         return true
     }

@@ -117,6 +117,7 @@ class FloatingOverlayService : Service() {
     private val red = Color.rgb(170, 43, 38)
 
     private var debugMode = false
+    private var showMapDetail = false
     private var choosing = false
     private var harvest: HarvestRequest? = null
     private var result: String? = null
@@ -422,8 +423,8 @@ class FloatingOverlayService : Service() {
         setTextColor(Color.WHITE)
         textSize = 12f
         setTypeface(typeface, Typeface.BOLD)
-        minHeight = dp(44)
-        minimumHeight = dp(44)
+        minHeight = dp(48)
+        minimumHeight = dp(48)
         minWidth = 0
         minimumWidth = 0
         maxLines = 2
@@ -436,7 +437,7 @@ class FloatingOverlayService : Service() {
     private fun LinearLayout.line(vararg views: View) {
         val row = LinearLayout(overlayContext).apply { orientation = LinearLayout.HORIZONTAL }
         for ((index, v) in views.withIndex())
-            row.addView(v, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            row.addView(v, LinearLayout.LayoutParams(0, -2, 1f).apply {
                 if (index > 0) marginStart = dp(4)
             })
         addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
@@ -702,6 +703,8 @@ class FloatingOverlayService : Service() {
             content.line(button(tr("Debug • กรอบแปลงเดียว", "Debug • single plot frame")) { beginPlotCalibration() },
                 button(tr("กรอบแปลงใหญ่", "Field grid")) { beginField() })
             addSavedFarm(content)
+            content.line(button(tr("ความจำ AI","AI memory")) { openOwn(VisionMemoryActivity::class.java) },
+                button(tr("เทียบซูม 2 ภาพ","Compare zoom")) { openOwn(ZoomCheckActivity::class.java) })
             content.line(button(tr("แคปปกติ • ซ่อน W", "Capture clean • hide W")) { openOwn(CaptureConsentActivity::class.java) },
                 button(tr("แคป Debug • ติด W", "Capture debug • show W")) { openOwn(CaptureConsentActivity::class.java, debug = true) })
             content.line(button(tr("หยุดสิทธิ์แคปภาพ", "End capture session")) { ScreenCaptureService.stopSession(this) })
@@ -771,6 +774,7 @@ class FloatingOverlayService : Service() {
         selectedCell = null
         picking = false
         showGuides = false
+        showMapDetail = false
     }
 
     private fun updateFieldPosition(request: HarvestRequest?) {
@@ -956,6 +960,16 @@ class FloatingOverlayService : Service() {
             },button(tr("ยกเลิก","Cancel")) { enteringName = false; showOverlay() })
             return
         }
+        if (debugMode && recognition?.candidates?.isNotEmpty() == true) {
+            val scores = text(recognition.candidates.joinToString("\n") {
+                it.label.name(thai)+" · cosine "+String.format(java.util.Locale.US,"%.3f",it.cosine)
+            },12f,cream)
+            scores.visibility = View.GONE
+            content.line(button(tr("ดู / ซ่อนคะแนน AI","Show / hide AI scores"),ink) {
+                scores.visibility = if (scores.visibility == View.GONE) View.VISIBLE else View.GONE
+            })
+            content.addView(scores)
+        }
         content.line(button(tr("ตั้งชื่อเอง","Custom name")) { enteringName = true; showOverlay() })
         for (candidate in recognition?.candidates.orEmpty()) {
             val id = candidate.label
@@ -1063,7 +1077,12 @@ class FloatingOverlayService : Service() {
         })
         if (!debugMode) content.line(button(if (showGuides) tr("ซ่อนกริดเมื่อย่อ","Hide grid when minimized")
             else tr("แสดงกริดเมื่อย่อ","Keep grid visible")) { showGuides = !showGuides; showOverlay() })
-        content.line(button(tr("บันทึกผัง","Save map")) { saveFarm(request) })
+        content.line(button(tr("บันทึกผัง","Save map")) { saveFarm(request) },
+            button(if (showMapDetail) tr("ซ่อนรายละเอียด","Hide details")
+                else tr("ซูมและขอบเขต","Zoom and bounds"),Color.rgb(42,75,65)) {
+                showMapDetail = !showMapDetail
+                showOverlay()
+            })
         content.line(button(tr("รายการสิ่งของ","Objects")) { registryPage = 0; showOverlay() },
             button(tr("ปลดล็อก","Unlock"),red) { stopHarvest(tr("ปลดล็อกแล้ว", "Unlocked")) })
         content.line(button(tr("ตรวจภาพสด", "Scan only")) { runOnMap(HarvestMode.INSPECT) },
@@ -1155,7 +1174,13 @@ class FloatingOverlayService : Service() {
             tr("คลาดเคลื่อน ", "Fit error ") + error + "  ·  " +
                 String.format(java.util.Locale.US,"%.1f",seconds) + tr(" วิที่แล้ว"," s ago")
         }
-        plotReadout?.text = listOfNotNull("$zoom  ·  $message", request.hint?.message(thai), score, board, since, request.verification?.report(thai), result, shift).joinToString("\n")
+        val detail = showMapDetail || request.target != null
+        val explanation = if (detail && state?.boardMatched == true && state.visible != null)
+            tr("ป้าย • ฟ้าทึบ = ที่วัดได้  ประเหลือง = 100%","Board • cyan = measured, dashed yellow = 100%")
+            else null
+        val warning = request.verification?.takeIf { it.blocked || detail }?.report(thai)
+        plotReadout?.text = listOfNotNull("$zoom  ·  $message", request.hint?.message(thai),warning,result,
+            score.takeIf { detail },board.takeIf { detail },explanation,since.takeIf { detail },shift.takeIf { detail }).joinToString("\n")
     }
 
     private fun beginField() {
@@ -1376,6 +1401,10 @@ class FloatingOverlayService : Service() {
         }
         try {
             startActivity(intent)
+            if (screen == ZoomCheckActivity::class.java || screen == VisionMemoryActivity::class.java) {
+                expanded = false
+                showOverlay()
+            }
             if (capture) {
                 suspendCapture()
                 pendingLaunchToken = token

@@ -28,6 +28,7 @@ class VisionMemoryActivity : Activity() {
     private var version: String? = null
     private var proposed: String? = null
     private var page = 0
+    private var manage = false
     private lateinit var body: LinearLayout
     private lateinit var status: TextView
     private var busy = false
@@ -39,9 +40,17 @@ class VisionMemoryActivity : Activity() {
         text = value; textSize = size; setTextColor(ink); setPadding(0,dp(7),0,dp(7))
         body.addView(this)
     }
-    private fun button(value: String, action: ()->Unit) {
+    private fun button(value: String, primary: Boolean=false, danger: Boolean=false, action: ()->Unit) {
         body.addView(Button(this).apply {
-            text = value; isAllCaps = false; setTextColor(Color.WHITE); setBackgroundColor(green)
+            text = value
+            isAllCaps = false
+            minimumHeight = dp(48)
+            setPadding(dp(10),dp(8),dp(10),dp(8))
+            setTextColor(if (primary) Color.WHITE else if (danger) Color.rgb(148,45,31) else ink)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(if (primary) green else if (danger) Color.rgb(255,230,221) else Color.rgb(216,238,226))
+            }
             setOnClickListener { if (!busy) action() }
         },LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(5) })
     }
@@ -53,14 +62,17 @@ class VisionMemoryActivity : Activity() {
                             val previous: String,val original: String,val message: String)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        body = column()
+        body = column().apply {
+            val margin = dp(maxOf(16,(resources.configuration.screenWidthDp-520)/2))
+            setPadding(margin,dp(12),margin,dp(20))
+        }
         setContentView(ScrollView(this).apply {
             addView(body)
             setBackgroundColor(Color.rgb(239,247,240))
             setOnApplyWindowInsetsListener { view,insets ->
                 @Suppress("DEPRECATION")
-                view.setPadding(dp(16)+insets.systemWindowInsetLeft,dp(10)+insets.systemWindowInsetTop,
-                    dp(16)+insets.systemWindowInsetRight,dp(16)+insets.systemWindowInsetBottom)
+                view.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
                 insets
             }
         })
@@ -109,6 +121,7 @@ class VisionMemoryActivity : Activity() {
         val release = state.release
         val rows = state.personal
         selected.retainAll(rows.map { it.row }.toSet())
+        button(tr("‹ กลับ","‹ Back")) { finish() }
         label(tr("ความจำ AI","AI memory"),24f)
         status = label(data.message.ifEmpty { tr("พร้อมใช้ออฟไลน์","Ready offline") })
         label("MobileNetV3 Small Vision · AI ${release.version} · DB ${release.database}\n" +
@@ -119,8 +132,15 @@ class VisionMemoryActivity : Activity() {
             tr("ส่วนตัว","Personal")+" ${rows.size} · ~${data.used/1024} KiB")
         if (state.index.samples.isEmpty()) label(tr("ยังไม่มีตัวอย่าง เปิดผัง เลือกกริด แล้วตรวจชื่อก่อนยืนยัน",
             "No examples yet. Open the map, select cells and confirm an object."))
+        button(tr("ทดสอบจากภาพในเครื่อง","Test local image"),primary=true) { picker(1) }
         button(tr("สอนจากภาพพรีวิวคอกสัตว์","Teach from a pen layout preview")) { picker(5) }
-        button(tr("ทดสอบจากภาพในเครื่อง","Test local image")) { picker(1) }
+        label(tr("ทดสอบใช้ภาพตัด 1 วัตถุ • หากเป็นภาพเต็มจอ ให้เปิดหน้าสอน ลากกรอบ แล้วแตะทดสอบก่อนบันทึก",
+            "Test one cropped object. For full screenshots open Teach, draw a box and tap Test before saving."),13f)
+        for (type in release.global.samples.distinctBy { it.label.id }) {
+            val stateName = if (type.label.state == "preview") tr("พรีวิว","Preview") else type.label.state
+            label(tr("ส่วนกลาง • ","Global • ")+type.label.name(thai)+" · "+stateName)
+        }
+        label(tr("โมเดลและอัปเดต","Model and updates"),18f)
         button(tr("สร้างเวกเตอร์ใหม่จากภาพ","Rebuild from photos")) {
             runTask { app,_ -> VisionBrain.load(app,rebuild=true); tr("สร้างใหม่แล้ว","Rebuilt") }
         }
@@ -137,16 +157,19 @@ class VisionMemoryActivity : Activity() {
         if (release.version != data.previous)
             button(tr("ย้อนรุ่น ","Rollback to ")+data.previous) { switch(data.previous) }
         if (release.version != data.original || data.previous != data.original)
-            button(tr("ลบชุดดาวน์โหลด • ใช้รุ่นในแอป","Remove downloads • restore bundled AI")) {
+            button(tr("ลบชุดดาวน์โหลด • ใช้รุ่นในแอป","Remove downloads • restore bundled AI"),danger=true) {
                 confirm(tr("กลับไปใช้โมเดลใน APK โดยเก็บข้อมูลส่วนตัวไว้","Keep personal data and restore bundled AI?")) {
                     switch(data.original,remove=true)
                 }
             }
-        for (type in release.global.samples.distinctBy { it.label.id }) {
-            label(tr("ส่วนกลาง • ","Global • ")+type.label.name(thai)+" · "+type.label.state)
-        }
         if (developer) {
-            label(tr("จัดการความรู้ AI • นักพัฒนา","AI knowledge • Developer"),19f)
+            button(if (manage) tr("ซ่อนเครื่องมือนักพัฒนา","Hide developer tools")
+                else tr("จัดการความรู้ AI • นักพัฒนา","AI knowledge • Developer"),primary=true) {
+                manage = !manage
+                render(data)
+            }
+        }
+        if (developer && manage) {
             label(tr("เลือกเฉพาะตัวอย่างที่ตรวจแล้ว ห้ามใส่ข้อมูลส่วนตัวในชื่อ",
                 "Select reviewed examples only. Keep private information out of labels."))
             button(tr("ตรวจภาพซ้ำและคุณภาพ","Check duplicates and quality")) {
@@ -176,6 +199,7 @@ class VisionMemoryActivity : Activity() {
             }
         }
         label(tr("ตัวอย่างส่วนตัว","Personal examples"),19f)
+        if (rows.isEmpty()) label(tr("ยังไม่มีภาพที่สอนบนเครื่องนี้","No personal examples yet."))
         if (page > 0) button(tr("ก่อนหน้า","Previous")) { page--; runTask() }
         for (row in rows.drop(page*10).take(10)) {
             val type = row.sample.label
@@ -183,13 +207,13 @@ class VisionMemoryActivity : Activity() {
             data.images[row.row]?.let { image ->
                 body.addView(ImageView(this).apply { setImageBitmap(image); contentDescription = title },-1,dp(104))
             }
-            if (developer) body.addView(CheckBox(this).apply {
+            if (developer && manage) body.addView(CheckBox(this).apply {
                 text = title; setTextColor(ink); isChecked = row.row in selected
                 setOnCheckedChangeListener { _,yes -> if (yes) selected.add(row.row) else selected.remove(row.row) }
             }) else label(title)
             label(type.id+" · "+tr("คุณภาพ","Quality")+" "+String.format(Locale.US,"%.2f",row.sample.quality),13f)
             button(tr("แก้ชื่อประเภทส่วนตัว","Rename personal type")) { rename(type) }
-            button(tr("ลบตัวอย่าง AI","Delete AI sample")) {
+            button(tr("ลบตัวอย่าง AI","Delete AI sample"),danger=true) {
                 confirm(tr("ลบออกจาก AI เท่านั้น ภาพในคลังจุดอ้างอิงยังคงอยู่",
                     "Remove from AI memory? Original farm anchors are retained.")) {
                     runTask { app,_ ->
@@ -235,7 +259,11 @@ class VisionMemoryActivity : Activity() {
     }
 
     private fun export(photos: Boolean, draft: String? = null) {
-        if (selected.isEmpty()) { status.text = tr("เลือกตัวอย่างก่อน","Select examples first"); return }
+        if (selected.isEmpty()) {
+            android.widget.Toast.makeText(this,tr("เลือกตัวอย่างส่วนตัวด้านล่างก่อน","Select personal examples below first"),
+                android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
         proposed = draft
         val message = if (photos) tr("ZIP มีภาพวัตถุจริง ตรวจภาพก่อนแบ่งปัน","ZIP contains real crops. Review before sharing.")
             else tr("บันทึกชื่อ ประเภท สถานะ และเวกเตอร์ โดยไม่มีภาพหรือพิกัด","Save names, types, states and vectors without photos or coordinates?")
@@ -260,7 +288,13 @@ class VisionMemoryActivity : Activity() {
         val dialog = android.app.Dialog(this)
         fun action(title: String, label: Identity?) {
             buttons.addView(Button(this).apply {
-                text = title; isAllCaps = false
+                text = title
+                isAllCaps = false
+                minimumHeight = dp(48)
+                if (label == null) {
+                    setBackgroundColor(green)
+                    setTextColor(Color.WHITE)
+                }
                 setOnClickListener {
                     if (busy) return@setOnClickListener
                     val crop = box.crop()
