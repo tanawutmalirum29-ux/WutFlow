@@ -8,6 +8,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -42,6 +44,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -75,6 +78,9 @@ class FloatingOverlayService : Service() {
     private var pauseButton: Button? = null
     private var stopButton: Button? = null
     private var profileButton: Button? = null
+    private var livePlot: LivePlotOverlay? = null
+    private var plotReadout: TextView? = null
+    private var plotSaveButton: Button? = null
     private var expanded = false
     private var selectTarget = false
     private var captureHidden = false
@@ -204,7 +210,10 @@ class FloatingOverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (!stopping && !captureHidden) showOverlay()
+        if (!stopping && !captureHidden) {
+            try { livePlot?.rebuild(); showOverlay() }
+            catch (_: RuntimeException) { emergencyStop() }
+        }
     }
 
     override fun onDestroy() {
@@ -212,6 +221,8 @@ class FloatingOverlayService : Service() {
         if (active === this) active = null
         run.stop()
         handler.removeCallbacksAndMessages(null)
+        livePlot?.hide()
+        livePlot = null
         detachWindow()
         stopCapture()
         if (registered) runCatching { unregisterReceiver(lockReceiver) }
@@ -232,6 +243,8 @@ class FloatingOverlayService : Service() {
         stopping = true
         run.stop()
         handler.removeCallbacksAndMessages(null)
+        livePlot?.hide()
+        livePlot = null
         detachWindow()
         stopCapture()
         stopSelf()
@@ -253,6 +266,7 @@ class FloatingOverlayService : Service() {
         captureHidden = true
         run.pause()
         handler.removeCallbacks(ticker)
+        livePlot?.hide()
         detachWindow()
     }
 
@@ -330,6 +344,8 @@ class FloatingOverlayService : Service() {
         pauseButton = null
         stopButton = null
         profileButton = null
+        plotReadout = null
+        plotSaveButton = null
     }
 
     private fun rounded(color: Int, radius: Int = 10) = GradientDrawable().apply {
@@ -373,6 +389,7 @@ class FloatingOverlayService : Service() {
     private fun showOverlay() {
         if (!foreground || stopping || captureHidden || captureGate.isSuspended()) return
         try {
+            livePlot?.show()
             replaceWindow()
         } catch (_: RuntimeException) {
             emergencyStop()
@@ -409,6 +426,7 @@ class FloatingOverlayService : Service() {
             windowManager.addView(view, layout)
             refreshStatus()
             refreshMetrics()
+            refreshPlotReadout()
         } catch (_: RuntimeException) {
             emergencyStop()
         }
@@ -457,6 +475,8 @@ class FloatingOverlayService : Service() {
                 }.apply { contentDescription = label + ", " + target })
             }
             if (apps.isEmpty()) content.addView(text(tr("ไม่พบแอปที่เปิดจากหน้าหลักได้", "No launchable apps found")))
+        } else if (livePlot != null) {
+            buildPlotControls(content)
         } else {
             content.addView(text(tr("ทดลองคำสั่งในฟาร์มจำลองเท่านั้น", "Commands run only in a separate sandbox"), 13f, light))
             val state = text("", 13f)
@@ -482,6 +502,7 @@ class FloatingOverlayService : Service() {
                 button(tr("ตรวจภาพ / ROI", "Image / ROI studio")) { openOwn("CaptureStudioActivity") })
             content.line(button(tr("คลังภาพ", "Image library")) { openOwn("CaptureStudioActivity") },
                 button("Flow Studio") { openOwn("FlowStudioActivity") })
+            content.line(button(tr("Debug • กรอบแปลงเดียว", "Debug • single plot frame")) { beginPlotCalibration() })
             content.line(button(tr("แอปหลัก", "Main app")) { openMain() },
                 button(tr("เมนูเกม", "Game menu")) { openOwn("HayDayProfileActivity") })
             // An uninstalled or disabled target must not leave an unusable Return button.
@@ -513,6 +534,93 @@ class FloatingOverlayService : Service() {
         scroll.addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
         main.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         return main
+    }
+
+    private fun buildPlotControls(content: LinearLayout) {
+        content.addView(text(tr("DEBUG • วัดกรอบแปลงเดียว", "DEBUG • measure one plot"), 14f, light))
+        content.addView(text(tr("ลากจุด 1–4 ให้ปลายเส้นตรงกับมุมแปลงจริง แตะ W เพื่ออ่านค่า หรือย่อ W เพื่อขยับกรอบ", "Drag corners 1–4 so the line ends match the plot. Minimize W to adjust, open W to read values."), 12f))
+        plotReadout = text("", 13f).also { content.addView(it) }
+        content.line(button(tr("คัดลอก JSON", "Copy JSON")) { copyPlot() },
+            button(tr("บันทึก", "Save")) { savePlot() }.also { plotSaveButton = it })
+        content.line(button(tr("รีเซ็ตกรอบ", "Reset frame")) { livePlot?.reset() },
+            button(tr("ปิดกรอบ", "Close frame")) { closePlotCalibration() })
+        content.line(button(tr("แคปภาพ (ซ่อนกรอบ)", "Capture (hide frame)")) { openOwn("CaptureConsentActivity") })
+        content.addView(text(tr("กรอบไม่ส่งคำสั่งเข้าเกม หลังบันทึกให้เลื่อนจอเองและรีเซ็ตหากต้องการวัดแปลงถัดไป", "The frame sends no game input. To measure another plot, pan manually and reset."), 12f, light))
+        content.line(button(tr("หยุดฉุกเฉิน / ปิดลอย", "Emergency stop / close overlay"), red) { emergencyStop() })
+    }
+
+    private fun refreshPlotReadout() {
+        val measurement = livePlot?.measurement() ?: return
+        plotReadout?.text = measurement.description(appPrefs.getBoolean("thai", true))
+        plotSaveButton?.isEnabled = measurement.valid
+    }
+
+    private fun beginPlotCalibration() {
+        if (livePlot != null) return
+        val packageId = preferences.getString("target", "").orEmpty()
+        val launch = try { packageManager.getLaunchIntentForPackage(packageId) }
+            catch (_: RuntimeException) { null }
+        if (launch == null) {
+            clearTarget()
+            selectTarget = true
+            showOverlay()
+            Toast.makeText(this, tr("เลือกแอปเป้าหมายก่อน แล้วเปิด Debug", "Choose the target app, then open Debug"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            // Only this explicit user action launches an app. No gesture injection.
+            startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            run.pause()
+            handler.removeCallbacks(ticker)
+            expanded = false
+            selectTarget = false
+            livePlot = LivePlotOverlay(overlayContext, windowManager, ::refreshPlotReadout)
+            showOverlay()
+        } catch (_: RuntimeException) {
+            livePlot?.hide()
+            livePlot = null
+            openFailed()
+            showOverlay()
+        }
+    }
+
+    private fun closePlotCalibration() {
+        livePlot?.hide()
+        livePlot = null
+        showOverlay()
+    }
+
+    private fun copyPlot() {
+        val measurement = livePlot?.measurement() ?: return
+        try {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("WutFlow plot geometry", measurement.json()))
+            Toast.makeText(this, tr("คัดลอกค่า px และพิกัดแล้ว", "Pixel and normalized coordinates copied"), Toast.LENGTH_SHORT).show()
+        } catch (_: RuntimeException) {
+            Toast.makeText(this, tr("คัดลอกไม่ได้ กรุณาลองใหม่", "Could not copy. Try again."), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun savePlot() {
+        val measurement = livePlot?.measurement() ?: return
+        if (!measurement.valid) return
+        val id = UUID.randomUUID().toString()
+        val target = preferences.getString("target_label", "").orEmpty().take(40)
+        val viewport = CalibrationViewport(
+            id = id,
+            name = "Live plot " + (if (target.isEmpty()) "" else target + " ") + measurement.viewport.displayWidth + "×" + measurement.viewport.displayHeight,
+            referenceId = null,
+            width = measurement.viewport.displayWidth,
+            height = measurement.viewport.displayHeight,
+            groups = listOf(CalibrationGroup(UUID.randomUUID().toString(), "Plot 1", measurement.quad, rows = 1, columns = 1))
+        )
+        val saved = runCatching {
+            val store = CalibrationStore(this)
+            store.update { book -> book.copy(viewports = book.viewports + viewport) }
+            store.load().viewports.any { it.id == id }
+        }.getOrDefault(false)
+        Toast.makeText(this, if (saved) tr("บันทึกกรอบแปลงแล้ว • ไม่มีภาพแนบ", "Plot saved • no screenshot attached")
+            else tr("บันทึกไม่สำเร็จ ตรวจพื้นที่ในคลัง Calibration", "Could not save. Check space in Calibration library."), Toast.LENGTH_SHORT).show()
     }
 
     private fun profileLabel() = when (profile) {
