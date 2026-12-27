@@ -64,6 +64,44 @@ class FieldGridTest {
         assertTrue(read().empty.isEmpty())
     }
 
+    @Test fun outlinedSoilNeedsASeedQuantityAndArrowForThePicker() {
+        val area = LivePlotMeasurement(view,WheatGrid.tile).area()
+        val pixels = IntArray(640*360) { if ((it%640/4)%2==0) 0xB55124 else 0x8A5124 }
+        val frame = HarvestFrame(640,360,pixels)
+        fun scan() = PlantVision.inspect(frame,area)
+        val p = scan().points.single()
+        for (x in -41..41) for (y in -24..24) {
+            val radius = kotlin.math.abs(x)/40.0 + kotlin.math.abs(y)/22.5
+            if (radius in .93..1.07) pixels[(p.y+y)*640+p.x+x] = 0xFFFFFA
+        }
+        assertTrue(scan().pickerVisible)
+        assertTrue(scan().seeds.isEmpty())
+        val sx = p.x-36
+        val sy = p.y-72
+        for (x in -16..16) for (y in -16..16) {
+            val diagonal = kotlin.math.abs(x+y)
+            if (diagonal <= 11) pixels[(sy+y)*640+sx+x] = if (diagonal<=1) 0xFFED8E else 0xFEDF1A
+        }
+        for (x in 12..31) for (y in 8..24) pixels[(sy+y)*640+sx+x] = 0xFFCF77
+        assertTrue(scan().seeds.isEmpty())
+        for (x in -46..-20) for (y in -19..-3)
+            pixels[(sy+y)*640+sx+x] = if (x in -37..-34) 0x171717 else 0xFFFCE2
+        val icon = scan().seeds.getValue(0)
+        assertTrue(kotlin.math.abs(icon.x-sx)<15 && kotlin.math.abs(icon.y-sy)<15)
+    }
+
+    @Test fun disconnectedEmptyPlotsRequireANewSelectionAfterTheFirstDrag() {
+        val gap = ground.copy(empty=setOf(0,2))
+        val cycle = PlantCycle()
+        cycle.inspect(gap)
+        cycle.inspect(gap)
+        cycle.inspect(picker)
+        assertEquals(HarvestCycle.Step.Touch(listOf(seed,points.last())),cycle.inspect(picker))
+        val remaining = gap.copy(empty=setOf(0))
+        assertEquals(HarvestCycle.Step.Confirm,cycle.inspect(remaining))
+        assertEquals(HarvestCycle.Step.Touch(listOf(points.first())),cycle.inspect(remaining))
+    }
+
     @Test fun checksEachStageAndDragsFromTheSeedThroughTheGrid() {
         val cycle = PlantCycle()
         assertEquals(HarvestCycle.Step.Confirm,cycle.inspect(ground))
