@@ -34,6 +34,7 @@ android {
         if (releaseSigningReady) {
             create("release") {
                 storeFile = file(signingEnvironment.getValue("WUTFLOW_KEYSTORE_PATH")!!)
+                storeType = "PKCS12"
                 storePassword = signingEnvironment.getValue("WUTFLOW_KEYSTORE_PASSWORD")
                 keyAlias = signingEnvironment.getValue("WUTFLOW_KEY_ALIAS")
                 keyPassword = signingEnvironment.getValue("WUTFLOW_KEY_PASSWORD")
