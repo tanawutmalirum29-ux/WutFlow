@@ -63,7 +63,7 @@ class OverlayCaptureGate {
     fun invalidateConsent() { consentToken = 0L }
 
     @Synchronized
-    fun suspend() { suspended = true }
+    fun hold() { suspended = true }
 
     @Synchronized
     fun isSuspended(): Boolean = suspended
