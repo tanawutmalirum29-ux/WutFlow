@@ -1,3 +1,6 @@
+import java.security.spec.X509EncodedKeySpec
+import java.security.Signature
+import java.security.KeyFactory
 plugins {
     id("com.android.application")
 }
@@ -20,7 +23,29 @@ val verifyReleaseSigning by tasks.registering {
     }
 }
 
+val visionVersion = providers.gradleProperty("visionVersion").orElse("1.0.0").get()
+require(visionVersion.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
+val visionRoot = rootProject.file("wutflow-vision")
+val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
+    val folder = visionRoot.resolve("releases/$visionVersion")
+    val files = listOf("manifest.json", "manifest.sig", "model.tflite", "labels.json", "objects.json",
+        "preprocessing.json", "thresholds.json", "embeddings.bin", "LICENSE")
+    from(folder) { include(files); into("vision") }
+    from(visionRoot.resolve("trial-public.der"))
+    into(layout.buildDirectory.dir("visionAssets"))
+    doFirst {
+        files.forEach { check(folder.resolve(it).isFile) { "Missing AI file $it" } }
+        val signature = Signature.getInstance("SHA256withECDSA")
+        signature.initVerify(KeyFactory.getInstance("EC").generatePublic(
+            X509EncodedKeySpec(visionRoot.resolve("trial-public.der").readBytes())))
+        signature.update(folder.resolve("manifest.json").readBytes())
+        check(signature.verify(folder.resolve("manifest.sig").readBytes()))
+    }
+}
+
 android {
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("visionAssets").get().asFile)
+
     namespace = "com.wutflow.app"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
@@ -29,8 +54,8 @@ android {
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.3.0"
+        versionCode = 9
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
@@ -49,8 +74,8 @@ android {
             // Optional isolated test build for devices that already have the signed release.
             if (providers.gradleProperty("wutflowSideBySide").orNull == "true") {
                 applicationIdSuffix = ".gridtest"
-                manifestPlaceholders["appLabel"] = "WutFlow Grid Test"
-                manifestPlaceholders["accessLabel"] = "WutFlow Grid Test • Hay Day"
+                manifestPlaceholders["appLabel"] = "WutFlow Smart Vision Test"
+                manifestPlaceholders["accessLabel"] = "WutFlow Smart Vision Test • Hay Day"
             }
         }
         release {
@@ -69,6 +94,7 @@ android {
 }
 
 tasks.configureEach {
+    if (name == "preBuild") dependsOn(visionAssets)
     if (name == "preReleaseBuild" || name == "packageRelease" || name == "bundleRelease" || name == "assembleRelease") {
         dependsOn(verifyReleaseSigning)
     }

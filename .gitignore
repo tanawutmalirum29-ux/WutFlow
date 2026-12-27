@@ -18,3 +18,4 @@
 /signing/*
 !/signing/sha256.txt
 .env
+__pycache__/

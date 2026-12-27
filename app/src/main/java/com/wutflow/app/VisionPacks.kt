@@ -190,7 +190,7 @@ internal class VisionPacks(filesDir: File,private val branch: String = "main",
     }
     companion object {
         private val lock = Any()
-        private fun fetch(url: String,offset: Int,consume: (InputStream,Boolean)->Unit) {
+        internal fun fetch(url: String,offset: Int,consume: (InputStream,Boolean)->Unit) {
             val connection = URL(url).openConnection() as HttpURLConnection
             try {
                 connection.instanceFollowRedirects = false

@@ -11,10 +11,13 @@ internal data class Drift(val time: Long, val dx: Double, val dy: Double, val zo
 
 /** The registry points only at complete, immutable sets of private crops. */
 internal class FarmStore(context: Context, name: String = "farm.db") :
-    SQLiteOpenHelper(context.applicationContext,name,null,2) {
+    SQLiteOpenHelper(context.applicationContext,name,null,3), java.io.Closeable {
+    private val app = context.applicationContext
+    private val primary = name == "farm.db"
     private val root = File(context.filesDir,"$name-anchors")
 
     override fun onCreate(db: SQLiteDatabase) {
+        VisionStore.create(db)
         db.execSQL("CREATE TABLE farm (id INTEGER PRIMARY KEY, geometry TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE objects (
             x INTEGER NOT NULL, y INTEGER NOT NULL, kind TEXT NOT NULL,
@@ -27,6 +30,7 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 3) VisionStore.create(db)
         if (oldVersion < 2) db.execSQL("ALTER TABLE objects ADD COLUMN identity TEXT")
     }
 
@@ -82,6 +86,15 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
                 }
                 db.execSQL("INSERT OR REPLACE INTO farm(id,geometry) VALUES(1,?)",
                     arrayOf(plan.copy(places = emptyMap()).encode()))
+                if (fresh != null) {
+                    val point = learned.cell
+                    val previous = db.rawQuery("SELECT anchor_id FROM objects WHERE x=? AND y=?",
+                        arrayOf(point.col.toString(),point.row.toString())).use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    }
+                    if (previous != null && plan.places.values.none { it.anchor?.key == previous })
+                        VisionStore.retain(db,previous,fresh,plan.places.getValue(point).label)
+                }
                 db.delete("objects",null,null)
                 for ((cell,obj) in plan.places) {
                     db.insertOrThrow("objects",null,ContentValues().apply {
@@ -96,9 +109,11 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
                             put("features",it.encode())
                             put("anchor_id",it.key)
                             retired.remove(it.key)
+                            VisionStore.relabel(db,it.key,obj.label)
                         }
                     })
                 }
+                for (key in retired) VisionStore.retire(db,key)
                 for (key in retired) db.delete("drift","anchor_id=?",arrayOf(key))
                 db.setTransactionSuccessful()
             } finally { db.endTransaction() }
@@ -107,6 +122,7 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
             if (!committed && created) fresh?.deleteRecursively()
         }
         for (key in retired) directory(key).deleteRecursively()
+        if (primary) VisionBrain.refresh(app)
     }
 
     fun saveComparison(plan: FarmPlan, sample: LearnedObject) = synchronized(gate) {
@@ -139,5 +155,5 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
         entries
     }
 
-    companion object { private val gate = Any() }
+    companion object { internal val gate = Any() }
 }

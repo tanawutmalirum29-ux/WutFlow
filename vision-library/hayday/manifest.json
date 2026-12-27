@@ -273,5 +273,14 @@
       ],
       "bytes": 285
     }
-  ]
+  ],
+  "vision_ai": {
+    "id": "ai.mobilenetv3-small",
+    "category": "ai",
+    "name": "MobileNetV3 Small Vision",
+    "version": "1.0.0",
+    "manifest": "wutflow-vision/releases/1.0.0/manifest.json",
+    "bytes": 1893852,
+    "sha256": "f136606991d6b69cba4b2977bbe690296576d77ca268ae515553a150b3dec8b6"
+  }
 }

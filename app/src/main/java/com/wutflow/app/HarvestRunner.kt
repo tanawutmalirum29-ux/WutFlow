@@ -250,8 +250,9 @@ internal class HarvestRunner(
                             request.recognizing = null
                             finish(when {
                                 choice == null -> tr("ให้เห็นครบทุกช่องแล้วลองใหม่","Show all cells and retry")
+                                choice.conflict -> tr("ผลตรวจขัดแย้ง • ตรวจภาพและเลือกเอง","Conflicting results • review manually")
                                 choice.selected != null -> tr("ตรวจพบ • ยืนยันก่อนบันทึก","Review the suggestion before saving")
-                                choice.options.isEmpty() -> tr("เลือกชนิดเอง หรือเพิ่มชุดในคลังข้อมูลเกม","Choose a type or install a game pack")
+                                choice.candidates.isEmpty() -> tr("ยังไม่รู้จัก • ตั้งชื่อหรือเลือกชนิด","Unknown • name or select a type")
                                 else -> tr("ยังไม่แน่ใจ • เลือกจากรายการ","Uncertain • select a candidate")
                             })
                             return@post

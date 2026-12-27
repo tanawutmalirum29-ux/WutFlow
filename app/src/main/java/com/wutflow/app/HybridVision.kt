@@ -41,7 +41,10 @@ internal class HybridVision(val neural: LiteClassifier? = null,load: () -> List<
             lastPose = null
             lastResult = Verification(Decision.CV_ONLY)
         }
-        if (model.labels.size < 2 && neural?.labels.isNullOrEmpty()) return Verification(Decision.CV_ONLY)
+        // Passive map frames contain grid lines. Run embeddings only on clean action frames.
+        val vectorIndex = if (mode == HarvestMode.MAP) null else VisionBrain.state?.index
+        if (model.labels.size < 2 && neural?.labels.isNullOrEmpty() && vectorIndex?.labels.isNullOrEmpty())
+            return Verification(Decision.CV_ONLY)
         val passive = mode == HarvestMode.MAP
         val visible = reading.corrections.keys
         if (passive && (visible.isEmpty() || (pose == lastPose && visible == lastLabels)))
@@ -49,17 +52,31 @@ internal class HybridVision(val neural: LiteClassifier? = null,load: () -> List<
         if (now < next) return if (passive) null else Verification(Decision.DEFER)
         var checked = 0
         var neuralUsed = false
+        var vectorUsed = false
         fun compare(at: FarmCell,item: FarmObject,want: Place): Verification? {
             val local = model.labels.size >= 2 && model.labels.any { ObjectClassifier.compatible(want,it) }
             val network = !neuralUsed && neural?.labels?.any { ObjectClassifier.compatible(want,it.kind) } == true
-            if (!local && !network) return null
+            val embedding = !vectorUsed && vectorIndex?.labels?.any { ObjectClassifier.compatible(want,it.kind) } == true
+            if (!local && !network && !embedding) return null
             val geometry = AnchorGeometry.from(farm,at,pose,frame.w,frame.h,item)
                 ?: return if (passive) null else Verification(Decision.UNCERTAIN,checked,want)
-            val box = if (network) geometry.subject else geometry.crop
+            val box = if (network || embedding) geometry.subject else geometry.crop
             if (mask != null && box.x <= mask.right && box.x+box.width >= mask.left &&
                 box.y <= mask.bottom && box.y+box.height >= mask.top)
                 return if (passive) null else Verification(Decision.UNCERTAIN,checked,want)
             checked++
+            if (embedding) {
+                vectorUsed = true
+                val found = VisionBrain.inspect(frame,geometry,item.label.ground)
+                    ?: return Verification(Decision.DEFER)
+                val prediction = found.best
+                if (prediction != null && (!ObjectClassifier.compatible(want,prediction.kind) ||
+                    (item.identity != null && item.label.id != prediction.id) ||
+                    (item.label.state.isNotEmpty() && prediction.state.isNotEmpty() && item.label.state != prediction.state)))
+                    return Verification(Decision.CONFLICT,checked,want,prediction.kind)
+                if (prediction == null && (item.identity != null || found.choices.isNotEmpty()))
+                    return Verification(Decision.UNCERTAIN,checked,want)
+            }
             if (network) {
                 neuralUsed = true
                 val name = neural?.predict(frame,box,now)?.identity

@@ -35,6 +35,7 @@
             android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.capture" />
         <activity android:name=".GameLibraryActivity" android:exported="false" />
+        <activity android:name=".VisionMemoryActivity" android:exported="false" />
         <activity android:name=".AnchorLibraryActivity" android:exported="false" />
         <activity android:name=".CaptureStudioActivity" android:exported="false" />
         <activity android:name=".FlowStudioActivity" android:exported="false" />

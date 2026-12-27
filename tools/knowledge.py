@@ -1,0 +1,170 @@
+"""WFAI v1. Archives contain only reviewed labels and unit vectors, never farm rows."""
+import hashlib
+import io
+import json
+import re
+import zipfile
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+DIM = 576
+PRE = {"version": "rgb-nearest-v1", "shape": [1, 224, 224, 3], "color": "RGB",
+       "resize": "nearest-half-pixel", "range": [0, 255], "dtype": "float32",
+       "in_graph": "x/127.5-1", "weights": "float16", "pooling": "global_average",
+       "output": [1, DIM], "normalize": "L2"}
+DEFAULTS = {"high": 0.85, "medium": 0.66, "margin": 0.07}
+MAX = 2048
+DATA = {"labels.json", "objects.json", "embeddings.bin"}
+RELEASE = DATA | {"model.tflite", "preprocessing.json", "thresholds.json", "LICENSE"}
+KINDS = set("PLOT HOUSE BOARD BARN SILO MACHINE PEN COW_PEN CHICKEN_PEN TREE STORAGE SHOP ROAD WATER OTHER SOIL RIPE GROWING FEED_MILL BAKERY TRUCK MENU".split())
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def version(v):
+    check(re.fullmatch(r"(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){2}", v), "bad version")
+    return v
+
+
+def encode(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def fingerprint(model, model_version):
+    return dict(model_id="mobilenetv3-small", model_version=version(model_version),
+                model_checksum=sha(model), preprocessing_version=PRE["version"], embedding_dimension=DIM)
+
+
+def label(obj):
+    fields = ("id", "name_th", "name_en", "category", "kind", "states")
+    clean = {key: obj[key] for key in fields}
+    check(re.fullmatch(r"[a-z][a-z0-9_]{0,31}\.[a-z0-9_-]{1,48}", obj["id"]), "bad id")
+    check(obj["kind"] in KINDS and isinstance(obj["states"], list) and len(obj["states"]) <= 24, "bad type")
+    for text in [obj["name_th"], obj["name_en"], obj["category"], *obj["states"]]:
+        check(isinstance(text, str) and 1 <= len(text.encode("utf-16-le")) <= 140
+              and text.strip() and not re.search(r"[\x00-\x1f\x7f-\x9f]", text), "bad label")
+    return clean
+
+
+def validate(labels, samples, vectors):
+    check(len(samples) <= MAX and len(labels) <= MAX and vectors.shape == (len(samples), DIM), "size")
+    check(np.all(np.abs(np.linalg.norm(vectors, axis=1) - 1) < 0.001), "expected unit vectors")
+    by_id = {item["id"]: label(item) for item in labels}
+    check(len(by_id) == len(labels) and list(by_id.values()) == labels, "duplicate/unsafe metadata")
+    for item in samples:
+        check(set(item) == {"id", "state", "confirmed", "quality"} and item["confirmed"] is True, "unconfirmed")
+        check(0.0 < item["quality"] <= 1.0 and item["quality"] >= .1, "poor quality")
+        check(item["state"] in ["", *by_id[item["id"]]["states"]], "invalid state")
+    return by_id
+
+
+def dedup(samples, vectors):
+    keep = []
+    for i in sorted(range(len(samples)), key=lambda k: -samples[k]["quality"]):
+        if keep:
+            near = np.flatnonzero(np.einsum("ij,j->i", vectors[keep], vectors[i]) >= .999)
+            if near.size:
+                for j in near:
+                    for field in ("id", "state"):
+                        check(samples[keep[j]][field] == samples[i][field], "conflicting duplicates")
+                continue
+        keep.append(i)
+    return [samples[i] for i in keep], vectors[keep]
+
+
+def pack(model, labels, samples, vectors, extra=None, **versions):
+    vectors = np.asarray(vectors, dtype="<f4").reshape(-1, DIM)
+    validate(labels, samples, vectors)
+    samples, vectors = dedup(samples, vectors)
+    files = {"labels.json": encode(labels), "objects.json": encode(samples),
+             "embeddings.bin": vectors.tobytes(), **(extra or {})}
+    manifest = dict(schema=1, model=model, count=len(samples), **versions,
+                    files={k: {"bytes": len(v), "sha256": sha(v)} for k, v in files.items()})
+    files["manifest.json"] = encode(manifest)
+    return files
+
+
+def write_zip(path, files):
+    with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+
+
+def load(path):
+    path = Path(path)
+    if path.is_dir():
+        files = {k: (path / k).read_bytes() for k in RELEASE | {"manifest.json"}}
+    else:
+        with zipfile.ZipFile(path) as archive:
+            check(sorted(archive.namelist()) == sorted(DATA | {"manifest.json"}), "unexpected files")
+            check(sum(i.file_size for i in archive.infolist()) <= 10_000_000, "archive too large")
+            files = {k: archive.read(k) for k in archive.namelist()}
+    manifest = json.loads(files.pop("manifest.json"))
+    check(manifest["schema"] == 1 and set(manifest["files"]) == set(files), "schema")
+    for name, content in files.items():
+        check(manifest["files"][name] == dict(bytes=len(content), sha256=sha(content)), "checksum: " + name)
+    model = manifest["model"]
+    expected = fingerprint(b"", model["model_version"])
+    check(model == dict(expected, model_checksum=model["model_checksum"])
+          and re.fullmatch("[a-f0-9]{64}", model["model_checksum"]), "incompatible model")
+    if path.is_dir():
+        check(sha(files["model.tflite"]) == model["model_checksum"] and
+              json.loads(files["preprocessing.json"]) == PRE, "model/preprocessing mismatch")
+        version(manifest["ai_version"])
+        version(manifest["database_version"])
+        t = json.loads(files["thresholds.json"])
+        check(0 < t["medium"] < t["high"] <= 1 and 0 < t["margin"] <= 1, "thresholds")
+    labels = json.loads(files["labels.json"])
+    samples = json.loads(files["objects.json"])
+    vectors = np.frombuffer(files["embeddings.bin"], dtype="<f4").reshape(-1, DIM)
+    check(len(samples) == manifest["count"], "count")
+    validate(labels, samples, vectors)
+    return model, labels, samples, vectors
+
+
+def merge(paths):
+    model, labels, samples, matrices = None, {}, [], []
+    for path in paths:
+        spec, names, records, matrix = load(path)
+        check(model is None or model == spec, "different model/preprocessing: re-embed originals")
+        model = spec
+        for obj in names:
+            check(labels.setdefault(obj["id"], obj) == obj, "conflicting label: " + obj["id"])
+        samples.extend(records)
+        check(len(samples) <= MAX, "too many samples")
+        matrices.append(matrix)
+    samples, vectors = dedup(samples, np.concatenate(matrices))
+    return model, list(labels.values()), samples, vectors
+
+
+class Embedder:
+    def __init__(self, path):
+        from ai_edge_litert.interpreter import Interpreter
+        self.engine = Interpreter(model_path=str(path), num_threads=1)
+        self.engine.allocate_tensors()
+        self.input, = self.engine.get_input_details()
+        self.output, = self.engine.get_output_details()
+        for tensor, shape in [(self.input, PRE["shape"]), (self.output, PRE["output"])]:
+            check(list(tensor["shape"]) == shape and tensor["dtype"] == np.float32
+                  and tensor["quantization"] == (0.0, 0), "unexpected tensor")
+        check(not any(op["op_name"] == "SOFTMAX" for op in self.engine._get_ops_details()), "classifier")
+
+    def __call__(self, image):
+        rgb = np.asarray(image.convert("RGB"))
+        sample = lambda size: (2 * np.arange(224) + 1) * size // 448
+        crop = rgb[sample(rgb.shape[0])[:, None], sample(rgb.shape[1])]
+        self.engine.set_tensor(self.input["index"], crop[None].astype(np.float32))
+        self.engine.invoke()
+        vector = self.engine.get_tensor(self.output["index"])[0]
+        norm = np.linalg.norm(vector)
+        check(np.isfinite(norm) and norm > 1e-6, "invalid embedding")
+        return vector / norm

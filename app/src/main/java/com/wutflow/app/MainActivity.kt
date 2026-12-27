@@ -50,6 +50,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        VisionBrain.refresh(applicationContext)
         thai = getPreferences(Context.MODE_PRIVATE).getBoolean("thai", true)
         debug = getPreferences(MODE_PRIVATE).getBoolean(FloatingOverlayService.DEBUG_MODE, false)
         savedInstanceState?.let { b ->
@@ -266,6 +267,9 @@ class MainActivity : Activity() {
             content.addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
                 startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
             })
+            content.addBlock(button(tr("ความจำ AI","AI memory")) {
+                startActivity(Intent(this@MainActivity,VisionMemoryActivity::class.java))
+            })
             content.addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
                 startActivity(Intent(this,AnchorLibraryActivity::class.java))
             })
@@ -296,6 +300,9 @@ class MainActivity : Activity() {
         card(parent, tr("ผังฟาร์ม", "Farm map")) {
             addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
                 startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
+            })
+            addBlock(button(tr("ความจำ AI","AI memory")) {
+                startActivity(Intent(this@MainActivity,VisionMemoryActivity::class.java))
             })
             addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
                 startActivity(Intent(this@MainActivity,AnchorLibraryActivity::class.java))

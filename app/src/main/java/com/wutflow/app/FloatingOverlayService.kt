@@ -492,7 +492,8 @@ class FloatingOverlayService : Service() {
         if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
         val point = bounds.project(p)
         val layout = WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            (if (mapping && expanded && selectedCell != null && enteringName) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 (if (mapping && !expanded && !picking) WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH else 0) or
                 (if (debugCaptureVisible) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0),
             PixelFormat.TRANSLUCENT).apply {
@@ -808,6 +809,7 @@ class FloatingOverlayService : Service() {
     private fun editObject(cell: FarmCell) {
         val farm = harvest?.farm ?: return
         val origin = farm.owner(cell) ?: cell
+        enteringName = false
         selectedCell = origin
         draft = farm.places[origin] ?: FarmObject(Place.PLOT)
         harvest?.recognition = null
@@ -820,6 +822,7 @@ class FloatingOverlayService : Service() {
         val request = harvest ?: return
         if (!mapping) return
         request.recognition = null
+        enteringName = false
         request.recognizing = draft
         request.learning = cell
         request.mode = HarvestMode.LEARN
@@ -897,6 +900,8 @@ class FloatingOverlayService : Service() {
         }
     }
 
+    private var enteringName = false
+
     private fun objectEditor(content: LinearLayout, cell: FarmCell) {
         val kind = draft.kind
         val title = (if (requiresLabel) tr("เลือกชนิด","Select type") else draft.label.name(thai)) + "  ${draft.columns}×${draft.rows}  ·  X ${cell.col}  Y ${cell.row}"
@@ -915,6 +920,7 @@ class FloatingOverlayService : Service() {
         }
         val recognition = harvest?.recognition
         fun choose(id: Identity) {
+            enteringName = false
             draft = draft.copy(kind=id.kind,identity=id,anchor=null)
             requiresLabel = false
             result = null
@@ -931,9 +937,34 @@ class FloatingOverlayService : Service() {
                 })
             }
         }
+        if (enteringName) {
+            val input = android.widget.EditText(this).apply {
+                setSingleLine()
+                hint = tr("ชื่อวัตถุ","Object name")
+                setTextColor(light)
+                setHintTextColor(cream)
+                filters = arrayOf(android.text.InputFilter.LengthFilter(60))
+            }
+            content.addView(input)
+            content.line(button(tr("ใช้ชื่อนี้","Use name")) {
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty() && name.none(Char::isISOControl)) {
+                    val base = if (requiresLabel) Identity.local(Place.OTHER) else draft.label
+                    choose(base.copy(id="custom."+java.util.UUID.randomUUID(),th=name,en=name))
+                }
+            },button(tr("ยกเลิก","Cancel")) { enteringName = false; showOverlay() })
+            return
+        }
+        content.line(button(tr("ตั้งชื่อเอง","Custom name")) { enteringName = true; showOverlay() })
+        for (candidate in recognition?.candidates.orEmpty()) {
+            val id = candidate.label
+            content.line(button("AI · "+id.name(thai)+"  "+id.state,
+                if (draft.label.id == id.id && !requiresLabel) green else ink) { choose(id) })
+        }
         for (option in recognition?.options.orEmpty()) {
             val id = option.identity
-            content.line(button(id.name(thai)+"  ·  "+option.similarity+"/100  "+id.state,
+            if (recognition?.candidates?.any { it.label.id == id.id } == true) continue
+            content.line(button(id.name(thai)+"  "+id.state,
                 if (draft.label.id == id.id && !requiresLabel) green else ink) { choose(id) })
         }
         fun resize(x: Int,y: Int) {
@@ -1506,7 +1537,7 @@ class FloatingOverlayService : Service() {
         }
         internal fun mapTaskEnded(request: HarvestRequest, reason: String) {
             active?.takeIf { !it.stopping && it.harvest === request }?.apply {
-                if (selectedCell != null) request.recognition?.selected?.let { id ->
+                if (selectedCell != null && requiresLabel) request.recognition?.selected?.let { id ->
                     draft = draft.copy(kind=id.kind,identity=id,anchor=null)
                     requiresLabel = false
                 }
