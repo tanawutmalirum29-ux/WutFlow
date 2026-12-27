@@ -241,6 +241,9 @@ class MainActivity : Activity() {
             })
             addBlock(button(tr("ถ่ายภาพหน้าจอ", "Capture screen")) {
                 startActivity(Intent(this@MainActivity, CaptureConsentActivity::class.java))
+            })
+            addBlock(button(tr("คลังกรอบแปลง / Calibration", "Plot calibration library")) {
+                startActivity(Intent(this@MainActivity, PlotCalibrationActivity::class.java).putExtra("thai", thai))
             }, 0)
         }
         card(parent, tr("Flow Studio", "Flow Studio")) {

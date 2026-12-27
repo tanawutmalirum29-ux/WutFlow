@@ -169,7 +169,10 @@ class HayDayProfileActivity : Activity() {
         card(p,tr("01 · เก็บเกี่ยว / ปลูกข้าวสาลี","01 · Harvest / replant wheat")){
             block(label(tr("แปลงโตเต็มที่: เก็บแล้วปลูกใหม่ • แปลงว่าง: ปลูก • กำลังโต: ข้าม","Ready: harvest then replant • Empty: plant • Growing: skip"),14f))
             block(button(tr("ทดลองอัตโนมัติในฟาร์มจำลอง","Automated local sandbox"),true){go(2)})
-            block(button(tr("วิเคราะห์ภาพ Hay Day ที่บันทึกไว้","Inspect saved Hay Day image")){go(3)},0)
+            block(button(tr("วิเคราะห์ภาพ Hay Day ที่บันทึกไว้","Inspect saved Hay Day image")){go(3)})
+            block(button(tr("ตั้งค่ากรอบแปลง / Calibration","Plot calibration")) {
+                startActivity(Intent(this@HayDayProfileActivity,PlotCalibrationActivity::class.java).putExtra("thai",thai))
+            },0)
         }
         card(p,tr("ขอบเขตการใช้งาน","Execution boundary")){
             block(label(tr("ระบบอัตโนมัติทำงานกับฟาร์มจำลองใน WutFlow เท่านั้น ภาพเกมจริงใช้ตรวจและแนะนำให้คุณลงมือเอง ไม่ส่งการสัมผัสไปยังเกม","Automation runs in WutFlow's sandbox only. Actual game images are inspected for manual recommendations. No gestures are sent to Hay Day."),14f),0)
