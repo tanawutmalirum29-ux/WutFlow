@@ -60,6 +60,31 @@ class CaptureLeaseTest {
         assertFalse(lease.releasePending(debug))
         assertEquals(CaptureMode.NORMAL,lease.claimMode(normal))
     }
+    @Test fun repeatedShotsCanAlternateModesWithoutRetainingTheFirstLease() {
+        val lease = CaptureLease()
+        val normal = lease.reserve(CaptureMode.NORMAL)!!
+        assertEquals(CaptureMode.NORMAL,lease.claimMode(normal))
+        assertTrue(lease.releaseActive(normal))
+        assertFalse(lease.inProgress)
+        val debug = lease.reserve(CaptureMode.DEBUG)!!
+        assertEquals(CaptureMode.DEBUG,lease.claimMode(debug))
+        assertFalse(lease.releaseActive(normal))
+        assertNull(lease.reserve())
+        assertTrue(lease.releaseActive(debug))
+        val next = lease.reserve(CaptureMode.NORMAL)!!
+        assertNotEquals(normal,next)
+        assertEquals(CaptureMode.NORMAL,lease.claimMode(next))
+        assertTrue(lease.releaseActive(next))
+    }
+    @Test fun pendingShotCanBeCancelledBeforeServiceReceivesIt() {
+        val lease = CaptureLease()
+        val shot = lease.reserve(CaptureMode.DEBUG)!!
+        assertTrue(lease.cancelPending())
+        assertNull(lease.claimMode(shot))
+        val next = lease.reserve(CaptureMode.NORMAL)!!
+        assertFalse(lease.releasePending(shot))
+        assertTrue(lease.isPending(next))
+    }
     @Test fun debugFilesAreExcludedFromAnalysisEvenAfterPublish() {
         assertEquals("",CaptureMode.NORMAL.suffix)
         assertEquals("-debug",CaptureMode.DEBUG.suffix)

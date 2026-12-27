@@ -74,10 +74,11 @@ class CaptureStudioActivity : Activity() {
         actions.addView(button("แคปหน้าจอ") {
             // Return to the prior screen after consent; the W overlay is the
             // recommended entrypoint for capturing a different application.
-            startActivity(Intent(this,CaptureConsentActivity::class.java))
+            if (!ScreenCaptureService.requestShot(this)) startActivity(Intent(this,CaptureConsentActivity::class.java))
             finish()
         })
         actions.addView(button("รีเฟรช") { loadGallery() })
+        root.addView(button("หยุดสิทธิ์แคปภาพ") { ScreenCaptureService.stopSession(this) })
         root.addView(actions)
         status=line(CaptureStore.status(this))
         root.addView(status)
