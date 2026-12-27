@@ -47,7 +47,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        test: ${{ fromJSON(github.head_ref == 'fix/capture-return-011' && '["captureWithoutOverlay"]' || github.head_ref == 'feat/hayday-profile-012' && '["overlayPortraitLandscape","captureWithoutOverlay","hayDayFeatureMenu"]' || github.head_ref == 'feat/plot-debug-013' && '["captureWithoutOverlay","plotDebugCapture"]' || '["overlayPortraitLandscape","captureWithoutOverlay","flowStudioOpens","hayDayFeatureMenu","plotDebugCapture"]') }}
+        test: ${{ fromJSON(github.head_ref == 'fix/capture-return-011' && '["captureWithoutOverlay"]' || github.head_ref == 'feat/hayday-profile-012' && '["overlayPortraitLandscape","captureWithoutOverlay","hayDayFeatureMenu"]' || github.head_ref == 'feat/plot-debug-013' && '["captureWithoutOverlay","plotDebugCapture"]' || github.head_ref == 'feat/persistent-profile-014' && '["captureWithoutOverlay","plotDebugCapture","profileTransfer"]' || '["overlayPortraitLandscape","captureWithoutOverlay","flowStudioOpens","hayDayFeatureMenu","plotDebugCapture","profileTransfer"]') }}
     steps:
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
         with:
@@ -108,7 +108,8 @@ jobs:
           adb install -r test-apks/app-debug-androidTest.apk
           adb shell appops set com.wutflow.app SYSTEM_ALERT_WINDOW allow
           adb shell pm grant com.wutflow.app android.permission.POST_NOTIFICATIONS
-          timeout 150 adb shell am instrument -w -r -e class "com.wutflow.app.PrototypeDeviceTest#$CASE" com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/wutflow-instrumentation.txt"
+          if [ "$CASE" = profileTransfer ]; then test_class=com.wutflow.app.CaptureTransferStoreTest; else test_class="com.wutflow.app.PrototypeDeviceTest#$CASE"; fi
+          timeout 150 adb shell am instrument -w -r -e class "$test_class" com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/wutflow-instrumentation.txt"
           grep -Eq 'OK \(1 test\)' "$RUNNER_TEMP/wutflow-instrumentation.txt"
       - name: Keep on-device evidence and logs
         if: always()
