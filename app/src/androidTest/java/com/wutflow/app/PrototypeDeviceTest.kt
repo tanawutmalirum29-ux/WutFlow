@@ -143,6 +143,8 @@ class PrototypeDeviceTest {
             findText("เก็บเกี่ยวอัตโนมัติ")
             device.wait(Until.findObject(By.descStartsWith("เลือกโปรไฟล์ • ")), 5_000)!!.click()
             click("ข้าวสาลี • กลางจอ")
+            // Reopening W must retain the selection, even on a reused emulator.
+            val beforeRepeat = findText("เก็บต่อเนื่อง").isChecked
             click("เก็บต่อเนื่อง")
             click("เก็บเกี่ยวอัตโนมัติ")
             findText("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")
@@ -151,7 +153,9 @@ class PrototypeDeviceTest {
             click("WutFlow • ลากย้าย / แตะย่อ")
             openBubble()
             findText("ข้าวสาลี • กลางจอ   ▾")
-            assertFalse(findText("เก็บต่อเนื่อง").isChecked)
+            assertEquals(!beforeRepeat,findText("เก็บต่อเนื่อง").isChecked)
+            click("เก็บต่อเนื่อง")
+            assertEquals(beforeRepeat,findText("เก็บต่อเนื่อง").isChecked)
             click("ปิด W")
             assertTrue(eventually { !visibleOverlay() })
             device.setOrientationNatural()
