@@ -2,7 +2,6 @@ package com.wutflow.app
 
 import android.app.Activity
 import android.app.ActivityManager
-import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -19,6 +18,19 @@ import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
+    // Activity.getPreferences() uses the fully-qualified class name in suffixed APKs.
+    // Keep the service, launcher and libraries on the same file in every build variant.
+    private val settings by lazy {
+        val shared = getSharedPreferences("MainActivity",MODE_PRIVATE)
+        if (localClassName != "MainActivity") {
+            val legacy = getPreferences(MODE_PRIVATE)
+            for (key in listOf("thai",FloatingOverlayService.DEBUG_MODE)) {
+                if (!shared.contains(key) && legacy.contains(key))
+                    shared.edit().putBoolean(key,legacy.getBoolean(key,false)).apply()
+            }
+        }
+        shared
+    }
     private var page = 0
     private var thai = true
     private var debug = false
@@ -50,9 +62,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        VisionBrain.refresh(applicationContext)
-        thai = getPreferences(Context.MODE_PRIVATE).getBoolean("thai", true)
-        debug = getPreferences(MODE_PRIVATE).getBoolean(FloatingOverlayService.DEBUG_MODE, false)
+        // Let the launcher paint before the first LiteRT and SQLite warm-up.
+        val app = applicationContext
+        window.decorView.post { if (VisionBrain.state == null) VisionBrain.refresh(app) }
+        thai = settings.getBoolean("thai", true)
+        debug = settings.getBoolean(FloatingOverlayService.DEBUG_MODE, false)
         savedInstanceState?.let { b ->
             resumeOverlay = b.getBoolean("resumeOverlay")
             page = b.getInt("page").coerceIn(0, 2)
@@ -100,7 +114,7 @@ class MainActivity : Activity() {
         }
         debug = useDebug
         page = 0
-        getPreferences(MODE_PRIVATE).edit().putBoolean(FloatingOverlayService.DEBUG_MODE, debug).apply()
+        settings.edit().putBoolean(FloatingOverlayService.DEBUG_MODE, debug).apply()
         render(false)
     }
 
@@ -212,7 +226,7 @@ class MainActivity : Activity() {
         val ui = LauncherViews(this, thai)
         val header = ui.header(debug, {
             thai = !thai
-            getPreferences(MODE_PRIVATE).edit().putBoolean("thai", thai).apply()
+            settings.edit().putBoolean("thai", thai).apply()
             render()
         }, ::changeMode)
         val config = resources.configuration

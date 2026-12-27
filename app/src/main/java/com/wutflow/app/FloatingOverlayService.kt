@@ -201,16 +201,7 @@ class FloatingOverlayService : Service() {
             return START_NOT_STICKY
         }
         if (!foreground) {
-            debugMode = intent?.getBooleanExtra(DEBUG_MODE, false) == true
-            if (intent == null || debugMode != appPrefs.getBoolean(DEBUG_MODE, false)) {
-                emergencyStop()
-                return START_NOT_STICKY
-            }
-            if (!debugMode) {
-                session = GeneralSession(applicationContext) {
-                    if (!stopping && expanded && !captureHidden) showOverlay()
-                }.also { it.resume() }
-            }
+            // Even a stale start must satisfy Android's foreground contract before stopping.
             try {
                 val notification = createNotification()
                 if (Build.VERSION.SDK_INT >= 34)
@@ -220,6 +211,16 @@ class FloatingOverlayService : Service() {
             } catch (_: RuntimeException) {
                 emergencyStop()
                 return START_NOT_STICKY
+            }
+            debugMode = intent?.getBooleanExtra(DEBUG_MODE, false) == true
+            if (intent == null || debugMode != appPrefs.getBoolean(DEBUG_MODE, false)) {
+                emergencyStop()
+                return START_NOT_STICKY
+            }
+            if (!debugMode) {
+                session = GeneralSession(applicationContext) {
+                    if (!stopping && expanded && !captureHidden) showOverlay()
+                }.also { it.resume() }
             }
         }
         if (!hasPermission(this) || !power.isInteractive || keyguard.isKeyguardLocked || tooHot()) {
