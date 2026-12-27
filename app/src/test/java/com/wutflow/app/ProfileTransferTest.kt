@@ -77,8 +77,8 @@ class ProfileTransferTest {
         };return buffer.toByteArray()
     }
     @Test fun zipWhitelistRejectsTraversalAndUnexpectedFiles(){
-        assertTrue(ProfileTransferZip.allowed("templates/uuid-test.png"))
-        assertTrue(ProfileTransferZip.allowed("references/1234-ref.png"))
+        assertTrue(ProfileTransferZip.allowed("templates/00000000-0000-0000-0000-000000000001.png"))
+        assertTrue(ProfileTransferZip.allowed("references/1234-00000000-0000-0000-0000-000000000002.png"))
         assertFalse(ProfileTransferZip.allowed("../profile.json"))
         assertFalse(ProfileTransferZip.allowed("templates/../../secret.png"))
         assertFalse(ProfileTransferZip.allowed("notes.txt"))
@@ -87,15 +87,24 @@ class ProfileTransferTest {
         }
     }
     @Test fun zipRejectsExpansionOverEntryLimit(){
-        val bytes=zip("profile.json" to byteArrayOf(1),"assets.json" to byteArrayOf(1),"templates/a.png" to ByteArray(1024*1024+1))
+        val bytes=zip("profile.json" to byteArrayOf(1),"assets.json" to byteArrayOf(1),"templates/00000000-0000-0000-0000-000000000001.png" to ByteArray(1024*1024+1))
         assertThrows(IllegalArgumentException::class.java){ProfileTransferZip.readFiles(ByteArrayInputStream(bytes))}
+    }
+    @Test fun metadataOnlyArchiveRoundTripThroughRealAssetCodec(){
+        val assets=CaptureTransferCodec.encode(emptyList(),emptyMap())
+        val buffer=ByteArrayOutputStream()
+        ProfileTransferZip.write(buffer,ProfileTransferZip.Archive(profile,assets))
+        val decoded=ProfileTransferZip.read(ByteArrayInputStream(buffer.toByteArray()))
+        assertEquals(profile,decoded.profile)
+        assertTrue(CaptureTransferCodec.describe(decoded.assets).templateIds.isEmpty())
+        assertTrue(CaptureTransferCodec.describe(decoded.assets).referenceIds.isEmpty())
     }
     @Test fun zipRequiresBothManifestsAndPreservesBytesInMemory(){
         assertThrows(IllegalArgumentException::class.java){
             ProfileTransferZip.readFiles(ByteArrayInputStream(zip("profile.json" to byteArrayOf(1))))
         }
         val raw=byteArrayOf(1,2,3)
-        val files=ProfileTransferZip.readFiles(ByteArrayInputStream(zip("profile.json" to byteArrayOf(1),"assets.json" to byteArrayOf(2),"references/sample.png" to raw)))
-        assertArrayEquals(raw,files["references/sample.png"])
+        val files=ProfileTransferZip.readFiles(ByteArrayInputStream(zip("profile.json" to byteArrayOf(1),"assets.json" to byteArrayOf(2),"references/1234-00000000-0000-0000-0000-000000000002.png" to raw)))
+        assertArrayEquals(raw,files["references/1234-00000000-0000-0000-0000-000000000002.png"])
     }
 }
