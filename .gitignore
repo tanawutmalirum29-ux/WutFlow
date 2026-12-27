@@ -14,5 +14,6 @@
 *.key
 *.password
 *.pass
-/signing/
+/signing/*
+!/signing/sha256.txt
 .env
