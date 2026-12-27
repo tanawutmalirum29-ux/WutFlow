@@ -84,6 +84,8 @@ class FloatingOverlayService : Service() {
     private var expanded = false
     private var selectTarget = false
     private var captureHidden = false
+    // Only the explicit debug capture owner can show read-only surfaces under a held lease.
+    private var debugCaptureVisible = false
     private var foreground = false
     @Volatile private var stopping = false
     private var registered = false
@@ -262,8 +264,9 @@ class FloatingOverlayService : Service() {
     private fun suspendCapture() {
         handler.removeCallbacks(recoverPendingLaunch)
         pendingLaunchToken = 0L
-        if (stopping || captureHidden) return
+        if (stopping || (captureHidden && !debugCaptureVisible)) return
         captureHidden = true
+        debugCaptureVisible = false
         run.pause()
         handler.removeCallbacks(ticker)
         livePlot?.hide()
@@ -275,9 +278,20 @@ class FloatingOverlayService : Service() {
         handler.removeCallbacks(recoverPendingLaunch)
         pendingLaunchToken = 0L
         captureHidden = false
+        debugCaptureVisible = false
         if (!foreground) return
         if (!hasPermission(this) || !power.isInteractive || keyguard.isKeyguardLocked || tooHot()) emergencyStop()
         else showOverlay()
+    }
+
+    /** Show real compositor windows for a deliberate debug capture only.
+     * Capture lease remains held and all workflow/overlay controls stay paused. */
+    private fun revealDebugCapture(): Boolean {
+        if (stopping || !foreground || !captureHidden || !captureGate.isSuspended() ||
+            !hasPermission(this) || !power.isInteractive || keyguard.isKeyguardLocked || tooHot()) return false
+        debugCaptureVisible = true
+        showOverlay()
+        return !stopping && debugCaptureVisible && currentView?.isAttachedToWindow == true
     }
 
     private fun createNotification(): Notification {
@@ -387,9 +401,9 @@ class FloatingOverlayService : Service() {
     }
 
     private fun showOverlay() {
-        if (!foreground || stopping || captureHidden || captureGate.isSuspended()) return
+        if (!foreground || stopping || (!debugCaptureVisible && (captureHidden || captureGate.isSuspended()))) return
         try {
-            livePlot?.show()
+            livePlot?.show(allowDragging = !debugCaptureVisible)
             replaceWindow()
         } catch (_: RuntimeException) {
             emergencyStop()
@@ -408,7 +422,8 @@ class FloatingOverlayService : Service() {
         if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
         val point = bounds.project(p)
         val layout = WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                (if (debugCaptureVisible) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0),
             PixelFormat.TRANSLUCENT).apply {
             // Drag coordinates are physical screen x/y, even on RTL devices.
             gravity = Gravity.TOP or Gravity.LEFT
@@ -498,8 +513,9 @@ class FloatingOverlayService : Service() {
             stopButton = stop
             content.line(start, pause, stop)
             content.line(button(tr("หยุดฉุกเฉิน / ปิดลอย", "Emergency stop / close overlay"), red) { emergencyStop() })
-            content.line(button(tr("แคปหน้าจอ", "Capture screen")) { openOwn("CaptureConsentActivity") },
-                button(tr("ตรวจภาพ / ROI", "Image / ROI studio")) { openOwn("CaptureStudioActivity") })
+            content.line(button(tr("แคปปกติ • ซ่อน W", "Capture clean • hide W")) { openOwn("CaptureConsentActivity") },
+                button(tr("แคป Debug • ติด W", "Capture debug • show W")) { openOwn("CaptureConsentActivity", debug = true) })
+            content.line(button(tr("ตรวจภาพ / ROI", "Image / ROI studio")) { openOwn("CaptureStudioActivity") })
             content.line(button(tr("คลังภาพ", "Image library")) { openOwn("CaptureStudioActivity") },
                 button("Flow Studio") { openOwn("FlowStudioActivity") })
             content.line(button(tr("Debug • กรอบแปลงเดียว", "Debug • single plot frame")) { beginPlotCalibration() })
@@ -544,7 +560,8 @@ class FloatingOverlayService : Service() {
             button(tr("บันทึก", "Save")) { savePlot() }.also { plotSaveButton = it })
         content.line(button(tr("รีเซ็ตกรอบ", "Reset frame")) { livePlot?.reset() },
             button(tr("ปิดกรอบ", "Close frame")) { closePlotCalibration() })
-        content.line(button(tr("แคปภาพ (ซ่อนกรอบ)", "Capture (hide frame)")) { openOwn("CaptureConsentActivity") })
+        content.line(button(tr("แคปปกติ • ซ่อนกรอบ", "Capture clean • hide frame")) { openOwn("CaptureConsentActivity") },
+            button(tr("แคป Debug • ติด W/กรอบ", "Capture debug • show W/frame")) { openOwn("CaptureConsentActivity", debug = true) })
         content.addView(text(tr("กรอบไม่ส่งคำสั่งเข้าเกม หลังบันทึกให้เลื่อนจอเองและรีเซ็ตหากต้องการวัดแปลงถัดไป", "The frame sends no game input. To measure another plot, pan manually and reset."), 12f, light))
         content.line(button(tr("หยุดฉุกเฉิน / ปิดลอย", "Emergency stop / close overlay"), red) { emergencyStop() })
     }
@@ -608,7 +625,8 @@ class FloatingOverlayService : Service() {
         val target = preferences.getString("target_label", "").orEmpty().take(40)
         val viewport = CalibrationViewport(
             id = id,
-            name = "Live plot " + (if (target.isEmpty()) "" else target + " ") + measurement.viewport.displayWidth + "×" + measurement.viewport.displayHeight,
+            name = ("Live plot " + (if (target.isEmpty()) "" else target + " ") +
+                measurement.viewport.displayWidth + "×" + measurement.viewport.displayHeight).take(48),
             referenceId = null,
             width = measurement.viewport.displayWidth,
             height = measurement.viewport.displayHeight,
@@ -698,7 +716,7 @@ class FloatingOverlayService : Service() {
         showOverlay()
     }
 
-    private fun openOwn(name: String, directHayDay: Boolean = false) {
+    private fun openOwn(name: String, directHayDay: Boolean = false, debug: Boolean = false) {
         val intent = Intent().setClassName(packageName, packageName + "." + name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (name == "FlowStudioActivity" || name == "HayDayProfileActivity")
             intent.putExtra("thai", appPrefs.getBoolean("thai", true))
@@ -714,6 +732,7 @@ class FloatingOverlayService : Service() {
             // Distinct short-lived task preserves the underlying foreground app.
             intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
                 .putExtra(CaptureConsentActivity.EXTRA_FROM_OVERLAY, true)
+                .putExtra(CaptureConsentActivity.EXTRA_DEBUG_CAPTURE, debug)
                 .putExtra(EXTRA_CONSENT_TOKEN, token)
         }
         try {
@@ -859,6 +878,14 @@ class FloatingOverlayService : Service() {
             if (Looper.myLooper() == Looper.getMainLooper()) service.suspendCapture()
             else service.handler.post { if (captureGate.isSuspended()) service.suspendCapture() }
         }
+        /** Called by the active debug capture service on the main thread after consent.
+         * Do not clear the gate, allow input, or restart a stopped overlay. */
+        fun showForDebugCapture(@Suppress("UNUSED_PARAMETER") context: Context): Boolean {
+            if (Looper.myLooper() != Looper.getMainLooper()) return false
+            val service = active ?: return false
+            return service.revealDebugCapture()
+        }
+
         /** Never restarts stopped services or restores over another active capture. */
         fun restoreAfterCapture(@Suppress("UNUSED_PARAMETER") context: Context) {
             if (!captureGate.release()) return
