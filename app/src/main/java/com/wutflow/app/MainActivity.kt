@@ -189,7 +189,7 @@ class MainActivity : Activity() {
             2 -> profile(content)
             else -> diagnostics(content)
         }
-        frame.addView(content, ScrollView.LayoutParams(-1, -2))
+        frame.addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
         root.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         root.requestApplyInsets()
