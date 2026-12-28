@@ -1,0 +1,14 @@
+[
+  {
+    "confirmed": true,
+    "id": "animal.chicken",
+    "quality": 0.8303015678015678,
+    "state": "preview"
+  },
+  {
+    "confirmed": true,
+    "id": "animal.cow",
+    "quality": 0.25465720813517717,
+    "state": "preview"
+  }
+]

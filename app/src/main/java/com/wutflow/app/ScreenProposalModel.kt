@@ -149,6 +149,7 @@ internal object ScreenProposalModel {
         val roof=BooleanArray(pixels.size)
         val badges=BooleanArray(pixels.size)
         val blue=BooleanArray(pixels.size)
+        val gray=BooleanArray(pixels.size)
         val darkSilo=BooleanArray(pixels.size)
         val redShaft=BooleanArray(pixels.size)
         val soilField=BooleanArray(pixels.size)
@@ -166,6 +167,7 @@ internal object ScreenProposalModel {
             tomatoField[i]=r>=190 && r-g>=105 && r>g*1.9 && b<100
             badges[i]=pale(r,g,b)
             blue[i]=b>r+12 && b>g+3 && b<220 && r<155 && g>r-7
+            gray[i]=mx<170 && mn>35 && mx-mn<45
             foreground[i]=!(g>r+6 && g>b+8) && mx>45 && (mx-mn>18 || mx>170)
         }
         val hits=mutableListOf<Pair<Double,List<ScanBox>>>()
@@ -213,10 +215,33 @@ internal object ScreenProposalModel {
         }
         // A blue oven-door anchor is cheap to find throughout the frame, including the top edge.
         // It is only a location hint: the complete crop must independently verify machine.bakery.
-        val ovens=components(close(blue,2)).flatMap { c ->
+        val blueParts=components(close(blue,2))
+        val ovens=blueParts.flatMap { c ->
             if(c.w !in 8..42 || c.h !in 6..32 || c.area<30)emptyList()
             else bakeryCandidates(c.x,c.y,c.w,frame)
         }.take(24)
+        // User-confirmed separator machines. Color components propose a crop; the
+        // reviewed-image classifier still has to distinguish a sugar mill from a bakery.
+        val sugar=blueParts.flatMap { c ->
+            if(c.w !in 10..100 || c.h !in 8..100 || c.area<c.w*c.h*.20)return@flatMap emptyList()
+            var red=0;var total=0
+            for(y in maxOf(0,c.y-(c.h*.9).roundToInt()) until c.y)
+                for(x in maxOf(0,c.x-c.w/6) until minOf(W,c.x+c.w+c.w/6)){
+                    val p=pixels[y*W+x];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+                    total++;if(r>110 && r>g*1.25 && r>b*1.30)red++
+                }
+            if(total==0 || red<total*.06)return@flatMap emptyList()
+            listOfNotNull(
+                workBox(c.x-.12*c.w,c.y-.80*c.h,1.25*c.w,2.20*c.h,ScanHint.SUGAR,frame),
+                workBox(c.x-.08*c.w,c.y-.40*c.h,1.18*c.w,1.45*c.h,ScanHint.SUGAR,frame))
+        }.take(20)
+        val popcorn=components(close(gray,1)).filter { c -> c.w in 14..100 && c.h in 14..120 &&
+            c.w.toDouble()/c.h in .45..2.3 && c.area>=c.w*c.h*.24
+        }.sortedByDescending{it.area}.take(14).flatMap { c ->
+            listOfNotNull(
+                workBox(c.x-.26*c.w,c.y-.08*c.h,1.74*c.w,1.53*c.h,ScanHint.POPCORN,frame),
+                workBox(c.x-.075*c.w,c.y-.14*c.h,1.72*c.w,1.67*c.h,ScanHint.POPCORN,frame))
+        }
         // The silo's charcoal oval roof can touch the dark barn in a looser mask.
         // A stricter roof component and red vertical body below it localize the entire silo.
         val silos=components(darkSilo).mapNotNull { c ->
@@ -302,9 +327,15 @@ internal object ScreenProposalModel {
         val first=selected.map { it.first() }
         val secondary=selected.mapNotNull { it.getOrNull(1) }
         val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
-        val proposals=if(menu)first.filter { it.hint==ScanHint.PRODUCT }+
-            first.filter { it.hint!=ScanHint.PRODUCT }+silos+clippedSilos+ovens+fieldFirst+secondary+regions
-            else silos+clippedSilos+ovens+fieldFirst+first+regions+secondary
+        val landmarks=buildList {
+            val lists=listOf(silos+clippedSilos,ovens,sugar,popcorn,
+                first.filter { it.hint!=ScanHint.PRODUCT },fieldFirst)
+            for(i in 0 until (lists.maxOfOrNull{it.size}?:0))
+                for(list in lists)list.getOrNull(i)?.let{add(it)}
+        }
+        val product=first.filter{it.hint==ScanHint.PRODUCT}
+        val proposals=if(menu)product+landmarks+secondary+regions
+            else landmarks+product+regions+secondary
         return proposals.distinct()
     }
 }

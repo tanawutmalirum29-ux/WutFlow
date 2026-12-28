@@ -25,20 +25,22 @@ internal data class FarmLayoutTemplate(val version:String,val points:List<Layout
         /** Initial fragment from the user's confirmed row of three pens and oven.
          * Silo and crop-bed locations are landmarks; crops are not fixed species.
          * The rest of the farm must be surveyed/exported rather than invented. */
-        val starter=FarmLayoutTemplate("1.4.0",listOf(
+        val starter=FarmLayoutTemplate("1.5.0",listOf(
             LayoutPoint("coop-1","animal.chicken","เล้าไก่ 1",0.0,0.0,1.48,1.27),
             LayoutPoint("coop-2","animal.chicken","เล้าไก่ 2",.89,.47,1.48,1.27),
             LayoutPoint("coop-3","animal.chicken","เล้าไก่ 3",1.78,.94,1.48,1.27),
             LayoutPoint("bakery","machine.bakery","เตาอบ",2.15,-.18,1.27,1.10),
             LayoutPoint("silo","building.silo","ไซโล",3.76,-1.02,.70,1.40),
-            LayoutPoint("field-01","plot.field","แปลง 1",-0.85,0.81,2.03,1.02),
-            LayoutPoint("field-02","plot.field","แปลง 2",-1.98,1.33,2.03,1.02),
-            LayoutPoint("field-03","plot.field","แปลง 3",0.55,1.51,2.03,1.02),
-            LayoutPoint("field-04","plot.field","แปลง 4",-0.57,2.07,2.03,1.02),
-            LayoutPoint("field-05","plot.field","แปลง 5",1.96,2.21,2.03,1.02),
-            LayoutPoint("field-06","plot.field","แปลง 6",0.83,2.77,2.03,1.02),
-            LayoutPoint("field-07","plot.field","แปลง 7",3.09,2.7,1.42,0.57),
-            LayoutPoint("field-08","plot.field","แปลง 8",2.24,3.47,2.03,1.02)
+            LayoutPoint("sugar-mill","machine.sugar_mill","เครื่องคั้นอ้อย",0.37,1.45,0.73,0.9),
+            LayoutPoint("popcorn-pot","machine.popcorn_pot","เตาป๊อปคอน",3.05,2.7,1.13,0.93),
+            LayoutPoint("field-01","plot.field","แปลง 1",-0.94,0.85,1.99,1.01),
+            LayoutPoint("field-02","plot.field","แปลง 2",-2.07,1.42,1.96,0.98),
+            LayoutPoint("field-03","plot.field","แปลง 3",-0.67,2.14,1.97,1.0),
+            LayoutPoint("field-04","plot.field","แปลง 4",1.89,2.28,1.96,0.99),
+            LayoutPoint("field-05","plot.field","แปลง 5",0.76,2.84,1.97,1.0),
+            LayoutPoint("field-06","plot.field","แปลง 6",2.18,3.57,1.97,0.99),
+            LayoutPoint("field-07","plot.field","แปลง 7",4.45,3.49,1.4,0.56),
+            LayoutPoint("field-08","plot.field","แปลง 8",3.59,4.27,1.98,0.99)
         ))
         fun decode(bytes:ByteArray):FarmLayoutTemplate {
             val root=JSONObject(bytes.decodeToString())

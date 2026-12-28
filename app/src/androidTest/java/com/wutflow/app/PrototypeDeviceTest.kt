@@ -707,10 +707,10 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         })
         try {
-            assertEquals("1.4.0",repo.latest())
-            repo.open("1.4.0").use {
-                assertEquals(419,it.reviewed?.size)
-                assertEquals(23,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
+            assertEquals("1.5.0",repo.latest())
+            repo.open("1.5.0").use {
+                assertEquals(482,it.reviewed?.size)
+                assertEquals(25,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
                 assertEquals(FarmLayoutTemplate.starter,it.layout)
             }
             repo.open("1.2.0",true).use { assertEquals(223,it.reviewed?.size) }
@@ -726,19 +726,21 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main()
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
-                VisionBrain.state?.bundledReview?.size == 419
+                VisionBrain.state?.bundledReview?.size == 482
             })
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
             assertFalse(memory.live.labels.any { it.id == "machine.bakery" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.wheat" && it.state == "ripe" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.tomato" && it.state == "ripe" })
-            assertEquals(23,memory.bundledReview.map { it.label.id }.distinct().size)
+            assertEquals(25,memory.bundledReview.map { it.label.id }.distinct().size)
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.field_empty" })
+            assertTrue(memory.reviewLive.labels.any { it.id=="machine.sugar_mill" })
+            assertTrue(memory.reviewLive.labels.any { it.id=="machine.popcorn_pot" })
             checkAiUpdateTransaction()
             checkProductionAiRelease()
             // Seed only a disposable scan observation to verify the standard-layout/export UI.
-            ScanLayoutJournal.begin()
+            val scanToken=ScanLayoutJournal.begin()
             try {
                 val soil=memory.reviewLive.labels.first { it.id=="crop.field_empty" }
                 val t=FarmLayoutTemplate.starter
@@ -749,7 +751,8 @@ class PrototypeDeviceTest {
                 val fitted=StandardFarmLayout.fit(t,beds,640,360)
                 assertTrue(fitted?.stable==true)
                 val numbered=StandardFarmLayout.assign(t,beds,640,360,fitted)
-                ScanLayoutJournal.record(numbered,640,360,memory.release.version,memory.release.key,t,registration=fitted)
+                ScanLayoutJournal.record(numbered,640,360,memory.release.version,memory.release.key,t,session=scanToken,registration=fitted)
+                ScanLayoutJournal.seal(scanToken)
                 context.startActivity(Intent(context,LayoutMemoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 findText("ผังฟาร์มมาตรฐาน")
                 scrollTo("ส่งออก JSON • บันทึกและแชร์")
@@ -766,6 +769,7 @@ class PrototypeDeviceTest {
                 val exported=org.json.JSONObject(payload.decodeToString())
                 assertEquals("wutflow-layout-observations",exported.getString("kind"))
                 assertEquals(1,exported.getJSONArray("frames").length())
+                assertEquals(scanToken,exported.getInt("scan_session"))
                 val obs=exported.getJSONArray("frames").getJSONObject(0).getJSONArray("observations")
                 assertEquals((1..6).map{"field-%02d".format(it)}.toSet(),
                     (0 until obs.length()).map{obs.getJSONObject(it).getString("slot_id")}.toSet())
@@ -775,8 +779,15 @@ class PrototypeDeviceTest {
                 assertTrue(share.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION!=0)
                 shot("10-layout-export-created")
                 device.pressBack()
+                val nextSession=ScanLayoutJournal.begin()
+                assertTrue(nextSession!=scanToken)
+                assertEquals(0,ScanLayoutJournal.count())
+                assertNull(ScanExportStore.lastSaved)
+                ScanLayoutJournal.record(numbered,640,360,memory.release.version,memory.release.key,t,session=scanToken,registration=fitted)
+                assertEquals("Late old scan cannot enter new session",0,ScanLayoutJournal.count())
+                ScanLayoutJournal.clear()
                 main()
-            } finally { ScanLayoutJournal.begin() }
+            } finally { ScanLayoutJournal.clear() }
             assertFalse(device.hasObject(By.text("จำลอง")))
             scrollTo("ตั้งค่า Hay Day")
             click("ตั้งค่า Hay Day")

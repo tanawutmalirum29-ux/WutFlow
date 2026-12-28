@@ -40,11 +40,14 @@ class LayoutMemoryActivity:Activity() {
         button(tr("‹ กลับ","‹ Back")){finish()}
         label(tr("ผังฟาร์มมาตรฐาน","Standard farm layout"),24f)
         val n=ScanLayoutJournal.count()
+        label(tr("รอบสแกน ","Scan session ")+ScanLayoutJournal.sessionId()+if(ScanLayoutJournal.isScanning())tr(" • กำลังสแกน"," • scanning") else tr(" • หยุดแล้ว"," • stopped"),13f)
         label(tr("เก็บได้ ","Collected ")+n+tr(" มุม • "," views • ")+ScanLayoutJournal.objectCount()+tr(" รายการ"," observations"))
-        status=label(tr("กดส่งออกหลังหยุดสแกน • ไม่ต้องเปิดตัวเลือกไฟล์","Export after stopping the scan • no file picker required"),13f)
+        status=label(tr("ส่งออกผลของรอบล่าสุดเท่านั้น • เริ่มใหม่หรือปิด W ล้างผลเก่า","Export this session only • new scan or Close W clears old results"),13f)
         ScanExportStore.lastSaved?.let { status.text=savedText(it) }
         button(tr("ส่งออก JSON • บันทึกและแชร์","Export JSON • save and share"),!saving) {
-            if(ScanLayoutJournal.count()==0){
+            if(ScanLayoutJournal.isScanning()){
+                status.text=tr("หยุดสแกนก่อนส่งออก","Stop scanning before exporting")
+            } else if(ScanLayoutJournal.count()==0){
                 status.text=tr("ยังไม่มีข้อมูล • เปิด W สแกนทั้งจอแล้วหยุดก่อน","No observations. Scan the game and stop first.")
                 android.widget.Toast.makeText(this,status.text,android.widget.Toast.LENGTH_LONG).show()
             } else exportNow()
@@ -68,7 +71,7 @@ class LayoutMemoryActivity:Activity() {
         label(tr("ส่วนเริ่มต้นของฟาร์ม • ชนิดพืชในแปลงเปลี่ยนได้","Starter region • crop species can change."),13f)
         button(tr("ล้างข้อมูลสแกนใน RAM","Clear scan observations"),!saving && n>0){
             android.app.AlertDialog.Builder(this).setMessage(tr("ล้างข้อมูลรอบนี้หรือไม่ ไฟล์ที่ส่งออกแล้วไม่ถูกลบ","Clear this session? Exported files remain."))
-                .setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok){_,_->ScanLayoutJournal.begin();render()}.show()
+                .setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok){_,_->ScanLayoutJournal.clear();render()}.show()
         }
     }
     private fun savedText(saved:SavedScanExport)=tr("บันทึกไฟล์แล้ว: ","Saved file: ")+saved.name+
@@ -79,10 +82,11 @@ class LayoutMemoryActivity:Activity() {
     }
     private fun exportNow(){
         if(saving)return
+        val snapshot=ScanLayoutJournal.snapshot() ?: return
         saving=true;render();status.text=tr("กำลังสร้างไฟล์ JSON…","Creating JSON…")
         val app=applicationContext
         Thread {
-            val result=runCatching { ScanExportStore.save(app,ScanLayoutJournal.export()) }
+            val result=runCatching { ScanExportStore.save(app,snapshot.payload,snapshot.session) }
             runOnUiThread {
                 saving=false
                 if(isFinishing || isDestroyed)return@runOnUiThread
@@ -90,7 +94,8 @@ class LayoutMemoryActivity:Activity() {
                 result.onSuccess {saved->
                     status.text=savedText(saved)
                     android.widget.Toast.makeText(this,status.text,android.widget.Toast.LENGTH_LONG).show()
-                    share(saved)
+                    if(snapshot.session==ScanLayoutJournal.sessionId())share(saved)
+                    else status.text=tr("ไฟล์รอบเดิมบันทึกแล้ว • เริ่มรอบใหม่อยู่","Previous session saved • a new session is active")
                 }.onFailure {status.text=tr("ส่งออกไม่สำเร็จ • ตรวจพื้นที่จัดเก็บแล้วลองใหม่","Export failed. Check storage and retry.")}
             }
         }.start()

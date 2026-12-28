@@ -43,6 +43,7 @@ internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val th
     var reading: FarmReading? = null
     var verification: Verification? = null
     var focus: String? = null
+    var scanJournalToken:Int?=null
     var scanFrames = 0
     var scanChecks = 0
     var scanCount = 0
@@ -120,7 +121,10 @@ internal class HarvestRunner(
     private fun pausedForName(at: Long) = request.mode==HarvestMode.MAP && request.nameEdit.paused(at)
 
     fun start() {
-        if(request.mode==HarvestMode.SCAN) journalToken=ScanLayoutJournal.begin()
+        if(request.mode==HarvestMode.SCAN) {
+            journalToken=request.scanJournalToken ?: ScanLayoutJournal.begin()
+            request.scanJournalToken=journalToken
+        }
         if (readOnly) { next(650); return }
         HarvestAccess.onLost = { end(lost) }
         HarvestAccess.onWindowChange = {
@@ -134,6 +138,7 @@ internal class HarvestRunner(
     fun close() {
         if (closed) return
         closed = true
+        if(request.mode==HarvestMode.SCAN)ScanLayoutJournal.seal(journalToken)
         request.wake = null
         HarvestAccess.onLost = null
         HarvestAccess.onWindowChange = null

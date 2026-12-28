@@ -292,6 +292,7 @@ class FloatingOverlayService : Service() {
     override fun onDestroy() {
         stopping = true
         if (active === this) {
+            ScanLayoutJournal.clear()
             active = null
             notifyState()
         }
@@ -319,6 +320,7 @@ class FloatingOverlayService : Service() {
     private fun emergencyStop() {
         if (stopping) return
         stopping = true
+        ScanLayoutJournal.clear()
         handler.removeCallbacksAndMessages(null)
         livePlot?.hide()
         livePlot = null
@@ -329,6 +331,7 @@ class FloatingOverlayService : Service() {
 
     // Explicit component in this app. Capture service releases its MediaProjection on destruction.
     private fun stopCapture() {
+        harvest?.takeIf{it.mode==HarvestMode.SCAN}?.let{ScanLayoutJournal.seal(it.scanJournalToken)}
         clearFarm()
         harvest = null
         captureGate.invalidateConsent()
@@ -653,7 +656,9 @@ class FloatingOverlayService : Service() {
             else -> null
         }
         if (result != null) { showOverlay(); return }
-        harvest = HarvestRequest(profile.area, mode == HarvestMode.AUTO && repeatHarvest, thai, mode, farm)
+        harvest = HarvestRequest(profile.area, mode == HarvestMode.AUTO && repeatHarvest, thai, mode, farm).apply {
+            if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin()
+        }
         if (mode==HarvestMode.MAP && farm!=null) harvest?.apply {
             staging = farm.mapId!=savedFarm?.mapId
             restoring = !staging || farm.mapId==stagedFarm?.mapId
@@ -665,6 +670,7 @@ class FloatingOverlayService : Service() {
         expanded = false
         openOwn(CaptureConsentActivity::class.java, live = true)
         if (!captureHidden) {
+            harvest?.takeIf{it.mode==HarvestMode.SCAN}?.let{ScanLayoutJournal.seal(it.scanJournalToken)}
             clearFarm()
             harvest = null
             expanded = true

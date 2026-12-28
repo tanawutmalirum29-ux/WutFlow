@@ -13,14 +13,30 @@ internal object ScanLayoutJournal {
     private val frames=ArrayDeque<JSONObject>()
     private var lastKey=""
     private var generation=0
+    private var activeToken:Int?=null
     private var lastRecordNanos=0L
-    @Synchronized fun begin():Int {frames.clear();lastKey="";lastRecordNanos=0L;return ++generation}
+    private fun reset() {
+        frames.clear();lastKey="";lastRecordNanos=0L;generation++;activeToken=null
+        ScanExportStore.clearLastSaved()
+    }
+    @Synchronized fun begin():Int {reset();activeToken=generation;return generation}
+    @Synchronized fun clear() {reset()}
+    @Synchronized fun seal(token:Int?) {if(token!=null && token==activeToken)activeToken=null}
+    @Synchronized fun sessionId()=generation
+    @Synchronized fun isScanning()=activeToken!=null
+    @Synchronized fun publishIfCurrent(token:Int,action:()->Unit):Boolean {
+        if(token!=generation)return false
+        action();return true
+    }
+    internal data class Snapshot(val session:Int,val payload:String)
+    @Synchronized fun snapshot():Snapshot? =
+        if(activeToken!=null || frames.isEmpty())null else Snapshot(generation,export())
     @Synchronized fun count()=frames.size
     @Synchronized fun lastRegistration()=frames.lastOrNull()?.optString("layout_registration") ?: "unresolved"
     @Synchronized fun objectCount()=frames.sumOf{it.getJSONArray("observations").length()}
     private fun rounded(x:Double)=kotlin.math.round(x*10000)/10000
     @Synchronized fun record(matches:List<ScanMatch>,w:Int,h:Int,version:String?,key:ModelKey?,template:FarmLayoutTemplate,session:Int?=null,registration:LayoutFit?=null) {
-        if(session!=null && session!=generation)return
+        if(session!=null && session!=activeToken)return
         if(w<=0 || h<=0 || key==null || version==null)return
         val visible=matches.filter { it.box.fits(w,h) && it.score.isFinite() && it.score>=.85 &&
             it.label.category in setOf("machine","building","animal","crop","product") && it.label.state!="preview" }
@@ -54,5 +70,5 @@ internal object ScanLayoutJournal {
         while(frames.size>MAX_FRAMES)frames.removeFirst()
     }
     @Synchronized fun export():String = JSONObject().put("kind","wutflow-layout-observations")
-        .put("schema",1).put("review_required",true).put("frames",JSONArray(frames.toList())).toString(2)
+        .put("schema",1).put("scan_session",generation).put("review_required",true).put("frames",JSONArray(frames.toList())).toString(2)
 }

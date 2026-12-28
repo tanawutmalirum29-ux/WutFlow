@@ -113,4 +113,39 @@ class StandardFarmLayoutTest {
             assertTrue(StandardFarmLayout.assign(t,sample.take(2),640,360,null).all{it.layoutPoint==null})
         } finally {ScanLayoutJournal.begin()}
     }
+    @Test fun resetSessionSealsOldFramesAndNewScanStartsEmpty() {
+        val one=field("field-04",355.0,18.0,80.0)
+        val key=ModelKey("mobilenetv3-small","1.0.0","a".repeat(64),PREPROCESS,DIM)
+        val first=ScanLayoutJournal.begin()
+        try {
+            ScanLayoutJournal.record(listOf(one),640,360,"1.5.0",key,t,session=first)
+            assertNull(ScanLayoutJournal.snapshot())
+            ScanLayoutJournal.seal(first)
+            assertNotNull(ScanLayoutJournal.snapshot())
+            ScanLayoutJournal.record(listOf(one.copy(box=one.box.copy(x=one.box.x+20))),640,360,"1.5.0",key,t,session=first)
+            assertEquals(1,ScanLayoutJournal.count())
+            val second=ScanLayoutJournal.begin()
+            assertNotEquals(first,second)
+            assertEquals(0,ScanLayoutJournal.count())
+            ScanLayoutJournal.record(listOf(one),640,360,"1.5.0",key,t,session=first)
+            assertEquals(0,ScanLayoutJournal.count())
+            ScanLayoutJournal.clear()
+            assertFalse(ScanLayoutJournal.isScanning())
+            assertNull(ScanLayoutJournal.snapshot())
+        } finally { ScanLayoutJournal.clear() }
+    }
+    @Test fun separatorMachinesAreDistinctLandmarksInNewTemplate() {
+        assertTrue(t.points.any{it.id=="machine.sugar_mill"})
+        assertTrue(t.points.any{it.id=="machine.popcorn_pot"})
+        val scale=70.0;val ox=270.0;val oy=30.0
+        val machines=t.points.filter{it.id in setOf("machine.sugar_mill","machine.popcorn_pot")}.map { p ->
+            val w=(p.w*scale).roundToInt();val h=(p.h*scale).roundToInt()
+            ScanMatch(ScanBox((ox+p.x*scale-w*.5).roundToInt(),(oy+p.y*scale-h*.5).roundToInt(),w,h),
+                Identity(p.id,p.name,p.slot,"machine",Place.MACHINE),.91)
+        }
+        val beds=(1..5).map{field("field-%02d".format(it),ox,oy,scale)}
+        val fit=StandardFarmLayout.fit(t,machines+beds,640,360)
+        assertTrue(fit?.stable==true)
+        assertEquals((1..5).map{"field-%02d".format(it)},StandardFarmLayout.assign(t,beds,640,360,fit).map{it.layoutPoint?.slot})
+    }
 }
