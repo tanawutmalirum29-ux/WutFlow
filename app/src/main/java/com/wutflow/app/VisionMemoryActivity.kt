@@ -380,9 +380,13 @@ class VisionMemoryActivity : Activity() {
                 1 -> {
                     val frame = requireNotNull(resolver.openInputStream(uri)).use(::readObject)
                     val engine = state.release.engine
-                    val found = state.index.search(key,engine.extract(frame))
-                    val text = found.best?.name(thai) ?: if (found.choices.isEmpty()) tr("ไม่รู้จัก","Unknown")
-                        else tr("ไม่แน่ใจ","Uncertain")
+                    val original = state.index.search(key,engine.extract(frame))
+                    val review = MuffinColorReview.review(frame,original,state.index.labels.map { it.id }.toSet(),
+                        state.index.thresholds)
+                    val found = review.neighbors
+                    val text = (found.best?.name(thai) ?: if (found.choices.isEmpty()) tr("ไม่รู้จัก","Unknown")
+                        else tr("ไม่แน่ใจ","Uncertain")) +
+                        if (review.colorReviewed) "\n"+tr("ตรวจสีผลไม้ประกอบ","Fruit color reviewed") else ""
                     text+"\n"+found.choices.joinToString("\n") {
                         it.label.name(thai)+" · cosine "+String.format(Locale.US,"%.3f",it.cosine)
                     }+"\n"+String.format(Locale.US,"%.1f ms · native heap %d KiB",engine.elapsedMs,

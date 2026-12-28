@@ -79,3 +79,7 @@ python tools/index_vision.py
 - phase web ใช้ farm1.jpg จาก [Pocket Gamer](https://www.pocketgamer.com/hay-day/hay-day-sanctuary-where-is-it-how-do-you-get-it-and-what-does-it-do/), farm4.jpg จาก [คู่มือเครื่องมือ](https://www.pocketgamer.com/hay-day/hay-day-how-to-get-tnt-shovels-pickaxes-and-unlock-expansions/) และ farm7.jpg จาก [คู่มือเริ่มต้น](https://www.pocketgamer.com/hay-day/hay-day-getting-started-tips-hints/) ภาพต้นฉบับขนาด 1010×505, 1094×505, 1094×505 ตามลำดับ ภาพเกมเป็นของเจ้าของสิทธิ์ ใช้เฉพาะทดสอบ ไม่รวมใน repo
 - phase update จำลองการส่งไบต์ที่ขาดหาย สลับลายเซ็นและ checksum ผิดด้วยไฟล์ที่เซ็นจริงใน files/upgrade จากรุ่นทดสอบ 1.0.2 ที่เปลี่ยน thresholds และ model_version เป็น 1.0.1 โดยใช้น้ำหนักเดิม ทดสอบสร้างเวกเตอร์ใหม่ ย้อนรุ่น ลบ และติดตั้งใหม่
 - การทดสอบครอปขยายหรือภาพคนละฉากไม่ครอบคลุมการซูมจริง ให้ตรวจภาพต่อเนื่องในโหมดอ่านภาพบน Vivo และ OPPO แยกกัน ตรวจการเลื่อน ความร้อน แบตเตอรี่ และเวลาเฟรม เกณฑ์หยุดเมื่อเฟรมเกิน 1,100 ms ยังคงเดิม
+
+## การแยกมัฟฟินสามสี (0.6.1)
+
+เมนูทดสอบภาพในเครื่องสามารถใช้สีผลไม้ช่วยตัดสินเฉพาะเมื่อฐานความจำมี `product.raspberry_muffin`, `product.blackberry_muffin` และ `product.blueberry_muffin` ครบ และสองตัวเลือกแรกเป็นมัฟฟินที่คะแนนโมเดลสูง จากนั้นตรวจพื้นที่บนของภาพตัดที่เห็นสินค้าเต็มชิ้น หากสีและโมเดลขัดกันหรือไม่ชัด ระบบจะแจ้งไม่แน่ใจ ไม่ใช่การรับรองว่าภาพทุกมุมจะผ่าน และไม่ได้เชื่อมกับคำสั่งสัมผัสเกม

@@ -1,14 +1,16 @@
-# WutFlow 0.6.0 · ผังฟาร์มจากรั้วและแปลงนา
+# WutFlow 0.6.1 · ผังฟาร์มจากรั้วและแปลงนา
 
 แอป Android สำหรับควบคุมงานจากหน้าต่างลอย W มีโปรไฟล์ข้าวสาลีสำหรับ Hay Day ทำงานในเครื่อง ใช้ Android 8 ขึ้นไป
 
-[ดาวน์โหลด WutFlow 0.6.0 APK](https://github.com/tanawutmalirum29-ux/WutFlow/releases/download/v0.6.0/WutFlow-0.6.0.apk) • [รุ่นจริงล่าสุด](https://github.com/tanawutmalirum29-ux/WutFlow/releases/latest) • [ตรวจ SHA-256](https://github.com/tanawutmalirum29-ux/WutFlow/releases/download/v0.6.0/SHA256SUMS-release.txt)
+[ดาวน์โหลด WutFlow 0.6.1 APK](https://github.com/tanawutmalirum29-ux/WutFlow/releases/download/v0.6.1/WutFlow-0.6.1.apk) • [รุ่นจริงล่าสุด](https://github.com/tanawutmalirum29-ux/WutFlow/releases/latest) • [ตรวจ SHA-256](https://github.com/tanawutmalirum29-ux/WutFlow/releases/download/v0.6.1/SHA256SUMS-release.txt)
 
-ติดตั้งทับ WutFlow 0.5.0 ทางการได้โดยใช้แพ็กเกจเดิม `com.wutflow.app` และลายเซ็นเดิม เปิดลิงก์จาก Android หรือ Redfinger ได้โดยไม่ต้องใช้บัญชีเดียวกับแชต รุ่นที่เคยติดตั้งแบบแยกเก็บข้อมูลคนละชุด ให้เก็บข้อมูลที่ต้องการไว้ก่อนเปลี่ยนแอป
+ติดตั้งทับ WutFlow 0.6.0 ทางการได้โดยใช้แพ็กเกจเดิม `com.wutflow.app` และลายเซ็นเดิม เปิดลิงก์จาก Android หรือ Redfinger ได้โดยไม่ต้องใช้บัญชีเดียวกับแชต รุ่นที่เคยติดตั้งแบบแยกเก็บข้อมูลคนละชุด ให้เก็บข้อมูลที่ต้องการไว้ก่อนเปลี่ยนแอป
 
 [วิธีตั้งค่าผังและผลการตรวจ](docs/SMART_MAPPING_TH.md) • [กฎการออกรุ่นจริง](AGENTS.md)
 
 ## ความจำ AI
+
+0.6.1 เพิ่มการตรวจสีของผลไม้ประกอบในเมนูทดสอบภาพในเครื่อง เฉพาะมัฟฟินสามชนิดที่มีตัวอย่างครบในฐานส่วนตัว เมื่อผลสีไม่ชัดหรือขัดแย้งกับผลโมเดล จะไม่ยืนยันชื่อ ไม่ใช้ในการส่งคำสั่งเกม และไม่เพิ่มภาพหรือเวกเตอร์ส่วนตัวไว้ใน APK
 
 เปิด **ความจำ AI** เพื่อทดสอบภาพ สอนจากพรีวิว จัดการตัวอย่าง และตรวจอัปเดต โมเดล MobileNetV3 Small ที่ฝึกบน ImageNet พร้อมใช้ใน APK ตั้งแต่เปิดเครื่องครั้งแรก Vision AI 1.1.0 มีชื่อ 16 ประเภทและเวกเตอร์ที่ยืนยันแล้วสำหรับเล้าไก่กับคอกวัวในผังพรีวิว ไม่มีภาพต้นฉบับหรือพิกัดจากเครื่องที่สอน สอนได้จากหนึ่งตัวอย่างที่ยืนยันแล้ว ดู [วิธีสอน จัดกริด และสร้างชุดความรู้](docs/SMART_VISION_TH.md)
 
