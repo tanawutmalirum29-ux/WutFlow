@@ -122,7 +122,7 @@ object HarvestVision {
         val cx = (left+right)/2
         val cy = top+(bottom-top)*3/5
         val center = point(best.minBy { abs(it%cols-cx)+abs(it/cols-cy) })
-        val tool = sickle(frame,left*tile,top*tile,(right+1)*tile,(bottom+1)*tile)
+        val tool = verifiedSickle(frame,left*tile,top*tile,(right+1)*tile,(bottom+1)*tile)?.handle
         val path = ArrayList<OverlayPoint>()
         val stride = max(2,(bottom-top+8)/9)
         var reverse = false
@@ -155,9 +155,10 @@ object HarvestVision {
         return blue > 171 && g > 166 && a > 156 && a-blue < 26 && abs(a-g)<42
     }
 
-    private fun sickle(f: HarvestFrame, l: Int, t: Int, r: Int, b: Int): OverlayPoint? {
+    internal data class SickleEvidence(val handle:OverlayPoint,val target:OverlayPoint)
+    internal fun verifiedSickle(f: HarvestFrame, l: Int, t: Int, r: Int, b: Int): SickleEvidence? {
         var best = 0
-        var handle: OverlayPoint? = null
+        var handle: SickleEvidence? = null
         for (radius in max(8,f.h/25)..min(f.h/8,f.w/12) step 2) {
             val step = max(1,radius/10)
             val x0 = max(radius+1,l-radius*4)
@@ -179,11 +180,13 @@ object HarvestVision {
                     if (red >= 215 && green >= 166 && red-green in 4..73 && blue in 67..179 && green-blue >= 37) gold++
                 }
                 if (gold < 4 || white+gold <= best) continue
-                var hits = 0
-                for (dx in 145..195 step 25) for (dy in 110..180 step 20) if (wheat(pixel(dx,dy))) hits++
+                var hits = 0;var sumX=0;var sumY=0
+                for (dx in 145..195 step 25) for (dy in 110..180 step 20) if (wheat(pixel(dx,dy))) {
+                    hits++;sumX+=x+dx*radius/100;sumY+=y+dy*radius/100
+                }
                 if (hits < 3) continue
                 best = white+gold
-                handle = OverlayPoint(x-radius/4,y+radius/6)
+                handle = SickleEvidence(OverlayPoint(x-radius/4,y+radius/6),OverlayPoint(sumX/hits,sumY/hits))
             }
         }
         return handle

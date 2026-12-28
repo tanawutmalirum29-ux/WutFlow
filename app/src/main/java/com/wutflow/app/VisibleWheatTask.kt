@@ -1,0 +1,306 @@
+package com.wutflow.app
+
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** 9×9 appearance fingerprint sampled from the native-size, user-confirmed wheat ear.
+ * The count badge and arrow remain separate geometric checks; no saved screenshots or account
+ * information are packaged. Gold kernels and their highlights are deliberately distinguished. */
+internal object WheatSeedFingerprint {
+    private const val WHEAT="002002110000111110002111211002111111021111112021121111111111111012112112000121122"
+    internal fun score(f:HarvestFrame,x:Int,y:Int,u:Int):Double {
+        var union=0;var intersection=0;var brightUnion=0;var brightIntersection=0;var i=0
+        for(b in -4..4)for(a in -4..4){
+            val px=x+a*u/4;val py=y+b*u/4
+            if(px !in 0 until f.w || py !in 0 until f.h)return 0.0
+            val c=f.rgb[py*f.w+px];val r=c shr 16 and 255;val g=c shr 8 and 255;val blue=c and 255
+            val v=if(r>=238 && g>=205 && blue>=90 && r-blue>=59)2
+                else if(r>=180 && g>=142 && g-blue>=65 && r>=g-10)1 else 0
+            val t=WHEAT[i++]-'0'
+            if(v>0 || t>0)union++
+            if(v>0 && t>0)intersection++
+            if(v==2 || t==2)brightUnion++
+            if(v==2 && t==2)brightIntersection++
+        }
+        return .8*intersection/maxOf(1,union)+.2*brightIntersection/maxOf(1,brightUnion)
+    }
+    fun matches(f:HarvestFrame,x:Int,y:Int,u:Int)=score(f,x,y,u)>=.72
+}
+
+internal data class VisibleWheatField(val points:List<OverlayPoint>,val columns:Int,val rows:Int,val tileW:Int,val tileH:Int) {
+    init {require(columns*rows==12 && points.size==12 && columns in 3..4 && rows in 3..4)}
+    fun translated(dx:Int,dy:Int)=copy(points=points.map{OverlayPoint(it.x+dx,it.y+dy)})
+    fun stable(other:VisibleWheatField)=columns==other.columns && rows==other.rows &&
+        abs(tileW-other.tileW)<=maxOf(3,tileW/20) && abs(tileH-other.tileH)<=maxOf(2,tileH/20) &&
+        points.zip(other.points).all{(a,b)->abs(a.x-b.x)+abs(a.y-b.y)<=maxOf(5,tileW/15)}
+    /** A complete orthogonally adjacent, one-pass path starting at the opened tile. */
+    fun route(selected:Int):List<OverlayPoint> {
+        if(selected !in points.indices)return emptyList()
+        val path=ArrayList<Int>(12);val used=BooleanArray(12)
+        fun neighbors(i:Int):List<Int> = buildList {
+            val row=i/columns;val col=i%columns
+            if(col>0)add(i-1);if(col+1<columns)add(i+1);if(row>0)add(i-columns);if(row+1<rows)add(i+columns)
+        }
+        fun visit(i:Int):Boolean {
+            used[i]=true;path+=i
+            if(path.size==points.size)return true
+            for(n in neighbors(i).filterNot{used[it]}.sortedBy{n->neighbors(n).count{!used[it]}})if(visit(n))return true
+            path.removeAt(path.lastIndex);used[i]=false;return false
+        }
+        return if(visit(selected))path.map{points[it]} else emptyList()
+    }
+}
+internal data class WheatSelection(val field:VisibleWheatField,val selected:Int,val seed:OverlayPoint)
+internal data class VisibleWheatReading(val fieldCount:Int,val selectedCount:Int,val selection:WheatSelection?)
+
+/** A field's visual footprint is a 4×3 (or rotated 3×4) isometric rectangle. Infer its
+ * real corners from one contiguous ridged-soil component, not from a saved screen coordinate.
+ * Only an entirely visible field with every tile positively empty is eligible. */
+internal data class WheatColorComponent(val points:List<OverlayPoint>,val step:Int)
+internal object VisibleWheatVision {
+    private fun earth(c:Int):Boolean {
+        val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+        return r in 97..237 && g in 33..144 && r-g in 42..142 && g-b in 14..91
+    }
+    private fun blocked(p:OverlayPoint,m:ScanBox?)=m!=null && p.x in m.x..m.right && p.y in m.y..m.bottom
+    fun components(f:HarvestFrame,mask:ScanBox?,dense:Boolean=false,density:Int=18,predicate:(Int)->Boolean):List<WheatColorComponent> {
+        if(f.w<=f.h || f.w<320 || f.h<180)return emptyList()
+        val step=maxOf(2,(f.h/192.0).roundToInt());val gw=(f.w+step-1)/step;val gh=(f.h+step-1)/step
+        val x0=(gw*.08).roundToInt();val x1=(gw*.92).roundToInt();val y0=(gh*.09).roundToInt();val y1=(gh*.90).roundToInt()
+        val raw=BooleanArray(gw*gh)
+        for(y in y0 until y1)for(x in x0 until x1){val p=OverlayPoint(x*step,y*step);if(p.x<f.w && p.y<f.h && !blocked(p,mask))raw[y*gw+x]=predicate(f.rgb[p.y*f.w+p.x])}
+        val input=if(dense){
+            val d=BooleanArray(raw.size)
+            for(y in maxOf(2,y0) until minOf(gh-2,y1))for(x in maxOf(2,x0) until minOf(gw-2,x1)){
+                var n=0;for(dy in -2..2)for(dx in -2..2)if(raw[(y+dy)*gw+x+dx])n++
+                d[y*gw+x]=n>=density
+            };d
+        }else raw
+        fun morph(src:BooleanArray,dilate:Boolean):BooleanArray {
+            val out=BooleanArray(src.size)
+            for(y in 1 until gh-1)for(x in 1 until gw-1){
+                var yes=!dilate
+                loop@ for(dy in -1..1)for(dx in -1..1){
+                    if(src[(y+dy)*gw+x+dx]==dilate){yes=dilate;break@loop}
+                }
+                out[y*gw+x]=yes
+            }
+            return out
+        }
+        val filled=morph(morph(input,true),false);val queue=IntArray(filled.size)
+        val result=ArrayList<WheatColorComponent>()
+        for(i in filled.indices){
+            if(!filled[i])continue
+            var tail=1;var head=0;queue[0]=i;filled[i]=false
+            var minX=gw;var maxX=0;var minY=gh;var maxY=0
+            while(head<tail){
+                val j=queue[head++];val x=j%gw;val y=j/gw
+                minX=minOf(minX,x);maxX=maxOf(maxX,x);minY=minOf(minY,y);maxY=maxOf(maxY,y)
+                for(dy in -1..1)for(dx in -1..1){val nx=x+dx;val ny=y+dy;if(nx !in 0 until gw || ny !in 0 until gh)continue;val a=ny*gw+nx;if(filled[a]){filled[a]=false;queue[tail++]=a}}
+            }
+            // Dense-mask erosion shrinks a clipped canopy inward by 1–2 samples.
+            // Treat that margin as clipped too; a cropped field must not be mistaken for a smaller 3×4 bed.
+            val margin=if(dense)2 else 0
+            if(tail*step*step < f.w*f.h*.007 || minX<=x0+margin || maxX>=x1-1-margin || minY<=y0+margin || maxY>=y1-1-margin)continue
+            result+=WheatColorComponent(List(tail){j->val q=queue[j];OverlayPoint((q%gw)*step,(q/gw)*step)},step)
+        }
+        return result
+    }
+    fun fields(f:HarvestFrame,mask:ScanBox?=null):List<VisibleWheatField> {
+        val fields=ArrayList<VisibleWheatField>()
+        for(c in components(f,mask,predicate=::earth)){
+            val tail=c.points.size;val step=c.step
+            val us=IntArray(tail){j->val p=c.points[j];p.x+2*p.y}.apply{sort()}
+            val vs=IntArray(tail){j->val p=c.points[j];p.x-2*p.y}.apply{sort()}
+            val trim=(tail*.002).toInt();val u0=us[trim];val u1=us[tail-1-trim];val v0=vs[trim];val v1=vs[tail-1-trim]
+            val u=u1-u0;val v=v1-v0;if(minOf(u,v)<=0)continue
+            val ratio=maxOf(u,v).toDouble()/minOf(u,v);val fill=tail.toDouble()*step*step/(u.toDouble()*v/4)
+            if(ratio !in 1.16..1.53 || fill !in .78..1.16)continue
+            val cols=if(u>v)4 else 3;val rows=12/cols
+            val tileU=u.toDouble()/cols;val tileV=v.toDouble()/rows
+            if(tileU/tileV !in .83..1.20)continue
+            val tw=((tileU+tileV)/2).roundToInt();val th=((tileU+tileV)/4).roundToInt()
+            if(tw !in 20..(f.h*.34).roundToInt() || th<12)continue
+            val points=List(12){j->
+                val a=u0+(j%cols+.5)*tileU;val b=v1-(j/cols+.5)*tileV
+                OverlayPoint(((a+b)/2).roundToInt(),((a-b)/4).roundToInt())
+            }
+            val field=VisibleWheatField(points,cols,rows,tw,th)
+            if(points.all{p->inside(f,p,tw,th,mask) && PlantVision.isSoil(f,p,tw,th)})fields+=field
+        }
+        return fields
+    }
+    internal fun inside(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int,mask:ScanBox?)=p.x-w/2>=1 && p.x+w/2<f.w-1 &&
+        p.y-h/2>=1 && p.y+h/2<f.h-1 && (mask==null || !mask.overlaps(ScanBox(p.x-w/2,p.y-h/2,w,h)))
+    fun inspect(f:HarvestFrame,mask:ScanBox?=null):VisibleWheatReading {
+        val fields=fields(f,mask);val selected=fields.flatMap{field->field.points.indices.filter{i->
+            inside(f,field.points[i],(field.tileW*1.08).roundToInt(),(field.tileH*1.12).roundToInt(),mask) &&
+                PlantVision.selected(f,field.points[i],(field.tileW*1.08).roundToInt(),(field.tileH*1.12).roundToInt())}.map{field to it}}
+        val target=selected.singleOrNull()?.let{(field,i)->
+            PlantVision.verifiedWheatSeed(f,field.points[i])?.takeUnless{blocked(it,mask)}?.let{WheatSelection(field,i,it)}
+        }
+        return VisibleWheatReading(fields.size,selected.size,target)
+    }
+    fun sprouts(f:HarvestFrame,field:VisibleWheatField,mask:ScanBox?)=field.points.count{p->
+        inside(f,p,field.tileW,field.tileH,mask) && PlantVision.isSprouting(f,p,field.tileW,field.tileH)}
+    fun empty(f:HarvestFrame,field:VisibleWheatField,mask:ScanBox?)=field.points.count{p->
+        inside(f,p,field.tileW,field.tileH,mask) && PlantVision.isSoil(f,p,field.tileW,field.tileH)}
+}
+
+/** Native-size sampled sickle: crescent, concave opening, olive handle, amber arrow
+ * and the white outline beside the arrow must all agree. Coordinates are relative
+ * appearance samples (not screen positions); no private screenshots are bundled. */
+internal object WheatSickleFingerprint {
+    private val blade=intArrayOf(-13,-16,-17,-8,-16,0,-12,8,-4,16,-5,-20,4,-23,16,-23,27,-20)
+    private val opening=intArrayOf(6,-2,11,-10,24,-8,31,-2,2,7)
+    private val handle=intArrayOf(-20,44,-14,41,-8,36)
+    private val arrow=intArrayOf(13,25,20,32,30,41,40,47,46,53,50,58,17,45)
+    private val outline=intArrayOf(56,42,58,48,61,56,63,60,67,66)
+    private fun silver(c:Int):Boolean {
+        val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+        return b>171 && g>166 && r>156 && r-b<26 && abs(r-g)<42
+    }
+    fun find(f:HarvestFrame,field:VisibleWheatField):HarvestVision.SickleEvidence? {
+        val p=field.points;val w=field.tileW;val h=field.tileH
+        var best=0;var evidence:HarvestVision.SickleEvidence?=null
+        for(rad in maxOf(9,f.h/32)..minOf(f.h/9,f.w/10)){
+            val step=maxOf(1,rad/15)
+            val x0=maxOf(rad*2,p.minOf{it.x}-w*2)
+            val x1=minOf(f.w-rad*3-1,p.maxOf{it.x}+w/2)
+            val y0=maxOf(rad*2,p.minOf{it.y}-h*3)
+            val y1=minOf(f.h-rad*3-1,p.maxOf{it.y}+h)
+            for(y in y0..y1 step step)for(x in x0..x1 step step){
+                fun px(a:Int,b:Int)=f.rgb[(y+(b*rad/32.0).roundToInt())*f.w+x+(a*rad/32.0).roundToInt()]
+                if(!silver(px(-16,0)) || silver(px(11,-10)))continue
+                fun count(a:IntArray,predicate:(Int)->Boolean):Int {
+                    var n=0;for(i in a.indices step 2)if(predicate(px(a[i],a[i+1])))n++;return n
+                }
+                val s=count(blade,::silver);if(s<7)continue
+                val o=count(opening){!silver(it)};if(o<4)continue
+                val m=count(handle){c->val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255;r in 95..220 && g in 70..190 && b<g-18 && r-g<68};if(m<2)continue
+                val a=count(arrow){c->val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255;r>=220 && g>=172 && b in 67..179 && g-b>=37 && r-g<=74};if(a<5)continue
+                val t=count(outline){c->(c shr 16 and 255)>=228 && (c shr 8 and 255)>=225 && (c and 255)>=205};if(t<2)continue
+                val target=OverlayPoint(x+(rad*2.7).roundToInt(),y+(rad*1.7).roundToInt())
+                val distance=p.minOf{abs(it.x-target.x).toDouble()/w+abs(it.y-target.y).toDouble()/h}
+                if(distance>.85)continue
+                val score=s+o+m+a+t
+                if(score>best){best=score;evidence=HarvestVision.SickleEvidence(OverlayPoint(x-rad/6,y+rad/2),target)}
+            }
+        }
+        return evidence
+    }
+}
+
+/** Separate ripe-wheat canopy detector. A dense yellow lower envelope must form a
+ * complete 4×3 bed; corn/husks, scattered icons and partial fields cannot qualify. */
+internal object VisibleRipeWheatVision {
+    private fun ripeTile(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int,highlighted:Boolean=false):Boolean {
+        var n=0;var gold=0;var green=0;var textured=0;var highlight=0
+        for(row in -4..4){var hits=0;var lo=255;var hi=0
+            for(col in -12..12){if(abs(col)+abs(row)*2>12)continue
+                val x=p.x+col*w/36;val y=p.y+row*h/16-(h*.18).roundToInt()
+                if(x !in 0 until f.w || y !in 0 until f.h)return false
+                val c=f.rgb[y*f.w+x];val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255;n++
+                if(HarvestVision.wheat(c)){gold++;hits++;lo=minOf(lo,g);hi=maxOf(hi,g)}
+                if(g>r+7 && g>b+12)green++
+                if(r>=220 && g>=195 && b>=100 && r-b>=20)highlight++
+            }
+            if(hits>=3 && hi-lo>=18)textured++
+        }
+        return n>=64 && green*100<=n*10 && textured>=5 && (gold*100>=n*72 || highlighted && gold*100>=n*55 && highlight*100>=n*40)
+    }
+    fun fields(f:HarvestFrame,mask:ScanBox?=null,allowSelectedHighlight:Boolean=false):List<VisibleWheatField>{
+        val out=ArrayList<VisibleWheatField>()
+        for(c in VisibleWheatVision.components(f,mask,dense=true,density=if(allowSelectedHighlight)16 else 18,predicate=HarvestVision::wheat)){
+            val extrema=c.points.map{it.x}.sorted();val trim=(extrema.size*.002).toInt();val xmin=extrema[trim];val xmax=extrema[extrema.lastIndex-trim]
+            val width=xmax-xmin;if(width<70)continue
+            val edge=c.points.groupBy{it.x}.map{(x,p)->OverlayPoint(x,p.maxOf{it.y})}.sortedBy{it.x}.filter{it.x in xmin..xmax}
+            if(edge.size<12)continue
+            val ymax=edge.maxOf{it.y};val tolerance=maxOf(4.0,width*.025)
+            var best:OverlayPoint?=null;var bestVotes=0;var bestError=Double.POSITIVE_INFINITY
+            for(q in edge.filter{it.y>=ymax-maxOf(6,(width*.035).roundToInt())}){
+                val errors=edge.map{p->abs(p.y-(q.y-abs(p.x-q.x)*.5))};val votes=errors.count{it<=tolerance};val error=errors.sorted()[errors.size/2]
+                if(votes>bestVotes || votes==bestVotes && error<bestError){best=q;bestVotes=votes;bestError=error}
+            }
+            val bottom=best?:continue
+            if(bestVotes*100<edge.size*86 || bestError>maxOf(3.0,width*.018))continue
+            val left=(bottom.x-xmin+c.step).toDouble();val right=(xmax-bottom.x+c.step).toDouble()
+            if(minOf(left,right)<=0 || maxOf(left,right)/minOf(left,right) !in 1.16..1.55)continue
+            val cols=if(left>right)4 else 3;val rows=12/cols
+            val xStep=left/cols;val yStep=right/rows;if(xStep/yStep !in .81..1.22)continue
+            val tw=(xStep+yStep).roundToInt();val th=(tw*.5).roundToInt()
+            if(tw !in 20..(f.h*.34).roundToInt() || th<12)continue
+            // Dense mask ends just above the actual soil edge: compensate for the
+            // local erosion/canopy at this scale, then use the field-plane centers.
+            val bx=bottom.x.toDouble();val by=bottom.y+tw*.10
+            val tx=bx-left+right;val ty=by-(left+right)*.5
+            val points=List(12){i->val u=(i%cols+.5)*xStep;val v=(i/cols+.5)*yStep
+                OverlayPoint((tx+u-v).roundToInt(),(ty+(u+v)*.5).roundToInt())}
+            val field=VisibleWheatField(points,cols,rows,tw,th)
+            if(!points.all{p->VisibleWheatVision.inside(f,p,tw,th,mask)})continue
+            val unclear=points.indices.filterNot{ripeTile(f,points[it],tw,th)}
+            if(unclear.isEmpty() || allowSelectedHighlight && unclear.size==1 && ripeTile(f,points[unclear.single()],tw,th,true))out+=field
+        }
+        return out
+    }
+    fun ripe(f:HarvestFrame,field:VisibleWheatField,mask:ScanBox?)=field.points.count{p->VisibleWheatVision.inside(f,p,field.tileW,field.tileH,mask)&&ripeTile(f,p,field.tileW,field.tileH)}
+    fun inspect(f:HarvestFrame,mask:ScanBox?=null):VisibleWheatReading {
+        val fields=fields(f,mask,allowSelectedHighlight=true);val matches=fields.mapNotNull{field->
+            val p=field.points;val w=field.tileW;val h=field.tileH
+            val sickle=WheatSickleFingerprint.find(f,field)?:return@mapNotNull null
+            if(mask?.overlaps(ScanBox(sickle.handle.x-5,sickle.handle.y-5,11,11))==true)return@mapNotNull null
+            // The arrow must point into this particular ripe diamond. No new tap on a guessed field.
+            val candidate=p.indices.minByOrNull{i->abs(p[i].x-sickle.target.x).toDouble()/w+abs(p[i].y-sickle.target.y).toDouble()/h}?:return@mapNotNull null
+            val point=p[candidate];val d=abs(point.x-sickle.target.x).toDouble()/w+abs(point.y-sickle.target.y).toDouble()/h
+            if(d>.85 || p.indices.any{i->!ripeTile(f,p[i],w,h,i==candidate)})return@mapNotNull null
+            WheatSelection(field,candidate,sickle.handle)
+        }
+        return VisibleWheatReading(fields.size,matches.size,matches.singleOrNull())
+    }
+}
+
+/** One deliberate sow or harvest command. No camera or menu clicking, no retry drag, no purchase prompt.
+ * This first action uses the plot the user has selected in-game, not a potentially wrong slot. */
+internal class VisibleWheatCycle(private val harvesting:Boolean=false) {
+    sealed class Step {
+        data object Wait:Step()
+        data class Drag(val points:List<OverlayPoint>):Step()
+        data class Stop(val reason:String,val planted:Int=0):Step()
+    }
+    private var last:WheatSelection?=null
+    private var attempts=0
+    private var sent:VisibleWheatField?=null
+    private var reference:HarvestFrame?=null
+    private var confirmed=0
+    private var postFrames=0
+    private var terminal:Step.Stop?=null
+    private fun stop(reason:String,count:Int=0)=Step.Stop(reason,count).also{terminal=it}
+    fun inspect(f:HarvestFrame,mask:ScanBox?=null):Step {
+        terminal?.let{return it}
+        val before=sent
+        if(before!=null){
+            val ref=requireNotNull(reference)
+            if(ref.w!=f.w || ref.h!=f.h)return stop("changed")
+            val pan=ScreenCameraMotion.estimate(ref,f,mask)
+            val current=if(pan==null)before else before.translated(pan.dx,pan.dy)
+            val planted=if(harvesting)VisibleWheatVision.empty(f,current,mask) else VisibleWheatVision.sprouts(f,current,mask)
+            // A menu still covering a tile cannot prove the sowing result.
+            if(planted==12){if(++confirmed>=2)return stop(if(harvesting)"harvested" else "planted",12)}else confirmed=0
+            if(++postFrames>=12){
+                val unchanged=if(harvesting)VisibleRipeWheatVision.ripe(f,current,mask)==12 else VisibleWheatVision.empty(f,current,mask)==12
+                return stop(if(planted==0 && unchanged)"unchanged" else if(harvesting)"harvest_unverified" else "unverified",planted)
+            }
+            return Step.Wait
+        }
+        val read=if(harvesting)VisibleRipeWheatVision.inspect(f,mask) else VisibleWheatVision.inspect(f,mask);val selection=read.selection
+        if(selection==null){last=null;if(++attempts>=5)return stop(if(harvesting){if(read.fieldCount>0)"tool" else "ripe_field"} else if(read.selectedCount>0)"seed" else "field");return Step.Wait}
+        val previous=last;last=selection
+        if(previous==null || !previous.field.stable(selection.field) || previous.selected!=selection.selected ||
+            abs(previous.seed.x-selection.seed.x)+abs(previous.seed.y-selection.seed.y)>maxOf(5,f.h/72)){
+            if(++attempts>=10)return stop("changed");return Step.Wait
+        }
+        val path=selection.field.route(selection.selected)
+        if(path.size!=12)return stop(if(harvesting)"ripe_field" else "field")
+        sent=selection.field;reference=f;return Step.Drag(listOf(selection.seed)+path)
+    }
+}

@@ -561,6 +561,12 @@ class FloatingOverlayService : Service() {
             }
             return
         }
+        content.line(button(tr("ปลูกข้าว • แปลงที่เลือก", "Sow wheat • selected bed"), OverlayPanelViews.ACCENT) {
+            startHarvest(QuickProfile.Harvest(HarvestArea.screen),HarvestMode.WHEAT_TASK)
+        }.withIcon(R.drawable.ic_play).apply{isEnabled=harvest==null && !panel.loading && !panel.active})
+        content.line(button(tr("เกี่ยวข้าว • แปลงที่เลือก", "Harvest wheat • selected bed"), OverlayPanelViews.ACCENT) {
+            startHarvest(QuickProfile.Harvest(HarvestArea.screen),HarvestMode.WHEAT_HARVEST)
+        }.withIcon(R.drawable.ic_play).apply{isEnabled=harvest==null && !panel.loading && !panel.active})
         val profile = panel.selected
         content.line(button(profileName(profile) + "   ▾") {
             menu.edit(OverlayEditor.PROFILE)
@@ -570,7 +576,7 @@ class FloatingOverlayService : Service() {
             contentDescription = tr("เลือกโปรไฟล์", "Choose a profile") + " • " + profileName(profile)
         })
         if (profile is QuickProfile.Harvest) {
-            content.line(toggle(tr("เก็บเกี่ยวอัตโนมัติ", "Auto harvest"), harvest != null) {
+            content.line(toggle(tr("เก็บเกี่ยวอัตโนมัติ", "Auto harvest"), harvest?.mode==HarvestMode.AUTO) {
                 if (it) startHarvest(profile) else stopHarvest(tr("หยุดแล้ว", "Stopped"))
             }.apply { isEnabled = !panel.loading })
             content.line(toggle(tr("เก็บต่อเนื่อง", "Keep harvesting"), repeatHarvest) {
