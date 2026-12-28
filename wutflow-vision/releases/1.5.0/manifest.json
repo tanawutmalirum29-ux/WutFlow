@@ -36,8 +36,8 @@
       "sha256": "c4a22f0768554692a05a691c2113931c4913dbc67395ddcd66286bab3b85c763"
     },
     "reviewed.wfai": {
-      "bytes": 1024198,
-      "sha256": "eb668bfe8e19799da2de0a462a5335dca240cd55dfb57e8f315588edc450c43e"
+      "bytes": 1106846,
+      "sha256": "ddc46cd78e08aafeb1fdfcdcdf5b4e2e993012135936f3272914e91178aca77f"
     },
     "thresholds.json": {
       "bytes": 55,

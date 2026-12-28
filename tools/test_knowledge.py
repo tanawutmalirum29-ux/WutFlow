@@ -99,7 +99,7 @@ class ReleaseSigningEpochTest(unittest.TestCase):
     def test_separator_machine_layout_and_review(self):
         root=ROOT/"wutflow-vision/releases/1.5.0"
         _, labels, samples, _=load(root/"reviewed.wfai")
-        self.assertEqual(len(samples),482)
+        self.assertEqual(len(samples),521)
         self.assertEqual(len(labels),25)
         self.assertTrue({"machine.sugar_mill","machine.popcorn_pot"} <= {x["id"] for x in labels})
         layout=json.loads((root/"layout.json").read_text())

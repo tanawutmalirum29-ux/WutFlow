@@ -223,7 +223,7 @@ internal object ScreenProposalModel {
         // User-confirmed separator machines. Color components propose a crop; the
         // reviewed-image classifier still has to distinguish a sugar mill from a bakery.
         val sugar=blueParts.flatMap { c ->
-            if(c.w !in 10..100 || c.h !in 8..100 || c.area<c.w*c.h*.20)return@flatMap emptyList()
+            if(c.w !in 10..155 || c.h !in 8..165 || c.area<c.w*c.h*.20)return@flatMap emptyList()
             var red=0;var total=0
             for(y in maxOf(0,c.y-(c.h*.9).roundToInt()) until c.y)
                 for(x in maxOf(0,c.x-c.w/6) until minOf(W,c.x+c.w+c.w/6)){
@@ -231,16 +231,22 @@ internal object ScreenProposalModel {
                     total++;if(r>110 && r>g*1.25 && r>b*1.30)red++
                 }
             if(total==0 || red<total*.06)return@flatMap emptyList()
+            // The closest confirmed view includes the rollers in the blue component.
+            // Use a tighter whole-machine crop at that zoom instead of excess grass.
+            val closeView=c.w>100 || c.h>100
             listOfNotNull(
-                workBox(c.x-.12*c.w,c.y-.80*c.h,1.25*c.w,2.20*c.h,ScanHint.SUGAR,frame),
+                if(closeView)workBox(c.x-.07*c.w,c.y-.22*c.h,1.14*c.w,1.30*c.h,ScanHint.SUGAR,frame)
+                else workBox(c.x-.12*c.w,c.y-.80*c.h,1.25*c.w,2.20*c.h,ScanHint.SUGAR,frame),
                 workBox(c.x-.08*c.w,c.y-.40*c.h,1.18*c.w,1.45*c.h,ScanHint.SUGAR,frame))
         }.take(20)
-        val popcorn=components(close(gray,1)).filter { c -> c.w in 14..100 && c.h in 14..120 &&
+        val popcorn=components(close(gray,1)).filter { c -> c.w in 14..165 && c.h in 14..170 &&
             c.w.toDouble()/c.h in .45..2.3 && c.area>=c.w*c.h*.24
         }.sortedByDescending{it.area}.take(14).flatMap { c ->
             listOfNotNull(
                 workBox(c.x-.26*c.w,c.y-.08*c.h,1.74*c.w,1.53*c.h,ScanHint.POPCORN,frame),
-                workBox(c.x-.075*c.w,c.y-.14*c.h,1.72*c.w,1.67*c.h,ScanHint.POPCORN,frame))
+                workBox(c.x-.075*c.w,c.y-.14*c.h,1.72*c.w,1.67*c.h,ScanHint.POPCORN,frame),
+                // Close/partially obscured views may hide the wooden base behind UI.
+                if(c.w>90 || c.h>90)workBox(c.x-.05*c.w,c.y-.03*c.h,1.20*c.w,1.20*c.h,ScanHint.POPCORN,frame)else null)
         }
         // The silo's charcoal oval roof can touch the dark barn in a looser mask.
         // A stricter roof component and red vertical body below it localize the entire silo.
