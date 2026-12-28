@@ -83,23 +83,23 @@ internal class LauncherViews(private val context: Context, private val thai: Boo
 
     fun banner(debug: Boolean, running: Boolean, title: String, enabled: Boolean, onClick: () -> Unit): View =
         line(true).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF211E49.toInt(), 0xFF443C91.toInt(), 0xFF27244E.toInt())).apply {
-                cornerRadius = dp(24).toFloat()
-            }
+            val night = 0xFF27244E.toInt()
+            background = context.rounded(night, 24)
             clipToOutline = true
             // Both layers must have a bounded height. A match-parent scrim can consume
             // the remaining window height during a ScrollView measurement pass.
             val artHeight = dp(150)
             val landscape = FrameLayout(context).apply {
                 addView(ImageView(context).apply {
+                    background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                        intArrayOf(night, 0xFF504697.toInt(), 0xFF373273.toInt()))
                     setImageResource(R.drawable.night_farm)
                     scaleType = ImageView.ScaleType.FIT_END
                 }, FrameLayout.LayoutParams(-1, artHeight, Gravity.END or Gravity.BOTTOM))
                 addView(View(context).apply {
                     background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                        intArrayOf(0xFF27244E.toInt(), 0xC227244E.toInt(), 0x0027244E))
-                }, FrameLayout.LayoutParams(dp(192), artHeight, Gravity.START or Gravity.BOTTOM))
+                        intArrayOf(night, night, 0xD927244E.toInt(), 0x4727244E, 0x0027244E, 0x0027244E, 0x0027244E))
+                }, FrameLayout.LayoutParams(-1, artHeight, Gravity.START or Gravity.BOTTOM))
                 val captions = line(true).apply {
                     setPadding(dp(18), dp(19), 0, dp(15))
                     addView(text(if (running) tr("●  W เปิดอยู่", "●  W is on") else tr("○  W ปิดอยู่", "○  W is off"),
@@ -109,11 +109,11 @@ internal class LauncherViews(private val context: Context, private val thai: Boo
                     }, -2, -2)
                     addView(text(if (debug) "Studio" else "Hay Day", 30f, Color.WHITE, true).apply {
                         setPadding(0, dp(7), 0, 0)
-                    })
+                    }, -2, -2)
                     addView(text(if (debug) tr("จับภาพและทดสอบ", "Capture & test")
-                        else tr("สแกนและเก็บเกี่ยว", "Scan & harvest"), 13f, 0xFFE2DEFF.toInt()))
+                        else tr("สแกนและเก็บเกี่ยว", "Scan & harvest"), 13f, 0xFFE2DEFF.toInt()), -2, -2)
                 }
-                addView(captions, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL))
+                addView(captions, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL))
             }
             addView(landscape, -1, -2)
             addView(action(title, onClick).apply {

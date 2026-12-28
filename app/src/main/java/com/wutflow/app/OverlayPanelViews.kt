@@ -67,7 +67,7 @@ internal class OverlayPanelViews(private val context: Context, private val isTha
     private fun header(title: String, minimize: () -> Unit, stop: () -> Unit, drag: (View) -> Unit) =
         line().apply {
             val handle = button(title, INK, minimize).apply {
-                contentDescription = tr("WutFlow • ลากย้าย / แตะย่อ", "WutFlow • drag / tap to minimize")
+                contentDescription = title + tr(" • ลากย้าย / แตะย่อ", " • drag / tap to minimize")
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
                 textSize = 16f
                 isSingleLine = true

@@ -61,7 +61,7 @@ class PrototypeDeviceTest {
         device.executeShellCommand("dumpsys window windows").lineSequence()
             .any { it.contains("Window{") && it.contains("WutFlow Floating") }
     private fun panelHandle(): UiObject2 = requireNotNull(device.wait(
-        Until.findObject(By.desc("WutFlow • ลากย้าย / แตะย่อ")), 8_000))
+        Until.findObject(By.descEndsWith(" • ลากย้าย / แตะย่อ")), 8_000))
 
     // Check the actual WindowManager identity, not just how many buttons are visible.
     private fun controlWindow(): String {
@@ -128,7 +128,7 @@ class PrototypeDeviceTest {
             findText("เปิด W และเข้าเกม")
             scrollTo("อัปเดตแอป WutFlow")
             click("อัปเดตแอป WutFlow")
-            findText("อัปเดตแอป WutFlow")
+            findText("รุ่นที่ติดตั้ง " + BuildConfig.VERSION_NAME)
             scrollTo("ตรวจอัปเดตแอป")
             assertTrue(findText("ตรวจอัปเดตแอป").isEnabled)
             shot("00-app-update")
@@ -187,6 +187,7 @@ class PrototypeDeviceTest {
             device.wait(Until.findObject(By.descStartsWith("เลือกโปรไฟล์ • ")), 5_000)!!.click()
             click("ข้าวสาลี • กลางจอ")
             // Reopening W must retain the selection, even on a reused emulator.
+            findText("ข้าวสาลี • กลางจอ   ▾")
             shot("00-profiles")
             val beforeRepeat = findText("เก็บต่อเนื่อง").isChecked
             click("เก็บต่อเนื่อง")
@@ -442,6 +443,8 @@ class PrototypeDeviceTest {
             context.getSharedPreferences("floating_overlay", android.content.Context.MODE_PRIVATE)
                 .edit().putBoolean("resume_farm", true).putInt("grid_opacity", 70).apply()
             assertNoGrid()
+            val heroTitle = findText("Hay Day").visibleBounds
+            assertTrue("Full game title fits beside illustration", heroTitle.width() > heroTitle.height() * 2)
             shot("00-general-home")
             click("เปิด W และเข้าเกม")
             assertTrue("General W visible", eventually { visibleOverlay() })
@@ -458,13 +461,14 @@ class PrototypeDeviceTest {
             title.text = "Farm 01"
             click("บันทึกชื่อ")
             assertTrue("Saved title in header", eventually {
-                device.hasObject(By.desc("WutFlow • ลากย้าย / แตะย่อ").text("Farm 01"))
+                device.hasObject(By.descEndsWith(" • ลากย้าย / แตะย่อ").text("Farm 01"))
             })
             assertEquals(windowId, controlWindow())
+            shot("00-renamed")
             panelHandle().click()
             openBubble()
             assertTrue("Saved title in header", eventually {
-                device.hasObject(By.desc("WutFlow • ลากย้าย / แตะย่อ").text("Farm 01"))
+                device.hasObject(By.descEndsWith(" • ลากย้าย / แตะย่อ").text("Farm 01"))
             })
             click("เปลี่ยนหัวข้อ")
             click("คืนชื่อ WutFlow")

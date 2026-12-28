@@ -733,8 +733,11 @@ class FloatingOverlayService : Service() {
         }
         content.line(button(tr("แอปหลัก", "Main app"), muted) { openMain() },
             button(tr("อัปเดตแอป", "App update"), muted) { openOwn(AppUpdateActivity::class.java) })
-        content.note(tr("ลากหัวแผงเพื่อย้าย แตะเพื่อย่อ จำตำแหน่งแยกตามแนวจอ",
-            "Drag the title to move, tap to minimize. Position is saved per orientation."))
+        content.addView(text(tr("ลากชื่อเพื่อย้าย  •  แตะเพื่อย่อ", "Drag the title to move  •  Tap to minimize"),
+            12f, light).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(5), 0, 0)
+        })
     }
 
     private fun buildTitleEditor(content: LinearLayout, pending: String?) {
