@@ -4,8 +4,13 @@ import android.content.Context
 import android.os.SystemClock
 import java.util.concurrent.Executors
 
-internal data class VisionState(val release: VisionRelease, val personal: List<Personal>) {
+internal data class VisionState(val release: VisionRelease, val personal: List<Personal>,
+                               val bundledReview: List<VectorSample> = emptyList()) {
     val index = VectorIndex(release.key, personal.map { it.sample } + release.global.samples,release.thresholds)
+    // APK-bundled training is supplemental evidence for read-only review only.
+    // It must not authorize automatic farm actions or change personal memory.
+    val reviewIndex = VectorIndex(release.key,index.samples + bundledReview,release.thresholds)
+    val reviewLive = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" },release.thresholds)
     // Empty layout previews can suggest a type. They must never authorize an action.
     val previews = VectorIndex(release.key,index.samples.filter { it.label.state == "preview" },release.thresholds)
     val live = VectorIndex(release.key,index.samples.filterNot { it.label.state == "preview" },release.thresholds)
@@ -45,7 +50,7 @@ internal object VisionBrain {
             val snapshot = FarmStore(app).use {
                 val store = VisionStore(it)
                 store.index(active,rebuild)
-                VisionState(active,store.list(active.key))
+                VisionState(active,store.list(active.key),BundledBakeryKnowledge.load(app,active.key))
             }
             if (version != null || active.version != releases.current) releases.activate(active.version,remove)
             synchronized(lock) {
@@ -57,6 +62,29 @@ internal object VisionBrain {
             if (active !== old) active.close()
             throw e
         }
+    }
+
+    /** Bounded read-only screen crops. No preview samples, no action.
+     * Share the serialized interpreter so updates cannot close it mid-scan. */
+    fun screenScan(frame: HarvestFrame,boxes: List<ScanBox>): ScanBatch = synchronized(lock) {
+        val current=state ?: return ScanBatch(0,emptyList())
+        val index=current.reviewLive
+        if(index.samples.isEmpty()) return ScanBatch(boxes.size,emptyList())
+        val deadline=SystemClock.elapsedRealtime()+300
+        val matches=mutableListOf<ScanMatch>()
+        var checked=0
+        for(box in boxes.take(16)) {
+            if(checked>0 && SystemClock.elapsedRealtime()>=deadline) break
+            checked++
+            if(!box.fits(frame.w,frame.h)) continue
+            val result=index.search(index.key,current.release.engine.extract(frame,box.crop()))
+            val best=result.best ?: continue
+            if(best.category !in setOf("machine","building","animal","product","crop")) continue
+            val confidence=result.choices.firstOrNull { it.label.id==best.id }?.cosine ?: continue
+            val limit=maxOf(index.thresholds.high,if(best.category=="product") .93 else .90)
+            if(confidence>=limit) matches+=ScanMatch(box,best,confidence)
+        }
+        ScanBatch(checked,matches)
     }
 
     /** Only a deliberate selection can consult empty-pen layout previews. */

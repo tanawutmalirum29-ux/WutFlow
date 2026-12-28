@@ -89,7 +89,7 @@ class VisionMemoryActivity : Activity() {
             val result = action(app,initial)
             val current = requireNotNull(VisionBrain.state)
             val files = current.personal.mapNotNull { it.image }
-            val used = files.sumOf { it.length() } + current.index.samples.size*DIM*4L + current.release.bytes
+            val used = files.sumOf { it.length() } + current.reviewIndex.samples.size*DIM*4L + current.release.bytes
             val images = current.personal.drop(number*10).take(10).associate { row ->
                 row.row to row.image?.let {
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -126,11 +126,11 @@ class VisionMemoryActivity : Activity() {
         status = label(data.message.ifEmpty { tr("พร้อมใช้ออฟไลน์","Ready offline") })
         label("MobileNetV3 Small Vision · AI ${release.version} · DB ${release.database}\n" +
             tr("โมเดล","Model")+" ${release.key.version} · ${release.bytes} B · ${DIM}D")
-        label(tr("เรียนรู้แล้ว","Learned types")+" ${state.index.labels.size} · "+
+        label(tr("เรียนรู้แล้ว","Learned types")+" ${state.reviewIndex.labels.size} · "+
             tr("ภาพส่วนตัว","Photos")+" ${rows.count { it.image != null }}\n"+
             tr("เวกเตอร์ส่วนกลาง","Global vectors")+" ${release.global.samples.size} · "+
             tr("ส่วนตัว","Personal")+" ${rows.size} · ~${data.used/1024} KiB")
-        if (state.index.samples.isEmpty()) label(tr("ยังไม่มีตัวอย่าง เปิดผัง เลือกกริด แล้วตรวจชื่อก่อนยืนยัน",
+        if (state.reviewIndex.samples.isEmpty()) label(tr("ยังไม่มีตัวอย่าง เปิดผัง เลือกกริด แล้วตรวจชื่อก่อนยืนยัน",
             "No examples yet. Open the map, select cells and confirm an object."))
         button(tr("ทดสอบจากภาพในเครื่อง","Test local image"),primary=true) { picker(1) }
         button(tr("สอนจากภาพพรีวิวคอกสัตว์","Teach from a pen layout preview")) { picker(5) }
@@ -139,6 +139,12 @@ class VisionMemoryActivity : Activity() {
         for (type in release.global.samples.distinctBy { it.label.id }) {
             val stateName = if (type.label.state == "preview") tr("พรีวิว","Preview") else type.label.state
             label(tr("ส่วนกลาง • ","Global • ")+type.label.name(thai)+" · "+stateName)
+        }
+        if (state.bundledReview.isNotEmpty()) {
+            label(tr("ชุดฝึกฟาร์มและเบเกอรี่ติดแอป • อ่านภาพเท่านั้น","Bundled farm and bakery training • read-only")+
+                " · ${state.bundledReview.size}")
+            for (type in state.bundledReview.distinctBy { it.label.id })
+                label(type.label.name(thai))
         }
         label(tr("โมเดลและอัปเดต","Model and updates"),18f)
         button(tr("สร้างเวกเตอร์ใหม่จากภาพ","Rebuild from photos")) {
@@ -306,7 +312,7 @@ class VisionMemoryActivity : Activity() {
                     message.text = tr("กำลังอ่านภาพ…","Reading crop…")
                     VisionBrain.task(this@VisionMemoryActivity,{ app,current ->
                         if (label == null) {
-                            val found = current.index.search(current.release.key,current.release.engine.extract(crop))
+                            val found = current.reviewIndex.search(current.release.key,current.release.engine.extract(crop))
                             (found.best?.name(thai) ?: tr("ยังไม่แน่ใจ","Uncertain"))+" · "+
                                 found.choices.joinToString { it.label.name(thai)+" "+String.format(Locale.US,"%.3f",it.cosine) }
                         } else {
@@ -380,9 +386,13 @@ class VisionMemoryActivity : Activity() {
                 1 -> {
                     val frame = requireNotNull(resolver.openInputStream(uri)).use(::readObject)
                     val engine = state.release.engine
-                    val found = state.index.search(key,engine.extract(frame))
-                    val text = found.best?.name(thai) ?: if (found.choices.isEmpty()) tr("ไม่รู้จัก","Unknown")
-                        else tr("ไม่แน่ใจ","Uncertain")
+                    val original = state.reviewIndex.search(key,engine.extract(frame))
+                    val review = MuffinColorReview.review(frame,original,state.reviewIndex.labels.map { it.id }.toSet(),
+                        state.reviewIndex.thresholds)
+                    val found = review.neighbors
+                    val text = (found.best?.name(thai) ?: if (found.choices.isEmpty()) tr("ไม่รู้จัก","Unknown")
+                        else tr("ไม่แน่ใจ","Uncertain")) +
+                        if (review.colorReviewed) "\n"+tr("ตรวจสีผลไม้ประกอบ","Fruit color reviewed") else ""
                     text+"\n"+found.choices.joinToString("\n") {
                         it.label.name(thai)+" · cosine "+String.format(Locale.US,"%.3f",it.cosine)
                     }+"\n"+String.format(Locale.US,"%.1f ms · native heap %d KiB",engine.elapsedMs,
