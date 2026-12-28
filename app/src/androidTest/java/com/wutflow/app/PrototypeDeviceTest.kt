@@ -620,6 +620,13 @@ class PrototypeDeviceTest {
         try {
             device.setOrientationNatural()
             main()
+            assertTrue("Bundled bakery knowledge loaded from installed APK", eventually(30_000) {
+                VisionBrain.state?.bundledReview?.size == 30
+            })
+            val memory = requireNotNull(VisionBrain.state)
+            assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
+            assertFalse(memory.live.labels.any { it.id == "machine.bakery" })
+            assertEquals(10,memory.bundledReview.map { it.label.id }.distinct().size)
             assertFalse(device.hasObject(By.text("จำลอง")))
             scrollTo("ตั้งค่า Hay Day")
             click("ตั้งค่า Hay Day")

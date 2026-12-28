@@ -4,8 +4,13 @@ import android.content.Context
 import android.os.SystemClock
 import java.util.concurrent.Executors
 
-internal data class VisionState(val release: VisionRelease, val personal: List<Personal>) {
+internal data class VisionState(val release: VisionRelease, val personal: List<Personal>,
+                               val bundledReview: List<VectorSample> = emptyList()) {
     val index = VectorIndex(release.key, personal.map { it.sample } + release.global.samples,release.thresholds)
+    // APK-bundled training is supplemental evidence for read-only review only.
+    // It must not authorize automatic farm actions or change personal memory.
+    val reviewIndex = VectorIndex(release.key,index.samples + bundledReview,release.thresholds)
+    val reviewLive = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" },release.thresholds)
     // Empty layout previews can suggest a type. They must never authorize an action.
     val previews = VectorIndex(release.key,index.samples.filter { it.label.state == "preview" },release.thresholds)
     val live = VectorIndex(release.key,index.samples.filterNot { it.label.state == "preview" },release.thresholds)
@@ -45,7 +50,7 @@ internal object VisionBrain {
             val snapshot = FarmStore(app).use {
                 val store = VisionStore(it)
                 store.index(active,rebuild)
-                VisionState(active,store.list(active.key))
+                VisionState(active,store.list(active.key),BundledBakeryKnowledge.load(app,active.key))
             }
             if (version != null || active.version != releases.current) releases.activate(active.version,remove)
             synchronized(lock) {
@@ -63,7 +68,7 @@ internal object VisionBrain {
      * Share the serialized interpreter so updates cannot close it mid-scan. */
     fun screenScan(frame: HarvestFrame,boxes: List<ScanBox>): ScanBatch = synchronized(lock) {
         val current=state ?: return ScanBatch(0,emptyList())
-        val index=current.live
+        val index=current.reviewLive
         if(index.samples.isEmpty()) return ScanBatch(boxes.size,emptyList())
         val deadline=SystemClock.elapsedRealtime()+300
         val matches=mutableListOf<ScanMatch>()
