@@ -1,18 +1,20 @@
-# ระบบสร้าง APK และลงลายเซ็น WutFlow
+# การออกรุ่นจริงและลงนาม WutFlow
 
-รหัสแพ็กเกจ Android: `com.wutflow.app` · กุญแจ release แยกจาก Wut-Browser โดยใช้รูปแบบการจัดการลายเซ็นเดียวกัน
+ทุกครั้งที่พัฒนาแอปเสร็จให้ออกรุ่นจริงที่ลงนามครบ มี APK เดียวสำหรับผู้ใช้ทุกเครื่อง ชื่อแพ็กเกจ `com.wutflow.app` ดู [กฎของโครงการ](../AGENTS.md)
 
-## การสร้างแอป
-- เมื่อเปิด PR ไปยัง `main`: CI รัน unit tests, lint และสร้าง APK **debug** โดยไม่เข้าถึงกุญแจ release
-- เมื่อ push เข้า `main` หรือกด **Run workflow** บน `main` ใน Actions: สร้าง APK **release** ที่เซ็นด้วยกุญแจเดิมโดยอัตโนมัติ ควบคู่กับ debug checks; ต้องผ่านทั้งสอง job ก่อนเผยแพร่
-- ดาวน์โหลด `WutFlow.apk` จาก artifact `WutFlow-signed-<commit>` ของ workflow ที่สำเร็จ พร้อม `SHA256SUMS.txt`, `signer.txt`, และ `source-commit.txt`
-- `signing/sha256.txt` คือ fingerprint SHA-256 ของ **ใบรับรองสาธารณะ** ที่อนุญาต ไม่ใช่กุญแจลับ การเปลี่ยนลายเซ็นทำให้ติดตั้งทับไม่ได้ จึงให้ build ล้มเหลวเมื่อไม่ตรงกัน ห้ามเปลี่ยนไฟล์นี้เพื่อกลบปัญหาลายเซ็น
+## ขั้นตอนเผยแพร่
 
-## เผยแพร่ Releases อัตโนมัติ
-หลัง main Build/Unit/Lint และตรวจ APK ลายเซ็น/แฮชผ่าน ระบบจะเผยแพร่ `WutFlow-<version>.apk` ลง [GitHub Releases](https://github.com/tanawutmalirum29-ux/WutFlow/releases) โดยอัตโนมัติสำหรับเลขรุ่นใหม่ ตรวจเลขรุ่นและ package จาก APK จริง พร้อมดาวน์โหลดกลับมาเทียบไบต์. เพิ่ม `versionName` และ `versionCode` ใน app/build.gradle.kts เมื่อแก้แอป; ไม่เขียนทับ APK เดิมหรือ tag เก่า. รุ่น 0.x เป็น pre-release สำหรับทดลอง.
+1. ดู [รุ่นล่าสุด](https://github.com/tanawutmalirum29-ux/WutFlow/releases/latest) แล้วเพิ่มทั้ง `versionName` และ `versionCode` ใน `app/build.gradle.kts` เมื่อแก้ตัวแอป บันทึกสิ่งที่เปลี่ยนใน `docs/releases/<version>.md` ห้ามเขียนทับรุ่นหรือแท็กเดิม
+2. ตรวจด้วย `./gradlew :app:testDebugUnitTest :app:lintDebug :app:compileDebugAndroidTestKotlin` และ `python3 -m unittest discover -s tools` ใน PR อุปกรณ์จำลองสร้างไฟล์สำหรับตรวจภายใน runner และส่งออกเฉพาะหลักฐานการตรวจ ห้ามแจกไฟล์ติดตั้งสำหรับทดสอบ
+3. นำโค้ดเข้า `main` แล้วติดตาม [WutFlow Android APK](../.github/workflows/android.yml) งาน checks รันการตรวจ งาน release ลงนามและตรวจ APK บน main เท่านั้น งาน publish รอทั้งสองงานผ่านก่อนเผยแพร่เป็น Latest บน GitHub Releases โดยไม่มี Draft หรือ Pre-release รวมถึงเวอร์ชัน 0.x
+4. ตรวจว่าเวอร์ชันและแพ็กเกจใน APK ตรงกับที่ต้องการ ค่า SHA-256 ของใบรับรองต้องตรงกับ [ค่าประจำโครงการ](../signing/sha256.txt) ตรวจแยกจาก SHA-256 ของไฟล์ APK ใน `SHA256SUMS-release.txt` ซึ่งเปลี่ยนตามรุ่น
+5. ดาวน์โหลดกลับจากหน้า Release แบบไม่ลงชื่อเข้าใช้ ตรวจว่าเนื้อหาและลายเซ็นตรงกับไฟล์ที่ผ่านการตรวจแล้ว ส่ง URL ของไฟล์ APK จริงและหน้า Release เพื่อให้ผู้ใช้เปิดจากโทรศัพท์ได้แม้อยู่คนละบัญชี
+6. งานแก้เอกสารอย่างเดียวใช้รุ่นจริงที่มีอยู่ได้ หากการตรวจหรือการลงนามล้มเหลวให้แก้ไขก่อนส่งมอบ ห้ามส่ง APK แบบ Debug หรือ APK ที่เซ็นด้วยกุญแจอื่นทดแทน
 
-## GitHub Actions Secrets
-ตั้ง Repository secrets ครั้งเดียวใน Settings → Secrets and variables → Actions:
+## กุญแจลงนามใน GitHub Actions
+
+ตั้งค่าใน Settings → Secrets and variables → Actions ของ repository
+
 | ชื่อ | เนื้อหา |
 | --- | --- |
 | `WUTFLOW_KEYSTORE_BASE64` | ไฟล์ keystore PKCS12 ที่ encode base64 |
@@ -24,11 +26,13 @@
 
 เก็บสำรอง keystore และรหัสผ่านแยกในที่จัดเก็บส่วนตัวที่ปลอดภัย เพราะ GitHub Secrets ไม่สามารถอ่านค่ากลับเพื่อกู้คืนได้
 
-## สร้างเองในเครื่อง
-ติดตั้ง JDK 21 และ Android SDK ที่ตรงกับ Gradle project; รัน `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` สำหรับ debug
-สำหรับ release กำหนดตัวแปร `WUTFLOW_KEYSTORE_PATH`, `WUTFLOW_KEYSTORE_PASSWORD`, `WUTFLOW_KEY_ALIAS`, `WUTFLOW_KEY_PASSWORD` ผ่าน secret manager ของเครื่องแล้วรัน `./gradlew :app:assembleRelease` (ไม่พิมพ์รหัสลง shell history หรือ commit)
+## ตรวจด้วยเครื่องมือ Android
 
-ตรวจลายเซ็นด้วย `apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk` และเทียบ fingerprint กับไฟล์สาธารณะก่อนติดตั้งหรือเผยแพร่
+```sh
+sha256sum -c SHA256SUMS-release.txt
+apksigner verify --verbose --print-certs WutFlow-<version>.apk
+aapt2 dump badging WutFlow-<version>.apk
+zipalign -c -P 16 4 WutFlow-<version>.apk
+```
 
-## ขอบเขต
-APK ต้นแบบยังไม่ใช่แอปที่ผ่านการทดสอบโทรศัพท์จริง; APK debug และ release เซ็นคนละ key จึงไม่สามารถติดตั้งทับกันได้โดยตรง ให้ใช้ release เดิมสำหรับการอัปเดตจากรุ่นหนึ่งไปอีกรุ่นหนึ่ง
+แทน `<version>` ด้วยเลขรุ่นจริงในชื่อไฟล์ ตรวจว่ามีผู้ลงนามตามที่กำหนดไว้เพียงรายเดียวและไม่มี `application-debuggable` หากต้องการตรวจซ้ำจากโค้ด ให้ใช้ JDK 21 และ Android SDK ตาม workflow พร้อมตัวแปรลงนามจากระบบจัดการความลับ แล้วรัน `./gradlew :app:assembleRelease` ห้ามพิมพ์รหัสผ่านในคำสั่งหรือใส่ไว้ใน repository

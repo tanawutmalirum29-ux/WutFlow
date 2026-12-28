@@ -2,9 +2,11 @@
 
 แอป Android สำหรับควบคุมงานจากหน้าต่างลอย W มีโปรไฟล์ข้าวสาลีสำหรับ Hay Day ทำงานในเครื่อง ใช้ Android 8 ขึ้นไป
 
-รุ่นทดสอบ **WutFlow Grid Test** สร้างด้วย `./gradlew -PwutflowSideBySide=true :app:assembleDebug` ติดตั้งแยกจากรุ่นทางการ มีสิทธิ์และข้อมูลคนละชุด ให้เปิด W ทีละแอป เปิดสิทธิ์ของรุ่นที่กำลังใช้ และเก็บรุ่นเดิมไว้หากยังต้องใช้ผังเดิม
+[ดาวน์โหลด WutFlow 0.6.0 APK](https://github.com/tanawutmalirum29-ux/WutFlow/releases/download/v0.6.0/WutFlow-0.6.0.apk) • [รุ่นจริงล่าสุด](https://github.com/tanawutmalirum29-ux/WutFlow/releases/latest) • [ตรวจ SHA-256](https://github.com/tanawutmalirum29-ux/WutFlow/releases/download/v0.6.0/SHA256SUMS-release.txt)
 
-[รุ่นที่เผยแพร่บน GitHub](https://github.com/tanawutmalirum29-ux/WutFlow/releases) • [วิธีตรวจผังและผลทดลอง](docs/SMART_MAPPING_TH.md)
+ติดตั้งทับ WutFlow 0.5.0 ทางการได้โดยใช้แพ็กเกจเดิม `com.wutflow.app` และลายเซ็นเดิม เปิดลิงก์จาก Android หรือ Redfinger ได้โดยไม่ต้องใช้บัญชีเดียวกับแชต รุ่นที่เคยติดตั้งแบบแยกเก็บข้อมูลคนละชุด ให้เก็บข้อมูลที่ต้องการไว้ก่อนเปลี่ยนแอป
+
+[วิธีตั้งค่าผังและผลการตรวจ](docs/SMART_MAPPING_TH.md) • [กฎการออกรุ่นจริง](AGENTS.md)
 
 ## ความจำ AI
 

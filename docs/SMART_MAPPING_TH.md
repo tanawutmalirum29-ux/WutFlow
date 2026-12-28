@@ -35,7 +35,7 @@
 ## ทดสอบซ้ำ
 
 ```sh
-./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:compileDebugAndroidTestKotlin
 python3 -m unittest discover -s tools
 ```
 

@@ -59,7 +59,7 @@ python tools/merge_knowledge.py selected.wfai phone-a.wfai phone-b.wfai
 python tools/build_ai_release.py 1.2.0 wutflow-vision/releases/1.1.0/model.tflite wutflow-vision/releases/1.1.0 selected.wfai --key "$VISION_KEY" --database-version 1.2.0 --thresholds wutflow-vision/releases/1.1.0/thresholds.json
 python tools/validate_knowledge.py wutflow-vision/releases/1.2.0
 python tools/index_vision.py
-./gradlew -PvisionVersion=1.2.0 -PwutflowVisionTrial=true :app:assembleDebug
+./gradlew -PvisionVersion=1.2.0 :app:testDebugUnitTest
 ```
 
 หากต้องการคงความรู้เดิม ให้ส่งโฟลเดอร์รุ่นเดิมเป็นอีกอินพุตของ merge_knowledge.py เมื่อใช้โมเดลเดิม ใช้หมายเลขใหม่เสมอ ตรวจรายการที่ยืนยันและสิทธิ์ก่อนเผยแพร่ คำสั่งสร้างไฟล์ในเครื่องเท่านั้น ไม่มีการ push, merge หรือปล่อย Production
@@ -72,8 +72,8 @@ python tools/index_vision.py
 
 ## การทดสอบและขอบเขต
 
-- รัน `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest` และ `./gradlew :app:connectedDebugAndroidTest` บนอุปกรณ์ทดสอบที่ให้สิทธิ์ตาม workflow เดิม การสร้าง test APK อย่างเดียวไม่ได้ยืนยันว่าทดสอบบนอุปกรณ์ผ่าน
-- TrialDebugTest สำหรับอีมูเลเตอร์ที่ติดตั้ง APK แบบแยกและให้สิทธิ์หน้าต่างลอยแล้ว ใช้ตัวเลือก build เดียวกันทั้งแอปและชุดทดสอบ เช่น `-PwutflowVisionTrial=true` ตรวจการย้ายภาษาและโหมดจากรุ่นเดิม เปิด W และหาปุ่มกรอบแปลงใหญ่กับปุ่มเทียบซูม ไม่ต้องเปิดสิทธิ์แตะเกม
+- รัน `./gradlew :app:testDebugUnitTest :app:lintDebug :app:compileDebugAndroidTestKotlin` และ `./gradlew :app:connectedDebugAndroidTest` บนอุปกรณ์ทดสอบที่ให้สิทธิ์ตาม workflow เดิม การสร้าง test APK อย่างเดียวไม่ได้ยืนยันว่าทดสอบบนอุปกรณ์ผ่าน
+- LauncherPreferencesTest ตรวจการย้ายภาษาและโหมดบนเครื่องจำลองของ CI โดยเก็บเฉพาะผลทดสอบ
 - VisionDeviceTest มีเคสตรวจโมเดลและฐานเก่า เคสที่ใช้ภาพต้องระบุ phase แยก พาธไฟล์อยู่ใน files ของแอปทดสอบ ใช้ adb shell am instrument พร้อม `-e phase A` เพื่อสอนจาก train.jpg, ตรวจย้ายฐานจำลองและส่งออก qa.wfai จากนั้น force-stop และใช้ phase restart กับ held.jpg สร้าง APK ใหม่จากไฟล์ส่งออก ลงแบบสะอาด ปิดเน็ตและใช้ phase B กับ held.jpg, medium.jpg, unknown.jpg ตรวจว่าฐานฟาร์มว่าง
 - phase pensA ใช้ chicken1.png และ cow1.png สร้าง pens.wfai สำหรับ APK ชุดทดสอบเฉพาะกิจ phase pensB ใช้ chicken2.png, chicken3.png, cow2.png, cow3.png และ other.png แยกจากชุดสอน ห้ามนำชุดส่วนตัวหรือ APK เฉพาะบุคคลเข้า Git
 - phase web ใช้ farm1.jpg จาก [Pocket Gamer](https://www.pocketgamer.com/hay-day/hay-day-sanctuary-where-is-it-how-do-you-get-it-and-what-does-it-do/), farm4.jpg จาก [คู่มือเครื่องมือ](https://www.pocketgamer.com/hay-day/hay-day-how-to-get-tnt-shovels-pickaxes-and-unlock-expansions/) และ farm7.jpg จาก [คู่มือเริ่มต้น](https://www.pocketgamer.com/hay-day/hay-day-getting-started-tips-hints/) ภาพต้นฉบับขนาด 1010×505, 1094×505, 1094×505 ตามลำดับ ภาพเกมเป็นของเจ้าของสิทธิ์ ใช้เฉพาะทดสอบ ไม่รวมใน repo

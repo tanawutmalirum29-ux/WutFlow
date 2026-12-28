@@ -2,7 +2,7 @@
 
 > เอกสารนี้เก็บขั้นตอนของรุ่น 0.3.0 สำหรับรุ่น 0.6.0 ใช้ [การตั้งค่าจากรั้วและแปลงนา](../README.md#ตั้งค่าผังฟาร์มและอ่านข้าวรายช่อง) และ [ผลทดสอบปัจจุบัน](SMART_MAPPING_TH.md)
 
-## เริ่มทดสอบโดยอ่านภาพ
+## ขั้นตอนในอดีตของ 0.3.0 เท่านั้น
 
 - APK แบบแยกใช้ชื่อ **WutFlow Grid Test** แพ็กเกจ `com.wutflow.app.gridtest` แยกข้อมูลและสิทธิ์จากแอปหลัก ใช้ Android 8 ขึ้นไป ใช้ W เพียงตัวเดียวและปิดหน้าต่างลอยอื่นขณะแคป
 - อนุญาตหน้าต่างลอยและบริการการช่วยเหลือพิเศษ **WutFlow Grid Test • Hay Day** เพื่อให้แอปยืนยันแพ็กเกจและขอบเขตหน้าต่างเกม เปิด W ในโหมดทั่วไป เลือก **วางผังฟาร์ม** ปรับหมุด ขนาดและจำนวนช่องให้พอดี กด **ล็อกผังกับเกม** อนุญาตแชร์ทั้งจอ โดยให้เห็นป้ายคำสั่งซื้อเพื่อใช้เทียบซูมครั้งแรก
@@ -66,8 +66,7 @@ python3 tools/train_farm.py WutFlow-training.zip more.zip -o farm.wfm
 ## คำสั่งตรวจโครงการ
 
 ```sh
-./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
-./gradlew -PwutflowSideBySide=true :app:assembleDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:compileDebugAndroidTestKotlin
 ```
 
 ชุดทดสอบหลักอยู่ใน `FarmTrackerTest` และ `HybridVisionTest` ชุดทดสอบ Android ใน `PrototypeDeviceTest.overlayPortraitLandscape` ตรวจหน้าต่างจริง การเลือกช่อง การตัด PNG และการเปิด SQLite ใหม่ ต้องรันกับอุปกรณ์ที่ตั้งค่าสิทธิ์ตาม workflow ของโครงการ
