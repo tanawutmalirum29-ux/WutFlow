@@ -61,7 +61,7 @@ class LayoutMemoryActivity:Activity() {
             label(tr("ยืนยันพิกัด ", "Registered ")+review.registered+"/"+n+tr(" มุม • ", " views • ")+
                 matched.size+"/"+template.points.size+tr(" จุดอ้างอิงที่พบจริง", " observed landmarks"),14f)
             if(aligned.isNotEmpty()){
-                body.addView(ObservedSketch(this,aligned,names,null),LinearLayout.LayoutParams(-1,dp(210)))
+                body.addView(ObservedSketch(this,aligned,names,null,thai),LinearLayout.LayoutParams(-1,dp(210)))
                 val notSeen=template.points.filter{it.slot !in matched}.map{it.name}
                 if(notSeen.isNotEmpty())label(tr("ยังไม่พบในผังที่ยืนยัน: ","Not yet located: ")+notSeen.joinToString(", "),13f)
             }else label(tr("ยังจัดตำแหน่งบนผังรวมไม่ได้ • ดูภาพสแกนแต่ละมุมด้านล่าง","No reliable joint map yet • inspect each actual view below"),13f)
@@ -79,9 +79,9 @@ class LayoutMemoryActivity:Activity() {
                 addView(Button(context).apply{text=tr("‹ มุมก่อน","‹ Previous");isEnabled=ix>0;setOnClickListener{selectedFrame=ix-1;render()}},LinearLayout.LayoutParams(0,-2,1f))
                 addView(Button(context).apply{text=tr("มุมถัดไป ›","Next ›");isEnabled=ix<n-1;setOnClickListener{selectedFrame=ix+1;render()}},LinearLayout.LayoutParams(0,-2,1f))
             })
-            body.addView(ObservedSketch(this,f.hits,names,f),LinearLayout.LayoutParams(-1,dp(200)))
+            body.addView(ObservedSketch(this,f.hits,names,f,thai),LinearLayout.LayoutParams(-1,dp(200)))
             button(if(showDetails)tr("ซ่อนรายการมุมนี้","Hide view details") else tr("ดูรายการและคะแนนมุมนี้","View names and scores")){showDetails=!showDetails;render()}
-            if(showDetails)for(hit in f.hits)label(hit.title(names)+" • "+String.format(java.util.Locale.US,"%.3f",hit.confidence)+
+            if(showDetails)for(hit in f.hits)label(hit.title(names,thai)+" • "+String.format(java.util.Locale.US,"%.3f",hit.confidence)+
                 if(hit.slot==null)tr(" • ไม่ทราบช่อง"," • unregistered slot") else " • "+hit.slot,13f)
         }
         button(tr("รีเฟรชจาก RAM","Refresh observations")){render()}
@@ -136,7 +136,7 @@ class LayoutMemoryActivity:Activity() {
         }.start()
     }
     private class ObservedSketch(context:android.content.Context,val hits:List<ReviewHit>,
-                                 val names:Map<String,String>,val frame:ReviewFrame?):View(context){
+                                 val names:Map<String,String>,val frame:ReviewFrame?,val thai:Boolean):View(context){
         private val p=Paint(Paint.ANTI_ALIAS_FLAG)
         private data class Item(val hit:ReviewHit,val x:Double,val y:Double,val w:Double,val h:Double)
         override fun onDraw(c:Canvas){
@@ -161,7 +161,7 @@ class LayoutMemoryActivity:Activity() {
                 p.style=Paint.Style.FILL;p.alpha=80;c.drawRect(left,top,right,bottom,p)
                 p.alpha=255;p.style=Paint.Style.STROKE;p.strokeWidth=2f;c.drawRect(left,top,right,bottom,p)
                 p.style=Paint.Style.FILL;p.textAlign=Paint.Align.CENTER;p.textSize=13f*resources.displayMetrics.scaledDensity
-                val title=a.hit.title(names)
+                val title=a.hit.title(names,thai)
                 val maxWidth=(right-left-4).coerceAtLeast(10f)
                 if(p.measureText(title)>maxWidth)p.textSize=(p.textSize*maxWidth/p.measureText(title)).coerceAtLeast(9f)
                 c.drawText(title,(left+right)/2,((top+bottom)/2-(p.ascent()+p.descent())/2),p)

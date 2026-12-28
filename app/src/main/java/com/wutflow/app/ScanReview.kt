@@ -7,14 +7,15 @@ import kotlin.math.hypot
  * No template-only object becomes an observation. Unregistered views are
  * shown individually rather than placed at invented farm coordinates. */
 internal data class ReviewHit(
-    val type:String,val confidence:Double,val slot:String?,val slotName:String?,
+    val type:String,val state:String,val confidence:Double,val slot:String?,val slotName:String?,
     val x:Double,val y:Double,val w:Double,val h:Double,
     val farmX:Double?,val farmY:Double?,val farmW:Double?,val farmH:Double?
 ) {
     val aligned get()=farmX!=null && farmY!=null && farmW!=null && farmH!=null
-    fun title(names:Map<String,String>):String {
+    fun title(names:Map<String,String>,thai:Boolean=true):String {
         val name=names[type] ?: type
-        return if(slotName!=null && type.startsWith("crop.")) "$slotName • $name" else slotName ?: name
+        val base=if(slotName!=null && type.startsWith("crop.")) "$slotName • $name" else slotName ?: name
+        return if(type.startsWith("crop.") && state=="ripe") base+(if(thai)" • โตเต็มที่" else " • ripe") else base
     }
 }
 internal data class ReviewFrame(val width:Int,val height:Int,val registration:String,val hits:List<ReviewHit>)
@@ -47,7 +48,7 @@ internal data class ScanReview(val session:Int,val frames:List<ReviewFrame>) {
                     val o=a.getJSONObject(j);val b=o.getJSONObject("box")
                     val c=o.optJSONObject("layout_center")?.takeIf{reg=="multi_anchor" || reg=="tracked"}
                     val s=o.optJSONObject("layout_size")?.takeIf{c!=null}
-                    ReviewHit(o.getString("type_id"),o.getDouble("confidence"),
+                    ReviewHit(o.getString("type_id"),o.optString("state"),o.getDouble("confidence"),
                         o.optString("slot_id").takeIf{it.isNotEmpty()},o.optString("slot_name").takeIf{it.isNotEmpty()},
                         b.getDouble("x"),b.getDouble("y"),b.getDouble("w"),b.getDouble("h"),
                         c?.getDouble("x"),c?.getDouble("y"),s?.getDouble("w"),s?.getDouble("h"))

@@ -109,9 +109,10 @@ class ReleaseSigningEpochTest(unittest.TestCase):
     def test_dairy_rotation_and_new_layout_release(self):
         root=ROOT/"wutflow-vision/releases/1.6.0"
         _, labels, samples, _=load(root/"reviewed.wfai")
-        self.assertEqual(len(samples),577)
-        self.assertEqual(len(labels),26)
+        self.assertEqual(len(samples),595)
+        self.assertEqual(len(labels),27)
         self.assertEqual(sum(x["id"]=="machine.dairy" for x in samples),56)
+        self.assertEqual(sum(x["id"]=="crop.corn" and x["state"]=="ripe" for x in samples),18)
         layout=json.loads((root/"layout.json").read_text())
         self.assertEqual(layout["version"],"1.6.0")
         self.assertEqual(len(layout["points"]),16)

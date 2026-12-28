@@ -121,6 +121,25 @@ internal object ScreenProposalModel {
         }
         return out
     }
+    /** Density of green/yellow corn leaves, separate from dense golden wheat.
+     * Integral image keeps a 13x13 neighborhood test linear in frame size. */
+    private fun dense(mask:BooleanArray,radius:Int=6):BooleanArray {
+        val stride=W+1;val sums=IntArray(stride*(H+1))
+        for(y in 0 until H){
+            var row=0
+            for(x in 0 until W){
+                if(mask[y*W+x])row++
+                sums[(y+1)*stride+x+1]=sums[y*stride+x+1]+row
+            }
+        }
+        return BooleanArray(W*H){i->
+            val x=i%W;val y=i/W
+            val l=maxOf(0,x-radius);val r=minOf(W,x+radius+1)
+            val t=maxOf(0,y-radius);val b=minOf(H,y+radius+1)
+            val total=sums[b*stride+r]-sums[b*stride+l]-sums[t*stride+r]+sums[t*stride+l]
+            total*5>=(r-l)*(b-t)
+        }
+    }
     private fun shrink(mask:BooleanArray,radius:Int)=morph(mask,radius,true)
     private fun close(mask:BooleanArray,radius:Int)=shrink(morph(mask,radius,false),radius)
     private fun workBox(x:Double,y:Double,w:Double,h:Double,hint:ScanHint,frame:HarvestFrame):ScanBox? {
@@ -156,6 +175,7 @@ internal object ScreenProposalModel {
         val soilField=BooleanArray(pixels.size)
         val wheatField=BooleanArray(pixels.size)
         val tomatoField=BooleanArray(pixels.size)
+        val cornLeaf=BooleanArray(pixels.size)
         val foreground=BooleanArray(pixels.size)
         for(i in pixels.indices) {
             val p=pixels[i];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
@@ -166,6 +186,7 @@ internal object ScreenProposalModel {
             soilField[i]=r in 130..217 && g in 48..129 && r-g>=62 && g-b>=30 && b<=85
             wheatField[i]=r>=190 && g>=140 && g-b>=65 && r>=g-12
             tomatoField[i]=r>=190 && r-g>=105 && r>g*1.9 && b<100
+            cornLeaf[i]=r in 125..190 && g>=125 && g>=r*.90 && g-b>=65 && b<=65
             badges[i]=pale(r,g,b)
             blue[i]=b>r+12 && b>g+3 && b<220 && r<155 && g>r-7
             gray[i]=mx<170 && mn>35 && mx-mn<45
@@ -302,7 +323,7 @@ internal object ScreenProposalModel {
         // Find crop beds across the whole view; group the furrowed diamond or
         // visually coherent crop patch rather than waiting for small grid windows.
         fun fields(mask:BooleanArray,id:String):List<ScanBox>{
-            val merged=if(id=="crop.tomato")morph(mask,3,false) else close(mask,2)
+            val merged=if(id=="crop.tomato")morph(mask,3,false) else if(id=="crop.corn")close(mask,3) else close(mask,2)
             return components(merged,id=="crop.field_empty").filter { c ->
                 c.w in (if(id=="crop.field_empty")24 else 38)..350 && c.h in (if(id=="crop.field_empty")14 else 20)..230 &&
                 c.w.toDouble()/c.h in .8..4.5 && c.area>=c.w*c.h*.30
@@ -331,13 +352,14 @@ internal object ScreenProposalModel {
         val soil=fields(soilField,"crop.field_empty")
         val wheat=fields(wheatField,"crop.wheat")
         val tomato=fields(tomatoField,"crop.tomato")
+        val corn=fields(dense(cornLeaf),"crop.corn")
         // Interleave across crop types and groups so empty fields are not starved.
         // Take one crop per distinct visible bed first, not three variants of the first bed.
         val uniqueSoil=mutableListOf<ScanBox>()
         for(b in soil)if(uniqueSoil.none{it.sameObject(b)})uniqueSoil+=b
         val fieldFirst=buildList {
             addAll(uniqueSoil)
-            val lists=listOf(wheat,tomato,soil.filter{it !in uniqueSoil})
+            val lists=listOf(wheat,tomato,corn,soil.filter{it !in uniqueSoil})
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))for(list in lists)list.getOrNull(i)?.let{add(it)}
         }.take(40)
         // Broad color-separated components provide proposals for other known types

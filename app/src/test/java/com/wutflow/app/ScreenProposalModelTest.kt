@@ -157,4 +157,16 @@ class ScreenProposalModelTest {
         assertTrue(hits.any{it.x<240 && it.right>=360 && it.y<80 && it.bottom>=175})
     }
 
+    @Test fun cornLeafDensityFindsBedWithoutCallingGoldenWheatCorn() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 120 until 255)for(x in 210 until 430) {
+            val inBed=kotlin.math.abs(x-320)/110.0+kotlin.math.abs(y-187)/68.0<=1
+            if(inBed)pixels[y*640+x]=if((x+y)%3==0)0xe6d41b else 0xada820
+        }
+        for(y in 20 until 90)for(x in 60 until 210)pixels[y*640+x]=0xf9d116
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
+        assertTrue(hits.any{it.expectedId=="crop.corn" && it.x<320 && it.right>320 && it.y<187 && it.bottom>187})
+        assertFalse(hits.any{it.expectedId=="crop.corn" && it.x<135 && it.right>135 && it.y<55 && it.bottom>55})
+    }
+
 }

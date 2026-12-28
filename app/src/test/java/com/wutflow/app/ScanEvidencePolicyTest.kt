@@ -61,4 +61,11 @@ class ScanEvidencePolicyTest {
         assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.BAKERY),choices,t))
     }
 
+    @Test fun translatedSugarNameDoesNotChangeIdentityOrTeachDifferentMachine() {
+        val sugar=Identity("machine.sugar_mill","โรงงานน้ำตาล","Sugar mill","machine",Place.MACHINE)
+        assertEquals("เครื่องคั้นอ้อย",sugar.name(true))
+        assertEquals("Sugar mill",sugar.name(false))
+        assertEquals("machine.sugar_mill",sugar.id)
+    }
+
 }
