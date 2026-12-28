@@ -20,7 +20,11 @@ internal data class Identity(val id: String,val th: String,val en: String,val ca
         th.shortText(); en.shortText(); category.shortText()
         states.forEach { it.shortText() }
     }
-    fun name(thai: Boolean) = if (thai) th else en
+    fun name(thai: Boolean) = if (!thai) en else when(id) {
+        "machine.sugar_mill" -> "เครื่องคั้นอ้อย"
+        "machine.dairy" -> "โรงผลิตนม"
+        else -> th
+    }
     fun json(): JSONObject = JSONObject().put("id",id).put("name_th",th).put("name_en",en)
         .put("category",category).put("kind",kind.name).put("states",JSONArray(states)).put("state",state)
     companion object {
@@ -38,7 +42,11 @@ internal data class AssetFile(val path: String,val role: String,val bytes: Int,v
 internal data class GamePack(val id: String,val th: String,val en: String,val category: String,val version: Int,
                              val files: List<AssetFile>,val source: String) {
     val bytes = files.sumOf { it.bytes }
-    fun name(thai: Boolean) = if (thai) th else en
+    fun name(thai: Boolean) = if (!thai) en else when(id) {
+        "machine.sugar_mill" -> "เครื่องคั้นอ้อย"
+        "machine.dairy" -> "โรงผลิตนม"
+        else -> th
+    }
     companion object {
         fun parse(json: JSONObject): GamePack {
             val id = json.getString("id")

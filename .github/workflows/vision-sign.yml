@@ -41,12 +41,10 @@ jobs:
           test ! -e "wutflow-vision/releases/$version"
           mkdir -p ai-distribution
           cp wutflow-vision/release-public-v2.der ai-distribution/
-          python3 tools/build_ai_release.py "$version" wutflow-vision/releases/1.1.0/model.tflite \
-            wutflow-vision/releases/1.1.0 --key "$key" --root ai-distribution --database-version "$db" \
-            --thresholds wutflow-vision/releases/1.1.0/thresholds.json \
-            --reviewed app/src/main/assets/knowledge/farm-reviewed.wfai app/src/main/assets/knowledge/bakery-v3.wfai \
-              app/src/main/assets/knowledge/reviewed-occlusion.wfai app/src/main/assets/knowledge/field-silo-reviewed.wfai \
-              app/src/main/assets/knowledge/field-followup-reviewed.wfai app/src/main/assets/knowledge/zoom-partial-reviewed.wfai app/src/main/assets/knowledge/separator-machines-reviewed.wfai \
+          python3 tools/build_ai_release.py "$version" wutflow-vision/releases/1.5.0/model.tflite \
+            wutflow-vision/releases/1.5.0 --key "$key" --root ai-distribution --database-version "$db" \
+            --thresholds wutflow-vision/releases/1.5.0/thresholds.json \
+            --reviewed wutflow-vision/releases/1.5.0/reviewed.wfai app/src/main/assets/knowledge/dairy-reviewed.wfai app/src/main/assets/knowledge/corn-reviewed.wfai \
             --proposals tools/proposals-baseline.json --layout tools/layout-starter.json --min-app-code "$mincode"
           python3 tools/validate_knowledge.py "ai-distribution/releases/$version"
           rm -f ai-distribution/release-public-v2.der

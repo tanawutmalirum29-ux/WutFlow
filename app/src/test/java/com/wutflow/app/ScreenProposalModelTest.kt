@@ -148,4 +148,25 @@ class ScreenProposalModelTest {
             it.y<=157 && it.bottom>=352})
     }
 
+    @Test fun dairyRoofAndPaleWallProposeBothOrientations() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 80 until 140)for(x in 270 until 360)pixels[y*640+x]=0xc66c36
+        for(y in 140 until 207)for(x in 280 until 350)pixels[y*640+x]=0xe3d5c9
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels)).filter{it.hint==ScanHint.DAIRY}
+        assertTrue(hits.any{it.x<270 && it.right>380 && it.y<80 && it.bottom>=175})
+        assertTrue(hits.any{it.x<240 && it.right>=360 && it.y<80 && it.bottom>=175})
+    }
+
+    @Test fun cornLeafDensityFindsBedWithoutCallingGoldenWheatCorn() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 120 until 255)for(x in 210 until 430) {
+            val inBed=kotlin.math.abs(x-320)/110.0+kotlin.math.abs(y-187)/68.0<=1
+            if(inBed)pixels[y*640+x]=if((x+y)%3==0)0xe6d41b else 0xada820
+        }
+        for(y in 20 until 90)for(x in 60 until 210)pixels[y*640+x]=0xf9d116
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
+        assertTrue(hits.any{it.expectedId=="crop.corn" && it.x<320 && it.right>320 && it.y<187 && it.bottom>187})
+        assertFalse(hits.any{it.expectedId=="crop.corn" && it.x<135 && it.right>135 && it.y<55 && it.bottom>55})
+    }
+
 }

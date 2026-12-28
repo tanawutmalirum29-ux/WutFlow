@@ -25,7 +25,7 @@ internal data class FarmLayoutTemplate(val version:String,val points:List<Layout
         /** Initial fragment from the user's confirmed row of three pens and oven.
          * Silo and crop-bed locations are landmarks; crops are not fixed species.
          * The rest of the farm must be surveyed/exported rather than invented. */
-        val starter=FarmLayoutTemplate("1.5.0",listOf(
+        val starter=FarmLayoutTemplate("1.6.0",listOf(
             LayoutPoint("coop-1","animal.chicken","เล้าไก่ 1",0.0,0.0,1.48,1.27),
             LayoutPoint("coop-2","animal.chicken","เล้าไก่ 2",.89,.47,1.48,1.27),
             LayoutPoint("coop-3","animal.chicken","เล้าไก่ 3",1.78,.94,1.48,1.27),
@@ -33,6 +33,7 @@ internal data class FarmLayoutTemplate(val version:String,val points:List<Layout
             LayoutPoint("silo","building.silo","ไซโล",3.76,-1.02,.70,1.40),
             LayoutPoint("sugar-mill","machine.sugar_mill","เครื่องคั้นอ้อย",0.37,1.45,0.73,0.9),
             LayoutPoint("popcorn-pot","machine.popcorn_pot","เตาป๊อปคอน",3.05,2.7,1.13,0.93),
+            LayoutPoint("dairy","machine.dairy","โรงผลิตนม",3.62,1.56,2.02,1.55),
             LayoutPoint("field-01","plot.field","แปลง 1",-0.94,0.85,1.99,1.01),
             LayoutPoint("field-02","plot.field","แปลง 2",-2.07,1.42,1.96,0.98),
             LayoutPoint("field-03","plot.field","แปลง 3",-0.67,2.14,1.97,1.0),
@@ -166,19 +167,19 @@ internal object StandardFarmLayout {
         val used=HashSet<Int>();val byMatch=HashMap<Int,LayoutPoint>()
         for(e in choices)if(used.add(e.p))byMatch[e.m]=template.points[e.p]
         // This is a fixed user-confirmed farm. Only suppress a known singleton
-        // at a contradictory location when >=3 OTHER current visual anchors
+        // at a contradictory location when >=2 OTHER current visual anchors
         // independently corroborate the transform. Unmapped/unknown types and
         // uncertain or lone-anchor views retain normal visual recognition.
-        val singletonIds=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","building.silo")
+        val singletonIds=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","machine.dairy","building.silo")
         return matches.mapIndexedNotNull { i,m ->
             val point=byMatch[i]
             val known=if(point==null && m.label.id in singletonIds)
                 template.points.singleOrNull { it.id==m.label.id } else null
-            val otherAnchors=if(known!=null && fit.residual<=.18 && fit.anchors>=3)
+            val otherAnchors=if(known!=null && fit.residual<=.14 && fit.anchors>=2)
                 byMatch.count { (j,p) -> p.id!=m.label.id && matches[j].score>=.85 &&
                     matches[j].box.x>=2 && matches[j].box.y>=2 &&
                     matches[j].box.right<=width-2 && matches[j].box.bottom<=height-2 } else 0
-            if(known!=null && otherAnchors>=3) {
+            if(known!=null && otherAnchors>=2 && byMatch.values.any{it.id!=m.label.id && !it.field && template.points.count{p->p.id==it.id}==1}) {
                 val expected=projected(known,fit,width,height)
                 // Tolerate clipped objects/loose crops; reject only a clearly
                 // different location, never convert it into the expected label.
@@ -192,9 +193,15 @@ internal object StandardFarmLayout {
     fun proposals(template:FarmLayoutTemplate,matches:List<ScanMatch>,width:Int,height:Int,
                   fit:LayoutFit?=fit(template,matches,width,height)):List<ScanBox> {
         if(fit==null)return emptyList()
-        return template.points.sortedByDescending{it.field}.mapNotNull { p ->
-            val box=projected(p,fit,width,height)?:return@mapNotNull null
-            box.takeIf { matches.none { m -> (m.label.id==p.id || p.field && m.label.category=="crop") && m.box.sameObject(it) } }
-        }
+        return template.points.sortedByDescending{it.field}.flatMap { p ->
+            val box=projected(p,fit,width,height)?:return@flatMap emptyList()
+            if(matches.any { m -> (m.label.id==p.id || p.field && m.label.category=="crop") && m.box.sameObject(box) })return@flatMap emptyList()
+            // A template-localized oven can sit behind the HUD/cloud. Search
+            // its upper visible body as well, without accepting a name from
+            // position alone or synthesizing a full object.
+            val partial=if(fit.stable && p.id=="machine.bakery" && box.h>=36)
+                box.copy(h=(box.h*.72).roundToInt()).takeIf{it.fits(width,height)} else null
+            listOfNotNull(box,partial)
+        }.distinct()
     }
 }

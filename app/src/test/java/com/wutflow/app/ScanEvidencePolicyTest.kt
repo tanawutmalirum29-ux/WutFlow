@@ -38,4 +38,34 @@ class ScanEvidencePolicyTest {
         assertNotNull(ScanEvidencePolicy.verify(layout,result,t,true))
         assertNull(ScanEvidencePolicy.verify(layout.copy(strongLayout=false),result,t,true))
     }
+    @Test fun genericSugarGuessNeedsIndependentShapeOrRegisteredSlot() {
+        val sugar=Identity("machine.sugar_mill","เครื่องคั้นอ้อย","Sugar mill","machine",Place.MACHINE)
+        val result=VectorIndex.rank(listOf(Candidate(sugar,.94),Candidate(oven,.78)),t)
+        assertNull(ScanEvidencePolicy.verify(base,result,t))
+        assertNotNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.SUGAR),result,t))
+        assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.LAYOUT,expectedId=sugar.id),result,t))
+        assertNotNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.LAYOUT,expectedId=sugar.id,strongLayout=true),result,t))
+    }
+    @Test fun verifiedLayoutAllowsPartlyObscuredOvenWithRealVisualMargin() {
+        val cropped=rank(.862,.771)
+        assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.BAKERY),cropped,t))
+        assertNotNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.LAYOUT,expectedId=oven.id,strongLayout=true),cropped,t))
+        assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.LAYOUT,expectedId=oven.id,strongLayout=true),rank(.82,.67),t))
+    }
+
+    @Test fun dairyMustMatchDistinctRoofOrVerifiedPlacement() {
+        val milk=Identity("machine.dairy","โรงผลิตนม","Dairy","machine",Place.MACHINE)
+        val choices=VectorIndex.rank(listOf(Candidate(milk,.93),Candidate(oven,.73)),t)
+        assertNull(ScanEvidencePolicy.verify(base,choices,t))
+        assertNotNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.DAIRY),choices,t))
+        assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.BAKERY),choices,t))
+    }
+
+    @Test fun translatedSugarNameDoesNotChangeIdentityOrTeachDifferentMachine() {
+        val sugar=Identity("machine.sugar_mill","โรงงานน้ำตาล","Sugar mill","machine",Place.MACHINE)
+        assertEquals("เครื่องคั้นอ้อย",sugar.name(true))
+        assertEquals("Sugar mill",sugar.name(false))
+        assertEquals("machine.sugar_mill",sugar.id)
+    }
+
 }

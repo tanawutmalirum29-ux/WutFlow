@@ -121,6 +121,25 @@ internal object ScreenProposalModel {
         }
         return out
     }
+    /** Density of green/yellow corn leaves, separate from dense golden wheat.
+     * Integral image keeps a 13x13 neighborhood test linear in frame size. */
+    private fun dense(mask:BooleanArray,radius:Int=6):BooleanArray {
+        val stride=W+1;val sums=IntArray(stride*(H+1))
+        for(y in 0 until H){
+            var row=0
+            for(x in 0 until W){
+                if(mask[y*W+x])row++
+                sums[(y+1)*stride+x+1]=sums[y*stride+x+1]+row
+            }
+        }
+        return BooleanArray(W*H){i->
+            val x=i%W;val y=i/W
+            val l=maxOf(0,x-radius);val r=minOf(W,x+radius+1)
+            val t=maxOf(0,y-radius);val b=minOf(H,y+radius+1)
+            val total=sums[b*stride+r]-sums[b*stride+l]-sums[t*stride+r]+sums[t*stride+l]
+            total*5>=(r-l)*(b-t)
+        }
+    }
     private fun shrink(mask:BooleanArray,radius:Int)=morph(mask,radius,true)
     private fun close(mask:BooleanArray,radius:Int)=shrink(morph(mask,radius,false),radius)
     private fun workBox(x:Double,y:Double,w:Double,h:Double,hint:ScanHint,frame:HarvestFrame):ScanBox? {
@@ -150,11 +169,13 @@ internal object ScreenProposalModel {
         val badges=BooleanArray(pixels.size)
         val blue=BooleanArray(pixels.size)
         val gray=BooleanArray(pixels.size)
+        val dairyRoof=BooleanArray(pixels.size)
         val darkSilo=BooleanArray(pixels.size)
         val redShaft=BooleanArray(pixels.size)
         val soilField=BooleanArray(pixels.size)
         val wheatField=BooleanArray(pixels.size)
         val tomatoField=BooleanArray(pixels.size)
+        val cornLeaf=BooleanArray(pixels.size)
         val foreground=BooleanArray(pixels.size)
         for(i in pixels.indices) {
             val p=pixels[i];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
@@ -165,9 +186,11 @@ internal object ScreenProposalModel {
             soilField[i]=r in 130..217 && g in 48..129 && r-g>=62 && g-b>=30 && b<=85
             wheatField[i]=r>=190 && g>=140 && g-b>=65 && r>=g-12
             tomatoField[i]=r>=190 && r-g>=105 && r>g*1.9 && b<100
+            cornLeaf[i]=r in 125..190 && g>=125 && g>=r*.90 && g-b>=65 && b<=65
             badges[i]=pale(r,g,b)
             blue[i]=b>r+12 && b>g+3 && b<220 && r<155 && g>r-7
             gray[i]=mx<170 && mn>35 && mx-mn<45
+            dairyRoof[i]=r in 155..248 && g in 55..155 && b<=115 && r-g>=46 && g-b>=14 && r<g*2.9
             foreground[i]=!(g>r+6 && g>b+8) && mx>45 && (mx-mn>18 || mx>170)
         }
         val hits=mutableListOf<Pair<Double,List<ScanBox>>>()
@@ -248,6 +271,21 @@ internal object ScreenProposalModel {
                 // Close/partially obscured views may hide the wooden base behind UI.
                 if(c.w>90 || c.h>90)workBox(c.x-.05*c.w,c.y-.03*c.h,1.20*c.w,1.20*c.h,ScanHint.POPCORN,frame)else null)
         }
+        // Both orientations of the dairy have the terracotta roof and pale
+        // walls below. Use whole-building proposals in both directions.
+        val dairies=components(close(dairyRoof,2)).flatMap { c ->
+            if(c.w !in 28..240 || c.h !in 15..155 || c.area<c.w*c.h*.23)return@flatMap emptyList()
+            var paleWall=0;var total=0
+            for(y in c.y+c.h until minOf(H,c.y+c.h+(c.h*1.2).roundToInt()))
+                for(x in c.x until minOf(W,c.x+c.w)){
+                    val p=pixels[y*W+x];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+                    total++;if(r>150 && g>135 && b>105 && r-g<45 && g-b<48)paleWall++
+                }
+            if(total==0 || paleWall<total*.12)return@flatMap emptyList()
+            listOfNotNull(
+                workBox(c.x-.07*c.w,c.y-.04*c.h,1.49*c.w,1.69*c.h,ScanHint.DAIRY,frame),
+                workBox(c.x-.50*c.w,c.y-.07*c.h,1.66*c.w,1.72*c.h,ScanHint.DAIRY,frame))
+        }.take(20)
         // The silo's charcoal oval roof can touch the dark barn in a looser mask.
         // A stricter roof component and red vertical body below it localize the entire silo.
         val silos=components(darkSilo).mapNotNull { c ->
@@ -285,7 +323,7 @@ internal object ScreenProposalModel {
         // Find crop beds across the whole view; group the furrowed diamond or
         // visually coherent crop patch rather than waiting for small grid windows.
         fun fields(mask:BooleanArray,id:String):List<ScanBox>{
-            val merged=if(id=="crop.tomato")morph(mask,3,false) else close(mask,2)
+            val merged=if(id=="crop.tomato")morph(mask,3,false) else if(id=="crop.corn")close(mask,3) else close(mask,2)
             return components(merged,id=="crop.field_empty").filter { c ->
                 c.w in (if(id=="crop.field_empty")24 else 38)..350 && c.h in (if(id=="crop.field_empty")14 else 20)..230 &&
                 c.w.toDouble()/c.h in .8..4.5 && c.area>=c.w*c.h*.30
@@ -314,13 +352,14 @@ internal object ScreenProposalModel {
         val soil=fields(soilField,"crop.field_empty")
         val wheat=fields(wheatField,"crop.wheat")
         val tomato=fields(tomatoField,"crop.tomato")
+        val corn=fields(dense(cornLeaf),"crop.corn")
         // Interleave across crop types and groups so empty fields are not starved.
         // Take one crop per distinct visible bed first, not three variants of the first bed.
         val uniqueSoil=mutableListOf<ScanBox>()
         for(b in soil)if(uniqueSoil.none{it.sameObject(b)})uniqueSoil+=b
         val fieldFirst=buildList {
             addAll(uniqueSoil)
-            val lists=listOf(wheat,tomato,soil.filter{it !in uniqueSoil})
+            val lists=listOf(wheat,tomato,corn,soil.filter{it !in uniqueSoil})
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))for(list in lists)list.getOrNull(i)?.let{add(it)}
         }.take(40)
         // Broad color-separated components provide proposals for other known types
@@ -334,7 +373,7 @@ internal object ScreenProposalModel {
         val secondary=selected.mapNotNull { it.getOrNull(1) }
         val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
         val landmarks=buildList {
-            val lists=listOf(silos+clippedSilos,ovens,sugar,popcorn,
+            val lists=listOf(silos+clippedSilos,ovens,sugar,popcorn,dairies,
                 first.filter { it.hint!=ScanHint.PRODUCT },fieldFirst)
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))
                 for(list in lists)list.getOrNull(i)?.let{add(it)}

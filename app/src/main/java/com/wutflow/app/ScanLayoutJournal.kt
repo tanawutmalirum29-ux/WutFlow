@@ -31,6 +31,7 @@ internal object ScanLayoutJournal {
     internal data class Snapshot(val session:Int,val payload:String)
     @Synchronized fun snapshot():Snapshot? =
         if(activeToken!=null || frames.isEmpty())null else Snapshot(generation,export())
+    @Synchronized fun review():ScanReview = ScanReview.fromFrames(generation,frames.toList())
     @Synchronized fun count()=frames.size
     @Synchronized fun lastRegistration()=frames.lastOrNull()?.optString("layout_registration") ?: "unresolved"
     @Synchronized fun objectCount()=frames.sumOf{it.getJSONArray("observations").length()}
@@ -56,16 +57,19 @@ internal object ScanLayoutJournal {
                 .put("box",JSONObject().put("x",rounded(b.x.toDouble()/w)).put("y",rounded(b.y.toDouble()/h))
                     .put("w",rounded(b.w.toDouble()/w)).put("h",rounded(b.h.toDouble()/h)))
             hit.layoutPoint?.let { p -> o.put("slot_id",p.slot).put("slot_name",p.name) }
-            if(fit!=null)o.put("layout_center",JSONObject()
+            if(fit!=null && fit.stable)o.put("layout_size",JSONObject()
+                .put("w",rounded(b.w/fit.scale)).put("h",rounded(b.h/fit.scale)))
+            if(fit!=null && fit.stable)o.put("layout_center",JSONObject()
                 .put("x",rounded((b.x+b.w*.5-fit.ox)/fit.scale)).put("y",rounded((b.y+b.h*.5-fit.oy)/fit.scale)))
             hit.vector?.takeIf { it.size==DIM && it.all { v -> v.isFinite() } }?.let {
                 o.put("embedding_f32le_base64",Base64.getEncoder().encodeToString(it.bytes()))
             }
             o
         }
+        if(observations.isEmpty())return
         val frame=JSONObject().put("ai_version",version).put("model",key.json()).put("layout_version",template.version)
             .put("width",w).put("height",h).put("observations",JSONArray(observations))
-            .put("anchors",fit?.anchors?:0).put("layout_registration",if(fit==null)"unresolved" else if(fit.stable && fit.anchors<2)"tracked" else if(fit.anchors>=2)"multi_anchor" else "single_anchor_estimate")
+            .put("anchors",fit?.anchors?:0).put("layout_registration",if(fit==null)"unresolved" else if(fit.stable && fit.anchors<2)"tracked" else if(fit.stable && fit.anchors>=2)"multi_anchor" else if(fit.anchors==1)"single_anchor_estimate" else "unresolved")
         frames.addLast(frame)
         while(frames.size>MAX_FRAMES)frames.removeFirst()
     }
