@@ -165,7 +165,29 @@ internal object StandardFarmLayout {
         }.filterNotNull().sortedBy{it.cost}
         val used=HashSet<Int>();val byMatch=HashMap<Int,LayoutPoint>()
         for(e in choices)if(used.add(e.p))byMatch[e.m]=template.points[e.p]
-        return matches.mapIndexed { i,m->m.copy(layoutPoint=byMatch[i]) }
+        // This is a fixed user-confirmed farm. Only suppress a known singleton
+        // at a contradictory location when >=3 OTHER current visual anchors
+        // independently corroborate the transform. Unmapped/unknown types and
+        // uncertain or lone-anchor views retain normal visual recognition.
+        val singletonIds=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","building.silo")
+        return matches.mapIndexedNotNull { i,m ->
+            val point=byMatch[i]
+            val known=if(point==null && m.label.id in singletonIds)
+                template.points.singleOrNull { it.id==m.label.id } else null
+            val otherAnchors=if(known!=null && fit.residual<=.18 && fit.anchors>=3)
+                byMatch.count { (j,p) -> p.id!=m.label.id && matches[j].score>=.85 &&
+                    matches[j].box.x>=2 && matches[j].box.y>=2 &&
+                    matches[j].box.right<=width-2 && matches[j].box.bottom<=height-2 } else 0
+            if(known!=null && otherAnchors>=3) {
+                val expected=projected(known,fit,width,height)
+                // Tolerate clipped objects/loose crops; reject only a clearly
+                // different location, never convert it into the expected label.
+                val outside=expected==null || (m.box.iou(expected)<.12 &&
+                    hypot(cx(m)-expected.x-expected.w*.5,cy(m)-expected.y-expected.h*.5)>fit.scale*.65)
+                if(outside)return@mapIndexedNotNull null
+            }
+            m.copy(layoutPoint=point)
+        }
     }
     fun proposals(template:FarmLayoutTemplate,matches:List<ScanMatch>,width:Int,height:Int,
                   fit:LayoutFit?=fit(template,matches,width,height)):List<ScanBox> {

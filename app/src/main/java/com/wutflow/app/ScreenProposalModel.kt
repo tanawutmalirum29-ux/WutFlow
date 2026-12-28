@@ -251,7 +251,7 @@ internal object ScreenProposalModel {
         // The silo's charcoal oval roof can touch the dark barn in a looser mask.
         // A stricter roof component and red vertical body below it localize the entire silo.
         val silos=components(darkSilo).mapNotNull { c ->
-            if(c.w !in 34..105 || c.h !in 16..65 || c.w.toDouble()/c.h !in 1.2..3.2 || c.area<c.w*c.h*.20)return@mapNotNull null
+            if(c.w !in 28..160 || c.h !in 12..100 || c.w.toDouble()/c.h !in 1.2..3.2 || c.area<c.w*c.h*.20)return@mapNotNull null
             val bottom=minOf(H,c.y+c.h+(c.w*1.05).toInt())
             var red=0;var total=0
             for(y in c.y+c.h until bottom)for(x in c.x until c.x+c.w) {
@@ -259,7 +259,7 @@ internal object ScreenProposalModel {
                 total++;if(r>110 && r>g*1.45 && r>b*1.35)red++
             }
             if(total==0 || red<total*.18)return@mapNotNull null
-            workBox(c.x-c.w*.08,c.y-c.w*.08,c.w*1.16,c.w*1.88,ScanHint.SILO,frame)
+            workBox(c.x-c.w*.08,c.y-c.w*.08,c.w*1.16,c.w*1.98,ScanHint.SILO,frame)
         }.take(12)
         // Top-edge silo: roof may be absent. Locate a narrow red shaft which
         // has the vertical gold window and off-white trim, then verify its crop.

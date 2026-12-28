@@ -348,8 +348,11 @@ internal class ScreenObjectScan(
         val priority=followed.filterNot { it.visible }.sortedBy { it.verified }.take(minOf(12,budget))
         val boxes=priority.map { it.match.box }.toMutableList()
         fun covered(b:ScanBox)=followed.any {
-            it.match.box.sameObject(b) && !(b.expectedId?.startsWith("crop.")==true && it.match.label.category!="crop") && !(b.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.FIELD) &&
-                it.match.label.id==(when(b.hint){ScanHint.BAKERY->"machine.bakery";ScanHint.SILO->"building.silo";ScanHint.SUGAR->"machine.sugar_mill";ScanHint.POPCORN->"machine.popcorn_pot";else->b.expectedId}) && it.match.box.hint!=b.hint)
+            val expected=when(b.hint){ScanHint.BAKERY->"machine.bakery";ScanHint.SILO->"building.silo";
+                ScanHint.SUGAR->"machine.sugar_mill";ScanHint.POPCORN->"machine.popcorn_pot";else->b.expectedId}
+            val compatible=when(expected){null->true;"crop.*"->it.match.label.category=="crop";else->it.match.label.id==expected}
+            it.match.box.sameObject(b) && compatible && !(b.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.FIELD) &&
+                it.match.box.hint!=b.hint)
         }
         for (b in carry) {
             if(mask?.overlaps(b)!=true && !covered(b) && b !in boxes) {

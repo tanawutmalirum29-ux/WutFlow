@@ -148,4 +148,42 @@ class StandardFarmLayoutTest {
         assertTrue(fit?.stable==true)
         assertEquals((1..5).map{"field-%02d".format(it)},StandardFarmLayout.assign(t,beds,640,360,fit).map{it.layoutPoint?.slot})
     }
+    @Test fun registeredFarmRejectsFalseSingletonButRetainsUnknownAndUncertainViews() {
+        val anchors=listOf("coop-1","coop-2","coop-3","silo").map(::hit)
+        val oven=hit("bakery")
+        // User report: red machine beside silo was called bakery, actual bakery farther down.
+        val falseOven=oven.copy(box=oven.box.copy(x=680,y=40))
+        val unknown=oven.copy(label=Identity("machine.unknown_fixture","Unknown","Unknown","machine",Place.MACHINE),box=oven.box.copy(x=780,y=240))
+        val visual=anchors+listOf(oven,falseOven,unknown)
+        val fit=StandardFarmLayout.fit(t,visual,w,h)!!
+        assertTrue(fit.stable)
+        val resolved=StandardFarmLayout.assign(t,visual,w,h,fit)
+        assertEquals(1,resolved.count{it.label.id=="machine.bakery"})
+        assertTrue(resolved.any{it.layoutPoint?.slot=="bakery" && it.box==oven.box})
+        assertTrue(resolved.any{it.label.id=="machine.unknown_fixture"})
+        // Not enough independent anchors: do not use an uncertain map to erase a visual hit.
+        assertEquals(2,StandardFarmLayout.assign(t,listOf(oven,falseOven),w,h,null).size)
+        val onlyOven=StandardFarmLayout.assign(t,listOf(falseOven),w,h,fit)
+        assertEquals(1,onlyOven.size)
+        val hints=StandardFarmLayout.proposals(t,anchors+falseOven,w,h,fit)
+        assertTrue(hints.any{it.expectedId=="machine.bakery" && it.strongLayout})
+    }
+
+    @Test fun userReportedSiloAndCoopsLocateRealBakeryNotRedMachine() {
+        fun observed(slot:String,x:Int,y:Int,w:Int,h:Int)=
+            hit(slot).copy(box=ScanBox(x,y,w,h),score=.93)
+        // Measured bounding rectangles from the reported overview, without image data.
+        val anchors=listOf(observed("coop-1",98,449,184,155),
+            observed("coop-2",203,502,183,157),observed("coop-3",300,554,194,164),
+            observed("silo",573,313,97,161))
+        val actual=observed("bakery",372,440,134,113)
+        val falseBakery=observed("bakery",658,287,110,107)
+        val all=anchors+listOf(actual,falseBakery)
+        val fit=StandardFarmLayout.fit(t,all,1280,720)!!
+        assertTrue(fit.stable)
+        val visible=StandardFarmLayout.assign(t,all,1280,720,fit)
+        assertEquals(listOf(actual.box),visible.filter{it.label.id=="machine.bakery"}.map{it.box})
+        assertEquals("bakery",visible.single{it.label.id=="machine.bakery"}.layoutPoint?.slot)
+    }
+
 }

@@ -138,4 +138,14 @@ class ScreenProposalModelTest {
             it.y>=195 && it.y<=210 && it.bottom>=315 && it.bottom<350})
     }
 
+    @Test fun siloAtMaximumZoomIncludesRoofAndBase() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 157 until 214)for(x in 156 until 262)pixels[y*640+x]=0x302d2a
+        for(y in 214 until 352)for(x in 162 until 256)pixels[y*640+x]=
+            if(x in 199..212)0xeed19b else 0xa82018
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
+        assertTrue(hits.any{it.hint==ScanHint.SILO && it.x<=156 && it.right>=262 &&
+            it.y<=157 && it.bottom>=352})
+    }
+
 }
