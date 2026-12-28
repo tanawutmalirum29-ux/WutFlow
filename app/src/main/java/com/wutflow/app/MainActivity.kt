@@ -332,6 +332,9 @@ class MainActivity : Activity() {
             })
         }
         card(parent, tr("Screen Capture Studio", "Screen Capture Studio")) {
+            addBlock(button(tr("สอน AI • ให้ทายก่อน", "Teach AI • review guesses"), true) {
+                startActivity(Intent(this@MainActivity, AIReviewActivity::class.java))
+            })
             addBlock(label(tr("Android 10 ขึ้นไปบันทึกในแอปและ Pictures/WutFlow", "Android 10+ saves to the app and Pictures/WutFlow."), 14f, subtle))
             addBlock(button(tr("เปิดคลังภาพและตรวจจับ", "Open capture studio"), true) {
                 startActivity(Intent(this@MainActivity, CaptureStudioActivity::class.java))

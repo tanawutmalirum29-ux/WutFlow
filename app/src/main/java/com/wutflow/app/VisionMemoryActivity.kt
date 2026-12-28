@@ -147,6 +147,7 @@ class VisionMemoryActivity : Activity() {
             tr("ส่วนตัว","Personal")+" ${rows.size} · ~${data.used/1024} KiB")
         if (state.reviewIndex.samples.isEmpty()) label(tr("ยังไม่มีตัวอย่าง เปิดผัง เลือกกริด แล้วตรวจชื่อก่อนยืนยัน",
             "No examples yet. Open the map, select cells and confirm an object."))
+        button(tr("สอน AI • ให้ทายก่อน","Teach AI • review guesses"),primary=true) { startActivity(Intent(this,AIReviewActivity::class.java)) }
         button(tr("ทดสอบจากภาพในเครื่อง","Test local image"),primary=true) { picker(1) }
         button(tr("สอนจากภาพพรีวิวคอกสัตว์","Teach from a pen layout preview")) { picker(5) }
         label(tr("ทดสอบใช้ภาพตัด 1 วัตถุ • หากเป็นภาพเต็มจอ ให้เปิดหน้าสอน ลากกรอบ แล้วแตะทดสอบก่อนบันทึก",

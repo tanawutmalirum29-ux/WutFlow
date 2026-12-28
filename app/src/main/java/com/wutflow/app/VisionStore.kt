@@ -9,7 +9,9 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class Personal(val row: Long, val instance: String, val image: File?, val sample: VectorSample)
+internal data class Personal(val row: Long, val instance: String, val image: File?, val sample: VectorSample) {
+    val reviewedPhoto get() = instance.startsWith("review-")
+}
 
 internal fun readObject(input: InputStream): HarvestFrame {
     val bytes = input.limited(8_000_000)
@@ -141,13 +143,13 @@ internal class VisionStore(private val farm: FarmStore) {
     }
 
     /** A manually cropped preview has no camera calibration and no farm coordinates. */
-    fun teachPhoto(root: File, frame: HarvestFrame, label: Identity, release: VisionRelease) {
+    fun teachPhoto(root: File, frame: HarvestFrame, label: Identity, release: VisionRelease, reviewed: Boolean = false) {
         val quality = frame.sharpness()
-        require(quality >= .1 && label.state == "preview")
+        require(quality >= .1 && (label.state == "preview" || reviewed))
         val example = VectorSample(label,release.engine.extract(frame),quality)
         val existing = list(release.key)
         require(existing.size < 4096 && existing.none { it.sample.vector.dot(example.vector) >= .999 })
-        val id = UUID.randomUUID().toString()
+        val id = (if (reviewed) "review-" else "") + UUID.randomUUID().toString()
         val dir = File(root,"vision-photos").apply { mkdirs() }
         val image = File(dir,"$id.png")
         val bitmap = android.graphics.Bitmap.createBitmap(frame.rgb,frame.w,frame.h,android.graphics.Bitmap.Config.ARGB_8888)

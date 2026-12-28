@@ -6,10 +6,10 @@ import java.util.concurrent.Executors
 
 internal data class VisionState(val release: VisionRelease, val personal: List<Personal>,
                                val bundledReview: List<VectorSample> = emptyList()) {
-    val index = VectorIndex(release.key, personal.map { it.sample } + release.global.samples,release.thresholds)
+    val index = VectorIndex(release.key, personal.filterNot { it.reviewedPhoto }.map { it.sample } + release.global.samples,release.thresholds)
     // APK-bundled training is supplemental evidence for read-only review only.
     // It must not authorize automatic farm actions or change personal memory.
-    val reviewIndex = VectorIndex(release.key,index.samples + bundledReview,release.thresholds)
+    val reviewIndex = VectorIndex(release.key,index.samples + personal.filter { it.reviewedPhoto }.map { it.sample } + bundledReview,release.thresholds)
     val reviewLive = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" },release.thresholds)
     // Empty layout previews can suggest a type. They must never authorize an action.
     val previews = VectorIndex(release.key,index.samples.filter { it.label.state == "preview" },release.thresholds)
