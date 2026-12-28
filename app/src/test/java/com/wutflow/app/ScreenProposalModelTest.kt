@@ -115,6 +115,7 @@ class ScreenProposalModelTest {
         val pixels=IntArray(640*360){0x65ad36}
         for(y in 114 until 139)for(x in 251 until 287)pixels[y*640+x]=0x286496
         for(y in 96 until 114)for(x in 254 until 284)pixels[y*640+x]=0xb92620
+        for(y in 102 until 111)for(x in 261 until 278)pixels[y*640+x]=0x464646
         for(y in 174 until 212)for(x in 414 until 452)pixels[y*640+x]=0x64676b
         val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
         assertTrue(hits.any{it.hint==ScanHint.SUGAR && it.x<251 && it.y<114 && it.right>287})
@@ -125,6 +126,7 @@ class ScreenProposalModelTest {
         // Rounded roller/body component in the closest view spans ~140x147.
         for(y in 85 until 232)for(x in 268 until 408)pixels[y*640+x]=0x286496
         for(y in 60 until 85)for(x in 284 until 392)pixels[y*640+x]=0xb92620
+        for(y in 85 until 115)for(x in 293 until 383)pixels[y*640+x]=0x484848
         val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
         assertTrue(hits.any{it.hint==ScanHint.SUGAR && it.x<=268 && it.right>=408 &&
             it.y<=60 && it.y>=45 && it.bottom>=232 && it.bottom<=260})
@@ -167,6 +169,22 @@ class ScreenProposalModelTest {
         val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
         assertTrue(hits.any{it.expectedId=="crop.corn" && it.x<320 && it.right>320 && it.y<187 && it.bottom>187})
         assertFalse(hits.any{it.expectedId=="crop.corn" && it.x<135 && it.right>135 && it.y<55 && it.bottom>55})
+    }
+
+    @Test fun tinyRedBlueHudBadgeIsNotSugarMill() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 36 until 45)for(x in 569 until 580)pixels[y*640+x]=0x286496
+        for(y in 28 until 36)for(x in 569 until 580)pixels[y*640+x]=0xb92620
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
+        assertFalse(hits.any{it.hint==ScanHint.SUGAR})
+    }
+    @Test fun wheatAndAdjacentCornUseSeparateComponents(){
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 65 until 150)for(x in 205 until 400)pixels[y*640+x]=0xf7d21b
+        for(y in 151 until 255)for(x in 205 until 400)pixels[y*640+x]=if((x+y)%3==0)0xe6d41b else 0xada820
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
+        assertTrue(hits.any{it.expectedId=="crop.wheat" && it.y<90 && it.bottom<180})
+        assertTrue(hits.any{it.expectedId=="crop.corn" && it.y>125 && it.bottom>220})
     }
 
 }

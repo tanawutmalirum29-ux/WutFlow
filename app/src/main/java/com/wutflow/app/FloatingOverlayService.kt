@@ -136,6 +136,10 @@ class FloatingOverlayService : Service() {
     private var choosing = false
     private var harvest: HarvestRequest? = null
     private var result: String? = null
+    private var aiPage=false
+    private var aiBusy=false
+    private var aiAvailable:String?=null
+    private var aiStatus:String?=null
     private var session: GeneralSession? = null
     private val thai get() = appPrefs.getBoolean("thai", true)
     private val repeatHarvest get() = preferences.getBoolean("repeat_harvest", true)
@@ -545,6 +549,7 @@ class FloatingOverlayService : Service() {
         })
         val panelHeight = when {
             !expanded -> listOf(48,56,64)[scale]
+            aiPage -> 310
             step == FarmSetup.Step.SCREEN -> 256
             step == FarmSetup.Step.FIELD -> 360
             step == FarmSetup.Step.REVIEW -> 280
@@ -642,6 +647,7 @@ class FloatingOverlayService : Service() {
 
     private fun startHarvest(profile: QuickProfile.Harvest, mode: HarvestMode = HarvestMode.AUTO, farm: FarmPlan? = null) {
         opening = false
+        if(aiBusy){result=tr("รอ AI อัปเดตเสร็จก่อน","Wait for the AI update");showOverlay();return}
         if (harvest != null || (mode == HarvestMode.MAP) != (farm != null)) return
         if (mode != HarvestMode.PLANT && mode != HarvestMode.MAP && mode != HarvestMode.SCAN &&
             debugMode != (mode != HarvestMode.AUTO)) return
@@ -705,6 +711,8 @@ class FloatingOverlayService : Service() {
                 toolsPage=false; result=null; showOverlay()
             },button(tr("โปรไฟล์","Profiles"),if (toolsPage) green else muted) {
                 toolsPage=true; result=null; showOverlay()
+            },button(tr("อัปเดต AI","Update AI"),muted) {
+                aiPage=true;showOverlay()
             })
             if (!toolsPage) {
                 content.line(button(tr("สแกนทั้งจอ • อ่านภาพ","Scan screen • read only"),blue) {
@@ -714,8 +722,8 @@ class FloatingOverlayService : Service() {
                 addSavedFarm(content)
                 content.line(button(if (savedFarm==null) tr("เครื่องมือผังแบบเดิม","Legacy farm calibration")
                     else tr("ตั้งค่าผังใหม่","New farm setup"),blue) { startSetup() })
-                content.addView(text(result ?: tr("สแกนทั้งจอเพื่อจำเครื่องและแปลง 4×3 จากภาพจริง หยุดแล้วส่งออกข้อมูลได้ ไม่ต้องตั้งกริดสำหรับการสแกน",
-                    "Scan visible machines and 4×3 fields. Stop and export observations; no grid needed for scanning."),13f,light)
+                content.addView(text(result ?: tr("สแกนทั้งจอเพื่อจำเครื่องและแปลงจากภาพจริง หยุดแล้วส่งออกข้อมูลได้ ไม่ต้องตั้งกริดสำหรับการสแกน",
+                    "Scan visible machines and fields. Stop and export observations; no grid needed for scanning."),13f,light)
                     .apply { setPadding(dp(4),dp(8),dp(4),dp(4)) })
                 if (savedFarm!=null) content.line(toggle(tr("กู้ผังเมื่อเปิด W","Restore when W starts"),
                     preferences.getBoolean("resume_farm",true)) { preferences.edit().putBoolean("resume_farm",it).apply() })
@@ -770,6 +778,58 @@ class FloatingOverlayService : Service() {
         } else content.line(button(tr("ปิด W", "Close W"),red) { emergencyStop() })
     }
 
+    private fun checkAiUpdate(){
+        if(aiBusy || harvest!=null)return
+        aiBusy=true;aiStatus=tr("กำลังตรวจรุ่น AI…","Checking AI version…");showOverlay()
+        VisionBrain.task(this,{app,state->state.release.version to VisionReleases(app).latest()}) { outcome ->
+            handler.post{
+                if(stopping||!foreground)return@post
+                aiBusy=false
+                outcome.onSuccess{(current,next)->
+                    aiAvailable=next.takeIf{VisionReleases.newer(it,current)}
+                    aiStatus=if(aiAvailable!=null)tr("พบ AI รุ่นใหม่ ","New AI available ")+next
+                        else tr("AI เป็นรุ่นล่าสุดแล้ว","AI is up to date")
+                }.onFailure{aiStatus=tr("ตรวจรุ่นไม่สำเร็จ • ลองใหม่","Could not check AI. Retry.")}
+                showOverlay()
+            }
+        }
+    }
+
+    private fun downloadAiUpdate(next:String){
+        if(aiBusy || harvest!=null)return
+        aiBusy=true;aiStatus=tr("กำลังดาวน์โหลดและตรวจลายเซ็น…","Downloading and verifying signature…");showOverlay()
+        VisionBrain.task(this,{app,state->
+            if(VisionReleases.newer(next,state.release.version))
+                VisionBrain.load(app,version=next,download=true).release.version
+            else state.release.version
+        }){outcome->
+            handler.post{
+                if(stopping||!foreground)return@post
+                aiBusy=false
+                outcome.onSuccess{version->
+                    aiAvailable=null;aiStatus=tr("AI พร้อมใช้งาน ","AI ready ")+version
+                    // Next scan gets its own session. Do not start capture or play automatically.
+                }.onFailure{aiStatus=tr("อัปเดตไม่สำเร็จ • ใช้ AI เดิม","Update failed • previous AI retained")}
+                showOverlay()
+            }
+        }
+    }
+
+    private fun buildAiPage(content:LinearLayout){
+        val current=VisionBrain.activeVersion() ?: runCatching{VisionReleases(this).current}.getOrNull()
+        content.line(button(tr("‹ กลับ","‹ Back"),muted){aiPage=false;showOverlay()})
+        content.addView(text(tr("AI ที่ใช้อยู่ ","Active AI ")+(current?:"…"),15f,light))
+        content.addView(text(aiStatus?:tr("ตรวจและอัปเดตได้ในเกม • ไม่ต้องออกจากเกม","Check and update in-game"),13f,light))
+        content.line(button(tr("ตรวจอัปเดต AI","Check AI update"),green){checkAiUpdate()}.apply{isEnabled=!aiBusy})
+        aiAvailable?.takeIf{current!=null && VisionReleases.newer(it,current)}?.let{next->
+            content.line(button(tr("ดาวน์โหลดและติดตั้ง AI ","Download and install AI ")+next,blue){
+                downloadAiUpdate(next)
+            }.apply{isEnabled=!aiBusy})
+        }
+        content.addView(text(tr("ใช้ AI เดิมจนตรวจลายเซ็นสำเร็จ • หยุดสแกนก่อนอัปเดต",
+            "Previous AI stays active until verified. Stop scanning before updating."),12f,light))
+    }
+
     private fun buildPanel(): View {
         val main = column().apply {
             setPadding(dp(9), dp(7), dp(9), dp(9))
@@ -784,7 +844,9 @@ class FloatingOverlayService : Service() {
         main.addView(bar, LinearLayout.LayoutParams(-1, dp(40)))
         val scroll = ScrollView(overlayContext).apply { isFillViewport = false; clipToPadding = false }
         val content = column()
-        if (mapping) {
+        if(aiPage && harvest==null && !mapping && livePlot==null){
+            buildAiPage(content)
+        } else if (mapping) {
             buildFarmControls(content)
         } else if (!debugMode && livePlot == null) {
             buildGeneral(content)
@@ -818,6 +880,7 @@ class FloatingOverlayService : Service() {
             content.line(button(tr("Debug • กรอบแปลงเดียว", "Debug • single plot frame")) { beginPlotCalibration() },
                 button(tr("กรอบแปลงใหญ่", "Field grid")) { beginField() })
             addSavedFarm(content)
+            content.line(button(tr("อัปเดต AI","Update AI"),green) { aiPage=true;showOverlay() })
             content.line(button(tr("ความจำ AI","AI memory")) { openOwn(VisionMemoryActivity::class.java) },
                 button(tr("เทียบซูม 2 ภาพ","Compare zoom")) { openOwn(ZoomCheckActivity::class.java) })
             content.line(button(tr("แคปปกติ • ซ่อน W", "Capture clean • hide W")) { openOwn(CaptureConsentActivity::class.java) },

@@ -264,6 +264,9 @@ class MainActivity : Activity() {
                 addBlock(button(tr("ความจำ AI","AI memory")) {
                     startActivity(Intent(this@MainActivity,VisionMemoryActivity::class.java))
                 })
+                addBlock(button(tr("อัปเดตแอป WutFlow","Update WutFlow app")) {
+                    startActivity(Intent(this@MainActivity,AppUpdateActivity::class.java))
+                })
                 if (running) addBlock(button(tr("ปิดหน้าต่าง W", "Close W")) {
                     FloatingOverlayService.stop(this@MainActivity)
                 }, 0)
@@ -290,6 +293,9 @@ class MainActivity : Activity() {
             content.addBlock(label(tr("ใช้ใน Android เครื่องเดียวกับเกม • การเล่นอัตโนมัติอาจทำให้บัญชีเกมถูกระงับ",
                 "Install on the same Android device as the game. Automation may result in account suspension."), 13f, subtle))
         }
+        if(debug)content.addBlock(button(tr("อัปเดตแอป WutFlow","Update WutFlow app")+" • "+BuildConfig.VERSION_NAME) {
+            startActivity(Intent(this,AppUpdateActivity::class.java))
+        })
         setContentView(root)
         root.requestApplyInsets()
         frame.post { frame.scrollTo(0, previousY) }

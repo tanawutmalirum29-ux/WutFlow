@@ -184,7 +184,7 @@ internal object ScreenProposalModel {
             darkSilo[i]=mx<100 && mx-mn<30
             redShaft[i]=r>110 && r>g*1.45 && r>b*1.35 && g<130 && b<130
             soilField[i]=r in 130..217 && g in 48..129 && r-g>=62 && g-b>=30 && b<=85
-            wheatField[i]=r>=190 && g>=140 && g-b>=65 && r>=g-12
+            wheatField[i]=r>=190 && g>=140 && g-b>=65 && r-g>=28
             tomatoField[i]=r>=190 && r-g>=105 && r>g*1.9 && b<100
             cornLeaf[i]=r in 125..190 && g>=125 && g>=r*.90 && g-b>=65 && b<=65
             badges[i]=pale(r,g,b)
@@ -246,7 +246,7 @@ internal object ScreenProposalModel {
         // User-confirmed separator machines. Color components propose a crop; the
         // reviewed-image classifier still has to distinguish a sugar mill from a bakery.
         val sugar=blueParts.flatMap { c ->
-            if(c.w !in 10..155 || c.h !in 8..165 || c.area<c.w*c.h*.20)return@flatMap emptyList()
+            if(c.w !in 16..155 || c.h !in 12..165 || c.area<c.w*c.h*.20)return@flatMap emptyList()
             var red=0;var total=0
             for(y in maxOf(0,c.y-(c.h*.9).roundToInt()) until c.y)
                 for(x in maxOf(0,c.x-c.w/6) until minOf(W,c.x+c.w+c.w/6)){
@@ -254,6 +254,16 @@ internal object ScreenProposalModel {
                     total++;if(r>110 && r>g*1.25 && r>b*1.30)red++
                 }
             if(total==0 || red<total*.06)return@flatMap emptyList()
+            // The sugar mill has dark rollers above the blue cabinet. Reject
+            // tiny colored UI badges or red/blue decorations without rollers.
+            var rollers=0;var central=0
+            for(y in maxOf(0,c.y-(c.h*.80).roundToInt()) until minOf(H,c.y+(c.h*.32).roundToInt()))
+                for(x in c.x+(c.w*.14).roundToInt() until minOf(W,c.x+(c.w*.86).roundToInt())){
+                    val p=pixels[y*W+x];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+                    val max=maxOf(r,g,b);val min=minOf(r,g,b);central++
+                    if(max<130 && min>25 && max-min<38)rollers++
+                }
+            if(central==0 || rollers<central*.08)return@flatMap emptyList()
             // The closest confirmed view includes the rollers in the blue component.
             // Use a tighter whole-machine crop at that zoom instead of excess grass.
             val closeView=c.w>100 || c.h>100
@@ -268,6 +278,8 @@ internal object ScreenProposalModel {
             listOfNotNull(
                 workBox(c.x-.26*c.w,c.y-.08*c.h,1.74*c.w,1.53*c.h,ScanHint.POPCORN,frame),
                 workBox(c.x-.075*c.w,c.y-.14*c.h,1.72*c.w,1.67*c.h,ScanHint.POPCORN,frame),
+                // Far gray components may include an adjacent path/field edge.
+                if(c.w<=75)workBox(c.x+.35*c.w,c.y-.08*c.h,1.10*c.w,1.60*c.h,ScanHint.POPCORN,frame)else null,
                 // Close/partially obscured views may hide the wooden base behind UI.
                 if(c.w>90 || c.h>90)workBox(c.x-.05*c.w,c.y-.03*c.h,1.20*c.w,1.20*c.h,ScanHint.POPCORN,frame)else null)
         }
@@ -284,7 +296,9 @@ internal object ScreenProposalModel {
             if(total==0 || paleWall<total*.12)return@flatMap emptyList()
             listOfNotNull(
                 workBox(c.x-.07*c.w,c.y-.04*c.h,1.49*c.w,1.69*c.h,ScanHint.DAIRY,frame),
-                workBox(c.x-.50*c.w,c.y-.07*c.h,1.66*c.w,1.72*c.h,ScanHint.DAIRY,frame))
+                workBox(c.x-.50*c.w,c.y-.07*c.h,1.66*c.w,1.72*c.h,ScanHint.DAIRY,frame),
+                // Roof may be cropped by the screen top; retain entire visible wall/base.
+                if(c.y<=3)workBox(c.x-.50*c.w,0.0,1.66*c.w,maxOf(c.w.toDouble(),1.72*c.h),ScanHint.DAIRY,frame)else null)
         }.take(20)
         // The silo's charcoal oval roof can touch the dark barn in a looser mask.
         // A stricter roof component and red vertical body below it localize the entire silo.

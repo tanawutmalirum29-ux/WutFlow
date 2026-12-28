@@ -217,4 +217,37 @@ class StandardFarmLayoutTest {
         assertFalse(StandardFarmLayout.assign(t,anchors+falseOven,w,h,fit).any{it.label.id=="machine.bakery"})
     }
 
+    @Test fun tallCornCanopyRetainsNumberedBedWithoutChangingPermanentFootprint(){
+        val fit=LayoutFit(355.0,18.0,80.0,6,.08,true)
+        val corn=Identity("crop.corn","ข้าวโพด","Corn","crop",Place.PLOT,listOf("ripe"),"ripe")
+        val bw=(2.4961*fit.scale).roundToInt();val bh=(1.4219*fit.scale).roundToInt()
+        val cx=fit.ox-.3299*fit.scale;val cy=fit.oy+1.9241*fit.scale
+        val hit=ScanMatch(ScanBox((cx-bw*.5).roundToInt(),(cy-bh*.5).roundToInt(),bw,bh,ScanHint.FIELD),corn,.9192)
+        assertEquals("field-03",StandardFarmLayout.assign(t,listOf(hit),640,360,fit).single().layoutPoint?.slot)
+    }
+
+    @Test fun siloVetoesHumanFalseSugarBeforeMultiAnchorFit(){
+        val silo=hit("silo").copy(box=ScanBox(525,167,89,152,ScanHint.SILO),score=.9106)
+        val falseSugar=hit("sugar-mill").copy(box=ScanBox(191,273,27,35,ScanHint.SUGAR),score=.8782)
+        val clean=StandardFarmLayout.rejectContradictions(t,listOf(silo,falseSugar),640,360)
+        assertEquals(listOf(silo),clean)
+        val one=StandardFarmLayout.fit(t,clean,640,360)!!
+        assertEquals(1,one.anchors)
+        assertFalse(one.stable)
+        assertTrue(StandardFarmLayout.proposals(t,clean,640,360,one).any{it.expectedId=="animal.chicken"})
+        // One strong anchor proposes nearby objects, but never fabricates a label.
+        assertEquals(listOf(silo),StandardFarmLayout.assign(t,listOf(silo,falseSugar),640,360,one))
+    }
+
+    @Test fun verifiedMachineLocationRejectsFalseEmptyField(){
+        val anchors=listOf(hit("coop-1"),hit("coop-2"),hit("coop-3"),hit("silo"))
+        val dairy=hit("dairy")
+        val soil=Identity("crop.field_empty","แปลงว่าง","Empty field","crop",Place.SOIL,listOf("empty"),"empty")
+        val falseBed=dairy.copy(label=soil,score=.94)
+        val fit=StandardFarmLayout.fit(t,anchors,w,h)!!
+        assertTrue(fit.stable)
+        assertFalse(StandardFarmLayout.assign(t,anchors+falseBed,w,h,fit).any{it.label.id=="crop.field_empty"})
+        assertTrue(StandardFarmLayout.proposals(t,anchors+falseBed,w,h,fit).any{it.expectedId=="machine.dairy"})
+    }
+
 }
