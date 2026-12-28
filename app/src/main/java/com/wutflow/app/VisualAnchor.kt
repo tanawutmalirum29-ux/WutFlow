@@ -135,11 +135,40 @@ internal class VisualAnchor(val pose: FarmPose, val candidates: Scene, val nearb
 }
 
 internal enum class CalibrationLevel { LOCAL, MULTIPLE, RELOCATED, TRACKED, PENDING, LOST, CONFLICT }
-internal data class AnchorVote(val pose: FarmPose, val weight: Int, val unique: Boolean, val matches: Int, val key: String? = null, val fixed: Boolean = false)
+/** Mean location of matched edge points, in the original grid's screen coordinates. */
+internal data class AnchorCenter(val x: Double, val y: Double, val reference: Place?)
+internal data class AnchorVote(val pose: FarmPose, val weight: Int, val unique: Boolean, val matches: Int,
+                               val key: String? = null, val fixed: Boolean = false, val center: AnchorCenter? = null)
 internal data class AnchorFix(val pose: FarmPose?, val count: Int, val level: CalibrationLevel, val accepted: List<AnchorVote> = emptyList())
 
 /** All accepted corrections change one camera transform. Object coordinates are immutable. */
 internal object AnchorConsensus {
+    /** Refine zoom across the distance between landmarks. Averaging two local zoom estimates
+     * amplifies pixel rounding when extrapolating from a small pen to a distant field. */
+    private fun fit(group: List<AnchorVote>, w: Int, h: Int): FarmPose? {
+        if (group.size < 2 || group.any { it.center == null }) return null
+        val weight = group.sumOf { it.weight }
+        val x = group.sumOf { it.center!!.x*it.weight }/weight
+        val y = group.sumOf { it.center!!.y*it.weight }/weight
+        fun AnchorVote.u() = center!!.x*pose.scale + pose.x
+        fun AnchorVote.v() = center!!.y*pose.scale + pose.y
+        val u = group.sumOf { it.u()*it.weight }/weight
+        val v = group.sumOf { it.v()*it.weight }/weight
+        var slope = 0.0
+        var spread = 0.0
+        for (vote in group) {
+            val source = requireNotNull(vote.center)
+            val dx = (source.x-x)*w
+            val dy = (source.y-y)*h
+            slope += vote.weight*(dx*(vote.u()-u)*w + dy*(vote.v()-v)*h)
+            spread += vote.weight*(dx*dx+dy*dy)
+        }
+        if (spread < weight*h*h*.01) return null
+        val scale = slope/spread
+        if (group.any { abs(scale/it.pose.scale - 1) > .04 }) return null
+        return FarmPose(u-x*scale,v-y*scale,scale)
+    }
+
     fun resolve(votes: List<AnchorVote>, prediction: FarmPose?, width: Int, height: Int): AnchorFix {
         fun error(a: FarmPose, b: FarmPose): Double {
             val shift = a.inverse().then(b)
@@ -155,16 +184,36 @@ internal object AnchorConsensus {
             return AnchorFix(null,0,CalibrationLevel.CONFLICT)
         val strongest = group.maxBy { it.weight }
         val local = prediction != null && agrees(prediction,strongest.pose)
+        val independent = group.distinctBy { it.key ?: it }
+        val joint = fit(independent,width,height)
         // A single movable object can give exactly the same pixels as a translated camera.
         // Its many edge matches are one observation, even across several stationary frames.
         if (!local && group.none { it.fixed }) {
-            val independent = group.distinctBy { it.key ?: it }
-            if (independent.size < 2 || strongest.weight < 4 || independent.none { it.unique && it.matches >= 8 })
+            // The setup pair has complementary shapes and a measured separation. Even a
+            // feature-rich second label on the same fence cannot substitute for that pair.
+            val pair = joint != null && independent.any { it.center?.reference == Place.COW_PEN && it.matches >= 8 } &&
+                independent.any { it.center?.reference == Place.PLOT && it.matches >= 8 }
+            val samePlace = independent.all { it.center != null } && independent.none { vote ->
+                val a = requireNotNull(vote.center)
+                val b = requireNotNull(strongest.center)
+                hypot((a.x-b.x)*width,(a.y-b.y)*height) > height*.12
+            }
+            if (independent.size < 2 || strongest.weight < 4 || samePlace ||
+                (!pair && independent.none { it.unique && it.matches >= 8 }))
                 return AnchorFix(null,0,if (prediction == null) CalibrationLevel.PENDING else CalibrationLevel.CONFLICT)
         }
         if (group.size == 1 && support < 4) return AnchorFix(null,0,CalibrationLevel.TRACKED)
-        val pose = FarmPose(group.sumOf { it.pose.x*it.weight }/support,
+        val pose = joint ?: FarmPose(group.sumOf { it.pose.x*it.weight }/support,
             group.sumOf { it.pose.y*it.weight }/support,group.sumOf { it.pose.scale*it.weight }/support)
+        // Changing zoom cannot explain a sideways shift of just one end of the baseline.
+        // Check both measured centers after fitting, before updating any camera state.
+        if (group.count { it.center?.reference != null } >= 2 && group.any { vote ->
+            val p = vote.center
+            p?.reference != null && hypot(
+                (pose.x-vote.pose.x+p.x*(pose.scale-vote.pose.scale))*width,
+                (pose.y-vote.pose.y+p.y*(pose.scale-vote.pose.scale))*height
+            ) > maxOf(2.0,height*.008)
+        }) return AnchorFix(null,0,CalibrationLevel.CONFLICT)
         val level = when {
             prediction == null -> CalibrationLevel.RELOCATED
             group.size > 1 || !local -> CalibrationLevel.MULTIPLE
@@ -181,7 +230,7 @@ internal class AnchorSearch {
 
     fun find(farm: FarmPlan, frame: HarvestFrame, prediction: FarmPose?, mask: FrameMask?,
              overlay: BooleanArray?, wide: Boolean): List<AnchorVote> {
-        val items = farm.landmarks.entries
+        val items = farm.cameraLandmarks
         if (items.isEmpty()) return emptyList()
         val w = frame.w
         val h = frame.h
@@ -197,11 +246,14 @@ internal class AnchorSearch {
                 FrameMask(left-pad,top-pad,right+pad,bottom+pad)
             }
             obj to region
-        }.sortedByDescending { it.first.kind.weight }
+        }
         if (candidates.isEmpty()) return emptyList()
-        val count = minOf(if (wide) 12 else 6,candidates.size)
-        val batch = List(count) { candidates[(cursor+it)%candidates.size] }
-        cursor = (cursor+count)%candidates.size
+        // Always test the fence and field together. Rotate other landmarks in teaching order
+        // with overlap so anchors in the same area can vote even across a batch boundary.
+        val (primary,others) = candidates.partition { (item,_) -> farm.references.any { it.second === item } }
+        val count = minOf((if (wide) 12 else 6)-primary.size,others.size)
+        val batch = primary + List(count) { others[(cursor+it)%others.size] }
+        if (others.size > count) cursor = (cursor + count - 1) % others.size
         val regions = batch.mapNotNull { it.second }
         val window = if (regions.isEmpty()) null else FrameMask(regions.minOf { it.left },regions.minOf { it.top },
             regions.maxOf { it.right },regions.maxOf { it.bottom })
@@ -216,7 +268,10 @@ internal class AnchorSearch {
                 hypot((agreement.x+(agreement.scale-1)/2)*w,(agreement.y+(agreement.scale-1)/2)*h) > h*.035))
                 return@mapNotNull null
             val unique = obj.kind.distinct || (obj.kind.weight >= 5 && context != null && context.votes >= 8)
-            AnchorVote(ref.pose.then(motion.pose),obj.kind.weight,unique,motion.votes,ref.key)
+            val center = AnchorCenter((motion.centerX-ref.pose.x)/ref.pose.scale,
+                (motion.centerY-ref.pose.y)/ref.pose.scale,
+                obj.kind.takeIf { farm.references.any { it.second === obj } })
+            AnchorVote(ref.pose.then(motion.pose),obj.kind.weight,unique,motion.votes,ref.key,center=center)
         }
     }
 }

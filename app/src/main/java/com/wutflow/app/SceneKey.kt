@@ -57,21 +57,28 @@ internal class Keyframes(initial: List<SceneKey>) {
         return hypot(d.x+(d.scale-1)*.5,d.y+(d.scale-1)*.5) + abs(d.scale-1)
     }
     fun add(plan: FarmPlan,pose: FarmPose,scene: () -> Scene) {
-        if (entries.any { distance(it.pose,pose)<.32 }) return
+        // Keep roughly three quarters of the previous view when extending the new grid.
+        // Enough background must survive the stationary HUD and moving crop exclusions.
+        val spacing = if (plan.alignment!=null) .24 else .32
+        if (entries.any { distance(it.pose,pose)<spacing }) return
         val source = scene()
         val points = source.points.filter { pt ->
             val c = plan.cellAt(CalibrationPoint((pt.x*1e6/source.w).toInt(),(pt.y*1e6/source.h).toInt()),pose)
             // Don't teach the changing wheat, or the very objects we may need to relocate.
-            c !in plan.wheatCells && plan.owner(c)==null
+            c !in plan.wheatCells && plan.owner(c)==null &&
+                plan.references.none { (origin,item) -> item.contains(origin,c) }
         }
         if (points.size<48) return
         val n = minOf(points.size,SceneKey.POINTS)
         val sparse = Scene(source.w,source.h,List(n) { points[it*points.size/n] })
+        // A collection of corners on one building can never verify a camera. Don't let it
+        // occupy a slot and prevent a nearby, better distributed observation from being saved.
+        if (!sparse.distributed) return
         val keep = if (entries.size<SceneKey.LIMIT) entries else entries.take(1)+entries.drop(2)
         entries = keep+SceneKey(pose,sparse)
     }
 
-    fun find(prediction: FarmPose?,scene: () -> Scene): Motion? {
+    fun find(prediction: FarmPose?,refiner: PatchRefiner? = null,scene: () -> Scene): Motion? {
         if (entries.isEmpty()) return null
         val batch = if (prediction==null) {
             List(minOf(entries.size,2)) { entries[(cursor++)%entries.size] }
@@ -79,7 +86,7 @@ internal class Keyframes(initial: List<SceneKey>) {
         var best: Motion? = null
         for (key in batch) {
             val near = prediction?.let { key.pose.inverse().then(it) }
-            val result = key.scene.match(scene(), near=near, distributed=true) ?: continue
+            val result = key.scene.match(scene(), near=near, distributed=true,refiner=refiner) ?: continue
             if (result.votes < 20 || result.error>1.35) continue
             val global = result.copy(pose=key.pose.then(result.pose))
             if (best!=null && distance(best.pose,global.pose)>.04) return null

@@ -67,8 +67,8 @@ android {
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.5.0"
+        versionCode = 11
+        versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
@@ -88,8 +88,9 @@ android {
             val visionTrial = providers.gradleProperty("wutflowVisionTrial").orNull == "true"
             if (visionTrial || providers.gradleProperty("wutflowSideBySide").orNull == "true") {
                 applicationIdSuffix = if (visionTrial) ".visiontest" else ".gridtest"
-                manifestPlaceholders["appLabel"] = "WutFlow Smart Vision Test"
-                manifestPlaceholders["accessLabel"] = "WutFlow Smart Vision Test • Hay Day"
+                val trialLabel = if (visionTrial) "WutFlow Smart Vision Test" else "WutFlow Grid Test"
+                manifestPlaceholders["appLabel"] = trialLabel
+                manifestPlaceholders["accessLabel"] = "$trialLabel • Hay Day"
             }
         }
         release {

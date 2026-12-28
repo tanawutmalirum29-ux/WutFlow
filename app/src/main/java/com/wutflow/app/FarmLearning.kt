@@ -31,7 +31,7 @@ internal class FarmLearning {
         val delta = baseline?.inverse()?.then(pose)
         if (delta != null && (abs(delta.scale-1) > .004 || hypot(delta.x*frame.w,delta.y*frame.h) > 1.5)) reset()
         baseline = pose
-        val sample = Scene.from(frame,null,null,dense=true,region=FrameMask(box.x,box.y,box.x+box.width,box.y+box.height))
+        val sample = Scene.from(frame,plan.game.mask(frame.w,frame.h,null),null,dense=true,region=FrameMask(box.x,box.y,box.x+box.width,box.y+box.height))
         vectors += ObjectFeatures.describe(frame,geometry.polygons)
         scenes += sample
         pictures += AnchorImages.render(frame,geometry,displayWidth,displayHeight)
@@ -51,13 +51,27 @@ internal class FarmLearning {
 /** Frame targets include capture and processing time. Back off when the device cannot keep up. */
 internal class FrameCadence {
     private var cost = 0L
-    fun delay(reading: FarmReading, elapsed: Long, interacting: Boolean): Long {
+    fun delay(reading: FarmReading, elapsed: Long, interacting: Boolean, liveGrid: Boolean = false): Long {
         cost = if (cost == 0L) elapsed else (cost*3+elapsed)/4
         val interval = when {
             reading.pose == null -> 700L
+            liveGrid && !reading.stable -> 120L
             reading.stable && !interacting -> 2300L
             else -> 240L
         }
         return (maxOf(interval,cost*2)-elapsed).coerceIn(60,3000)
     }
+}
+
+/** Discard pending frames on both edges of a focusable name edit. No text is inspected. */
+internal class NameEditPause {
+    private var editing = false
+    private var resumeAt = 0L
+
+    fun set(active: Boolean,now: Long) {
+        if (editing && !active) resumeAt = now+450
+        editing = active
+    }
+
+    fun paused(at: Long) = editing || at < resumeAt
 }

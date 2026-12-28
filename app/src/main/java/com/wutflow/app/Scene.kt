@@ -5,15 +5,46 @@ import kotlin.math.max
 import kotlin.math.min
 
 internal data class Feature(val x: Int, val y: Int, val samples: IntArray)
-private data class Match(val x: Int, val y: Int, val dx: Int, val dy: Int)
-internal data class Motion(val pose: FarmPose, val votes: Int, val error: Double)
+private data class Match(val point: Feature, val dx: Int, val dy: Int) {
+    val x get() = point.x
+    val y get() = point.y
+}
+/** The inlier centroid is in source screen fractions. It is where the estimate is most precise. */
+internal data class Motion(val pose: FarmPose, val votes: Int, val error: Double,
+                           val centerX: Double = .5, val centerY: Double = .5)
 
 /** Sparse, distinct corner patches. Exclude the fixed HUD, the W panel and flat/repeated textures.
  * Votes spanning the scene separate camera motion from a moving character or an opening tool menu. */
 internal class Scene(val w: Int, val h: Int, val points: List<Feature>) {
     val textured get() = points.size >= MIN_VOTES
+    val distributed get() = textured && spansView(points,Feature::x,Feature::y)
 
-    fun match(to: Scene, landmark: Boolean = false, near: FarmPose? = null, distributed: Boolean = false): Motion? {
+    private inline fun <T> spansView(samples: List<T>, x: (T)->Int, y: (T)->Int): Boolean {
+        var left=w
+        var right=0
+        var top=h
+        var bottom=0
+        var occupied=0
+        for (sample in samples) {
+            val u=x(sample)
+            val v=y(sample)
+            left=min(left,u)
+            right=max(right,u)
+            top=min(top,v)
+            bottom=max(bottom,v)
+            occupied = occupied or (1 shl (u*4/w+4*(v*4/h)))
+        }
+        return right-left>=w*.38 && bottom-top>=h*.34 && occupied.countOneBits()>=6
+    }
+
+    private inline fun median(samples: List<Match>, value: (Match)->Double): Double {
+        val offsets = DoubleArray(samples.size) { value(samples[it]) }
+        offsets.sort()
+        return offsets[offsets.size/2]
+    }
+
+    fun match(to: Scene, landmark: Boolean = false, near: FarmPose? = null, distributed: Boolean = false,
+              refiner: PatchRefiner? = null): Motion? {
         if (w != to.w || h != to.h || !textured || !to.textured) return null
         val matches = ArrayList<Match>()
         // Require a mutual nearest match. A menu hiding half a field must not steal
@@ -51,14 +82,14 @@ internal class Scene(val w: Int, val h: Int, val points: List<Feature>) {
             if (index < 0 || reverse[index] != j) continue
             val p = points[j]
             val q = to.points[index]
-            matches += Match(p.x, p.y, q.x-p.x, q.y-p.y)
+            matches += Match(p, q.x-p.x, q.y-p.y)
         }
-        return fit(matches,landmark,distributed)
+        return fit(matches,landmark,distributed,refiner)
     }
 
     /** Sparse block-matching optical flow for short gaps in corner detection. Only an
      * inter-frame prediction. Never use it as a saved landmark or a cold-start fix. */
-    fun flowTo(frame: HarvestFrame,mask: FrameMask?): Motion? {
+    fun flowTo(frame: HarvestFrame,mask: FrameMask?,overlay: BooleanArray? = null): Motion? {
         if (frame.w!=w || frame.h!=h || points.size<18) return null
         val matches = ArrayList<Match>()
         fun luma(i: Int): Int {
@@ -69,8 +100,11 @@ internal class Scene(val w: Int, val h: Int, val points: List<Feature>) {
         for (i in 0 until n) {
             val p=points[i*points.size/n]
             if (p.x<16 || p.x>=w-16 || p.y<16 || p.y>=h-16) continue
-            if (mask!=null && p.x+16>=mask.left && p.x-16<=mask.right &&
-                p.y+16>=mask.top && p.y-16<=mask.bottom) continue
+            if (mask!=null && (mask.contains(p.x-16,p.y-16) || mask.contains(p.x+16,p.y+16) ||
+                (p.x+16>=mask.left && p.x-16<=mask.right && p.y+16>=mask.top && p.y-16<=mask.bottom))) continue
+            if (overlay!=null && (-15..15 step 5).any { y ->
+                (-15..15 step 5).any { x -> overlay[(p.y+y)*w+p.x+x] }
+            }) continue
             var best=Int.MAX_VALUE
             var second=Int.MAX_VALUE
             var bx=0
@@ -90,12 +124,12 @@ internal class Scene(val w: Int, val h: Int, val points: List<Feature>) {
                     by=dy
                 } else if (cost<second) second=cost
             }
-            if (best<250 && best*5L<second*4L) matches+=Match(p.x,p.y,bx,by)
+            if (best<250 && best*5L<second*4L) matches+=Match(p,bx,by)
         }
         return fit(matches,false,true)?.takeIf { it.votes>=14 && it.error<.9 && abs(it.pose.scale-1)<.02 }
     }
 
-    private fun fit(matches: List<Match>,landmark: Boolean,distributed: Boolean): Motion? {
+    private fun fit(matches: List<Match>,landmark: Boolean,distributed: Boolean,refiner: PatchRefiner? = null): Motion? {
         if (matches.size < MIN_VOTES) return null
 
         // Fit translation + uniform zoom. Test a bounded set of distant pairs, not every triplet.
@@ -127,26 +161,50 @@ internal class Scene(val w: Int, val h: Int, val points: List<Feature>) {
         }
         if (votes < MIN_VOTES || votes*2 <= matches.size ||
             (landmark && votes*4 < points.size)) return null
-        val good = matches.filter { abs(it.dx-bs*it.x-bx) <= 2 && abs(it.dy-bs*it.y-by) <= 2 }
+        fun inliers(tolerance: Double) = matches.filter {
+            abs(it.dx-bs*it.x-bx) <= tolerance && abs(it.dy-bs*it.y-by) <= tolerance
+        }
+        var good = inliers(2.0)
+        // A slow pinch can move the far edge by only one pixel per frame. Re-fit the
+        // winning hypothesis, then reselect inliers so a zero-zoom seed cannot bias it.
+        if (distributed) {
+            for (radius in listOf(3.0,2.0,1.5)) {
+                val x = good.sumOf { it.x }.toDouble()/good.size
+                val y = good.sumOf { it.y }.toDouble()/good.size
+                val variance = good.sumOf { (it.x-x)*(it.x-x)+(it.y-y)*(it.y-y) }
+                if (variance < 1) return null
+                bs = good.sumOf { (it.x-x)*it.dx+(it.y-y)*it.dy }/variance
+                bx = median(good) { it.dx-bs*it.x }
+                by = median(good) { it.dy-bs*it.y }
+                val next = inliers(radius)
+                if (next.size >= MIN_VOTES && next.size*2 > matches.size && spansView(next,Match::x,Match::y))
+                    good = next
+            }
+            votes = good.size
+        }
         val spanX = if (landmark) max(14,(points.maxOf { it.x }-points.minOf { it.x })/3) else w/5
         val spanY = if (landmark) max(9,(points.maxOf { it.y }-points.minOf { it.y })/3) else h/6
         if (good.maxOf { it.x }-good.minOf { it.x } < spanX ||
             good.maxOf { it.y }-good.minOf { it.y } < spanY) return null
         if (distributed) {
             // Repeated corners on one translated barn cannot prove that the whole scene moved.
-            if (good.maxOf { it.x }-good.minOf { it.x } < w*.38 ||
-                good.maxOf { it.y }-good.minOf { it.y } < h*.34 ||
-                good.map { it.x*4/w + 4*(it.y*4/h) }.distinct().size < 6) return null
+            if (!spansView(good,Match::x,Match::y)) return null
         }
         val cx = good.sumOf { it.x }.toDouble()/votes
         val cy = good.sumOf { it.y }.toDouble()/votes
         val slope = good.sumOf { (it.x-cx)*it.dx + (it.y-cy)*it.dy } /
             good.sumOf { (it.x-cx)*(it.x-cx) + (it.y-cy)*(it.y-cy) }
-        val ds = if (abs(slope) < .004) 0.0 else slope
-        val tx = good.map { it.dx - ds*it.x }.sorted()[votes/2]
-        val ty = good.map { it.dy - ds*it.y }.sorted()[votes/2]
-        val error = good.sumOf { kotlin.math.hypot(it.dx-it.x*ds-tx,it.dy-it.y*ds-ty) } / votes
-        return Motion(FarmPose(tx/w, ty/h, 1+ds), votes, error)
+        val ds = if (abs(slope) < (if (distributed) .001 else .004)) 0.0 else slope
+        val tx = if (distributed) good.sumOf { it.dx }.toDouble()/votes - ds*cx else median(good) { it.dx-ds*it.x }
+        val ty = if (distributed) good.sumOf { it.dy }.toDouble()/votes - ds*cy else median(good) { it.dy-ds*it.y }
+        fun error(pose: FarmPose) = good.sumOf {
+            kotlin.math.hypot(it.dx-it.x*(pose.scale-1)-pose.x*w,it.dy-it.y*(pose.scale-1)-pose.y*h)
+        } / votes
+        val initial = FarmPose(tx/w,ty/h,1+ds)
+        val motion = Motion(initial,votes,error(initial),cx/w,cy/h)
+        if (refiner==null || !distributed || votes<20 || motion.error<.08) return motion
+        val refined = refiner.refine(motion,good.map { it.point })
+        return motion.copy(pose=refined,error=max(motion.error,error(refined)))
     }
 
     companion object {

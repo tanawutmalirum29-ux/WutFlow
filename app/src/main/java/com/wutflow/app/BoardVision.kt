@@ -18,8 +18,10 @@ internal data class BoardFrame(val cx: Double, val cy: Double, val width: Double
 }
 
 /** Ignore our floating window in both the anchor search and the scene matcher. */
-internal data class FrameMask(val left: Int, val top: Int, val right: Int, val bottom: Int) {
-    fun contains(x: Int, y: Int) = x in left..right && y in top..bottom
+internal data class FrameMask(val left: Int, val top: Int, val right: Int, val bottom: Int,
+                              val game: CropRegion? = null) {
+    fun contains(x: Int, y: Int) = (x in left..right && y in top..bottom) ||
+        (game != null && (x !in game.x+9 until game.x+game.width-9 || y !in game.y+9 until game.y+game.height-9))
 }
 
 internal object BoardVision {

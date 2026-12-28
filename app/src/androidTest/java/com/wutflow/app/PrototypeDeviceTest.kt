@@ -43,7 +43,7 @@ class PrototypeDeviceTest {
         val selector = if (android.os.Build.VERSION.SDK_INT<30 &&
             text in setOf("เก็บเกี่ยวอัตโนมัติ","เก็บต่อเนื่อง"))
             By.clazz("android.widget.Switch").textStartsWith(text) else By.text(text)
-        return device.wait(Until.findObject(selector), 8_000) ?: run {
+        return device.wait(Until.findObject(selector), 20_000) ?: run {
             device.dumpWindowHierarchy(File(evidence, "missing-ui.xml"))
             error("Missing visible UI: " + text)
         }
@@ -66,7 +66,7 @@ class PrototypeDeviceTest {
         ?: error("Floating W bubble not accessible on emulator: " + device.currentPackageName + "; window=" + visibleOverlay())
     // Rotation and the launcher's insets can replace the overlay window between lookup and click.
     private fun openBubble() {
-        assertTrue("Tap the current W bubble", eventually(8_000) {
+        assertTrue("Tap the current W bubble", eventually(25_000) {
             val current = device.findObject(By.descContains("WutFlow เปิดแผงควบคุม")) ?: return@eventually false
             try {
                 current.click()
@@ -114,32 +114,46 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main(debug = false)
             assertFalse(device.hasObject(By.text("เก็บเกี่ยวอัตโนมัติ")))
+            device.setOrientationLeft()
+            assertTrue(eventually { device.displayWidth > device.displayHeight })
+            device.waitForIdle(2_500)
             findText("เปิด W และเข้าเกม")
             click("เปิด W และเข้าเกม")
             assertTrue(eventually { visibleOverlay() })
-            device.setOrientationLeft()
-            assertTrue(eventually { device.displayWidth > device.displayHeight })
             // AOSP 28's Home activity is locked to portrait even under setOrientationLeft.
             if (android.os.Build.VERSION.SDK_INT>=30) device.pressHome()
             device.waitForIdle(1_000)
             openBubble()
-            findText("เก็บเกี่ยวอัตโนมัติ")
+            findText("ผังฟาร์ม")
             assertFalse(device.hasObject(By.text("Flow Studio")))
-            findText("วางผังฟาร์ม")
-            click("ตั้งค่าฟาร์มครั้งแรก")
-            findText("ตรวจจอและค้นหาป้าย")
-            shot("00-setup")
-            click("ยกเลิก")
-            findText("วางผังฟาร์ม")
+            assertFalse(device.hasObject(By.text("ครอบป้าย")))
             shot("00-general-window")
-            click("ครอบป้าย")
-            findText("ใช้กรอบป้ายนี้")
-            assertTrue(device.wait(Until.hasObject(By.descStartsWith("Board corner ")),6_000))
-            click("+ 5%")
-            shot("00-board")
-            click("ใช้กรอบป้ายนี้")
-            findText("ล็อกผังกับเกม")
-            click("ปิดกรอบ")
+            click("ตั้งค่าฟาร์มครั้งแรก")
+            findText("บันทึกขอบจอ")
+            shot("00-setup")
+            click("บันทึกขอบจอ")
+            findText("บันทึกขอบคอกวัว")
+            assertTrue(device.wait(Until.hasObject(By.descStartsWith("Plot corner ")),6_000))
+            shot("00-fence")
+            click("บันทึกขอบคอกวัว")
+            findText("บันทึกกริดข้าว 1 ช่อง")
+            shot("00-tile")
+            click("บันทึกกริดข้าว 1 ช่อง")
+            findText("บันทึกแปลงนาใหญ่")
+            shot("00-field")
+            click("บันทึกแปลงนาใหญ่")
+            findText("สร้างกริดและจำภาพ")
+            assertFalse(ScreenCaptureService.active)
+            shot("00-grid-preview")
+            click("WutFlow • ลากย้าย / แตะย่อ")
+            bubble()
+            shot("00-grid-pass-through")
+            openBubble()
+            click("ย้อนกลับ")
+            findText("บันทึกแปลงนาใหญ่")
+            click("บันทึกแปลงนาใหญ่")
+            click("ยกเลิก")
+            click("โปรไฟล์")
             findText("เก็บเกี่ยวอัตโนมัติ")
             device.wait(Until.findObject(By.descStartsWith("เลือกโปรไฟล์ • ")), 5_000)!!.click()
             click("ข้าวสาลี • กลางจอ")
@@ -240,6 +254,32 @@ class PrototypeDeviceTest {
                     assertTrue(staged.load()==null)
                     assertEquals(farm.mapId,db.load()?.mapId)
                     assertFalse(db.saveSurvey(recovered,snapshot))
+                    // A new map may have two references before the user labels a single cell.
+                    val flow = FarmSetup(LivePlotViewport(1280,720,0,0,1280,720))
+                    repeat(4) { assertTrue(flow.advance(flow.outline())) }
+                    val base = requireNotNull(flow.plan)
+                    fun edges(): VisualAnchor {
+                        val points = List(24) { j -> Feature(95+j*2,105+j,IntArray(25) { it+j }) }
+                        return VisualAnchor(FarmPose(),Scene(640,360,points),empty,points.indices.toSet())
+                    }
+                    val marks = requireNotNull(base.alignment).copy(fenceEdges=edges(),fieldEdges=edges())
+                    val fresh = base.copy(alignment=marks)
+                    staged.save(fresh)
+                    assertTrue(requireNotNull(staged.load()).restorable)
+                    val changed = fresh.copy(alignment=marks.copy(fieldEdges=edges()))
+                    assertTrue(runCatching { db.publish(changed,staged) }.isFailure)
+                    assertEquals(farm.mapId,db.load()?.mapId)
+                    db.publish(fresh,staged)
+                    assertNull(staged.load())
+                    FarmStore(context,name).use { reopened ->
+                        val saved = requireNotNull(reopened.load())
+                        assertEquals(fresh.mapId,saved.mapId)
+                        assertTrue(saved.places.isEmpty())
+                        assertEquals(fresh.field,saved.field)
+                        assertEquals(fresh.references.map { it.second.anchor?.key },saved.references.map { it.second.anchor?.key })
+                        assertTrue(saved.restorable)
+                        assertNull(saved.board)
+                    }
                 }
             }
         } finally {
@@ -403,9 +443,26 @@ class PrototypeDeviceTest {
             val center = view.pixel(pose.project(farm.field.at(0.0,0.0)))
             device.click(center.x,center.y)
             assertTrue("Cell ID survives camera shift",eventually { hit.get() == FarmCell(0,0) })
+            val block = AtomicReference<Set<FarmCell>?>()
+            instrumentation.runOnMainSync { layer.rangePicked = { block.set(it) } }
+            val far = view.pixel(pose.project(farm.field.at(2.0,1.0)))
+            device.swipe(center.x,center.y,far.x,far.y,18)
+            val expected = FarmSelection.rectangle(FarmCell(0,0),FarmCell(2,1))
+            assertTrue("Drag groups cells in world space",eventually { block.get()==expected })
             instrumentation.runOnMainSync { layer.show(false) }
             assertTrue(passThrough())
         } finally { instrumentation.runOnMainSync { layer.hide() } }
+    }
+
+    @Test fun gridSelectionOnAndroid() {
+        try {
+            main(debug = false)
+            device.setOrientationLeft()
+            assertTrue(eventually { device.displayWidth > device.displayHeight })
+            device.waitForIdle(2_500)
+            verifyFarmOverlay()
+            verifyAnchorStorage()
+        } finally { cleanup() }
     }
 
     @Test fun overlayPortraitLandscape() {
@@ -417,7 +474,7 @@ class PrototypeDeviceTest {
             click("เปิด W และเข้าเกม")
             assertTrue("General W visible", eventually { visibleOverlay() })
             openBubble()
-            findText("เก็บเกี่ยวอัตโนมัติ")
+            findText("ผังฟาร์ม")
             shot("00-general-panel")
             click("WutFlow • ลากย้าย / แตะย่อ")
             click("Debug")

@@ -43,8 +43,6 @@ internal class FarmOverlay(
     private val path = Path()
     private val density = resources.displayMetrics.density
     private val guide = DashPathEffect(floatArrayOf(5*density, 4*density), 0f)
-    private val screenCorners = listOf(CalibrationPoint(0,0), CalibrationPoint(1_000_000,0),
-        CalibrationPoint(0,1_000_000), CalibrationPoint(1_000_000,1_000_000))
     private var fieldCells = emptyList<FarmCell>()
     private val dw = viewport.displayWidth
     private val dh = viewport.displayHeight
@@ -57,12 +55,18 @@ internal class FarmOverlay(
     private var picking = false
     private val expire = Runnable { if (picking) picked(null) }
 
-    fun show(selecting: Boolean) {
-        if (picking == selecting && parent != null) return
+    var rangePicked: ((Set<FarmCell>) -> Unit)? = null
+    private var downCell: FarmCell? = null
+    private var dragCells = emptySet<FarmCell>()
+
+    fun show(selecting: Boolean,opacity: Int = 50) {
+        val alpha = if (selecting) .78f else opacity.coerceIn(20,70)/100f
+        if (picking == selecting && parent != null && window.alpha==alpha) return
+        dragCells=emptySet()
         picking = selecting
         removeCallbacks(expire)
         window.flags = if (picking) flags else flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        window.alpha = if (picking) .78f else .53f
+        window.alpha = alpha
         if (parent == null) manager.addView(this, window) else manager.updateViewLayout(this, window)
         if (picking) postDelayed(expire, 12000)
         invalidate()
@@ -101,17 +105,38 @@ internal class FarmOverlay(
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!picking) return false
+        fun cellAtPointer(): FarmCell? {
+            val farm=plan ?: return null
+            val camera=reading?.takeIf { it.ready }?.pose ?: return null
+            val point=viewport.fromScreen(event.rawX.roundToInt(),event.rawY.roundToInt())
+            return if (farm.game.contains(point)) farm.cellAt(point,camera) else null
+        }
+        fun range(): Set<FarmCell> {
+            if (rangePicked==null) return emptySet()
+            return FarmSelection.rectangle(downCell,cellAtPointer())
+        }
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { removeCallbacks(expire); postDelayed(expire,20000); downX = event.rawX; downY = event.rawY; moved = false }
-            MotionEvent.ACTION_POINTER_DOWN -> moved = true
-            MotionEvent.ACTION_MOVE -> if (abs(event.rawX-downX) > slop || abs(event.rawY-downY) > slop) moved = true
+            MotionEvent.ACTION_DOWN -> {
+                removeCallbacks(expire)
+                postDelayed(expire,20000)
+                downX=event.rawX
+                downY=event.rawY
+                downCell=cellAtPointer()
+                moved=false
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> { moved=true; downCell=null }
+            MotionEvent.ACTION_MOVE -> if (abs(event.rawX-downX)>slop || abs(event.rawY-downY)>slop) {
+                moved=true
+                dragCells=range()
+                invalidate()
+            }
             MotionEvent.ACTION_CANCEL -> picked(null)
             MotionEvent.ACTION_UP -> {
-                val camera = reading
-                val cell = if (!moved && camera?.stable == true && camera.pose != null)
-                    plan?.cellAt(viewport.fromScreen(event.rawX.roundToInt(),event.rawY.roundToInt()), camera.pose)
-                    else null
-                picked(cell)
+                val batch=if (moved) range() else emptySet()
+                dragCells=emptySet()
+                invalidate()
+                if (batch.isNotEmpty()) rangePicked?.invoke(batch)
+                else picked(if (!moved && downCell!=null) cellAtPointer()?.takeIf { it==downCell } else null)
             }
         }
         return true
@@ -120,6 +145,7 @@ internal class FarmOverlay(
     override fun onDraw(canvas: Canvas) {
         val farm = plan ?: return
         val state = reading ?: return
+        if (!state.drawable) return
         val pose = state.pose ?: return
         getLocationOnScreen(location)
         canvas.save()
@@ -142,7 +168,9 @@ internal class FarmOverlay(
             if (item.shape.isEmpty()) polygon(item.footprint(farm.field,cell))
             else for (p in item.cells(cell)) polygon(farm.field.cell(p.col,p.row))
         }
-        val corners = screenCorners.map { farm.cellAt(it,pose) }
+        val clip = farm.game.pixels(dw,dh)
+        canvas.clipRect(clip.x,clip.y,clip.x+clip.width,clip.y+clip.height)
+        val corners = farm.game.outline.corners.map { farm.cellAt(it,pose) }
         val left = corners.minOf { it.col }-1
         val right = corners.maxOf { it.col }+1
         val top = corners.minOf { it.row }-1
@@ -153,6 +181,12 @@ internal class FarmOverlay(
         pen.strokeWidth = density
         for (c in left..right) line(at(c+.5,top.toDouble()), at(c+.5,bottom.toDouble()))
         for (r in top..bottom) line(at(left.toDouble(),r+.5), at(right.toDouble(),r+.5))
+        farm.alignment?.let { marks ->
+            pen.color = Color.rgb(255,216,89)
+            pen.strokeWidth = 2.5f*density
+            polygon(marks.fence)
+            polygon(marks.tile)
+        }
         val tint = if (state.zoomOK) Color.rgb(28,255,207) else Color.rgb(255,158,51)
         pen.color = tint
         pen.strokeWidth = 3*density
@@ -170,7 +204,7 @@ internal class FarmOverlay(
             }
             pen.alpha = if (cell in crops || i in ripe || i in soil) 158 else 42
             polygon(farm.field.cell(c,r))
-            if (cell !in farm.places) {
+            if (farm.owner(cell)==null) {
                 val p = at(c.toDouble(),r.toDouble())
                 pen.color = Color.BLACK
                 canvas.drawText((i+1).toString(),px(p),py(p)+4*density,pen)
@@ -202,7 +236,7 @@ internal class FarmOverlay(
         }
         pen.style = Paint.Style.FILL
         pen.color = Color.argb(155,64,212,255)
-        for (p in selection) polygon(farm.field.cell(p.col,p.row))
+        for (p in selection+dragCells) polygon(farm.field.cell(p.col,p.row))
         preview?.let { (cell,item) ->
             pen.style = Paint.Style.STROKE
             val geometry = AnchorGeometry.from(farm,cell,pose,dw,dh,item)

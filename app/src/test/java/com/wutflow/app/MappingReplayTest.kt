@@ -228,6 +228,155 @@ class MappingReplayTest {
         check(!lost.ready)
     }
 
+    /** Similar spacing to a fence above-left of a seven by seven field. The tiles are
+     * smaller than the legacy preset, making the 0.1-cell error budget more demanding. */
+    private fun alignedPlan(data: IntArray): FarmPlan {
+        fun diamond(x: Int,y: Int,rx: Int,ry: Int) = CalibrationQuad(listOf(
+            CalibrationPoint(x,y-ry),CalibrationPoint(x+rx,y),
+            CalibrationPoint(x,y+ry),CalibrationPoint(x-rx,y)))
+        val alignment = FarmAlignment(GameBounds.FULL,diamond(280000,310000,150000,134000),
+            diamond(580000,635000,37500,33500),diamond(580000,635000,262500,234500))
+        val plan = requireNotNull(FarmSetup.fit(alignment,7,7,LivePlotViewport(1280,720,0,0,1280,720)))
+        // Add a fence with regularly spaced posts and a ridged soil border to the otherwise
+        // unstructured random terrain. Draw them in the world before the camera transform.
+        for (outline in listOf(alignment.fence,alignment.field)) {
+            for (i in 0..3) {
+                val a = outline.corners[i]
+                val b = outline.corners[(i+1)%4]
+                val length = (abs(b.x-a.x)*w/1e6).roundToInt()
+                for (k in 0 until length) {
+                    val t = k.toDouble()/length
+                    val x = 600+((a.x+t*(b.x-a.x))*w/1e6).roundToInt()
+                    val y = 200+((a.y+t*(b.y-a.y))*h/1e6).roundToInt()
+                    val j = y*1600+x
+                    if (outline==alignment.fence) {
+                        for (v in -7..1) data[j+v*1600] = when {
+                            k%24<4 -> 0x62361C
+                            v==-7 || v==-2 -> 0xECB579
+                            else -> 0x9F5127
+                        }
+                    } else {
+                        for (v in -3..2) data[j+v*1600] = if (k%13<4) 0xB77342 else 0x703315
+                    }
+                }
+            }
+        }
+        val frame = render(data,zero)
+        val teacher = AlignmentLearning()
+        val ready = FarmReading(zero,null,null,true,20,false)
+        val learned = List(3) { teacher.observe(plan,frame,null,ready) }.last()
+        return plan.copy(alignment=requireNotNull(learned))
+    }
+
+    // MediaProjection sees the old grid for one frame while the player scrolls beneath it.
+    private fun overlay(clean: HarvestFrame,plan: FarmPlan,drawn: FarmPose): HarvestFrame {
+        val mask = plan.labelMask(drawn,w,h)
+        val rgb = clean.rgb.copyOf()
+        val origin = plan.coordinates(CalibrationPoint(0,0),drawn)
+        val u = plan.coordinates(CalibrationPoint(1000000,0),drawn)
+        val v = plan.coordinates(CalibrationPoint(0,1000000),drawn)
+        for (y in 0 until h) for (x in 0 until w) {
+            val c = origin.first+(u.first-origin.first)*x/w+(v.first-origin.first)*y/h
+            val r = origin.second+(u.second-origin.second)*x/w+(v.second-origin.second)*y/h
+            val i = y*w+x
+            if (mask[i] && (x+y)%7==0) rgb[i] = 0
+            else if (abs(c-c.roundToInt())>.48 || abs(r-r.roundToInt())>.48) {
+                val quarter = (rgb[i] and 0xfcfcfc) shr 2
+                rgb[i] = 0x3f3f3f+3*quarter
+            }
+        }
+        return HarvestFrame(w,h,rgb)
+    }
+
+    private fun replayGrid(seed: Int, rows: MutableList<String>) {
+        val data = terrain(seed)
+        val plan = alignedPlan(data)
+        val base = render(data,zero)
+        check(plan.restorable && plan.board==null && plan.places.isEmpty()) { "Scene $seed: missing setup edges" }
+        val shifted = FarmPose(17.0/w,-22.0/h)
+        val cold = FarmTracker(restoring=true).read(render(data,shifted),registry=plan)
+        check(cold.anchors==2 && MapCheck.agrees(plan,shifted,requireNotNull(cold.pose))) { "Scene $seed cold pair: $cold" }
+        val tracker = FarmTracker(restoring=true,useBoard=false)
+        tracker.remember(plan,zero,base,null)
+        var read = List(4) { tracker.read(base,registry=plan) }.last()
+        check(read.ready)
+        for ((index,step) in ((1..25)+(24 downTo 0)).withIndex()) {
+            val zoom = step*.004
+            val truth = FarmPose(22.0*step/w-zoom*.5,-zoom*.5,1.0+zoom)
+            val clean = render(data,truth)
+            val shown = overlay(clean,plan,requireNotNull(read.pose))
+            read = tracker.read(shown,drawn=plan)
+            check(read.drawable && !read.ready && MapCheck.agrees(plan,truth,requireNotNull(read.pose))) {
+                "Scene $seed step $index: expected $truth, got $read"
+            }
+            val pose = requireNotNull(read.pose)
+            val error = listOf(0,500000,1000000).maxOf { x -> listOf(0,500000,1000000).maxOf { y ->
+                val p = CalibrationPoint(x,y)
+                val (a,b) = plan.coordinates(p,pose)
+                val (u,v) = plan.coordinates(p,truth)
+                hypot(u-a,v-b)
+            } }
+            rows += listOf(seed,index+1,truth.scale,pose.scale,100*abs(pose.scale/truth.scale-1),
+                error,read.matches,read.anchors,read.closure,read.drawable,read.ready).joinToString(",")
+            if (step==0 || step==8 || step==16 || step==25) {
+                repeat(5) { read = tracker.read(clean,registry=plan) }
+                check(read.ready && MapCheck.agrees(plan,truth,requireNotNull(read.pose))) { "Stop $index: $read" }
+                tracker.remember(plan,requireNotNull(read.pose),clean,null)
+            }
+        }
+        val keys = SurveyCodec.decode(SurveyCodec.encode(SurveySnapshot(keys=tracker.keyframes))).keys
+        check(keys.size>=4)
+        val remote = FarmPose(535.0/w,-.03,1.06)
+        val reopened = FarmTracker(restoring=true,initialKeys=keys)
+        val far = render(data,remote)
+        val known = List(6) { reopened.read(far,drawn=plan) }.last()
+        check(known.anchors==0 && known.closure && known.ready &&
+            MapCheck.agrees(plan,remote,requireNotNull(known.pose))) { "Distant restart: $known" }
+        reopened.interrupt()
+        val unrelated = render(terrain(304),remote)
+        repeat(5) { check(!reopened.read(unrelated,drawn=plan).drawable) }
+    }
+
+    @Test fun fenceAndFieldSurviveFiftyPansWithOverlayZoomAndDistantReopen() {
+        val rows = mutableListOf("seed,frame,true_zoom,est_zoom,zoom_error_pct,max_error_cells,matches,anchors,closure,drawable,ready")
+        for (seed in listOf(289,2026,4242)) replayGrid(seed,rows)
+        report.mkdirs()
+        File(report,"aligned-grid.csv").writeText(rows.joinToString("\n",postfix="\n"))
+    }
+
+    @Test fun firstLockRequiresStillFramesAndReopensOnlyFromAnotherView() {
+        val data = terrain(289)
+        val measured = alignedPlan(data)
+        val plan = measured.copy(alignment=measured.alignment!!.copy(fenceEdges=null,fieldEdges=null))
+        val frame = render(data,zero)
+        val tracker = FarmTracker(useBoard=false)
+        val teacher = AlignmentLearning()
+        val stable = List(4) { tracker.read(frame,registry=plan) }.last()
+        check(stable.ready)
+        repeat(2) { check(teacher.observe(plan,frame,null,stable)==null) }
+        check(teacher.observe(plan,frame,null,stable.copy(blocked=true))==null)
+        repeat(2) { check(teacher.observe(plan,frame,null,stable)==null) }
+        check(teacher.observe(plan,frame,null,stable.copy(pose=FarmPose(.10,.08)))==null)
+        val learned = requireNotNull(List(3) { teacher.observe(plan,frame,null,stable) }.last())
+        val aligned = plan.copy(alignment=learned)
+        tracker.remember(aligned,zero,frame,null)
+        val saved = requireNotNull(FarmPlan.decode(aligned.encode()))
+            .copy(survey=SurveyCodec.decode(SurveyCodec.encode(SurveySnapshot(keys=tracker.keyframes))))
+        check(saved.restorable && saved.cameraLandmarks.size==2 && saved.places.isEmpty())
+        val verifier = MapCheck()
+        repeat(5) { check(!verifier.verify(saved,stable,frame,null)) }
+        // Roughly the translation between the two supplied views, scaled to 640x360.
+        val shifted = FarmPose(17.0/w,-22.0/h)
+        val other = render(data,shifted)
+        val results = List(8) {
+            val live = tracker.read(other,registry=saved)
+            verifier.verify(saved,live,other,null)
+        }
+        check(!results.first() && results.last())
+        val unrelated = render(terrain(316),zero)
+        check(!verifier.verify(saved,stable.copy(pose=shifted),unrelated,null))
+    }
+
     @Test fun measure() {
         for (seed in listOf(289,2026,4242)) {
             val data = terrain(seed)

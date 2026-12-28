@@ -14,13 +14,16 @@ internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val th
                               var mode: HarvestMode = HarvestMode.AUTO, var farm: FarmPlan? = null) {
     var restoring = false
     var staging = false
-    var preview = false
+    var initializing = false
     var checked = false
+    var relock = 0
+    var showAfterFix = false
     var scanning = 0
     var survey: SurveyFrame? = null
     var memory = farm?.survey ?: SurveySnapshot()
     val timing = FrameTimes()
     val database get() = if (staging) FarmStore.DRAFT else "farm.db"
+    val nameEdit = NameEditPause()
     var recognizing: FarmObject? = null
     var recognition: Recognition? = null
     var gridVisible = false
@@ -56,7 +59,11 @@ internal class HarvestRunner(
     private val worker = Executors.newSingleThreadExecutor()
     private val search = MapSearch()
     private val audit = MoveAudit()
-    private val tracker = FarmTracker(request.farm?.board,request.restoring,request.boardHint,request.memory.keys)
+    private var tracker = FarmTracker(request.farm?.board,request.restoring,request.boardHint,request.memory.keys,
+        useBoard = request.farm == null || request.farm?.board != null || request.boardHint != null)
+    private val alignment = AlignmentLearning()
+    private var setupFrames = 0
+    private var lastRelock = 0
     private val survey = WorldSurvey(request.memory)
     private val check = MapCheck()
     private val training = FarmLearning()
@@ -104,11 +111,14 @@ internal class HarvestRunner(
         next(150)
     }
 
+    private fun pausedForName(at: Long) = request.mode==HarvestMode.MAP && request.nameEdit.paused(at)
+
     fun start() {
         if (readOnly) { next(650); return }
         HarvestAccess.onLost = { end(lost) }
         HarvestAccess.onWindowChange = {
-            if (started && !HarvestAccess.foreground()) end(lost)
+            if (started && !HarvestAccess.foreground() &&
+                !(pausedForName(SystemClock.elapsedRealtime()) && HarvestAccess.ownWindow())) end(lost)
         }
         // Wait for Android to close the projection consent sheet before acquiring pixels.
         next(450)
@@ -130,6 +140,10 @@ internal class HarvestRunner(
         val pending = Runnable {
             request.wake = null
             if (!valid()) { end(lost); return@Runnable }
+            if (pausedForName(SystemClock.elapsedRealtime())) {
+                if (HarvestAccess.foreground() || HarvestAccess.ownWindow()) next(200) else end(lost)
+                return@Runnable
+            }
             if (!readOnly && !HarvestAccess.foreground()) {
                 if (!started && ++startupPolls < 10) next(250) else end(lost)
                 return@Runnable
@@ -151,14 +165,15 @@ internal class HarvestRunner(
                                 val patch: WheatPatch?, val soil: PlantScan?,
                                 val sample: LearnedObject? = null, val verification: Verification? = null,
                                 val recognition: Recognition? = null,val hint: LocationHint? = null,
-                                val survey: SurveyFrame? = null,val verified: Boolean = false)
+                                val survey: SurveyFrame? = null,val verified: Boolean = false,
+                                val initial: FarmPlan? = null, val keys: List<SceneKey>? = null)
 
     private fun learn(sample: LearnedObject?) {
         val updated = requireNotNull(request.pendingFarm)
         val cell = requireNotNull(request.learning)
         val old = request.farm?.places?.get(request.relocating ?: cell)?.anchor
         if (sample == null && ++frames < 12) { next(230); return }
-        val supported = request.reading?.let { it.anchors > 0 || it.recentAnchor } == true
+        val supported = request.reading?.let { it.anchors > 0 || it.recentAnchor || it.closure } == true
         if (sample == null || (old?.usable == true && (!sample.anchor.usable || !supported))) {
             request.compareOnly = false
             finish(tr("ยังยืนยันภาพไม่ได้ • เก็บผังและภาพเดิมไว้", "Cannot verify view. Previous map and images retained."))
@@ -182,6 +197,7 @@ internal class HarvestRunner(
     }
 
     fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int) {
+        if (valid() && pausedForName(requestedAt)) { bitmap.recycle(); next(200); return }
         if (!valid() || (!readOnly && !HarvestAccess.foreground())) { bitmap.recycle(); end(lost); return }
         if (displayWidth <= displayHeight || (width > 0 && (width != displayWidth || height != displayHeight)) ||
             request.area.aspect?.let { abs(displayWidth.toDouble()/displayHeight/it - 1) > .04 } == true) {
@@ -200,6 +216,8 @@ internal class HarvestRunner(
             return
         }
         val pending = request.pendingFarm
+        val comparison = request.compareOnly
+        val movingFrom = request.relocating
         val cell = request.learning
         val registry = request.farm
         if (registry!=null && mode!=HarvestMode.MAP && mode!=HarvestMode.LEARN) {
@@ -208,7 +226,10 @@ internal class HarvestRunner(
             return
         }
         val verify = request.staging && !request.checked
-        val clean = requestedAt >= request.cleanAfter && !request.preview
+        val relock = request.relock
+        val keysForReset = request.memory.keys
+        val initializing = request.initializing
+        val clean = requestedAt >= request.cleanAfter && !initializing
         val identifying = request.recognizing
         val target = request.target
         val review = !request.staging && request.proposal==null
@@ -220,11 +241,20 @@ internal class HarvestRunner(
             val fw = bitmap.width
             val fh = bitmap.height
             val result = runCatching {
+                if (lastRelock != relock && registry!=null) {
+                    tracker = FarmTracker(registry.board,restoring=true,initialKeys=keysForReset,useBoard=registry.board!=null)
+                    lastRelock=relock
+                    check.pause()
+                    survey.pause()
+                    audit.reset()
+                }
                 val pixels = IntArray(fw*fh)
-                bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
+                val game = registry?.game ?: GameBounds.FULL
+                val clip = game.pixels(fw,fh)
+                bitmap.getPixels(pixels,clip.y*fw+clip.x,fw,clip.x,clip.y,clip.width,clip.height)
                 val frame = HarvestFrame(fw,fh,pixels)
-                val mask = bubble?.let { FrameMask(it.left*fw/displayWidth-10, it.top*fh/displayHeight-10,
-                    it.right*fw/displayWidth+10, it.bottom*fh/displayHeight+10) }
+                val mask = game.mask(fw,fh,bubble?.let { FrameMask(it.left*fw/displayWidth-10, it.top*fh/displayHeight-10,
+                    it.right*fw/displayWidth+10, it.bottom*fh/displayHeight+10) })
                 val background = if (target != null) registry?.put(target,null) else registry
                 val reading = if (readOnly) null else if (registry!=null && FarmScreen.obscured(frame,mask)) {
                     tracker.interrupt()
@@ -233,6 +263,15 @@ internal class HarvestRunner(
                         blocked=true,level=CalibrationLevel.LOST)
                 } else tracker.read(frame, mask, drawn, background,
                     acting = mode != HarvestMode.MAP && mode != HarvestMode.LEARN && !inspect)
+                if (initializing && registry != null && reading != null) {
+                    val learned = if (bubble==null && drawn==null) alignment.observe(registry,frame,mask,reading) else null
+                    val initial = learned?.let {
+                        val base = registry.copy(alignment=it)
+                        tracker.remember(base,requireNotNull(reading.pose),frame,mask)
+                        base.copy(survey=base.survey.copy(keys=tracker.keyframes))
+                    }
+                    return@runCatching Analysis(reading,null,null,null,initial=initial)
+                }
                 val area = if (readOnly) request.area else reading?.pose?.area(request.area)
                 val choice = if (identifying != null && mode == HarvestMode.LEARN && bubble == null)
                     selection?.inspect(frame,requireNotNull(reading),requireNotNull(registry),requireNotNull(cell),identifying,hybrid.extra,hybrid.neural,SystemClock.elapsedRealtime())
@@ -242,21 +281,28 @@ internal class HarvestRunner(
                 // A weak re-teach must leave the last confirmed anchor untouched. New objects
                 // have no prior label, so they still learn from one explicit confirmation.
                 val sample = captured?.takeIf { learned ->
-                    val old = registry?.places?.get(request.relocating ?: learned.cell)
+                    val old = registry?.places?.get(movingFrom ?: learned.cell)
                     val geometry = learned.pictures.last().geometry
                     val expected = geometry.item.label
-                    if (old?.anchor == null || request.compareOnly) true
+                    if (old?.anchor == null || comparison) true
                     else if (VisionBrain.state?.live?.labels?.any { it.id == expected.id } == true)
                         VisionBrain.inspect(frame,geometry,expected.ground)?.best?.id == expected.id
                     else true
                 }
                 if (captured != null && sample == null) training.reset()
+                val replacing = registry?.places?.get(movingFrom ?: cell)?.anchor?.usable == true
+                val supported = reading?.let { it.anchors > 0 || it.recentAnchor || it.closure } == true
+                val keys = if (sample != null && pending != null && !comparison &&
+                    (!replacing || (sample.anchor.usable && supported))) {
+                    tracker.remember(pending,sample.anchor.pose,frame,mask)
+                    tracker.keyframes
+                } else null
                 val ready = mode != HarvestMode.MAP && mode != HarvestMode.LEARN && area != null &&
                     (reading == null || (reading.stable && reading.calibrated && reading.scaleSafe && !reading.frozen))
                 val soil = if (ready && (planting || inspect)) PlantVision.inspect(frame,requireNotNull(area)) else null
                 val patch = if (ready && !planting) HarvestVision.inspect(frame,requireNotNull(area)) else null
                 // One immutable frame for pose, pixel tests and object classification.
-                val verification = if (registry != null && reading != null && (ready || mode == HarvestMode.MAP))
+                val verification = if (registry != null && reading != null && drawn == null && (ready || mode == HarvestMode.MAP))
                     hybrid.verify(registry,frame,reading,SystemClock.elapsedRealtime(),mode,
                         patch?.indices.orEmpty(),soil?.empty.orEmpty(),mask) else null
                 val hint = if (mode == HarvestMode.MAP && target != null && registry != null && reading != null)
@@ -271,22 +317,37 @@ internal class HarvestRunner(
                 val proposal=if (review && observation!=null && reading!=null && registry!=null)
                     audit.review(registry,reading,frame,mask,SystemClock.elapsedRealtime())
                 else { audit.reset(); null }
-                Analysis(reading,area,patch,soil,sample,verification,choice,hint ?: proposal,observation,passed)
+                Analysis(reading,area,patch,soil,sample,verification,choice,hint ?: proposal,observation,passed,keys=keys)
             }
             bitmap.recycle()
             main.post {
+                if (valid() && pausedForName(requestedAt)) { next(200); return@post }
                 if (!valid() || (!readOnly && !HarvestAccess.foreground())) { end(lost); return@post }
                 if (result.isFailure || SystemClock.elapsedRealtime()-taken > 1100L) {
                     end(tr("ตรวจภาพไม่ทัน • หยุดแล้ว", "Stale frame. Stopped."))
                     return@post
                 }
-                if (mode!=request.mode || registry!==request.farm || target!=request.target ||
+                if (relock!=request.relock || mode!=request.mode || registry!==request.farm || target!=request.target ||
                     (registry!=null && mode==HarvestMode.MAP && (drawn!=null)!=request.gridVisible)) {
                     next(150)
                     return@post
                 }
-                val (reading,area,patch,soil,sample,verification,choice,hint,observation,passed) = result.getOrThrow()
+                val analysis = result.getOrThrow()
+                val (reading,area,patch,soil,sample,verification,choice,hint,observation,passed) = analysis
                 if (reading != null) {
+                    if (initializing) {
+                        val initial = analysis.initial
+                        if (initial == null) {
+                            if (++setupFrames >= 16) end(tr("ยืนยันภาพไม่ได้ • ปิดเมนู ตรวจกรอบ แล้วลองใหม่",
+                                "Unable to lock. Close menus, check the outlines and retry."))
+                            else next(200)
+                            return@post
+                        }
+                        request.initializing = false
+                        request.farm = initial
+                        request.memory = initial.survey
+                    }
+                    analysis.keys?.let { request.memory = request.memory.copy(keys=it) }
                     request.reading = reading
                     val now = SystemClock.elapsedRealtime()
                     request.timing.record(now,now-requestedAt,reading.ready)
@@ -301,13 +362,14 @@ internal class HarvestRunner(
                         else if (hint?.moved==true && review) request.proposal=hint
                     }
                     if (request.mode == mode) request.verification = verification
-                    if (request.farm != null) FloatingOverlayService.mapFrame(request)
+                    if (request.farm != null) FloatingOverlayService.mapFrame(request,initializing)
                     if (!valid()) return@post
                     // The user may have started an action while the last overlay frame was in flight.
                     if (mode != request.mode) { next(140); return@post }
                     if (mode == HarvestMode.MAP) {
                         next(cadence.delay(reading,SystemClock.elapsedRealtime()-requestedAt,
-                            FloatingOverlayService.interactingWithFarm() || SystemClock.elapsedRealtime() < request.activeUntil))
+                            FloatingOverlayService.interactingWithFarm() || SystemClock.elapsedRealtime() < request.activeUntil,
+                            liveGrid=request.gridVisible && request.farm?.alignment!=null))
                         return@post
                     }
                     if (mode == HarvestMode.LEARN) {

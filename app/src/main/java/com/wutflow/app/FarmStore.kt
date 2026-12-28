@@ -93,8 +93,11 @@ internal class FarmStore(context: Context, name: String = "farm.db") :
     fun publish(plan: FarmPlan,source: FarmStore) = synchronized(gate) {
         require(root!=source.root && !source.primary && plan.restorable)
         val staged = requireNotNull(source.load())
-        require(staged.mapId==plan.mapId && staged.places.mapValues { it.value.anchor?.key } ==
-            plan.places.mapValues { it.value.anchor?.key })
+        require(staged.mapId==plan.mapId && staged.field==plan.field && staged.aspect==plan.aspect)
+        require(staged.alignment?.copy(fenceEdges=null,fieldEdges=null) ==
+            plan.alignment?.copy(fenceEdges=null,fieldEdges=null))
+        require(staged.references.map { it.second.anchor?.key } == plan.references.map { it.second.anchor?.key })
+        require(staged.places.mapValues { it.value.anchor?.key } == plan.places.mapValues { it.value.anchor?.key })
         val live = load()?.places.orEmpty().values.mapNotNull { it.anchor?.key }.toSet()
         val copied = mutableListOf<File>()
         try {

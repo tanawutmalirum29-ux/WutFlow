@@ -42,6 +42,14 @@ class HarvestAccess : AccessibilityService() {
         internal var onLost: (() -> Unit)? = null
         internal fun foreground() = instance.get()?.inGame() == true
 
+        // Used only to keep an already paused map session while W owns keyboard focus.
+        // This never grants permission to capture, analyze a frame or send a gesture.
+        internal fun ownWindow(): Boolean {
+            val service = instance.get() ?: return false
+            return runCatching { service.rootInActiveWindow?.packageName?.toString() == service.packageName }
+                .getOrDefault(false)
+        }
+
         internal fun perform(points: List<OverlayPoint>, finished: (Boolean) -> Unit): Boolean {
             val service = instance.get() ?: return false
             if (points.isEmpty() || points.size > 26 || !service.inGame()) return false

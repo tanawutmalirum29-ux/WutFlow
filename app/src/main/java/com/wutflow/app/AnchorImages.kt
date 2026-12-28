@@ -65,16 +65,18 @@ internal class AnchorGeometry private constructor(
             val right = points.maxOf { it.x }
             val top = points.minOf { it.y }
             val bottom = points.maxOf { it.y }
-            if (left < 0 || right >= w || top < 0 || bottom >= h || right-left < 8 || bottom-top < 6) return null
+            val game = plan.game.pixels(w,h)
+            if (left < game.x || right >= game.x+game.width || top < game.y || bottom >= game.y+game.height ||
+                right-left < 8 || bottom-top < 6) return null
             val crop = CropRegion(left,top,right-left+1,bottom-top+1)
             val pad = maxOf(6,maxOf(crop.width,crop.height)/4)
-            val x = maxOf(0,left-pad)
+            val x = maxOf(game.x,left-pad)
             // The upright part of a machine may rise above its ground footprint.
             val lift = if (obj.kind.plot || obj.kind == Place.ROAD || obj.kind == Place.WATER) 0
-                else minOf(top,maxOf(crop.height*3/4,crop.width/2))
+                else minOf(top-game.y,maxOf(crop.height*3/4,crop.width/2))
             val subject = CropRegion(left,top-lift,crop.width,crop.height+lift)
-            val y = maxOf(0,subject.y-pad)
-            val context = CropRegion(x,y,minOf(w,right+pad+1)-x,minOf(h,bottom+pad+1)-y)
+            val y = maxOf(game.y,subject.y-pad)
+            val context = CropRegion(x,y,minOf(game.x+game.width,right+pad+1)-x,minOf(game.y+game.height,bottom+pad+1)-y)
             return AnchorGeometry(cell,obj,pose,w,h,polygons,project(obj.footprint(plan.field,cell)),crop,context,pad,subject)
         }
     }

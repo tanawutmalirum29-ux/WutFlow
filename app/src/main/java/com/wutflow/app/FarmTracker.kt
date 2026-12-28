@@ -11,19 +11,31 @@ internal data class FarmReading(
     val level: CalibrationLevel = CalibrationLevel.TRACKED, val frozen: Boolean = false,
     val errorFraction: Double? = null, val corrections: Map<String,FarmPose> = emptyMap(),
     val recentAnchor: Boolean = false, val pendingBoard: BoardFrame? = null,
-    val closure: Boolean = false, val blocked: Boolean = false, val fitCells: Double? = null
+    val closure: Boolean = false, val blocked: Boolean = false, val fitCells: Double? = null,
+    private val continuous: Boolean = false
 ) {
     val ready get() = stable && calibrated && scaleSafe && !frozen
+    /** A moving grid is only a guide. Selection, teaching and actions still require ready. */
+    val drawable get() = calibrated && !frozen && (scaleSafe || (continuous && pose != null &&
+        pose.scale in .55..1.65 && (visible==null || boardMatched)))
     val calibrated get() = !blocked && (fitCells == null || fitCells <= .1) && pendingBoard == null && pose != null && confidence >= 75 && level != CalibrationLevel.CONFLICT && level != CalibrationLevel.PENDING && level != CalibrationLevel.LOST
-    val scaleSafe get() = zoomOK || (calibrated && (anchors > 0 || recentAnchor) && pose != null && (visible == null || boardMatched) && pose.scale in .55..1.65)
+    val scaleSafe get() = zoomOK || (calibrated && (anchors > 0 || recentAnchor || closure) &&
+        pose != null && (visible == null || boardMatched) && pose.scale in .55..1.65)
     val zoomOK get() = pendingBoard == null && pose != null && pose.scale in .98..1.02 && (visible == null || boardMatched)
 }
 
 /** One per projection, confined to the vision worker. No screenshot is kept between frames. */
-internal class FarmTracker(private val saved: BoardFrame? = null, private val restoring: Boolean = saved != null,
-                           private val hint: BoardFrame? = null, initialKeys: List<SceneKey> = emptyList()) {
+internal class FarmTracker(saved: BoardFrame? = null, private val restoring: Boolean = saved != null,
+                           private val hint: BoardFrame? = null, initialKeys: List<SceneKey> = emptyList(),
+                           private val useBoard: Boolean = true) {
     private val frames = Keyframes(initialKeys)
     val keyframes get() = frames.entries
+
+    /** On explicit teaching only. The caller has verified the pose and removed all overlays. */
+    fun remember(plan: FarmPlan, pose: FarmPose, frame: HarvestFrame, mask: FrameMask?) {
+        frames.add(plan,pose) { Scene.from(frame,mask,null,dense=true) }
+    }
+
     fun interrupt() {
         previous = null
         last = null
@@ -32,7 +44,7 @@ internal class FarmTracker(private val saved: BoardFrame? = null, private val re
     }
 
     private data class Key(val scene: Scene, val pose: FarmPose)
-    private var reference = saved
+    private var reference = saved.takeIf { useBoard }
     private var last: Key? = null
     private var first: Key? = null
     private var previous: FarmPose? = null
@@ -60,20 +72,26 @@ internal class FarmTracker(private val saved: BoardFrame? = null, private val re
         previousStamp = if (acting) stamp else null
         val overlay = previous?.let { drawn?.labelMask(it,frame.w,frame.h) }
         val scene = Scene.from(frame, mask, overlay)
+        val refiner = if (registry!=null) PatchRefiner(frame,mask,overlay) else null
         val prior = last
-        val local = prior?.scene?.match(scene,distributed=registry!=null)
-            ?: if (registry!=null && drawn==null) prior?.scene?.flowTo(frame,mask) else null
+        val local = prior?.scene?.match(scene,distributed=registry!=null,refiner=refiner)
+            ?: if (registry!=null) prior?.scene?.flowTo(frame,mask,overlay) else null
         var pose = local?.let { requireNotNull(prior).pose.then(it.pose) }
         var matches = local?.votes ?: 0
         // A hand-drawn outline is a search window, never a confirmed camera anchor.
-        val expected = if (reference == null) hint?.transform(pose ?: FarmPose()) else null
-        val board = if (expected == null) BoardVision.near(frame,mask,reference,pose,tick)
+        // New maps are defined by their fence and field. Never promote an incidental sign.
+        val boardEnabled = useBoard && (registry == null || registry.board != null || hint != null)
+        if (!boardEnabled) reference = null
+        val guide = hint.takeIf { boardEnabled && reference == null }
+        val expected = guide?.transform(pose ?: FarmPose())
+        val board = if (!boardEnabled) null
+            else if (expected == null) BoardVision.near(frame,mask,reference,pose,tick)
             else BoardVision.near(frame,mask,expected,FarmPose(),1)?.takeIf { BoardGuide.matches(expected,it) }
         val anchor = board?.let { reference?.align(it) }
         // A fast fling can remove all overlap. Never rebase the world on the new screen.
         if (pose == null && anchor == null && first != null && first !== prior) {
             val origin = requireNotNull(first)
-            origin.scene.match(scene,distributed=registry!=null)?.let {
+            origin.scene.match(scene,distributed=registry!=null,refiner=refiner)?.let {
                 traveled = 0.0
                 pose = origin.pose.then(it.pose)
                 matches = it.votes
@@ -85,15 +103,16 @@ internal class FarmTracker(private val saved: BoardFrame? = null, private val re
         if (anchor != null) votes += AnchorVote(anchor,7,true,10,fixed=true)
         val dense by lazy { Scene.from(frame,mask,overlay,dense=true) }
         // Match against a fixed observation instead of integrating incremental zoom indefinitely.
-        val loop = if (registry != null && drawn == null)
-            frames.find(pose ?: anchor) { dense } else null
+        // Reading clean keys is safe with labels masked. Writing keys still requires a clean frame.
+        val loop = if (registry != null)
+            frames.find(pose ?: anchor,refiner) { dense } else null
         if (loop != null) {
             pose = loop.pose
             matches = loop.votes
             traveled = 0.0
         }
         val prediction = pose
-        val hasObjects = registry != null && registry.landmarks.isNotEmpty()
+        val hasObjects = registry != null && registry.cameraLandmarks.isNotEmpty()
         if (hasObjects && (acting || prediction == null || still == 1 || tick%3 == 0 || lastFix == 0)) {
             val farm = requireNotNull(registry)
             val near = prediction ?: anchor
@@ -122,7 +141,7 @@ internal class FarmTracker(private val saved: BoardFrame? = null, private val re
             interrupt()
             return FarmReading(null,reference,board,false,0,false,confidence=0,
                 level=if (fix.level == CalibrationLevel.TRACKED) CalibrationLevel.LOST else fix.level,
-                pendingBoard=if (reference == null) hint else null)
+                pendingBoard=guide)
         }
         val old = previous
         val delta = old?.inverse()?.then(current)
@@ -175,9 +194,13 @@ internal class FarmTracker(private val saved: BoardFrame? = null, private val re
         if (registry!=null && drawn==null && still>=2 && confidence>=85 && !acting &&
             (fit==null || fit<=.1) && (anchor!=null || count>=2 || (loop!=null && loop.votes>=45)))
             frames.add(registry,current) { dense }
+        // Briefly bridge a gap between known areas for display only. The local matcher enforces
+        // spatial coverage before returning a distributed motion for a registered farm.
+        val continuous = registry!=null && !acting && lastFix>0 && traveled<=.4 &&
+            local!=null && local.votes>=20 && fit!=null && fit<=.075
         return FarmReading(current,reference,board,still >= 2,matches,anchor != null || acquired,lastMove,
             confidence,count,if (acquired) CalibrationLevel.LOCAL else fix.level,repeated >= 1,
-            residual?.div(frame.w),shifts,recent,if (reference == null) hint?.transform(current) else null,
-            closure=loop!=null,fitCells=fit)
+            residual?.div(frame.w),shifts,recent,if (reference == null) guide?.transform(current) else null,
+            closure=loop!=null,fitCells=fit,continuous=continuous)
     }
 }

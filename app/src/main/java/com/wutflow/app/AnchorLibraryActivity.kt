@@ -125,6 +125,11 @@ class AnchorLibraryActivity : Activity() {
                     if (plan != null) {
                         label(tr("ผังที่บันทึก • แตะสิ่งของเพื่อดูภาพ","Saved map • tap an object to view it"),17f)
                         add(FarmOverview(plan),dp(235))
+                        plan.alignment?.let { marks ->
+                            label(tr("รั้ว ","Fence ")+(marks.fenceEdges?.edges?.points?.size ?: 0)+
+                                tr(" จุด  •  แปลง "," edges  •  Field ")+(marks.fieldEdges?.edges?.points?.size ?: 0)+
+                                tr(" จุด  •  มุมภาพ "," edges  •  Views ")+plan.survey.keys.size,13f)
+                        }
                         label(tr("ฟ้า • จุดอ้างอิง     เขียว • แปลง     ส้ม • สิ่งของอื่น",
                             "Blue • landmarks     Green • plots     Orange • other items"),13f)
                     }
@@ -157,7 +162,7 @@ class AnchorLibraryActivity : Activity() {
         private val entries = plan.places.map { (origin,item) ->
             origin to item.cells(origin).map { plan.field.cell(it.col,it.row) }
         }
-        private val bounds = plan.field.outer.corners + plan.places.flatMap { (origin,item) ->
+        private val bounds = plan.field.outer.corners + plan.alignment?.fence?.corners.orEmpty() + plan.places.flatMap { (origin,item) ->
             item.footprint(plan.field,origin).corners
         }
         private val x0 = bounds.minOf { it.x }
@@ -188,6 +193,7 @@ class AnchorLibraryActivity : Activity() {
                 paint.color = ink
                 canvas.drawPath(diamond,paint)
             }
+            plan.alignment?.let { cell(it.fence,Color.rgb(84,206,255)) }
             val f = plan.field
             for (r in f.top..f.bottom) for (c in f.left..f.right) cell(f.cell(c,r),Color.rgb(38,113,87))
             for ((origin,shapes) in entries) {
@@ -295,8 +301,8 @@ class AnchorLibraryActivity : Activity() {
             notifyUser(tr("หยุดการจับภาพเดิมก่อนเปิดผัง","End the current capture first."))
             return
         }
-        notifyUser(if (plan?.restorable == true) tr("เปิดผังเดิมและหาตำแหน่ง ให้เห็นป้ายหรือสองจุดที่เคยสอน",
-            "Restore the farm. Show the board or two learned landmarks.")
+        notifyUser(if (plan?.restorable == true) tr("เปิดผังเดิม ให้เห็นรั้วกับแปลงหรือบริเวณที่เคยสอน",
+            "Restore the farm. Show the fence and field or a learned area.")
             else tr("แตะ W เพื่อตั้งค่าฟาร์ม","Open W to set up your farm."))
         startActivity(launch)
     }

@@ -32,6 +32,19 @@ internal class LivePlotOverlay(
     private var viewport = currentViewport()
     private var quad = viewport.defaultPlot()
     private var grid: FieldGrid? = null
+    private var rectangle = false
+    var moveAll = false
+    private var guides = emptyList<CalibrationQuad>()
+
+    fun measureOutline(q: CalibrationQuad,screen: Boolean,prior: List<CalibrationQuad>) {
+        grid = null
+        rectangle = screen
+        moveAll = false
+        quad = viewport.clamp(q)
+        guides = prior
+        refreshAll()
+    }
+
     val tiled get() = grid != null
     var board: BoardFrame? = null
         private set
@@ -155,6 +168,18 @@ internal class LivePlotOverlay(
 
             override fun onDraw(canvas: Canvas) {
                 super.onDraw(canvas)
+                for (guide in guides) {
+                    path.reset()
+                    for ((i,vertex) in guide.corners.map(viewport::local).withIndex()) {
+                        if (i==0) path.moveTo(vertex.x.toFloat(),vertex.y.toFloat())
+                        else path.lineTo(vertex.x.toFloat(),vertex.y.toFloat())
+                    }
+                    path.close()
+                    paint.style=Paint.Style.STROKE
+                    paint.strokeWidth=dp(2).toFloat()
+                    paint.color=Color.rgb(255,206,70)
+                    canvas.drawPath(path,paint)
+                }
                 val points = quad.corners.map(viewport::local)
                 if (points.size != 4) return
                 val tint = if (measurement().valid) Color.rgb(50, 255, 222) else Color.rgb(255, 177, 42)
@@ -164,7 +189,7 @@ internal class LivePlotOverlay(
                 path.close()
                 paint.style = Paint.Style.FILL
                 paint.color = tint
-                paint.alpha = 40
+                paint.alpha = if (rectangle) 8 else 40
                 canvas.drawPath(path, paint)
                 paint.style = Paint.Style.STROKE
                 paint.alpha = 255
@@ -335,11 +360,13 @@ internal class LivePlotOverlay(
         var downX = 0f
         var downY = 0f
         var anchor = viewport.pixel(quad.corners[index])
+        var downQuad = quad
         var downGrid = grid
         var downBoard = board
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    downQuad = quad
                     downGrid = grid
                     downBoard = board
                     downX = event.rawX
@@ -364,6 +391,23 @@ internal class LivePlotOverlay(
                     }
                     val next = viewport.fromScreen(anchor.x + (event.rawX - downX).roundToInt(),
                         anchor.y + (event.rawY - downY).roundToInt())
+                    if (moveAll) {
+                        quad = FieldGrid(downQuad).move(next.x-downQuad.corners[index].x,
+                            next.y-downQuad.corners[index].y,viewport).seed
+                        refreshAll()
+                        return@setOnTouchListener true
+                    }
+                    if (rectangle) {
+                        val opposite = downQuad.corners[(index+2)%4]
+                        val adjusted = runCatching {
+                            GameBounds(if (index==0 || index==3) next.x else opposite.x,
+                                if (index<2) next.y else opposite.y,
+                                if (index==1 || index==2) next.x else opposite.x,
+                                if (index>=2) next.y else opposite.y)
+                        }.getOrNull()
+                        if (adjusted!=null) { quad=adjusted.outline; refreshAll() }
+                        return@setOnTouchListener true
+                    }
                     val corners = quad.corners.toMutableList()
                     corners[index] = next
                     quad = CalibrationQuad(corners.toList())

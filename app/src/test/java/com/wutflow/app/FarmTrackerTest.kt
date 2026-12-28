@@ -168,6 +168,45 @@ class FarmTrackerTest {
         assertNull(ref.align(ref.copy(height=ref.height*.7)))
     }
 
+    @Test fun aVisibleOrderBoardNeverRebasesANewOrRestoredBoardlessMap() {
+        val f = scene().also { board(it) }
+        val sign = requireNotNull(BoardVision.find(f))
+        val setup = FarmTracker(hint=sign,useBoard=false)
+        val restored = FarmTracker(restoring=true)
+        repeat(4) {
+            val live = setup.read(f)
+            assertNull(live.reference)
+            assertNull(live.pendingBoard)
+            assertNull(live.visible)
+            assertFalse(live.boardMatched)
+            val cold = restored.read(f,registry=farm)
+            assertNull(cold.reference)
+            assertNull(cold.visible)
+            assertNull(cold.pose)
+        }
+        assertTrue(setup.read(f).ready)
+        assertTrue(FarmTracker(hint=sign).read(f,registry=farm).boardMatched)
+    }
+
+    @Test fun zoomUsesSeparationOfIndependentFenceAndFieldEvenWithoutContext() {
+        val camera = FarmPose(-.03,.07,1.08)
+        // Accurate at each matched centroid, with intentionally biased local scale.
+        fun vote(x: Double, y: Double, type: Place, bias: Double): AnchorVote {
+            val local = FarmPose(camera.x-bias*x,camera.y-bias*y,camera.scale+bias)
+            return AnchorVote(local,type.weight,false,10,type.name,center=AnchorCenter(x,y,type))
+        }
+        val pen = vote(.26,.31,Place.COW_PEN,.018)
+        val field = vote(.62,.65,Place.PLOT,-.012)
+        val fixed = AnchorConsensus.resolve(listOf(pen,field),null,w,h)
+        assertTrue(MapCheck.agrees(farm,camera,requireNotNull(fixed.pose)))
+        assertNull(AnchorConsensus.resolve(listOf(pen),null,w,h).pose)
+        assertNull(AnchorConsensus.resolve(listOf(pen,pen.copy(key="another",unique=true)),null,w,h).pose)
+        val moved = field.copy(pose=field.pose.copy(x=.3))
+        assertNull(AnchorConsensus.resolve(listOf(pen,moved),null,w,h).pose)
+        val sideways = field.copy(pose=field.pose.copy(y=field.pose.y+8.0/h))
+        assertEquals(CalibrationLevel.CONFLICT,AnchorConsensus.resolve(listOf(pen,sideways),null,w,h).level)
+    }
+
     @Test fun focusWaitsForFreshFramesAndReprojectsThePlantAndHarvestTarget() {
         val focus = FocusGuard()
         fun check(pose: FarmPose?, steady: Boolean) = focus.check(

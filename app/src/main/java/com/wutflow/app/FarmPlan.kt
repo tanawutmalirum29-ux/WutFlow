@@ -123,7 +123,8 @@ internal data class FarmPlan(
     val field: FieldGrid, val aspect: Double, val board: BoardFrame? = null,
     val places: Map<FarmCell, FarmObject> = emptyMap(),
     val mapId: String = java.util.UUID.randomUUID().toString(),
-    val survey: SurveySnapshot = SurveySnapshot()
+    val survey: SurveySnapshot = SurveySnapshot(),
+    val alignment: FarmAlignment? = null
 ) {
     // Use the same averaged basis as FieldGrid.at, including the measured skew.
     private val origin = field.at(0.0, 0.0)
@@ -175,9 +176,19 @@ internal data class FarmPlan(
     }
 
     val landmarks = places.filterValues { it.kind.weight > 0 && it.anchor?.usable == true }
+    val game get() = alignment?.game ?: GameBounds.FULL
+    val references by lazy { alignment?.references(this).orEmpty() }
+    val cameraLandmarks by lazy {
+        val edges = references.filter { it.second.anchor?.usable == true }
+        // A label on the same fence is not an independent second camera vote.
+        edges + landmarks.toList().filterNot { (at,item) ->
+            edges.any { (cell,reference) -> reference.overlaps(cell,at,item) }
+        }
+    }
     // A road, a single movable barn, or one crop with many edges is not a cold-start fix.
-    val restorable get() = board != null || (landmarks.size >= 2 &&
-        landmarks.values.any { it.kind.weight >= 4 } && landmarks.values.map { it.anchor?.key }.distinct().size >= 2)
+    val restorable get() = board != null || (alignment != null && survey.keys.isNotEmpty()) ||
+        (cameraLandmarks.size >= 2 && cameraLandmarks.any { it.second.kind.weight >= 4 } &&
+            cameraLandmarks.map { it.second.anchor?.key }.distinct().size >= 2)
     val wheatCells by lazy {
         buildSet {
             for (i in 0 until field.columns * field.rows) add(cellForIndex(i))
@@ -211,6 +222,7 @@ internal data class FarmPlan(
     /** Private map metadata only. This is separate from transferable screen calibrations and paths. */
     fun encode(): String {
         return JSONObject().put("version", 1).put("mapId",mapId).put("aspect", aspect)
+            .put("alignment",alignment?.json())
             .put("seed", JSONArray(field.seed.corners.map { JSONArray(listOf(it.x, it.y)) }))
             .put("bounds", JSONArray(listOf(field.top, field.bottom, field.left, field.right)))
             .put("board", board?.let { JSONArray(listOf(it.cx,it.cy,it.width,it.height)) } ?: JSONObject.NULL)
@@ -244,7 +256,8 @@ internal data class FarmPlan(
                 require(array.length() <= MAX_PLACES)
                 val id = json.optString("mapId","legacy-v4")
                 require(id.length in 1..64)
-                var plan = FarmPlan(field,json.getDouble("aspect"),board,mapId=id)
+                var plan = FarmPlan(field,json.getDouble("aspect"),board,mapId=id,
+                    alignment=json.optJSONObject("alignment")?.let(FarmAlignment::parse))
                 require(plan.usable)
                 for (i in 0 until array.length()) {
                     val a = array.getJSONArray(i)

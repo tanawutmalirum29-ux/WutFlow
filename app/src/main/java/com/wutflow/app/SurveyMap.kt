@@ -79,6 +79,21 @@ internal class SurveyMap(context: Context): View(context) {
             pen.color=Color.rgb(255,150,43)
             canvas.drawCircle(p.x/1e6f*sx,p.y/1e6f*scale,3*d,pen)
         }
+        plan.alignment?.let { marks ->
+            pen.style=Paint.Style.STROKE
+            pen.strokeWidth=1.4f*d
+            fun outline(q: CalibrationQuad,color: Int) {
+                pen.color=color
+                for (i in 0..3) {
+                    val a=q.corners[i]
+                    val b=q.corners[(i+1)%4]
+                    canvas.drawLine(a.x/1e6f*sx,a.y/1e6f*scale,b.x/1e6f*sx,b.y/1e6f*scale,pen)
+                }
+            }
+            outline(marks.fence,Color.rgb(255,216,89))
+            outline(plan.field.outer,Color.rgb(28,255,207))
+            pen.style=Paint.Style.FILL
+        }
         for ((c,item) in plan.places) {
             pen.color=if (item.anchor?.usable==true) Color.CYAN else Color.LTGRAY
             mark(c,2*d)
@@ -91,8 +106,10 @@ internal class SurveyMap(context: Context): View(context) {
             pen.style=Paint.Style.STROKE
             pen.strokeWidth=1.25f*d
             pen.color=Color.WHITE
-            canvas.drawRect(inv.x.toFloat()*sx,inv.y.toFloat()*scale,
-                (inv.x+inv.scale).toFloat()*sx,(inv.y+inv.scale).toFloat()*scale,pen)
+            val bounds=plan.game
+            fun x(edge: Int) = ((inv.x+edge/1e6*inv.scale)*sx).toFloat()
+            fun y(edge: Int) = ((inv.y+edge/1e6*inv.scale)*scale).toFloat()
+            canvas.drawRect(x(bounds.left),y(bounds.top),x(bounds.right),y(bounds.bottom),pen)
         }
         canvas.restore()
     }

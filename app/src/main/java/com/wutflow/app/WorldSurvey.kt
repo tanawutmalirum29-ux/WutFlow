@@ -174,9 +174,8 @@ internal class WorldSurvey(initial: SurveySnapshot) {
         val candidates = mutableMapOf<FarmCell,WheatVisualState>()
         val history = SurveyCodec.restrict(plan,memory)
         val crops = history.crops.toMutableMap()
-        val footprint = listOf(0,1000000).flatMap { x ->
-            listOf(0,1000000).map { y -> plan.cellAt(CalibrationPoint(x,y),pose) }
-        }
+        val game = plan.game.pixels(w,h)
+        val footprint = plan.game.outline.corners.map { plan.cellAt(it,pose) }
         val left = footprint.minOf { it.col }-1
         val right = footprint.maxOf { it.col }+1
         val top = footprint.minOf { it.row }-1
@@ -184,7 +183,8 @@ internal class WorldSurvey(initial: SurveySnapshot) {
         if ((right-left+1L)*(bottom-top+1L) !in 1..12000L) { pause(); return null }
         fun pixel(p: CalibrationPoint) = OverlayPoint((p.x*w.toDouble()/1e6).roundToInt(),
             (p.y*h.toDouble()/1e6).roundToInt())
-        val center = plan.cellAt(CalibrationPoint(500000,500000),pose)
+        val bounds=plan.game
+        val center = plan.cellAt(CalibrationPoint((bounds.left+bounds.right)/2,(bounds.top+bounds.bottom)/2),pose)
         for (r in top..bottom) for (c in left..right) {
             val cell = FarmCell(c,r)
             val corners = pose.project(plan.field.cell(c,r)).corners.map(::pixel)
@@ -192,8 +192,9 @@ internal class WorldSurvey(initial: SurveySnapshot) {
             val x1 = corners.maxOf { it.x }
             val y0 = corners.minOf { it.y }
             val y1 = corners.maxOf { it.y }
-            if (x1<0 || x0>=w || y1<0 || y0>=h) continue
-            if (x0<w/12 || y0<h/10 || x1>=w-w/12 || y1>=h-h/8 ||
+            if (x1<game.x || x0>=game.x+game.width || y1<game.y || y0>=game.y+game.height) continue
+            if (x0<game.x+game.width/12 || y0<game.y+game.height/10 ||
+                x1>=game.x+game.width-game.width/12 || y1>=game.y+game.height-game.height/8 ||
                 (mask!=null && x1>=mask.left && x0<=mask.right && y1>=mask.top && y0<=mask.bottom)) {
                 if (cell in plan.wheatCells) obscured += cell
                 continue
