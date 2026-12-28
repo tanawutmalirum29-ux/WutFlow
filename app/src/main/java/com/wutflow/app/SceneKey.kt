@@ -68,6 +68,23 @@ internal class Keyframes(initial: List<SceneKey>) {
             c !in plan.wheatCells && plan.owner(c)==null &&
                 plan.references.none { (origin,item) -> item.contains(origin,c) }
         }
+        store(pose,source,points)
+    }
+
+    fun add(pose: FarmPose, source: Scene, objects: List<Detection>) {
+        if (entries.any { distance(it.pose,pose)<.18 }) return
+        val points = source.points.filter { pt ->
+            objects.none {
+                val b = it.box
+                if (it.shape!=null) it.shape.covers(pt.x,pt.y)
+                else abs(pt.x-b.cx*source.w)<=b.width*source.w/2+9 &&
+                    abs(pt.y-b.cy*source.h)<=b.height*source.h/2+9
+            }
+        }
+        store(pose,source,points)
+    }
+
+    private fun store(pose: FarmPose, source: Scene, points: List<Feature>) {
         if (points.size<48) return
         val n = minOf(points.size,SceneKey.POINTS)
         val sparse = Scene(source.w,source.h,List(n) { points[it*points.size/n] })

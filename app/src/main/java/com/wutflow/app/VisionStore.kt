@@ -142,8 +142,19 @@ internal class VisionStore(private val farm: FarmStore) {
 
     /** A manually cropped preview has no camera calibration and no farm coordinates. */
     fun teachPhoto(root: File, frame: HarvestFrame, label: Identity, release: VisionRelease) {
+        require(label.state == "preview")
+        saveConfirmed(root,frame,label,release)
+    }
+
+    /** The caller must show this exact crop and receive an explicit type confirmation. */
+    fun teachLive(root: File, frame: HarvestFrame, label: Identity, release: VisionRelease) {
+        require(label.state.isEmpty() && label.kind!=Place.MENU)
+        saveConfirmed(root,frame,label,release)
+    }
+
+    private fun saveConfirmed(root: File, frame: HarvestFrame, label: Identity, release: VisionRelease) {
         val quality = frame.sharpness()
-        require(quality >= .1 && label.state == "preview")
+        require(quality >= .1)
         val example = VectorSample(label,release.engine.extract(frame),quality)
         val existing = list(release.key)
         require(existing.size < 4096 && existing.none { it.sample.vector.dot(example.vector) >= .999 })

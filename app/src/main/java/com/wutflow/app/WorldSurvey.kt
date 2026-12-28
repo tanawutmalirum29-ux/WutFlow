@@ -97,6 +97,14 @@ internal object WheatReader {
         if (width<20 || height<12 || center.x-width/2<0 || center.y-height/2<0 ||
             center.x+width/2>=frame.w || center.y+height/2>=frame.h) return null
         if (PlantVision.selected(frame,center,width,height)) return null
+        val predicted = if (model.labels.size<2) null else model.predict(
+            ObjectFeatures.describe(frame,listOf(GridPolygon(cell,corners))))
+        return evidence(frame,center,width,height,predicted,dense=false)
+    }
+
+    // Also used by automatic proposals, after the caller has checked the box.
+    fun evidence(frame: HarvestFrame, center: OverlayPoint, width: Int, height: Int,
+                 predicted: Place? = null, dense: Boolean=true): CropEvidence? {
         var gold = 0
         var green = 0
         var soil = 0
@@ -104,36 +112,50 @@ internal object WheatReader {
         var hi = 0
         var lo = 255
         var textured = 0
-        for (v in -5..5) {
+        // Grass beside a fence also contains green and brown pixels. A growing patch
+        // must show shoots interspersed with soil across its width.
+        val bands = IntArray(12)
+        // Auto boxes are cheap enough to sample densely. A narrow row of shoots can
+        // fall between every pair of fixed sample columns after a small zoom.
+        val rx = if (dense) (width/3).coerceIn(8,80) else 8
+        val ry = if (dense) (height*5/18).coerceIn(5,45) else 5
+        for (v in -ry..ry) {
             var previous = -1
-            for (u in -8..8) {
-                if (abs(u)+abs(v)>8) continue
-                val x = center.x+u*width/24
-                val y = center.y+v*height/18
+            for (u in -rx..rx) {
+                if (abs(u)*8*ry+abs(v)*5*rx>8*rx*ry) continue
+                val x = center.x+u*width/(3*rx)
+                val y = center.y+v*height*5/(18*ry)
                 val rgb = frame.rgb[y*frame.w+x]
                 val r = rgb shr 16 and 255
                 val g = rgb shr 8 and 255
                 val b = rgb and 255
                 n++
                 if (HarvestVision.wheat(rgb)) gold++
-                if (g>r+14 && g>b+30 && g>65) green++
-                if (r in 97..237 && g in 33..144 && r-g in 42..142 && g-b in 14..91) soil++
+                val band = (u+rx)*4/(2*rx+1)
+                bands[band]++
+                if (g>r+14 && g>b+30 && g>65) {
+                    green++
+                    bands[4+band]++
+                }
+                if (r in 97..237 && g in 33..144 && r-g in 42..142 && g-b in 14..91) {
+                    soil++
+                    bands[8+band]++
+                }
                 hi = maxOf(hi,g)
                 lo = minOf(lo,g)
                 if (previous>=0 && abs(previous-g)>=14) textured++
                 previous = g
             }
         }
-        val predicted = if (model.labels.size<2) null else model.predict(
-            ObjectFeatures.describe(frame,listOf(GridPolygon(cell,corners))))
         if (predicted != null && !predicted.plot) return null
         val result = when {
-            gold*100 >= n*63 && hi-lo>=22 && textured>=7 ->
+            gold*100 >= n*63 && hi-lo>=22 && textured*127>=7*n ->
                 CropEvidence(WheatVisualState.READY,gold*100/n)
             PlantVision.isSoil(frame,center,width,height) ->
                 CropEvidence(WheatVisualState.EMPTY,soil*100/n)
-            green*100>=n*18 && gold*100<n*16 && textured>=10 &&
-                (soil*100>=n*12 || predicted==Place.GROWING) ->
+            green*100>=n*18 && gold*100<n*16 && textured*127>=10*n &&
+                (soil*100>=n*12 || predicted==Place.GROWING) &&
+                (!dense || (0..3).all { minOf(bands[4+it],bands[8+it])*20>=bands[it] }) ->
                 CropEvidence(WheatVisualState.GROWING,green*100/n)
             else -> return null
         }

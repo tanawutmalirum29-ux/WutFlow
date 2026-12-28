@@ -9,9 +9,10 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal enum class HarvestMode { AUTO, INSPECT, ONE_PASS, PLANT, MAP, LEARN }
+internal enum class HarvestMode { AUTO, INSPECT, ONE_PASS, PLANT, MAP, LEARN, VISION }
 internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val thai: Boolean,
-                              var mode: HarvestMode = HarvestMode.AUTO, var farm: FarmPlan? = null) {
+                              var mode: HarvestMode = HarvestMode.AUTO, var farm: FarmPlan? = null, val vision: VisionRun? = null) {
+    init { require((mode==HarvestMode.VISION)==(vision!=null)) }
     var restoring = false
     var staging = false
     var initializing = false
@@ -54,7 +55,8 @@ internal class HarvestRunner(
     private val stop: (String) -> Unit,
     private val hybrid: HybridVision = HybridVision(),
     private val selection: SmartSelection? = null
-) {
+) : LiveRunner {
+    init { require(request.vision==null) }
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val search = MapSearch()
@@ -113,7 +115,7 @@ internal class HarvestRunner(
 
     private fun pausedForName(at: Long) = request.mode==HarvestMode.MAP && request.nameEdit.paused(at)
 
-    fun start() {
+    override fun start() {
         if (readOnly) { next(650); return }
         HarvestAccess.onLost = { end(lost) }
         HarvestAccess.onWindowChange = {
@@ -124,7 +126,7 @@ internal class HarvestRunner(
         next(450)
     }
 
-    fun close() {
+    override fun close() {
         if (closed) return
         closed = true
         request.wake = null
@@ -196,7 +198,7 @@ internal class HarvestRunner(
             else tr("จำขอบแล้ว ","Learned edges • ") + sample.pictures.size + tr(" ภาพ"," images"))
     }
 
-    fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int) {
+    override fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int) {
         if (valid() && pausedForName(requestedAt)) { bitmap.recycle(); next(200); return }
         if (!valid() || (!readOnly && !HarvestAccess.foreground())) { bitmap.recycle(); end(lost); return }
         if (displayWidth <= displayHeight || (width > 0 && (width != displayWidth || height != displayHeight)) ||

@@ -130,12 +130,12 @@ class VisionMemoryActivity : Activity() {
             tr("ภาพส่วนตัว","Photos")+" ${rows.count { it.image != null }}\n"+
             tr("เวกเตอร์ส่วนกลาง","Global vectors")+" ${release.global.samples.size} · "+
             tr("ส่วนตัว","Personal")+" ${rows.size} · ~${data.used/1024} KiB")
-        if (state.index.samples.isEmpty()) label(tr("ยังไม่มีตัวอย่าง เปิดผัง เลือกกริด แล้วตรวจชื่อก่อนยืนยัน",
-            "No examples yet. Open the map, select cells and confirm an object."))
+        if (state.index.samples.isEmpty()) label(tr("ยังไม่มีตัวอย่าง แตะ W เลือกสำรวจฟาร์ม แล้วสอน AI จากภาพที่ยังไม่รู้จัก",
+            "No examples yet. Choose Survey farm in W and teach an unknown crop."))
         button(tr("ทดสอบจากภาพในเครื่อง","Test local image"),primary=true) { picker(1) }
         button(tr("สอนจากภาพพรีวิวคอกสัตว์","Teach from a pen layout preview")) { picker(5) }
-        label(tr("ทดสอบใช้ภาพตัด 1 วัตถุ • หากเป็นภาพเต็มจอ ให้เปิดหน้าสอน ลากกรอบ แล้วแตะทดสอบก่อนบันทึก",
-            "Test one cropped object. For full screenshots open Teach, draw a box and tap Test before saving."),13f)
+        label(tr("เลือกรูปแปลงนา เมนูเมล็ดพันธุ์ เคียว เตาอบ หรือโรงผลิตนม • ไม่บันทึกรูปหรือตำแหน่ง",
+            "Choose a field, seed picker, sickle, bakery or dairy image. Photos and positions are not saved."),13f)
         for (type in release.global.samples.distinctBy { it.label.id }) {
             val stateName = if (type.label.state == "preview") tr("พรีวิว","Preview") else type.label.state
             label(tr("ส่วนกลาง • ","Global • ")+type.label.name(thai)+" · "+stateName)
@@ -352,11 +352,47 @@ class VisionMemoryActivity : Activity() {
         runCatching { startActivityForResult(intent,code) }.onFailure { status.text = tr("ไม่มีตัวเลือกไฟล์","No file picker") }
     }
 
+    private fun testImage(uri: android.net.Uri) {
+        busy = true
+        status.text = tr("กำลังตรวจภาพ…","Checking image…")
+        VisionBrain.task(this,{ app,state ->
+            val frame = requireNotNull(app.contentResolver.openInputStream(uri)).use(::readObject)
+            val photo = PhotoReview.inspect(frame,thai)
+            if (photo!=null) return@task photo to tr("ตรวจภาพแล้ว · ไม่บันทึก","Checked · no data saved")
+            val engine = state.release.engine
+            val found = state.index.search(state.release.key,engine.extract(frame))
+            val text = found.best?.name(thai) ?: if (found.choices.isEmpty()) tr("ไม่รู้จัก","Unknown")
+                else tr("ไม่แน่ใจ","Uncertain")
+            null to (text+"\n"+found.choices.joinToString("\n") {
+                it.label.name(thai)+" · cosine "+String.format(Locale.US,"%.3f",it.cosine)
+            }+"\n"+String.format(Locale.US,"%.1f ms · native heap %d KiB",engine.elapsedMs,
+                android.os.Debug.getNativeHeapAllocatedSize()/1024))
+        }) { task ->
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                busy = false
+                task.onSuccess { (review,message) ->
+                    status.text = message
+                    (body.parent as ScrollView).scrollTo(0,0)
+                    if (review!=null) {
+                        val content = ScrollView(this).apply { addView(review.view(this@VisionMemoryActivity,thai)) }
+                        AlertDialog.Builder(this).setView(content).setPositiveButton(tr("ปิด","Close"),null)
+                            .show().window?.setLayout(-1,-2)
+                    }
+                }.onFailure { status.text = tr("อ่านไฟล์ภาพไม่ได้","Could not read image") }
+            }
+        }
+    }
+
     @Deprecated("Activity document picker callback")
     override fun onActivityResult(request: Int,result: Int,data: Intent?) {
         super.onActivityResult(request,result,data)
         val uri = data?.data ?: return
         if (result != RESULT_OK || uri.scheme != "content" || (!developer && request !in listOf(1,5))) return
+        if (request == 1) {
+            testImage(uri)
+            return
+        }
         if (request == 5) {
             busy = true
             VisionBrain.task(this,{ app,state ->
@@ -377,17 +413,6 @@ class VisionMemoryActivity : Activity() {
             val key = state.release.key
             val rows = state.personal.filter { it.row in ids }
             when (request) {
-                1 -> {
-                    val frame = requireNotNull(resolver.openInputStream(uri)).use(::readObject)
-                    val engine = state.release.engine
-                    val found = state.index.search(key,engine.extract(frame))
-                    val text = found.best?.name(thai) ?: if (found.choices.isEmpty()) tr("ไม่รู้จัก","Unknown")
-                        else tr("ไม่แน่ใจ","Uncertain")
-                    text+"\n"+found.choices.joinToString("\n") {
-                        it.label.name(thai)+" · cosine "+String.format(Locale.US,"%.3f",it.cosine)
-                    }+"\n"+String.format(Locale.US,"%.1f ms · native heap %d KiB",engine.elapsedMs,
-                        android.os.Debug.getNativeHeapAllocatedSize()/1024)
-                }
                 2,3 -> {
                     require(rows.isNotEmpty() && rows.size == ids.size)
                     requireNotNull(resolver.openOutputStream(uri,"wt")).use { out ->

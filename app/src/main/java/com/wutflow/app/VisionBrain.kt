@@ -59,6 +59,14 @@ internal object VisionBrain {
         }
     }
 
+    /** No preview embeddings in live scenes. Never infer a transient state from a class match. */
+    fun matchLive(frame: HarvestFrame, box: CropRegion): Neighbors? = synchronized(lock) {
+        val current = state ?: return null
+        val index = current.live
+        if (index.samples.isEmpty()) return null
+        index.search(index.key,current.release.engine.extract(frame,box))
+    }
+
     /** Only a deliberate selection can consult empty-pen layout previews. */
     fun inspect(frame: HarvestFrame, geometry: AnchorGeometry, ground: Boolean? = null): Neighbors? =
         synchronized(lock) {

@@ -1,12 +1,14 @@
 # WutFlow — แผนพัฒนา
-รุ่น 0.6.0 ตั้งค่าจาก W โดยระบุขอบคอกวัว กริดข้าวหนึ่งช่อง และแปลงนาใหญ่ กู้ผังจากจุดเด่นและพื้นหลังที่จำไว้ แยกร่างจากผังหลัก มีแผนที่ย่อและการอ่านข้าวรายช่อง ดู [เกณฑ์ตรวจรับและขอบเขตผลทดสอบ](SMART_MAPPING_TH.md)
+0.6.1 Vision Agent เพิ่มการตรวจภาพและจำวัตถุโดยไม่ตั้งกริด ดู [ขอบเขตและแผนตรวจรับ](VISION_AGENT_TH.md)
+
+ผังเดิมรุ่น 0.6.0 อยู่ใน Debug ตั้งค่าจาก W โดยระบุขอบคอกวัว กริดข้าวหนึ่งช่อง และแปลงนาใหญ่ กู้ผังจากจุดเด่นและพื้นหลังที่จำไว้ แยกร่างจากผังหลัก มีแผนที่ย่อและการอ่านข้าวรายช่อง ดู [เกณฑ์ตรวจรับและขอบเขตผลทดสอบ](SMART_MAPPING_TH.md)
 
 ## เป้าหมาย
 แอป Android อเนกประสงค์สำหรับอ่านภาพหน้าจอ สร้าง workflow แบบไม่ใช้ AI และควบคุมการสัมผัสที่ผู้ใช้อนุญาต เน้น Hay Day เป็นโปรไฟล์แรก แต่ไม่ผูก core กับเกมใด ไม่ใช้ API เกม ไม่รูท ไม่แก้ APK ไม่ส่งภาพออกเครื่องโดยปริยาย
 [ข้อกำหนดของ Supercell](https://supercell.com/en/terms-of-service/) ห้ามใช้บอต การใช้งานอัตโนมัติอาจทำให้บัญชีถูกระงับ ควรตรวจกรอบและผลตรวจภาพสดโดยไม่แตะก่อนเสมอ
 
 ## สถาปัตยกรรม
-- Kotlin native, Android SDK, UI ภาษาไทย/อังกฤษ, package com.wutflow.app, version 0.6.0, minSdk 26
+- Kotlin native, Android SDK, UI ภาษาไทย/อังกฤษ, package com.wutflow.app, version 0.6.1, minSdk 26
 - Capture: MediaProjection + foreground service, ขอความยินยอมตาม Android แต่ละรุ่น; หยุดเมื่อสิทธิ์ถูกถอนหรือจอล็อก; ไม่บันทึกภาพโดยอัตโนมัติ
 - Vision: pixel/color, ROI, template matching, multi-scale แบบจำกัดช่วง, confidence threshold; ใช้ OpenCV เฉพาะส่วนจำเป็น; OCR แบบ on-demand
 - Rule engine: state machine, conditions AND/OR, wait, timeout, bounded repeat, branch, cancellation, dry-run; ไม่มีการรันโค้ด arbitrary จากโปรไฟล์นำเข้า

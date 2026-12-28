@@ -86,7 +86,7 @@ object PlantVision {
 
     // Wheat is the gold diagonal ear above the selected tile. Require the pale quantity
     // badge with dark numerals to its left and the down-right arrow, and reject green husks.
-    private fun seedIcon(f: HarvestFrame,p: OverlayPoint): OverlayPoint? {
+    internal fun seedIcon(f: HarvestFrame,p: OverlayPoint): OverlayPoint? {
         var best = 0
         var seed: OverlayPoint? = null
         for (u in maxOf(7,f.h/24)..f.h/13) {

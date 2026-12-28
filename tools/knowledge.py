@@ -17,7 +17,7 @@ DEFAULTS = {"high": 0.85, "medium": 0.66, "margin": 0.07}
 MAX = 2048
 DATA = {"labels.json", "objects.json", "embeddings.bin"}
 RELEASE = DATA | {"model.tflite", "preprocessing.json", "thresholds.json", "LICENSE"}
-KINDS = set("PLOT HOUSE BOARD BARN SILO MACHINE PEN COW_PEN CHICKEN_PEN TREE STORAGE SHOP ROAD WATER OTHER SOIL RIPE GROWING FEED_MILL BAKERY TRUCK MENU".split())
+KINDS = set("PLOT HOUSE BOARD BARN SILO MACHINE PEN COW_PEN CHICKEN_PEN TREE STORAGE SHOP ROAD WATER OTHER SOIL RIPE GROWING FEED_MILL BAKERY TRUCK MENU TOMATO".split())
 
 
 def check(ok, message):

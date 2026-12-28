@@ -34,6 +34,7 @@
             android:theme="@style/Theme.WutFlow.CaptureConsent"
             android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.capture" />
+        <activity android:name=".VisionDemoActivity" android:exported="false" />
         <activity android:name=".GameLibraryActivity" android:exported="false" />
         <activity android:name=".ZoomCheckActivity" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden" />

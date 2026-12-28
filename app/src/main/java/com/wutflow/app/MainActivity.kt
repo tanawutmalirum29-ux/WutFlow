@@ -254,13 +254,16 @@ class MainActivity : Activity() {
         } else {
             content.addBlock(ui.banner(), 14)
             val running = FloatingOverlayService.isRunning()
-            card(content, tr("ผังฟาร์มและ AI", "Farm map and AI") + "  ·  " + BuildConfig.VERSION_NAME) {
-                addBlock(label(tr("แตะ W → ผังฟาร์ม วัดรั้วคอกวัวและแปลงข้าวครั้งแรก กริดจะตามภาพเมื่อคุณเลื่อนหรือซูม",
-                    "Tap W → Farm map. Measure a fence and field once. The grid follows your pan and zoom."), 15f, subtle), 14)
+            card(content, "WutFlow Vision  ·  ${BuildConfig.VERSION_NAME}") {
+                addBlock(label(tr("เลือกข้าวสาลีหรือสำรวจฟาร์มที่ W แล้วเลื่อนและซูมเอง แตะ W อีกครั้งเพื่อดูวัตถุที่พบ",
+                    "Choose Wheat or Survey farm in W. Pan and zoom manually, then tap W to review detections."), 15f, subtle), 14)
                 addBlock(button(if (running) tr("กลับเข้า Hay Day", "Return to Hay Day")
                     else tr("เปิด W และเข้าเกม", "Open W and game"), true) {
                     if (running) enterGame() else startOverlay()
                 }.apply { isEnabled = !startingOverlay }, 0)
+                addBlock(button(tr("ทดลองฟาร์มจำลอง","Try farm simulation")) {
+                    startActivity(Intent(this@MainActivity,VisionDemoActivity::class.java).putExtra("thai",thai))
+                })
                 addBlock(button(tr("ความจำ AI","AI memory")) {
                     startActivity(Intent(this@MainActivity,VisionMemoryActivity::class.java))
                 })
@@ -274,8 +277,8 @@ class MainActivity : Activity() {
                 addBlock(label((if (overlay) "✓  " else "1.  ") + tr("แสดง W เหนือเกม", "Display W over the game"), 15f, ink, true))
                 if (!overlay) addBlock(button(tr("อนุญาตหน้าต่างลอย", "Allow overlay")) { requestPermission() })
                 addBlock(label((if (access) "✓  " else "2.  ") + tr("การช่วยเหลือพิเศษ • WutFlow", "Accessibility • WutFlow"), 15f, ink, true))
-                addBlock(label(tr("W ตรวจว่า Hay Day อยู่ด้านหน้าและวิเคราะห์ภาพสดในเครื่อง เก็บเฉพาะภาพจุดอ้างอิงที่กดยืนยัน ขณะล็อกผังจะติดตามกล้องต่อเนื่อง การแตะและลากในเกมเกิดเฉพาะเมื่อสั่งเก็บหรือปลูก",
-                    "W checks that Hay Day is in front. Grid lock tracks the camera locally and saves only confirmed landmark crops. Only harvest and sow actions send gestures."), 13f, subtle))
+                addBlock(label(tr("W ตรวจว่า Hay Day อยู่ด้านหน้าและอ่านภาพในเครื่อง เก็บตำแหน่งและลักษณะภาพเพื่อจำฟาร์ม บันทึกภาพตัดเมื่อคุณยืนยันสอน AI เท่านั้น โหมดทั่วไปไม่แตะเกม",
+                    "W checks that Hay Day is in front. Positions and visual features stay on this device. Only confirmed crops are saved. General mode sends no game input."), 13f, subtle))
                 addBlock(button(tr("ตั้งค่าการช่วยเหลือพิเศษ", "Accessibility settings")) {
                     runCatching { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                         .onFailure { Toast.makeText(this@MainActivity, tr("เปิดการตั้งค่า Android ด้วยตนเอง", "Open Android settings manually"), Toast.LENGTH_LONG).show() }
@@ -283,9 +286,6 @@ class MainActivity : Activity() {
             }
             content.addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
                 startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
-            })
-            content.addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
-                startActivity(Intent(this,AnchorLibraryActivity::class.java))
             })
             content.addBlock(label(tr("ใช้ใน Android เครื่องเดียวกับเกม • การเล่นอัตโนมัติอาจทำให้บัญชีเกมถูกระงับ",
                 "Install on the same Android device as the game. Automation may result in account suspension."), 13f, subtle))

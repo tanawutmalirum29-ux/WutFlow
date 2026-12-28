@@ -37,9 +37,9 @@ internal enum class Place(val th: String, val en: String, val weight: Int, val d
     ROAD("ถนน", "Road",1), WATER("น้ำ", "Water",1), OTHER("อื่น ๆ", "Other",1),
     SOIL("ดินว่าง", "Soil",0), RIPE("ข้าวสุก", "Ripe wheat",0), GROWING("กำลังโต", "Growing",0),
     FEED_MILL("เครื่องผลิตอาหาร","Feed mill",5), BAKERY("เตาอบ","Bakery",5), TRUCK("รถส่งของ","Truck",0),
-    MENU("เมนู","Menu",0);
+    MENU("เมนู","Menu",0), TOMATO("มะเขือเทศ","Tomato",0);
 
-    val plot get() = this == PLOT || this == SOIL || this == RIPE || this == GROWING
+    val plot get() = this == PLOT || this == SOIL || this == RIPE || this == GROWING || this == TOMATO
 }
 
 internal data class FarmObject(val kind: Place, val columns: Int = 1, val rows: Int = 1,

@@ -4,8 +4,11 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Bounding box of the four painted rails, excluding the feet and wooden ledge. */
-internal data class BoardFrame(val cx: Double, val cy: Double, val width: Double, val height: Double) {
-    fun transform(pose: FarmPose) = BoardFrame(cx * pose.scale + pose.x, cy * pose.scale + pose.y,
+internal typealias BoardFrame = ObjectBox
+
+/** Normalized to the image or to the first camera view in world space. */
+internal data class ObjectBox(val cx: Double, val cy: Double, val width: Double, val height: Double) {
+    fun transform(pose: FarmPose) = ObjectBox(cx * pose.scale + pose.x, cy * pose.scale + pose.y,
         width * pose.scale, height * pose.scale)
 
     fun align(live: BoardFrame): FarmPose? {

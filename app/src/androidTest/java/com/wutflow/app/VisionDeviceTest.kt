@@ -16,6 +16,92 @@ class VisionDeviceTest {
     private val identity = Identity("test.sunflower","ทานตะวัน","Sunflower","flower",Place.OTHER)
     private fun photo(name: String) = File(app.filesDir,name).inputStream().use(::readObject)
 
+    @Test fun visionAgentKeepsAutomaticMapSeparateFromConfirmedLearning() {
+        val suffix = java.util.UUID.randomUUID().toString()
+        val mapName = "map-$suffix.db"
+        val samples = "samples-$suffix.db"
+        val photos = File(app.cacheDir,suffix)
+        try {
+            val agent = VisionAgent(ObjectAtlas(),VisionTask.SURVEY)
+            val frame = FarmSimulation().render()
+            agent.observe(frame,null,0L,1000L)
+            val report = agent.observe(frame,null,600L,1600L)
+            ObjectAtlasStore(app,mapName).use { it.save(report.atlas) }
+            val restored = ObjectAtlasStore(app,mapName).use { it.load() }
+            assertEquals(4,restored.objects.size)
+            assertTrue(restored.keys.isNotEmpty())
+            val unknown = report.scan!!.objects.single { it.label==null }
+            val crop = frame.cut(unknown.box)
+            val repo = VisionReleases(app)
+            repo.open(repo.original).use { release ->
+                FarmStore(app,samples).use { db ->
+                    val store = VisionStore(db)
+                    assertTrue(store.list(release.key).isEmpty())
+                    val label = release.global.labels.first { it.kind==Place.BARN }.copy(state="")
+                    store.teachLive(photos,crop,label,release)
+                    val state = VisionState(release,store.list(release.key))
+                    assertEquals(1,state.personal.size)
+                    val vector = release.engine.extract(frame,unknown.box.crop(frame))
+                    assertEquals(label,state.live.search(release.key,vector).best)
+                    assertTrue(state.live.samples.none { it.label.state=="preview" })
+                    assertTrue(runCatching { store.teachLive(photos,crop,label,release) }.isFailure)
+                    ObjectAtlasStore(app,mapName).use { it.reset(); assertTrue(it.load().objects.isEmpty()) }
+                    assertEquals(1,store.list(release.key).size)
+                }
+            }
+        } finally {
+            app.deleteDatabase(mapName)
+            app.deleteDatabase(samples)
+            photos.deleteRecursively()
+        }
+    }
+
+    /** Exercise the same JPEG decoder used by Test local image. No photos in the test APK. */
+    @Test fun machinePhotos() {
+        assumeTrue(args.getString("phase")=="machines")
+        for ((file,state) in listOf("bread" to MachineVision.BREAD,"empty" to MachineVision.EMPTY,
+            "menu" to MachineVision.MENU,"dairy1" to "","dairy2" to MachineVision.MENU,"dairy3" to "")) {
+            val frame = photo("machine-$file.jpg")
+            val menu = ProductionMenu.find(frame,null)
+            assertEquals(file,state==MachineVision.MENU,menu!=null)
+            val result = MachineVision.detect(frame,null,menu,photo=true).singleOrNull()
+            val expected = if (file.startsWith("dairy")) "machine.dairy" else "machine.bakery"
+            assertEquals(file,expected,result?.label?.id)
+            assertEquals(file,state,result?.label?.state)
+        }
+    }
+
+    @Test fun fieldPhotos() {
+        assumeTrue(args.getString("phase")=="fields")
+        for (i in 1..7) {
+            val frame = photo("field-$i.jpg")
+            val result = requireNotNull(PhotoReview.inspect(frame,true)) { "Unknown photo $i" }
+            if (i==1) {
+                assertEquals(mapOf(Place.SOIL to 2,Place.RIPE to 1,Place.TOMATO to 2),
+                    result.hits.groupingBy { it.label?.kind }.eachCount())
+                if (args.getString("capture")=="review") {
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                        val view = result.view(app,true)
+                        val width = app.resources.displayMetrics.widthPixels
+                        view.measure(android.view.View.MeasureSpec.makeMeasureSpec(width,android.view.View.MeasureSpec.EXACTLY),0)
+                        view.layout(0,0,view.measuredWidth,view.measuredHeight)
+                        val image = android.graphics.Bitmap.createBitmap(width,view.measuredHeight,android.graphics.Bitmap.Config.ARGB_8888)
+                        try {
+                            view.draw(android.graphics.Canvas(image))
+                            File(app.cacheDir,"field-review.png").outputStream().use {
+                                check(image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+                            }
+                        } finally { image.recycle() }
+                    }
+                }
+            } else {
+                assertTrue("Unexpected marks $i",result.hits.isEmpty())
+                val expected = if (i==7) "เคียว" else "${i-1}/5"
+                assertTrue("$i -> ${result.note}",result.note.contains(expected))
+            }
+        }
+    }
+
     @Test fun bundledReleaseOpens() {
         val repo = VisionReleases(app)
         repo.open(repo.original).use {

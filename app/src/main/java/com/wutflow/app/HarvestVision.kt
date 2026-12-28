@@ -231,7 +231,7 @@ object HarvestVision {
         return blue > 171 && g > 166 && a > 156 && a-blue < 26 && abs(a-g)<42
     }
 
-    private fun sickle(f: HarvestFrame, l: Int, t: Int, r: Int, b: Int): OverlayPoint? {
+    internal fun sickle(f: HarvestFrame, l: Int, t: Int, r: Int, b: Int): OverlayPoint? {
         var best = 0
         var handle: OverlayPoint? = null
         for (radius in max(8,f.h/25)..min(f.h/8,f.w/12) step 2) {

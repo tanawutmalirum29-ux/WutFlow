@@ -210,7 +210,7 @@ class ScreenCaptureService : Service() {
     private val writer = Executors.newSingleThreadExecutor()
     private var leaseToken = 0L
     private var captureMode = CaptureMode.NORMAL
-    private var runner: HarvestRunner? = null
+    private var runner: LiveRunner? = null
     private var liveRequest: HarvestRequest? = null
     private var endStatus: String? = null
     private var projection: MediaProjection? = null
@@ -314,11 +314,13 @@ class ScreenCaptureService : Service() {
             sessionReady = true
             if (mode == CaptureMode.HARVEST) {
                 val request = requireNotNull(liveRequest)
-                val live = HarvestRunner(request, {
+                val capture = {
                     received = false
                     blankFrames = 0
                     beginFrame()
-                }, ::fail, HybridVision(LiteClassifier(filesDir)) { FarmModels.load(filesDir) + VisionPacks(filesDir).models() }, SmartSelection(filesDir))
+                }
+                val live = if (request.vision!=null) VisionRunner(applicationContext,request,capture,::fail)
+                else HarvestRunner(request,capture,::fail, HybridVision(LiteClassifier(filesDir)) { FarmModels.load(filesDir) + VisionPacks(filesDir).models() }, SmartSelection(filesDir))
                 runner = live
                 FloatingOverlayService.restoreAfterCapture(this)
                 live.start()
