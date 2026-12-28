@@ -47,4 +47,14 @@ class ScreenProposalModelTest {
         assertTrue(boxes.isNotEmpty())
         assertTrue(boxes.any { it.x<326 && it.y<=90 && it.bottom>=220 && it.right>394 })
     }
+
+    @Test fun clippedBakeryUsesAlternateCropBeforeWholeObjectCrop() {
+        val frame=HarvestFrame(960,540,IntArray(960*540))
+        val edge=ScreenProposalModel.bakeryCandidates(77,285,27,frame)
+        assertEquals(2,edge.size)
+        assertEquals(540,edge.first().bottom)
+        assertTrue(edge.first().x>edge.last().x)
+        assertTrue(edge.all { it.hint==ScanHint.BAKERY && it.fits(960,540) })
+        assertEquals(1,ScreenProposalModel.bakeryCandidates(350,119,24,frame).size)
+    }
 }

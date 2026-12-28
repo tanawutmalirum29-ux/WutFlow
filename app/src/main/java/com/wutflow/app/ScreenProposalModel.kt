@@ -109,6 +109,15 @@ internal object ScreenProposalModel {
         val b=((y+h)*frame.h/H).roundToInt().coerceAtMost(frame.h)
         return ScanBox(l,t,r-l,b-t,hint).takeIf { it.fits(frame.w,frame.h) }
     }
+    internal fun bakeryCandidates(x:Int,y:Int,w:Int,frame:HarvestFrame):List<ScanBox> {
+        val primary=workBox(x-2.25*w,y-1.25*w,5.15*w,4.4*w,ScanHint.BAKERY,frame)
+        // At a clipped edge, the normal whole-object crop can include the HUD or
+        // an unrelated adjacent building instead of the visible oven. Prefer a
+        // second, tighter edge geometry and still require visual classification.
+        val edge=x-2.25*w<0 || y-1.25*w<0 || x+2.9*w>W || y+3.15*w>H
+        val alternate=if(edge)workBox(x-1.86*w,y-1.30*w,4.89*w,4.60*w,ScanHint.BAKERY,frame) else null
+        return listOfNotNull(alternate,primary).distinct().filter { it.w>=frame.w*.09 && it.h>=frame.h*.13 }
+    }
     fun propose(frame:HarvestFrame,weights:ProposalWeights=baseline):List<ScanBox> {
         if(frame.w<240 || frame.h<135 || frame.w.toDouble()/frame.h !in 1.4..2.4)return emptyList()
         val pixels=IntArray(W*H) { i ->
@@ -175,11 +184,10 @@ internal object ScreenProposalModel {
         }
         // A blue oven-door anchor is cheap to find throughout the frame, including the top edge.
         // It is only a location hint: the complete crop must independently verify machine.bakery.
-        val ovens=components(close(blue,2)).mapNotNull { c ->
-            if(c.w !in 14..42 || c.h !in 10..32 || c.area<50)return@mapNotNull null
-            workBox(c.x-2.25*c.w,c.y-1.25*c.w,5.15*c.w,4.4*c.w,ScanHint.BAKERY,frame)
-                ?.takeIf { it.w>=frame.w*.09 && it.h>=frame.h*.13 }
-        }.take(20)
+        val ovens=components(close(blue,2)).flatMap { c ->
+            if(c.w !in 14..42 || c.h !in 10..32 || c.area<50)emptyList()
+            else bakeryCandidates(c.x,c.y,c.w,frame)
+        }.take(24)
         // The silo's charcoal oval roof can touch the dark barn in a looser mask.
         // A stricter roof component and red vertical body below it localize the entire silo.
         val silos=components(darkSilo).mapNotNull { c ->
