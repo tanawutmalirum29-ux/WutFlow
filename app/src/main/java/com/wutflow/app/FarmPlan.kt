@@ -16,10 +16,7 @@ internal data class FarmPose(val x: Double = 0.0, val y: Double = 0.0, val scale
         OverlayPoint((p.x * scale + x * w).roundToInt(), (p.y * scale + y * h).roundToInt())
 
     fun area(base: HarvestArea): HarvestArea? {
-        if (base.centers.isEmpty()) {
-            // A free scan still searches the visible screen. The measured preset has a moving lattice.
-            return if (base == HarvestArea.redfinger) base.copy(lattice = FieldGrid(project(WheatGrid.tile))) else base
-        }
+        if (base.centers.isEmpty()) return base
         val quad = project(base.quad)
         if (!CalibrationGeometry.valid(quad)) return null
         return base.copy(quad = quad, centers = base.centers.map(::project),

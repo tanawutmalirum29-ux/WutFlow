@@ -43,12 +43,10 @@
         <provider android:name=".ApkUpdateProvider" android:authorities="${applicationId}.apkupdate" android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".LayoutMemoryActivity" android:exported="false" />
         <provider android:name=".ScanExportProvider" android:authorities="${applicationId}.scanexport" android:exported="false" android:grantUriPermissions="true" />
-        <activity android:name=".AnchorLibraryActivity" android:exported="false" />
         <activity android:name=".AIReviewActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".CaptureStudioActivity" android:exported="false" />
         <activity android:name=".FlowStudioActivity" android:exported="false" />
         <activity android:name=".HayDayProfileActivity" android:exported="false" />
-        <activity android:name=".PlotCalibrationActivity" android:exported="false" />
         <activity android:name=".ProfileTransferActivity" android:exported="false" />
         <service android:name=".HarvestAccess" android:exported="true"
             android:label="${accessLabel}"

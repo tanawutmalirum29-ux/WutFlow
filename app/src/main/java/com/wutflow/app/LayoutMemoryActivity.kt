@@ -1,5 +1,8 @@
 package com.wutflow.app
 
+import com.wutflow.app.WutStyle.actionStyle
+import com.wutflow.app.WutStyle.toolbar
+
 import android.app.Activity
 import android.os.Bundle
 import android.content.Intent
@@ -26,23 +29,31 @@ class LayoutMemoryActivity:Activity() {
     private lateinit var status:TextView
     private fun dp(x:Int)=(resources.displayMetrics.density*x).toInt()
     private fun label(text:String,size:Float=15f)=TextView(this).apply {
-        this.text=text;textSize=size;setTextColor(Color.rgb(20,57,49));setPadding(0,dp(8),0,dp(8))
+        this.text=text;textSize=size;if (size >= 18f) typeface = android.graphics.Typeface.DEFAULT_BOLD;setTextColor(WutStyle.ink);setPadding(0,dp(8),0,dp(8))
         body.addView(this)
     }
     private fun button(text:String,enabled:Boolean=true,action:()->Unit) {
-        body.addView(Button(this).apply {this.text=text;isAllCaps=false;isEnabled=enabled;setOnClickListener {action()} })
+        body.addView(Button(this).apply {
+            this.text = text
+            actionStyle(primary = true)
+            isEnabled = enabled
+            setOnClickListener { action() }
+        }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(6) })
     }
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         body=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(12),dp(16),dp(20))}
-        setContentView(ScrollView(this).apply {addView(body);setBackgroundColor(Color.rgb(239,247,240))})
+        setContentView(ScrollView(this).apply {
+            fitsSystemWindows = true
+            addView(body)
+            setBackgroundColor(WutStyle.canvas)
+        })
         render()
     }
     override fun onResume(){super.onResume();if(::body.isInitialized && !saving)render()}
     private fun render(){
         body.removeAllViews()
-        button(tr("‹ กลับ","‹ Back")){finish()}
-        label(tr("ผังฟาร์มมาตรฐาน","Standard farm layout"),24f)
+        body.addView(toolbar(tr("ผังฟาร์มมาตรฐาน","Standard farm layout"), tr("กลับ","Back")))
         val review=ScanLayoutJournal.review()
         if(reviewSession!=review.session){reviewSession=review.session;selectedFrame=-1;showDetails=false}
         val n=review.frames.size
@@ -76,8 +87,8 @@ class LayoutMemoryActivity:Activity() {
                 },15f)
             body.addView(LinearLayout(this).apply{
                 orientation=LinearLayout.HORIZONTAL
-                addView(Button(context).apply{text=tr("‹ มุมก่อน","‹ Previous");isEnabled=ix>0;setOnClickListener{selectedFrame=ix-1;render()}},LinearLayout.LayoutParams(0,-2,1f))
-                addView(Button(context).apply{text=tr("มุมถัดไป ›","Next ›");isEnabled=ix<n-1;setOnClickListener{selectedFrame=ix+1;render()}},LinearLayout.LayoutParams(0,-2,1f))
+                addView(Button(context).apply{actionStyle();text=tr("‹ มุมก่อน","‹ Previous");isEnabled=ix>0;setOnClickListener{selectedFrame=ix-1;render()}},LinearLayout.LayoutParams(0,-2,1f))
+                addView(Button(context).apply{actionStyle();text=tr("มุมถัดไป ›","Next ›");isEnabled=ix<n-1;setOnClickListener{selectedFrame=ix+1;render()}},LinearLayout.LayoutParams(0,-2,1f))
             })
             body.addView(ObservedSketch(this,f.hits,names,f,thai),LinearLayout.LayoutParams(-1,dp(200)))
             button(if(showDetails)tr("ซ่อนรายการมุมนี้","Hide view details") else tr("ดูรายการและคะแนนมุมนี้","View names and scores")){showDetails=!showDetails;render()}

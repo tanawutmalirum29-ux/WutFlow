@@ -1,5 +1,6 @@
 package com.wutflow.app
 
+internal enum class ReferenceMode { MAP, LEARN, INSPECT, PLANT }
 internal enum class Decision { CV_ONLY, MATCH, UNCERTAIN, CONFLICT, DEFER }
 
 internal data class Verification(val decision: Decision,val checked: Int = 0,
@@ -31,9 +32,9 @@ internal class HybridVision(val neural: LiteClassifier? = null,load: () -> List<
     private val single = FarmObject(Place.PLOT)
 
     fun verify(farm: FarmPlan, frame: HarvestFrame, reading: FarmReading, now: Long,
-               mode: HarvestMode, ripe: Set<Int>, empty: Set<Int>, mask: FrameMask?): Verification? {
+               mode: ReferenceMode, ripe: Set<Int>, empty: Set<Int>, mask: FrameMask?): Verification? {
         val pose = reading.pose ?: return null
-        if (!reading.stable || !reading.calibrated || !reading.scaleSafe || reading.frozen || mode == HarvestMode.LEARN)
+        if (!reading.stable || !reading.calibrated || !reading.scaleSafe || reading.frozen || mode == ReferenceMode.LEARN)
             return null
         if (trained !== farm) {
             model = ObjectClassifier.train(farm,extra)
@@ -42,10 +43,10 @@ internal class HybridVision(val neural: LiteClassifier? = null,load: () -> List<
             lastResult = Verification(Decision.CV_ONLY)
         }
         // Passive map frames contain grid lines. Run embeddings only on clean action frames.
-        val vectorIndex = if (mode == HarvestMode.MAP) null else VisionBrain.state?.live
+        val vectorIndex = if (mode == ReferenceMode.MAP) null else VisionBrain.state?.live
         if (model.labels.size < 2 && neural?.labels.isNullOrEmpty() && vectorIndex?.labels.isNullOrEmpty())
             return Verification(Decision.CV_ONLY)
-        val passive = mode == HarvestMode.MAP
+        val passive = mode == ReferenceMode.MAP
         val visible = reading.corrections.keys
         if (passive && (visible.isEmpty() || (pose == lastPose && visible == lastLabels)))
             return lastResult.takeIf { lastPose == pose }

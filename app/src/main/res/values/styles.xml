@@ -4,9 +4,9 @@
         <item name="android:fontFamily">sans</item>
         <!-- All screens use a light background under Android 15's transparent status bar. -->
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#F1F6F2</item>
-        <item name="android:navigationBarColor">#102621</item>
-        <item name="android:windowBackground">#F1F6F2</item>
-        <item name="android:colorAccent">#1E7953</item>
+        <item name="android:statusBarColor">#F5F5FC</item>
+        <item name="android:navigationBarColor">#191933</item>
+        <item name="android:windowBackground">#F5F5FC</item>
+        <item name="android:colorAccent">#5B4BCE</item>
     </style>
 </resources>

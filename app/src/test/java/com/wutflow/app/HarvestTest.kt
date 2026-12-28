@@ -91,10 +91,10 @@ class HarvestTest {
         assertEquals(listOf(OverlayPoint(490,526)),tiles)
     }
 
-    @Test fun gridChecksVisibleWheatInsteadOfBlindlyUsingAnchor() {
+    @Test fun sweepStaysOnVisibleWheat() {
         val pixels = IntArray(640*360) { 0xAD5322 }
         for (x in 315..384) for (y in 193..248) pixels[y*640+x] = if (x%2==0) 0xFFDE28 else 0xF7B928
-        val patch = HarvestVision.inspect(HarvestFrame(640,360,pixels),HarvestArea.redfinger)!!
+        val patch = HarvestVision.inspect(HarvestFrame(640,360,pixels),HarvestArea.screen)!!
         assertFalse(patch.sweep.contains(OverlayPoint(245,263)))
         assertTrue(patch.sweep.all { it.x in 315..384 && it.y in 193..248 })
     }

@@ -29,26 +29,7 @@ internal class GeneralSession(
 
     private fun loadProfiles(): List<QuickProfile> {
         val images = runCatching { context.imageProfiles(CaptureStore(context)) }.getOrDefault(emptyList())
-        val groups = runCatching {
-            CalibrationStore(context).load().viewports.flatMap { view ->
-                view.groups.filter { view.width > view.height }.map { group ->
-                    QuickProfile.Harvest(HarvestArea.field(group, group.name + " · " + view.name,
-                        view.width.toDouble() / view.height))
-                }
-            }
-        }.getOrDefault(emptyList())
-        // The overlay is normally launched in portrait before the game rotates. Compare long/short sides.
-        val metric = android.util.DisplayMetrics()
-        @Suppress("DEPRECATION")
-        (context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager)
-            .getDisplay(android.view.Display.DEFAULT_DISPLAY)?.getRealMetrics(metric)
-        val longEdge = maxOf(metric.widthPixels,metric.heightPixels)
-        val shortEdge = minOf(metric.widthPixels,metric.heightPixels).coerceAtLeast(1)
-        val aspect = longEdge.toDouble()/shortEdge
-        return (QuickProfile.defaults + groups).filter { profile ->
-            val expected = (profile as? QuickProfile.Harvest)?.area?.aspect
-            expected == null || kotlin.math.abs(aspect/expected - 1) <= .04
-        } + images
+        return QuickProfile.defaults + images
     }
 
     fun resume() {

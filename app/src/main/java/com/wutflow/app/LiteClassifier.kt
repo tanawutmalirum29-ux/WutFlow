@@ -6,6 +6,8 @@ import java.nio.ByteOrder
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 
+internal data class Suggestion(val identity: Identity,val similarity: Int,val shapeMatches: Boolean = true)
+
 /** Optional, fully quantized RGB classifier. It receives a crop, never world coordinates.
  * The label order and the weights are loaded from one versioned local pack. */
 internal class LiteClassifier(files: File) : AutoCloseable {

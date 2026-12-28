@@ -1,5 +1,8 @@
 package com.wutflow.app
 
+import com.wutflow.app.WutStyle.actionStyle
+import com.wutflow.app.WutStyle.toolbar
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
@@ -29,10 +32,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
 class FlowStudioActivity : Activity() {
-    private val green = Color.rgb(30,121,83)
-    private val ink = Color.rgb(16,38,33)
-    private val cream = Color.rgb(241,246,242)
-    private val pale = Color.rgb(216,238,226)
+    private val green = WutStyle.primary
+    private val ink = WutStyle.ink
+    private val cream = WutStyle.canvas
+    private val pale = WutStyle.soft
     private val white = Color.WHITE
     private val handler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -83,15 +86,17 @@ class FlowStudioActivity : Activity() {
     private fun LinearLayout.block(v:View, gap:Int=6) { addView(v,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(gap)}) }
     private fun LinearLayout.cell(v:View,last:Boolean=false) { addView(v,LinearLayout.LayoutParams(0,-2,1f).apply{if(!last) marginEnd=dp(5)}) }
     private fun button(s:String, primary:Boolean=false, enabled:Boolean=true, clicked:()->Unit) = Button(this).apply {
-        text=s;isAllCaps=false;textSize=12f;minimumHeight=dp(48);minHeight=dp(48);minimumWidth=0;minWidth=0
-        background=shape(if(primary)green else pale,8);setTextColor(if(primary)white else ink)
-        setPadding(dp(6),dp(8),dp(6),dp(8));isEnabled=enabled;alpha=if(enabled)1f else .45f;setOnClickListener{clicked()}
+        text = s
+        actionStyle(primary)
+        textSize = 13f
+        isEnabled = enabled
+        setOnClickListener{clicked()}
     }
     private fun controls(parent:LinearLayout, buttons: List<View>) {
         val line=row();buttons.forEachIndexed { i,b -> line.cell(b,i==buttons.lastIndex) };parent.block(line)
     }
     private fun card(parent:LinearLayout,title:String,content:LinearLayout.()->Unit) {
-        val c=col().apply { background=shape(white);setPadding(dp(12),dp(12),dp(12),dp(12));block(label(title,18f,green));content() }
+        val c=col().apply { background=shape(white,18);setPadding(dp(12),dp(12),dp(12),dp(12));block(label(title,18f,green));content() }
         parent.block(c,10)
     }
     private fun syncName() { editor?.let { profile=profile.copy(name=it.text.toString().trim()) } }
@@ -111,11 +116,10 @@ class FlowStudioActivity : Activity() {
                 };i
             }
         }
-        val header=col().apply {
-            setBackgroundColor(ink);setPadding(dp(14),dp(10),dp(14),dp(10))
-            block(label("Flow Studio",23f,white),1)
-            block(label(tr("ตัวแก้ไขลำดับ • ในเครื่องเท่านั้น","Workflow editor • local only"),12f,white),3)
-            block(button(tr("กลับหน้าหลัก","Back")) { if(busy) cancel("STOPPED");finish() },0)
+        val header = toolbar("Flow Studio", tr("กลับหน้าหลัก","Back"),
+            tr("ตัวแก้ไขลำดับ • ในเครื่องเท่านั้น","Workflow editor • local only")) {
+            if (busy) cancel("STOPPED")
+            finish()
         }
         root.block(header,0)
         val frame=ScrollView(this).apply{isFillViewport=true};scroll=frame
@@ -411,12 +415,10 @@ class FlowStudioActivity : Activity() {
         var trace:GestureTrace?=null
         private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(canvas:Canvas){
-            super.onDraw(canvas);canvas.drawColor(Color.rgb(16,38,33))
-            paint.color=Color.rgb(54,88,73);paint.strokeWidth=1f
-            for(i in 1..3){canvas.drawLine(width*i/4f,0f,width*i/4f,height.toFloat(),paint);canvas.drawLine(0f,height*i/4f,width.toFloat(),height*i/4f,paint)}
+            super.onDraw(canvas);canvas.drawColor(WutStyle.ink)
             val t=trace?:return;val x=t.x/1000f*width;val y=t.y/1000f*height
             val ex=t.endX/1000f*width;val ey=t.endY/1000f*height
-            paint.color=Color.rgb(245,201,121);paint.strokeWidth=4f
+            paint.color=WutStyle.amber;paint.strokeWidth=4f
             if(t.swipe)canvas.drawLine(x,y,ex,ey,paint)
             canvas.drawCircle(x,y,9f,paint);if(t.swipe)canvas.drawCircle(ex,ey,9f,paint)
         }

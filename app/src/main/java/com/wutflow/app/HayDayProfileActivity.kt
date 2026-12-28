@@ -1,5 +1,8 @@
 package com.wutflow.app
 
+import com.wutflow.app.WutStyle.actionStyle
+import com.wutflow.app.WutStyle.toolbar
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -26,11 +29,10 @@ import java.util.concurrent.Future
 
 /** Read-only game profile. */
 class HayDayProfileActivity : Activity() {
-    private val green=Color.rgb(30,121,83)
-    private val ink=Color.rgb(16,38,33)
-    private val subtle=Color.rgb(78,106,94)
-    private val cream=Color.rgb(241,246,242)
-    private val pale=Color.rgb(216,238,226)
+    private val green=WutStyle.primary
+    private val ink=WutStyle.ink
+    private val subtle=WutStyle.muted
+    private val cream=WutStyle.canvas
     private val white=Color.WHITE
     private val handler=Handler(Looper.getMainLooper())
     private val worker=Executors.newSingleThreadExecutor()
@@ -102,13 +104,15 @@ class HayDayProfileActivity : Activity() {
     private fun LinearLayout.block(v:View,gap:Int=6){addView(v,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(gap)})}
     private fun LinearLayout.cell(v:View,last:Boolean=false,weight:Float=1f){addView(v,LinearLayout.LayoutParams(0,-2,weight).apply{if(!last)marginEnd=dp(5)})}
     private fun button(s:String,primary:Boolean=false,enabled:Boolean=true,action:()->Unit)=Button(this).apply{
-        text=s;isAllCaps=false;minHeight=dp(48);minimumHeight=dp(48);minWidth=0;minimumWidth=0;textSize=13f
-        setPadding(dp(8),dp(8),dp(8),dp(8));background=shape(if(primary)green else pale,10)
-        setTextColor(if(primary)white else ink);isEnabled=enabled;alpha=if(enabled)1f else .45f;setOnClickListener{action()}
+        text = s
+        actionStyle(primary)
+        textSize = 13f
+        isEnabled = enabled
+        setOnClickListener{action()}
     }
     private fun controls(parent:LinearLayout,vararg views:View){val r=row();views.forEachIndexed{i,v->r.cell(v,i==views.lastIndex)};parent.block(r)}
     private fun card(parent:LinearLayout,title:String,content:LinearLayout.()->Unit){
-        val c=col().apply{background=shape(white);setPadding(dp(12),dp(12),dp(12),dp(12));block(label(title,18f,green,true));content()}
+        val c=col().apply{background=shape(white,18);setPadding(dp(12),dp(12),dp(12),dp(12));block(label(title,18f,green,true));content()}
         parent.block(c,10)
     }
     private fun notice(s:String){status=s;statusView?.text=s}
@@ -126,11 +130,8 @@ class HayDayProfileActivity : Activity() {
                 i
             }
         }
-        val header=col().apply{
-            setBackgroundColor(ink);setPadding(dp(14),dp(10),dp(14),dp(10))
-            block(label(if(imagePage)tr("Hay Day • อ่านภาพ","Hay Day • saved image")else "Hay Day",23f,white,true),2)
-            block(button(tr("ย้อนกลับ","Back")){navigateBack()},0)
-        }
+        val header = toolbar(if (imagePage) tr("Hay Day • อ่านภาพ","Hay Day • saved image") else "Hay Day",
+            tr("ย้อนกลับ","Back"), onBack = ::navigateBack)
         root.block(header,0)
         val frame=ScrollView(this).apply{isFillViewport=true};scroll=frame
         val content=col().apply{setPadding(dp(12),dp(10),dp(12),dp(18))}
@@ -145,9 +146,6 @@ class HayDayProfileActivity : Activity() {
             block(label(tr("ตั้งค่าภาพพร้อมเก็บ กำลังโต และแปลงว่าง เพื่ออ่านภาพล่าสุดในโหมดทั่วไป",
                 "Set ready, growing and empty plot templates to inspect the last image in General."),14f))
             block(button(tr("วิเคราะห์ภาพ Hay Day ที่บันทึกไว้","Inspect saved Hay Day image"),true){showImagePage(true)})
-            block(button(tr("ตั้งค่ากรอบแปลง / Calibration","Plot calibration")) {
-                startActivity(Intent(this@HayDayProfileActivity,PlotCalibrationActivity::class.java).putExtra("thai",thai))
-            })
             block(button(tr("แชร์ / นำเข้าโปรไฟล์","Share / import profiles")) {
                 startActivity(Intent(this@HayDayProfileActivity,ProfileTransferActivity::class.java).putExtra("thai",thai))
             },0)

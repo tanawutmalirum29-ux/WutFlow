@@ -1,9 +1,11 @@
 package com.wutflow.app
 
+import com.wutflow.app.WutStyle.actionStyle
+import com.wutflow.app.WutStyle.toolbar
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Color
 import android.os.Bundle
 import android.view.View
 import android.widget.ArrayAdapter
@@ -47,34 +49,48 @@ class AIReviewActivity : Activity() {
     private var initialFile:String?=null
     private fun dp(n:Int)=(n*resources.displayMetrics.density+.5f).toInt()
     private fun row()=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
-    private fun text(value:String,size:Float=14f)=TextView(this).apply { text=value;textSize=size;setTextColor(0xff153c33.toInt());setPadding(dp(6),dp(4),dp(6),dp(4)) }
-    private fun btn(value:String,task:()->Unit)=Button(this).apply { text=value;isAllCaps=false;minHeight=dp(42);minimumHeight=dp(42);minWidth=0;minimumWidth=0;setOnClickListener { task() } }
-    private fun addRow(vararg buttons:Button) { body.addView(row().apply{buttons.forEach{addView(it,LinearLayout.LayoutParams(0,-2,1f))}}) }
+    private fun text(value:String,size:Float=14f)=TextView(this).apply { text=value;textSize=size;setTextColor(WutStyle.ink);setPadding(dp(6),dp(4),dp(6),dp(4)) }
+    private fun btn(value:String,task:()->Unit) = Button(this).apply {
+        text = value
+        textSize = 13f
+        actionStyle()
+        setOnClickListener { task() }
+    }
+    private fun addRow(vararg buttons:Button) {
+        body.addView(row().apply {
+            buttons.forEach { addView(it,LinearLayout.LayoutParams(0,-2,1f).apply {
+                setMargins(dp(2),dp(3),dp(2),dp(3))
+            }) }
+        })
+    }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         initialFile=intent.getStringExtra("capture")
-        body=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(8),dp(5),dp(8),dp(6));setBackgroundColor(0xffeff7f0.toInt());fitsSystemWindows=true}
-        root=LinearLayout(this).apply {fitsSystemWindows=true;setBackgroundColor(0xffeff7f0.toInt())}
+        body=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(8),dp(5),dp(8),dp(6));setBackgroundColor(WutStyle.canvas);fitsSystemWindows=true}
+        root=LinearLayout(this).apply {fitsSystemWindows=true;setBackgroundColor(WutStyle.canvas)}
         imageColumn=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL}
         setContentView(root)
-        body.addView(text("สอน AI • ตรวจแล้วก่อนบันทึก",21f))
-        addRow(btn("กลับ"){finish()},btn("เลือกภาพในเครื่อง"){pick()},btn("ความจำ AI"){startActivity(Intent(this,VisionMemoryActivity::class.java))})
+        body.addView(toolbar("สอน AI • ตรวจแล้วก่อนบันทึก", "กลับ"))
+        addRow(btn("เลือกภาพในเครื่อง"){pick()}.actionStyle(primary = true),btn("ความจำ AI"){startActivity(Intent(this,VisionMemoryActivity::class.java))})
         gallery=Spinner(this)
         imageColumn.addView(gallery)
         gallery.onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent:android.widget.AdapterView<*>?)=Unit
             override fun onItemSelected(parent:android.widget.AdapterView<*>?,v:View?,position:Int,id:Long) { files.getOrNull(position-1)?.let { if(it!=selectedFile)load(it) } }
         }
-        holder=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(Color.rgb(15,34,28))}
+        holder=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(WutStyle.ink)}
         imageColumn.addView(holder,LinearLayout.LayoutParams(-1,0,1f))
         status=text("เลือกภาพปกติจากคลัง หรือเลือกภาพจากเครื่อง")
         body.addView(status)
         yes=btn("✓ ถูกต้อง • บันทึก"){guess?.let { save(it) }}
         correct=btn("แก้ชื่อ / สอนใหม่"){chooseLabel()}
         discard=btn("× ไม่ใช่ / ลบทิ้ง"){discard()}
+        yes.actionStyle(primary = true)
+        discard.actionStyle(danger = true)
         addRow(yes,correct,discard)
         change=btn("สแกนภาพใหม่"){frame?.let{scan(it)}}
         erase=btn("ลบภาพต้นฉบับ"){eraseImage()}
+        erase.actionStyle(danger = true)
         addRow(change,erase,btn("แคปใหม่"){if(!ScreenCaptureService.requestShot(this))startActivity(Intent(this,CaptureConsentActivity::class.java));finish()})
         syncStatus=text("คลังกลาง: เก็บในเครื่อง")
         body.addView(syncStatus)
@@ -92,7 +108,9 @@ class AIReviewActivity : Activity() {
             root.addView(scroll,LinearLayout.LayoutParams(0,-1,1f))
         } else {
             root.addView(imageColumn,LinearLayout.LayoutParams(-1,0,1f))
-            root.addView(body,LinearLayout.LayoutParams(-1,-2))
+            val controls = android.widget.ScrollView(this).apply { addView(body) }
+            // Keep the image reachable even with large system font sizes.
+            root.addView(controls, LinearLayout.LayoutParams(-1, 0, 1.25f))
         }
     }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){

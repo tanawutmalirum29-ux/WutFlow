@@ -1,5 +1,8 @@
 package com.wutflow.app
 
+import com.wutflow.app.WutStyle.styleButton
+import com.wutflow.app.WutStyle.toolbar
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
@@ -22,8 +25,8 @@ class GameLibraryActivity : Activity() {
     private val packs by lazy {
         VisionPacks(filesDir,if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID != "com.wutflow.app") "codex/smart-vision-040" else "main")
     }
-    private val ink = Color.rgb(20,57,49)
-    private val green = Color.rgb(19,109,83)
+    private val ink = WutStyle.ink
+    private val green = WutStyle.primary
     private val selected = linkedSetOf<String>()
     private var category = ""
     private lateinit var body: LinearLayout
@@ -40,13 +43,13 @@ class GameLibraryActivity : Activity() {
         text = msg; textSize = scale; setTextColor(ink); setPadding(dp(6),dp(5),dp(6),dp(5))
     }
     private fun button(msg: String,color: Int=green,action: ()->Unit) = Button(this).apply {
-        text = msg; isAllCaps = false; textSize = 14f; setTextColor(Color.WHITE); setBackgroundColor(color)
+        text = msg; isAllCaps = false; textSize = 14f; styleButton(if (color == ink) WutStyle.soft else color, if (color == ink) ink else Color.WHITE)
         setOnClickListener { if (!busy) action() }
     }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val page = column()
-        page.setBackgroundColor(Color.rgb(239,247,240))
+        page.setBackgroundColor(WutStyle.canvas)
         page.setOnApplyWindowInsetsListener { view,insets ->
             @Suppress("DEPRECATION")
             view.setPadding(dp(14)+insets.systemWindowInsetLeft,dp(10)+insets.systemWindowInsetTop,
@@ -72,7 +75,7 @@ class GameLibraryActivity : Activity() {
                         }
                     }
                 }
-                tr("บันทึกแล้ว • เปิดผังใหม่เพื่อใช้ข้อมูล","Saved offline • reopen the map to use these packs.")
+                tr("บันทึกแล้ว • พร้อมใช้ข้อมูลในเครื่อง","Saved offline • available on this device.")
             }
         }
         page.addView(download)
@@ -113,7 +116,7 @@ class GameLibraryActivity : Activity() {
     }
     private fun render() {
         body.removeAllViews()
-        body.addView(label(tr("คลังข้อมูล Hay Day","Hay Day library"),23f))
+        body.addView(toolbar(tr("คลังข้อมูล Hay Day","Hay Day library"), tr("กลับ","Back")))
         body.addView(label(tr("เลือกเฉพาะสิ่งที่มีในฟาร์ม • หลังดาวน์โหลดใช้งานออฟไลน์ได้",
             "Choose objects on your farm. Installed packs work offline.")))
         body.addView(button(tr("ตรวจเวอร์ชันจาก GitHub","Check GitHub for updates")) {
@@ -122,10 +125,10 @@ class GameLibraryActivity : Activity() {
         val categories = linkedMapOf("" to tr("ทั้งหมด","All"),"crop" to tr("พืช","Crops"),
             "animal" to tr("สัตว์","Animals"),"machine" to tr("เครื่องผลิต","Machines"),
             "building" to tr("อาคาร","Buildings"),"ai" to "AI","ui" to "UI")
-        val tabs = LinearLayout(this)
+        val tabs = LinearLayout(this).apply { setPadding(0,dp(8),0,dp(8)) }
         for ((key,name) in categories) tabs.addView(button(name,if (category == key) green else ink) {
             category = key; render()
-        })
+        }, LinearLayout.LayoutParams(-2,-2).apply { marginEnd = dp(5) })
         body.addView(HorizontalScrollView(this).apply { addView(tabs) })
         if (category.isEmpty() || category == "ai") {
             val release = VisionBrain.state?.release
@@ -178,7 +181,6 @@ class GameLibraryActivity : Activity() {
                     }.show()
             })
         }
-        body.addView(button(tr("กลับ","Back"),ink) { finish() })
         total()
     }
 }

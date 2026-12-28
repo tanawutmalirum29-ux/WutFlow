@@ -48,7 +48,7 @@ class HybridVisionTest {
         var loads = 0
         val hybrid = HybridVision { loads++; emptyList() }
         fun check(color: Int,t: Long,state: FarmReading = stable,mask: FrameMask? = null) =
-            hybrid.verify(map,frame(color),state,t,HarvestMode.PLANT,emptySet(),setOf(index),mask)
+            hybrid.verify(map,frame(color),state,t,ReferenceMode.PLANT,emptySet(),setOf(index),mask)
         assertNull(check(soil,5,stable.copy(stable=false)))
         assertNull(check(soil,6,stable.copy(pose=null)))
         assertNull(check(soil,7,stable.copy(frozen=true)))
@@ -68,10 +68,10 @@ class HybridVisionTest {
     @Test fun trainedDataSurvivesZoomAndDoesNotClassifyInvisibleCells() {
         val hybrid = HybridVision()
         val zoom = stable.copy(pose=FarmPose(-.05,-.05,1.10),anchors=1)
-        val result = hybrid.verify(map,frame(soil),zoom,0,HarvestMode.INSPECT,emptySet(),setOf(index),null)
+        val result = hybrid.verify(map,frame(soil),zoom,0,ReferenceMode.INSPECT,emptySet(),setOf(index),null)
         assertEquals(Decision.MATCH,result?.decision)
         val offscreen = stable.copy(pose=FarmPose(-1.0,.1))
-        val lost = hybrid.verify(map,frame(soil),offscreen,800,HarvestMode.PLANT,emptySet(),setOf(index),null)
+        val lost = hybrid.verify(map,frame(soil),offscreen,800,ReferenceMode.PLANT,emptySet(),setOf(index),null)
         assertEquals(Decision.UNCERTAIN,lost?.decision)
     }
 

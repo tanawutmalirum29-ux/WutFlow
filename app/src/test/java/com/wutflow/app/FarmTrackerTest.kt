@@ -269,7 +269,7 @@ class FarmTrackerTest {
         assertEquals(HarvestCycle.Step.Stop("moved"),cycle.inspect(other,h))
     }
 
-    @Test fun mapLabelsCannotActAsStaticAnchorsAndPresetFollowsTheCamera() {
+    @Test fun mapLabelsCannotActAsStaticAnchorsAndScreenSearchStaysOnScreen() {
         val tracker = FarmTracker()
         val marked = farm.mark(FarmCell(1,1),Place.MACHINE)!!
         val mask = marked.labelMask(FarmPose(), w,h)
@@ -277,13 +277,9 @@ class FarmTrackerTest {
         assertTrue(mask[center.y*w+center.x])
         tracker.read(scene())
         val moved = tracker.read(scene(-48,-21),drawn=marked)
-        val preset = moved.pose!!.area(HarvestArea.redfinger)!!
-        val original = WheatGrid.point(w,h,0,0)
-        val shifted = WheatGrid.point(w,h,0,0,preset.lattice!!)
-        assertEquals(OverlayPoint(original.x-48,original.y-21),shifted)
-        assertEquals(listOf(shifted),WheatGrid.route(w,h,preset.lattice) { x,y ->
-            abs(x-shifted.x) < 14 && abs(y-shifted.y) < 11
-        })
+        val pose = requireNotNull(moved.pose)
+        assertEquals(HarvestArea.screen, pose.area(HarvestArea.screen))
+        assertEquals(HarvestArea.center, pose.area(HarvestArea.center))
     }
 
     private fun referencePlan(): FarmPlan {
