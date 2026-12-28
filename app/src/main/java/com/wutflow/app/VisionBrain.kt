@@ -76,16 +76,22 @@ internal object VisionBrain {
         val current=state ?: return ScanBatch(0,emptyList())
         val index=current.reviewLive
         if(index.samples.isEmpty()) return ScanBatch(boxes.size,emptyList())
-        val deadline=SystemClock.elapsedRealtime()+300
+        val deadline=SystemClock.elapsedRealtime()+240
         val matches=mutableListOf<ScanMatch>()
         var checked=0
-        for(box in boxes.take(32)) {
+        for(box in boxes.take(64)) {
             if(checked>0 && SystemClock.elapsedRealtime()>=deadline) break
             checked++
             if(!box.fits(frame.w,frame.h)) continue
-            val result=index.search(index.key,current.release.engine.extract(frame,box.crop()))
+            val initial=index.search(index.key,current.release.engine.extract(frame,box.crop()))
+            val result=if(box.hint==ScanHint.PRODUCT && initial.choices.size>=2 &&
+                initial.choices.take(2).all { it.label.id.endsWith("_muffin") }) {
+                val pixels=IntArray(box.w*box.h) { i -> frame.rgb[(box.y+i/box.w)*frame.w+box.x+i%box.w] }
+                MuffinColorReview.review(HarvestFrame(box.w,box.h,pixels),initial,index.labels.map { it.id }.toSet(),index.thresholds).neighbors
+            } else initial
             val best=result.best ?: continue
             if(box.hint==ScanHint.COOP && best.id!="animal.chicken") continue
+            if(box.hint==ScanHint.BAKERY && best.id!="machine.bakery") continue
             if(box.hint==ScanHint.PRODUCT && best.category!="product") continue
             if(best.category !in setOf("machine","building","animal","product","crop")) continue
             val confidence=result.choices.firstOrNull { it.label.id==best.id }?.cosine ?: continue

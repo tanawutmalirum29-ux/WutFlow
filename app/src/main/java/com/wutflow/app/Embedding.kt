@@ -89,7 +89,7 @@ internal val Identity.ground get() = kind.plot || kind == Place.ROAD || kind == 
 
 /** Raw object pixels only. The converted graph contains the ImageNet rescaling layer. */
 internal class Embedder(model: ByteBuffer) : AutoCloseable {
-    private val engine = Interpreter(model,Interpreter.Options().setNumThreads(1))
+    private val engine = Interpreter(model,Interpreter.Options().setNumThreads((Runtime.getRuntime().availableProcessors()/2).coerceIn(1,4)))
     private val input = ByteBuffer.allocateDirect(224*224*3*4).order(ByteOrder.nativeOrder())
     private val output = arrayOf(FloatArray(DIM))
     var elapsedMs = 0.0

@@ -93,6 +93,22 @@ internal object ScreenProposalModel {
                 (-radius..radius).all { dy -> (-radius..radius).all { dx -> mask[i+dy*W+dx] } }
         }
     }
+    private fun close(mask:BooleanArray,radius:Int):BooleanArray {
+        val expanded=BooleanArray(mask.size)
+        for(i in mask.indices)if(mask[i]) {
+            val x=i%W;val y=i/W
+            for(yy in maxOf(0,y-radius)..minOf(H-1,y+radius))
+                for(xx in maxOf(0,x-radius)..minOf(W-1,x+radius))expanded[yy*W+xx]=true
+        }
+        return shrink(expanded,radius)
+    }
+    private fun workBox(x:Double,y:Double,w:Double,h:Double,hint:ScanHint,frame:HarvestFrame):ScanBox? {
+        val l=(x*frame.w/W).roundToInt().coerceAtLeast(0)
+        val t=(y*frame.h/H).roundToInt().coerceAtLeast(0)
+        val r=((x+w)*frame.w/W).roundToInt().coerceAtMost(frame.w)
+        val b=((y+h)*frame.h/H).roundToInt().coerceAtMost(frame.h)
+        return ScanBox(l,t,r-l,b-t,hint).takeIf { it.fits(frame.w,frame.h) }
+    }
     fun propose(frame:HarvestFrame,weights:ProposalWeights=baseline):List<ScanBox> {
         if(frame.w<240 || frame.h<135 || frame.w.toDouble()/frame.h !in 1.4..2.4)return emptyList()
         val pixels=IntArray(W*H) { i ->
@@ -102,11 +118,15 @@ internal object ScreenProposalModel {
         }
         val roof=BooleanArray(pixels.size)
         val badges=BooleanArray(pixels.size)
+        val blue=BooleanArray(pixels.size)
+        val foreground=BooleanArray(pixels.size)
         for(i in pixels.indices) {
             val p=pixels[i];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
             val mx=maxOf(r,g,b);val mn=minOf(r,g,b)
             roof[i]=mx<120 && mx-mn<42
             badges[i]=pale(r,g,b)
+            blue[i]=b>r+12 && b>g+3 && b<220 && r<155 && g>r-7
+            foreground[i]=!(g>r+6 && g>b+8) && mx>45 && (mx-mn>18 || mx>170)
         }
         val hits=mutableListOf<Pair<Double,List<ScanBox>>>()
         fun evaluate(c:Component,hint:ScanHint,erosion:Int=0) {
@@ -151,7 +171,26 @@ internal object ScreenProposalModel {
             if(selected.none { it.first().sameObject(boxes.first()) })selected+=boxes
             if(selected.size>=40)break
         }
-        // First try one crop per object, then alternate geometries.
-        return selected.map { it.first() }+selected.mapNotNull { it.getOrNull(1) }
+        // A blue oven-door anchor is cheap to find throughout the frame, including the top edge.
+        // It is only a location hint: the complete crop must independently verify machine.bakery.
+        val ovens=components(close(blue,2)).mapNotNull { c ->
+            if(c.w !in 14..42 || c.h !in 10..32 || c.area<50)return@mapNotNull null
+            workBox(c.x-2.25*c.w,c.y-1.25*c.w,5.15*c.w,4.4*c.w,ScanHint.BAKERY,frame)
+                ?.takeIf { it.w>=frame.w*.09 && it.h>=frame.h*.13 }
+        }.take(20)
+        // Broad color-separated components provide proposals for other known types
+        // instead of forcing all first checks to start in a center-first grid.
+        val regions=components(close(foreground,1)).filter { c ->
+            c.w in 23..180 && c.h in 18..150 && c.area>=c.w*c.h*.23
+        }.sortedByDescending { it.area }.take(32).mapNotNull { c ->
+            workBox(c.x-c.w*.15,c.y-c.h*.15,c.w*1.3,c.h*1.3,ScanHint.OBJECT,frame)
+        }
+        val first=selected.map { it.first() }
+        val secondary=selected.mapNotNull { it.getOrNull(1) }
+        val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
+        val proposals=if(menu)first.filter { it.hint==ScanHint.PRODUCT }+
+            first.filter { it.hint!=ScanHint.PRODUCT }+ovens+secondary+regions
+            else ovens+first+regions+secondary
+        return proposals.distinct()
     }
 }
