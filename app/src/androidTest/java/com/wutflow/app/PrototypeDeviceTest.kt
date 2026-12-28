@@ -176,7 +176,10 @@ class PrototypeDeviceTest {
             findText("บันทึกแปลงนาใหญ่")
             click("บันทึกแปลงนาใหญ่")
             click("ยกเลิก")
-            click("โปรไฟล์")
+            // Debug also has a Profiles tab in the activity behind W. Use the row in W.
+            val tabs = requireNotNull(findText("ผังฟาร์ม").parent)
+            requireNotNull(tabs.findObject(By.text("โปรไฟล์"))).click()
+            device.waitForIdle(1_000)
             findText("เก็บเกี่ยวอัตโนมัติ")
             device.wait(Until.findObject(By.descStartsWith("เลือกโปรไฟล์ • ")), 5_000)!!.click()
             click("ข้าวสาลี • กลางจอ")
