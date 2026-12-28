@@ -65,16 +65,16 @@ class AIReviewActivity : Activity() {
     }
     private fun openLiveMenu() {
         if (!FloatingOverlayService.hasPermission(this)) {
-            status.text = "อนุญาตให้ W แสดงเหนือเกม แล้วแตะสอนสดอีกครั้ง"
+            status.setText(R.string.live_overlay_permission)
             runCatching { startActivity(FloatingOverlayService.permissionIntent(this)) }
             return
         }
         val debug = getSharedPreferences("MainActivity",MODE_PRIVATE).getBoolean(FloatingOverlayService.DEBUG_MODE,false)
         if (!FloatingOverlayService.start(this,debug,liveMenu = true)) {
-            status.text = "เปิด W ไม่สำเร็จ กรุณาตรวจสิทธิ์หน้าต่างลอย"
+            status.setText(R.string.live_overlay_error)
             return
         }
-        status.text = "เปิดหน้าที่ต้องการสอน แล้วกด สอน AI สด ในแผง W"
+        status.setText(R.string.live_overlay_instructions)
         if (!debug) packageManager.getLaunchIntentForPackage(HarvestAccess.GAME)?.let { game ->
             runCatching { startActivity(game) }
         }

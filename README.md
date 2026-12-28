@@ -1,8 +1,8 @@
-# WutFlow 0.8.1
+# WutFlow 0.8.2
 
 WutFlow เป็นแอป Android ที่เปิดแผงควบคุม W เหนือเกม ใช้สแกนภาพ ดูผล สอน AI และเลือกโปรไฟล์ตรวจภาพได้จากที่เดียว
 
-[ดาวน์โหลด WutFlow 0.8.1 APK](https://github.com/tanawutmalirum29-ux/WutFlow/releases/download/v0.8.1/WutFlow-0.8.1.apk) • [รุ่นล่าสุด](https://github.com/tanawutmalirum29-ux/WutFlow/releases/latest) • [สิ่งที่เปลี่ยนในรุ่นนี้](docs/releases/0.8.1.md)
+[ดาวน์โหลด WutFlow 0.8.2 APK](https://github.com/tanawutmalirum29-ux/WutFlow/releases/download/v0.8.2/WutFlow-0.8.2.apk) • [รุ่นล่าสุด](https://github.com/tanawutmalirum29-ux/WutFlow/releases/latest) • [สิ่งที่เปลี่ยนในรุ่นนี้](docs/releases/0.8.2.md)
 
 ติดตั้งทับ WutFlow ทางการได้ ใช้แพ็กเกจเดิม `com.wutflow.app` และลายเซ็นเดิม ตั้งแต่รุ่น 0.8.0 แอปยกเลิกการตั้งกริด การเลือกช่อง และการกู้ผังเก่า รวมถึงการเก็บและปลูกตามพิกัดที่บันทึกไว้ แอปไม่ลบภาพ ตัวอย่าง AI หรือข้อมูลเก่าในเครื่อง
 

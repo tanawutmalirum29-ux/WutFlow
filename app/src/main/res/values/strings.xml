@@ -2,4 +2,7 @@
 <resources>
     <string name="app_name">WutFlow</string>
     <string name="harvest_access_description">ตรวจว่า Hay Day อยู่ด้านหน้าระหว่างสแกนภาพหรือเก็บเกี่ยว แตะแปลงและลากเครื่องมือเฉพาะเมื่อสั่งเก็บเกี่ยวจาก W ไม่อ่านข้อความหรือส่งภาพออกจากเครื่อง</string>
+    <string name="live_overlay_permission">อนุญาตให้ W แสดงเหนือเกม แล้วแตะสอนสดอีกครั้ง</string>
+    <string name="live_overlay_error">เปิด W ไม่สำเร็จ กรุณาตรวจสิทธิ์หน้าต่างลอย</string>
+    <string name="live_overlay_instructions">เปิดหน้าที่ต้องการสอน แล้วกด สอน AI สด ในแผง W</string>
 </resources>
