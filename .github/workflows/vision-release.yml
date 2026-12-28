@@ -1,0 +1,54 @@
+name: WutFlow AI package checks
+on:
+  pull_request:
+    branches: [main]
+    paths: ['wutflow-vision/**','tools/knowledge.py','tools/build_ai_release.py','tools/validate_knowledge.py','tools/proposals-baseline.json','.github/workflows/vision-release.yml']
+  push:
+    branches: [main]
+    paths: ['wutflow-vision/**','tools/knowledge.py','tools/build_ai_release.py','tools/validate_knowledge.py','tools/proposals-baseline.json','.github/workflows/vision-release.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install pinned vision dependencies
+        run: python3 -m pip install -r tools/requirements-vision.txt
+      - name: Validate immutable signed AI snapshots and independent channels
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$BASE" && "$BASE" != 0000000000000000000000000000000000000000 ]]; then
+            if git diff --name-only --diff-filter=MDR "$BASE" HEAD -- wutflow-vision/releases/ | grep .; then
+              echo "::error::Existing signed AI releases are immutable. Publish a higher version instead."
+              exit 1
+            fi
+          fi
+          python3 -m unittest discover -s tools -p test_knowledge.py
+          python3 - <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          root=Path("wutflow-vision")
+          for name in ("latest.json","latest-v2.json"):
+              p=json.loads((root/name).read_text())
+              import re
+              assert re.fullmatch(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}", p["version"])
+              target=root/"releases"/p["version"]
+              manifest=json.loads((target/"manifest.json").read_text())
+              assert manifest["ai_version"]==p["version"]
+              if name=="latest-v2.json":
+                  assert p["schema"]==2 and p["min_app_version_code"]>=15
+                  if p["version"]!="1.1.0":
+                      assert manifest["min_app_version_code"]==p["min_app_version_code"]
+                      assert {"reviewed.wfai","proposals.json"} <= set(manifest["files"])
+              else:
+                  assert "reviewed.wfai" not in manifest["files"] and "proposals.json" not in manifest["files"]
+              subprocess.run([sys.executable,"tools/validate_knowledge.py",str(target)],check=True)
+          PY

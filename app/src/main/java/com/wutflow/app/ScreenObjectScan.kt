@@ -33,7 +33,9 @@ internal data class ScanBatch(val checked: Int,val matches: List<ScanMatch>)
  * before a name is displayed. No results persist when the session ends. */
 internal class ScreenObjectScan(
     private val classify: (HarvestFrame,List<ScanBox>) -> ScanBatch,
-    private val maxChecks: Int = 32
+    private val maxChecks: Int = 32,
+    private val propose: (HarvestFrame)->List<ScanBox> = { ScreenProposalModel.propose(it) },
+    private val aiVersion: ()->String? = { null }
 ) {
     private data class Track(val match: ScanMatch,val patch: IntArray,val votes: Int,val verified: Int,val visible: Boolean)
     private var tracks = emptyList<Track>()
@@ -48,6 +50,7 @@ internal class ScreenObjectScan(
         private set
     val remaining get() = pending.size+carry.size
     private var tick = 0
+    private var currentVersion:String?=null
     private var width = 0
     private var height = 0
 
@@ -184,7 +187,9 @@ internal class ScreenObjectScan(
         lastChecked=0
         val frame=if(annotationsVisible) withoutAnnotations(raw) else raw
         tick++
-        if(frame.w!=width || frame.h!=height) {
+        val version=aiVersion()
+        if(frame.w!=width || frame.h!=height || version!=currentVersion) {
+            currentVersion=version
             width=frame.w;height=frame.h;tracks=emptyList();carry=emptyList();displayed=emptyList()
             scene=emptyList();clean=null
             queue=windows(width,height);pending.clear();pending.addAll(queue)
@@ -204,7 +209,7 @@ internal class ScreenObjectScan(
         }
         if(scene.size!=samples.size || moved) {
             scene=samples
-            carry=emptyList();pending.clear();pending.addAll(ScreenProposalModel.propose(frame));pending.addAll(queue)
+            carry=emptyList();pending.clear();pending.addAll(propose(frame));pending.addAll(queue)
             if(moved) tracks=emptyList()
         } else if(dirty.isNotEmpty()) {
             val changed=dirty.map { tiles[it] }
@@ -213,7 +218,7 @@ internal class ScreenObjectScan(
             val affected=queue.filter { b -> changed.any { it.overlaps(b) } }
             val first=affected.take(maxChecks/2)
             val rest=pending.toList()
-            pending.clear();pending.addAll(ScreenProposalModel.propose(frame).filter { b -> changed.any { it.overlaps(b) } });pending.addAll(first);pending.addAll(rest);pending.addAll(affected)
+            pending.clear();pending.addAll(propose(frame).filter { b -> changed.any { it.overlaps(b) } });pending.addAll(first);pending.addAll(rest);pending.addAll(affected)
         }
         if(lastMask!=mask) lastMask?.let { old -> pending.addAll(queue.filter { old.overlaps(it) }) }
         lastMask=mask

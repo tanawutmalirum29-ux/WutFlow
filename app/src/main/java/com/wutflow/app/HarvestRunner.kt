@@ -70,7 +70,7 @@ internal class HarvestRunner(
     private val survey = WorldSurvey(request.memory)
     private val check = MapCheck()
     private val training = FarmLearning()
-    private val screenScanner = ScreenObjectScan(VisionBrain::screenScan)
+    private val screenScanner = ScreenObjectScan(VisionBrain::screenScan,propose=VisionBrain::proposalBoxes,aiVersion=VisionBrain::activeVersion)
     private val cadence = FrameCadence()
     private var requestedAt = 0L
     private var focus = FocusGuard()

@@ -2,8 +2,10 @@ name: WutFlow Android APK
 on:
   pull_request:
     branches: [main]
+    paths-ignore: ['wutflow-vision/releases/**','wutflow-vision/latest.json','wutflow-vision/latest-v2.json']
   push:
     branches: [main]
+    paths-ignore: ['wutflow-vision/releases/**','wutflow-vision/latest.json','wutflow-vision/latest-v2.json']
   workflow_dispatch:
 
 permissions:
@@ -167,7 +169,7 @@ jobs:
           tag="v$version"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
-            if git diff --quiet "$tag" "$GITHUB_SHA" -- app/src/main app/build.gradle.kts build.gradle.kts settings.gradle.kts gradle.properties gradle/wrapper wutflow-vision/releases wutflow-vision/release-public.der; then
+            if git diff --quiet "$tag" "$GITHUB_SHA" -- app/src/main app/build.gradle.kts build.gradle.kts settings.gradle.kts gradle.properties gradle/wrapper wutflow-vision/releases/1.1.0 wutflow-vision/release-public.der; then
               echo "Release $tag already published; no application source changes."
               exit 0
             fi

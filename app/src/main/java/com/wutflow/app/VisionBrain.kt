@@ -50,7 +50,7 @@ internal object VisionBrain {
             val snapshot = FarmStore(app).use {
                 val store = VisionStore(it)
                 store.index(active,rebuild)
-                VisionState(active,store.list(active.key),BundledBakeryKnowledge.load(app,active.key))
+                VisionState(active,store.list(active.key),active.reviewed ?: BundledBakeryKnowledge.load(app,active.key))
             }
             if (version != null || active.version != releases.current) releases.activate(active.version,remove)
             synchronized(lock) {
@@ -63,6 +63,12 @@ internal object VisionBrain {
             throw e
         }
     }
+
+    fun proposalBoxes(frame:HarvestFrame):List<ScanBox> {
+        val weights=state?.release?.proposals ?: ScreenProposalModel.baseline
+        return ScreenProposalModel.propose(frame,weights)
+    }
+    fun activeVersion()=state?.release?.version
 
     /** Bounded read-only screen crops. No preview samples, no action.
      * Share the serialized interpreter so updates cannot close it mid-scan. */

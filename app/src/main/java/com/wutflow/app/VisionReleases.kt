@@ -13,20 +13,24 @@ import org.json.JSONObject
 
 internal class VisionRelease(val version: String, val database: String, val key: ModelKey,
                             val global: Knowledge, val thresholds: Thresholds, val bytes: Int,
-                            val engine: Embedder) : AutoCloseable {
+                            val engine: Embedder, val reviewed:List<VectorSample>?=null,
+                            val proposals:ProposalWeights?=null) : AutoCloseable {
     override fun close() = engine.close()
 }
 
 /** Only the signed manifest can choose the content hashes. GitHub supplies no URLs or code paths. */
 internal class VisionReleases(private val context: Context,
-    private val fetch: (String,Int,(InputStream,Boolean)->Unit)->Unit = VisionPacks.Companion::fetch) {
-    private val prefs = context.getSharedPreferences("vision-release",Context.MODE_PRIVATE)
-    private val cache = File(context.filesDir,"vision-releases").apply { mkdirs() }
+    private val fetch: (String,Int,(InputStream,Boolean)->Unit)->Unit = VisionPacks.Companion::fetch,
+    private val fixtureKey: ByteArray? = null, private val fixtureCache: File? = null) {
+    init { require(fixtureKey==null || (BuildConfig.DEBUG && fixtureCache!=null)) }
+    private val prefs = context.getSharedPreferences(if(fixtureCache!=null) "vision-release-fixture" else "vision-release",Context.MODE_PRIVATE)
+    private val cache = (fixtureCache ?: File(context.filesDir,"vision-releases")).apply { mkdirs() }
     private val branch = if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID != "com.wutflow.app") "codex/smart-vision-040" else "main"
     private val base = "https://raw.githubusercontent.com/tanawutmalirum29-ux/WutFlow/$branch/wutflow-vision/"
     private val limits = mapOf("model.tflite" to 10_000_000,"LICENSE" to 100_000,
         "preprocessing.json" to 4096,"thresholds.json" to 4096,"objects.json" to 1_000_000,
         "labels.json" to 4_000_000,"embeddings.bin" to 2048*4*DIM)
+    private val optionalLimits=mapOf("reviewed.wfai" to 10_000_000,"proposals.json" to 8192)
     private fun asset(name: String) = context.assets.open("vision/$name").use { it.readBytes() }
     private val bundled by lazy { JSONObject(asset("manifest.json").decodeToString()) }
     val original get() = bundled.getString("ai_version")
@@ -42,8 +46,11 @@ internal class VisionReleases(private val context: Context,
         fetch(base+path,0) { stream,_ -> data = stream.limited(limit) }
         return requireNotNull(data)
     }
-    fun latest() = JSONObject(remote("latest.json",1024).decodeToString()).getString("version")
-        .also { require(it.matches(VERSION)) }
+    fun latest():String {
+        val info=JSONObject(remote("latest-v2.json",1024).decodeToString())
+        require(info.getInt("schema")==2 && info.getInt("min_app_version_code") in 15..BuildConfig.VERSION_CODE)
+        return info.getString("version").also { require(it.matches(VERSION)) }
+    }
 
     private fun download(path: String, hash: String, size: Int): ByteArray {
         val target = File(cache,hash)
@@ -85,7 +92,7 @@ internal class VisionReleases(private val context: Context,
         }
         val raw = header("manifest.json",16384)
         val signature = header("manifest.sig",256)
-        val pinned = context.assets.open("release-public.der").use { it.readBytes() }
+        val pinned = fixtureKey ?: context.assets.open("release-public.der").use { it.readBytes() }
         val verifier = Signature.getInstance("SHA256withECDSA")
         verifier.initVerify(KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pinned)))
         verifier.update(raw)
@@ -94,13 +101,21 @@ internal class VisionReleases(private val context: Context,
         require(manifest.getString("ai_version") == version)
         val database = manifest.getString("database_version").also { require(it.matches(VERSION)) }
         val key = ModelKey.parse(manifest.getJSONObject("model"))
-        val files = limits.mapValues { (name,limit) ->
+        val inventory=manifest.getJSONObject("files")
+        // Allow only data files understood by this APK. Future formats must require a new APK.
+        require(inventory.keys().asSequence().toSet().let { it.containsAll(limits.keys) &&
+            it.all { name -> name in limits || name in optionalLimits } })
+        if(optionalLimits.keys.any { inventory.has(it) }) {
+            require(optionalLimits.keys.all { inventory.has(it) } &&
+                manifest.getInt("min_app_version_code") in 15..BuildConfig.VERSION_CODE)
+        } else if (manifest.has("min_app_version_code")) require(manifest.getInt("min_app_version_code")<=BuildConfig.VERSION_CODE)
+        val files = (limits + optionalLimits.filterKeys { inventory.has(it) }).mapValues { (name,limit) ->
             val entry = manifest.getJSONObject("files").getJSONObject(name)
             val hash = entry.getString("sha256")
             val size = entry.getInt("bytes")
             require(hash.matches(Regex("[a-f0-9]{64}")) && size in 0..limit)
             when {
-                hash == bundled.getJSONObject("files").getJSONObject(name).getString("sha256") -> asset(name)
+                hash == bundled.getJSONObject("files").optJSONObject(name)?.optString("sha256") -> asset(name)
                 online -> download(prefix+name,hash,size)
                 size == 0 -> byteArrayOf()
                 else -> File(cache,hash).readBytes()
@@ -108,6 +123,11 @@ internal class VisionReleases(private val context: Context,
         }
         Knowledge.checkFiles(manifest,files)
         val knowledge = Knowledge.decode(manifest,files)
+        val reviewed=files["reviewed.wfai"]?.let { data -> Knowledge.read(data.inputStream(),key).also {
+            require(it.isNotEmpty() && it.all { sample -> sample.label.state!="preview" &&
+                sample.label.category in setOf("animal","machine","building","crop","product") })
+        } }
+        val proposals=files["proposals.json"]?.let { ProposalWeights.decode(it) }
         val model = files.getValue("model.tflite")
         require(key.checksum == model.sha256())
         val pre = JSONObject(files.getValue("preprocessing.json").decodeToString())
@@ -130,7 +150,12 @@ internal class VisionReleases(private val context: Context,
         }
         val buffer = ByteBuffer.allocateDirect(model.size).order(ByteOrder.nativeOrder())
         buffer.put(model).rewind()
-        return VisionRelease(version,database,key,knowledge,thresholds,model.size,Embedder(buffer))
+        val engine=Embedder(buffer)
+        try {
+            // Reject corrupted/incompatible model before swapping the live interpreter.
+            engine.extract(HarvestFrame(32,32,IntArray(32*32) { i -> (i*64513) and 0xffffff }))
+            return VisionRelease(version,database,key,knowledge,thresholds,model.size,engine,reviewed,proposals)
+        } catch(e:Exception) { engine.close();throw e }
     }
 
     fun activate(version: String, remove: Boolean = false) {

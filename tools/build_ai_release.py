@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from knowledge import ROOT, DEFAULTS, PRE, Embedder, fingerprint, version, encode, check, label, pack, merge, add_label
+from knowledge import ROOT, DEFAULTS, PRE, Embedder, fingerprint, version, encode, check, label, pack, merge, add_label, write_zip, validate_proposals
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("version", type=version)
@@ -17,7 +17,11 @@ parser.add_argument("--key", required=True, type=Path)
 parser.add_argument("--license", type=Path, default=ROOT / "wutflow-vision/MODEL-LICENSE")
 parser.add_argument("--root", type=Path, default=ROOT / "wutflow-vision")
 parser.add_argument("--thresholds", type=Path)
+parser.add_argument("--reviewed", nargs="+", help="complete set of read-only WFAI training packs")
+parser.add_argument("--proposals", type=Path, help="trained proposal coefficients, schema 1")
+parser.add_argument("--min-app-code", type=int, default=15)
 args = parser.parse_args()
+check(bool(args.reviewed)==bool(args.proposals), "OTA requires both reviewed knowledge and proposals")
 model = args.model.read_bytes()
 spec = fingerprint(model, args.model_version)
 Embedder(args.model)
@@ -33,10 +37,23 @@ if args.sources:
         add_label(catalog, obj)
 thresholds = json.loads(args.thresholds.read_bytes()) if args.thresholds else DEFAULTS
 check(0 < thresholds["medium"] < thresholds["high"] <= 1 and 0 < thresholds["margin"] <= 1, "thresholds")
+extra = {}
+if args.reviewed:
+    rmodel, rlabels, rsamples, rvectors = merge(args.reviewed)
+    check(rmodel == spec and rsamples and all(x["state"] != "preview" for x in rsamples)
+          and all(x["category"] in {"animal","building","machine","crop","product"} for x in rlabels), "invalid review-only data")
+    validate_proposals(json.loads(args.proposals.read_bytes()))
+    with tempfile.TemporaryDirectory() as tmp:
+        review = Path(tmp) / "reviewed.wfai"
+        write_zip(review, pack(spec, rlabels, rsamples, rvectors))
+        extra["reviewed.wfai"] = review.read_bytes()
+    extra["proposals.json"] = args.proposals.read_bytes()
+    check(args.min_app_code >= 15, "OTA minimum app code")
 files = pack(spec, list(catalog.values()), samples, vectors, {
     "model.tflite": model, "preprocessing.json": encode(PRE),
-    "thresholds.json": encode(thresholds), "LICENSE": args.license.read_bytes()},
-    ai_version=args.version, database_version=args.database_version or args.version)
+    "thresholds.json": encode(thresholds), "LICENSE": args.license.read_bytes(), **extra},
+    ai_version=args.version, database_version=args.database_version or args.version,
+    **({"min_app_version_code": args.min_app_code} if args.reviewed else {}))
 dest = args.root / "releases" / args.version
 dest.parent.mkdir(exist_ok=True, parents=True)
 check(not dest.exists(), "version already exists")
@@ -45,6 +62,12 @@ with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         (Path(tmp) / name).write_bytes(data)
     subprocess.run(["openssl", "dgst", "-sha256", "-sign", args.key, "-out", Path(tmp) / "manifest.sig",
                     Path(tmp) / "manifest.json"], check=True)
+    # Fail before publication if the configured release key is not the pinned key.
+    subprocess.run(["openssl","dgst","-sha256","-keyform","DER","-verify",
+        args.root/"release-public.der","-signature",Path(tmp)/"manifest.sig",Path(tmp)/"manifest.json"],check=True)
     Path(tmp).rename(dest)
-(args.root / "latest.json").write_bytes(encode({"version": args.version}))
+if args.reviewed:
+    (args.root / "latest-v2.json").write_bytes(encode({"schema":2,"version":args.version,"min_app_version_code":args.min_app_code}))
+else:
+    (args.root / "latest.json").write_bytes(encode({"version": args.version}))
 print(dest, len(samples), "vectors")

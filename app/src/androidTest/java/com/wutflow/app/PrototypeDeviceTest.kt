@@ -631,6 +631,59 @@ class PrototypeDeviceTest {
         } finally { cleanup() }
     }
 
+    /** Signed OTA fixture: no production key, no network or personal data. */
+    private fun checkAiUpdateTransaction() {
+        val key=java.security.KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
+        val original=context.assets.open("vision/manifest.json").use { org.json.JSONObject(it.readBytes().decodeToString()) }
+        val inventory=original.getJSONObject("files")
+        val sample=context.assets.open(BundledBakeryKnowledge.OCCLUSION_ASSET).use { it.readBytes() }
+        val proposal=org.json.JSONObject().put("schema",1)
+        for((name,model) in listOf("coop" to ScreenProposalModel.baseline.coop,"badge" to ScreenProposalModel.baseline.badge)) {
+            proposal.put(name,org.json.JSONObject().put("weights",org.json.JSONArray(model.weights))
+                .put("bias",model.bias).put("cutoff",model.cutoff))
+        }
+        val data=mapOf("reviewed.wfai" to sample,"proposals.json" to proposal.toString().toByteArray())
+        for((name,bytes) in data) inventory.put(name,org.json.JSONObject().put("sha256",bytes.sha256()).put("bytes",bytes.size))
+        original.put("ai_version","1.2.0").put("database_version","1.2.0").put("min_app_version_code",15)
+        val manifest=original.toString().toByteArray()
+        val sig=java.security.Signature.getInstance("SHA256withECDSA").apply {
+            initSign(key.private);update(manifest)
+        }.sign()
+        val cache=File(context.cacheDir,"ota-fixture").apply { deleteRecursively();mkdirs() }
+        val prefs=context.getSharedPreferences("vision-release-fixture",android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        var corrupt=true
+        val repo=VisionReleases(context,fetch={url,offset,consume->
+            val name=url.substringAfterLast('/')
+            val bytes=when(name) {
+                "latest-v2.json" -> """{"schema":2,"version":"1.2.0","min_app_version_code":15}""".toByteArray()
+                "manifest.json" -> manifest
+                "manifest.sig" -> sig
+                "reviewed.wfai" -> if(corrupt) sample.copyOf().apply { this[0]=(this[0].toInt() xor 1).toByte() } else sample
+                else -> data.getValue(name)
+            }
+            consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
+        },fixtureKey=key.public.encoded,fixtureCache=cache)
+        try {
+            assertEquals("1.2.0",repo.latest())
+            assertEquals(repo.original,repo.current)
+            assertTrue(runCatching { repo.open("1.2.0",true).close() }.isFailure)
+            assertEquals(repo.original,repo.current)
+            corrupt=false
+            repo.open("1.2.0",true).use { update ->
+                assertEquals(100,update.reviewed?.size)
+                assertEquals(ScreenProposalModel.baseline,update.proposals)
+                assertEquals("1.2.0",update.version)
+            }
+            repo.activate("1.2.0")
+            assertEquals("1.2.0",repo.current)
+            repo.open("1.2.0").use { assertEquals(100,it.reviewed?.size) }
+            assertEquals(repo.original,repo.previous)
+            repo.activate(repo.original)
+            assertEquals(repo.original,repo.current)
+        } finally { prefs.edit().clear().commit();cache.deleteRecursively() }
+    }
+
     @Test fun hayDayFeatureMenu() {
         try {
             device.setOrientationNatural()
@@ -644,6 +697,7 @@ class PrototypeDeviceTest {
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.wheat" && it.state == "ripe" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.tomato" && it.state == "ripe" })
             assertEquals(22,memory.bundledReview.map { it.label.id }.distinct().size)
+            checkAiUpdateTransaction()
             assertFalse(device.hasObject(By.text("จำลอง")))
             scrollTo("ตั้งค่า Hay Day")
             click("ตั้งค่า Hay Day")
