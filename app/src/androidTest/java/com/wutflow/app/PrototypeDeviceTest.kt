@@ -148,7 +148,9 @@ class PrototypeDeviceTest {
             assertTrue(eventually { device.displayWidth > device.displayHeight })
             openBubble()
             click("ผังและโปรไฟล์เดิม • แตะเกมได้")
-            findText("ผังฟาร์ม")
+            // The activity behind W has a Farm map heading and a separate Profiles tab.
+            val mapTab = By.clazz("android.widget.Button").text("ผังฟาร์ม")
+            assertTrue(device.wait(Until.hasObject(mapTab),8_000))
             assertFalse(device.hasObject(By.text("ครอบป้าย")))
             shot("00-general-window")
             click("ตั้งค่าฟาร์มครั้งแรก")
@@ -176,8 +178,7 @@ class PrototypeDeviceTest {
             findText("บันทึกแปลงนาใหญ่")
             click("บันทึกแปลงนาใหญ่")
             click("ยกเลิก")
-            // Debug also has a Profiles tab in the activity behind W. Use the row in W.
-            val tabs = requireNotNull(findText("ผังฟาร์ม").parent)
+            val tabs = requireNotNull(device.wait(Until.findObject(mapTab),8_000)?.parent)
             requireNotNull(tabs.findObject(By.text("โปรไฟล์"))).click()
             device.waitForIdle(1_000)
             findText("เก็บเกี่ยวอัตโนมัติ")
