@@ -58,7 +58,7 @@ internal data class VisibleWheatReading(val fieldCount:Int,val selectedCount:Int
  * Only an entirely visible field with every tile positively empty is eligible. */
 internal data class WheatColorComponent(val points:List<OverlayPoint>,val step:Int)
 internal object VisibleWheatVision {
-    private fun earth(c:Int):Boolean {
+    internal fun earth(c:Int):Boolean {
         val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
         return r in 97..237 && g in 33..144 && r-g in 42..142 && g-b in 14..91
     }
@@ -194,7 +194,7 @@ internal object WheatSickleFingerprint {
 /** Separate ripe-wheat canopy detector. A dense yellow lower envelope must form a
  * complete 4×3 bed; corn/husks, scattered icons and partial fields cannot qualify. */
 internal object VisibleRipeWheatVision {
-    private fun ripeTile(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int,highlighted:Boolean=false):Boolean {
+    internal fun ripeTile(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int,highlighted:Boolean=false):Boolean {
         var n=0;var gold=0;var green=0;var textured=0;var highlight=0
         for(row in -4..4){var hits=0;var lo=255;var hi=0
             for(col in -12..12){if(abs(col)+abs(row)*2>12)continue
@@ -209,9 +209,14 @@ internal object VisibleRipeWheatVision {
         }
         return n>=64 && green*100<=n*10 && textured>=5 && (gold*100>=n*72 || highlighted && gold*100>=n*55 && highlight*100>=n*40)
     }
-    fun fields(f:HarvestFrame,mask:ScanBox?=null,allowSelectedHighlight:Boolean=false):List<VisibleWheatField>{
+    private fun exposedSoil(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int):Boolean =
+        PlantVision.isSoil(f,p,w,h) || PlantVision.isSoil(f,OverlayPoint(p.x,p.y+(h*.24).roundToInt()),(w*.62).roundToInt(),(h*.55).roundToInt()) ||
+            PlantVision.isSoil(f,OverlayPoint(p.x-(w*.16).roundToInt(),p.y+(h*.12).roundToInt()),(w*.62).roundToInt(),(h*.65).roundToInt())
+    fun fields(f:HarvestFrame,mask:ScanBox?=null,allowSelectedHighlight:Boolean=false,allowPartial:Boolean=false):List<VisibleWheatField>{
         val out=ArrayList<VisibleWheatField>()
-        for(c in VisibleWheatVision.components(f,mask,dense=true,density=if(allowSelectedHighlight)16 else 18,predicate=HarvestVision::wheat)){
+        val components=VisibleWheatVision.components(f,mask,dense=true,density=if(allowSelectedHighlight)16 else 18,predicate=HarvestVision::wheat) +
+            if(allowPartial)VisibleWheatVision.components(f,mask,dense=false){c->VisibleWheatVision.earth(c)||HarvestVision.wheat(c)}else emptyList()
+        for(c in components){
             val extrema=c.points.map{it.x}.sorted();val trim=(extrema.size*.002).toInt();val xmin=extrema[trim];val xmax=extrema[extrema.lastIndex-trim]
             val width=xmax-xmin;if(width<70)continue
             val edge=c.points.groupBy{it.x}.map{(x,p)->OverlayPoint(x,p.maxOf{it.y})}.sortedBy{it.x}.filter{it.x in xmin..xmax}
@@ -238,36 +243,47 @@ internal object VisibleRipeWheatVision {
                 OverlayPoint((tx+u-v).roundToInt(),(ty+(u+v)*.5).roundToInt())}
             val field=VisibleWheatField(points,cols,rows,tw,th)
             if(!points.all{p->VisibleWheatVision.inside(f,p,tw,th,mask)})continue
-            val unclear=points.indices.filterNot{ripeTile(f,points[it],tw,th)}
-            if(unclear.isEmpty() || allowSelectedHighlight && unclear.size==1 && ripeTile(f,points[unclear.single()],tw,th,true))out+=field
+            val strict=points.indices.filter{ripeTile(f,points[it],tw,th)}
+            val unclear=points.indices.filterNot{i->i in strict || allowPartial && exposedSoil(f,points[i],tw,th)}
+            if(strict.isNotEmpty() && (unclear.isEmpty() || allowSelectedHighlight && unclear.size==1 && ripeTile(f,points[unclear.single()],tw,th,true)) &&
+                out.none{it.stable(field)})out+=field
         }
         return out
     }
+    fun ripePoints(f:HarvestFrame,field:VisibleWheatField,mask:ScanBox?)=field.points.filter{p->VisibleWheatVision.inside(f,p,field.tileW,field.tileH,mask)&&ripeTile(f,p,field.tileW,field.tileH)}
     fun ripe(f:HarvestFrame,field:VisibleWheatField,mask:ScanBox?)=field.points.count{p->VisibleWheatVision.inside(f,p,field.tileW,field.tileH,mask)&&ripeTile(f,p,field.tileW,field.tileH)}
     fun inspect(f:HarvestFrame,mask:ScanBox?=null):VisibleWheatReading {
-        val fields=fields(f,mask,allowSelectedHighlight=true);val matches=fields.mapNotNull{field->
+        val fields=fields(f,mask,allowSelectedHighlight=true,allowPartial=true);val matches=fields.mapNotNull{field->
             val p=field.points;val w=field.tileW;val h=field.tileH
             val sickle=WheatSickleFingerprint.find(f,field)?:return@mapNotNull null
             if(mask?.overlaps(ScanBox(sickle.handle.x-5,sickle.handle.y-5,11,11))==true)return@mapNotNull null
             // The arrow must point into this particular ripe diamond. No new tap on a guessed field.
             val candidate=p.indices.minByOrNull{i->abs(p[i].x-sickle.target.x).toDouble()/w+abs(p[i].y-sickle.target.y).toDouble()/h}?:return@mapNotNull null
             val point=p[candidate];val d=abs(point.x-sickle.target.x).toDouble()/w+abs(point.y-sickle.target.y).toDouble()/h
-            if(d>.85 || p.indices.any{i->!ripeTile(f,p[i],w,h,i==candidate)})return@mapNotNull null
+            if(d>.85 || !ripeTile(f,p[candidate],w,h,true) || p.indices.any{i->!ripeTile(f,p[i],w,h,i==candidate) && !exposedSoil(f,p[i],w,h)})return@mapNotNull null
             WheatSelection(field,candidate,sickle.handle)
         }
         return VisibleWheatReading(fields.size,matches.size,matches.singleOrNull())
     }
 }
 
-/** One deliberate sow or harvest command. No camera or menu clicking, no retry drag, no purchase prompt.
- * This first action uses the plot the user has selected in-game, not a potentially wrong slot. */
-internal class VisibleWheatCycle(private val harvesting:Boolean=false) {
+/** One deliberate sow or harvest command. Locate one visible bed, open its menu
+ * with a verified tap when necessary, then confirm the actual tool on that same bed.
+ * Never guess a hidden icon, tap another bed after selecting, or retry a drag. */
+internal data class WheatBedLock(val field:VisibleWheatField,val frame:HarvestFrame)
+internal class VisibleWheatCycle(private val harvesting:Boolean=false,private val lock:WheatBedLock?=null) {
+    var verifiedBed:WheatBedLock?=null
+        private set
     sealed class Step {
         data object Wait:Step()
+        data class Tap(val point:OverlayPoint):Step()
         data class Drag(val points:List<OverlayPoint>):Step()
         data class Stop(val reason:String,val planted:Int=0):Step()
     }
     private var last:WheatSelection?=null
+    private var candidate:VisibleWheatField?=null
+    private var opened:VisibleWheatField?=null
+    private var openFrame:HarvestFrame?=null
     private var attempts=0
     private var sent:VisibleWheatField?=null
     private var reference:HarvestFrame?=null
@@ -275,6 +291,13 @@ internal class VisibleWheatCycle(private val harvesting:Boolean=false) {
     private var postFrames=0
     private var terminal:Step.Stop?=null
     private fun stop(reason:String,count:Int=0)=Step.Stop(reason,count).also{terminal=it}
+    private fun sameBed(old:VisibleWheatField,new:VisibleWheatField,ref:HarvestFrame,now:HarvestFrame,mask:ScanBox?):Boolean {
+        if(old.columns!=new.columns||old.rows!=new.rows || abs(old.tileW-new.tileW)>maxOf(5,old.tileW/8))return false
+        fun agrees(f:VisibleWheatField)=f.points.zip(new.points).all{(a,b)->abs(a.x-b.x)+abs(a.y-b.y)<=maxOf(9,old.tileW/4)}
+        if(agrees(old))return true
+        val pan=ScreenCameraMotion.estimate(ref,now,mask)?:return false
+        return agrees(old.translated(pan.dx,pan.dy))
+    }
     fun inspect(f:HarvestFrame,mask:ScanBox?=null):Step {
         terminal?.let{return it}
         val before=sent
@@ -284,23 +307,114 @@ internal class VisibleWheatCycle(private val harvesting:Boolean=false) {
             val pan=ScreenCameraMotion.estimate(ref,f,mask)
             val current=if(pan==null)before else before.translated(pan.dx,pan.dy)
             val planted=if(harvesting)VisibleWheatVision.empty(f,current,mask) else VisibleWheatVision.sprouts(f,current,mask)
-            // A menu still covering a tile cannot prove the sowing result.
-            if(planted==12){if(++confirmed>=2)return stop(if(harvesting)"harvested" else "planted",12)}else confirmed=0
+            if(planted==12){if(++confirmed>=2){verifiedBed=WheatBedLock(current,f);return stop(if(harvesting)"harvested" else "planted",12)}}else confirmed=0
             if(++postFrames>=12){
                 val unchanged=if(harvesting)VisibleRipeWheatVision.ripe(f,current,mask)==12 else VisibleWheatVision.empty(f,current,mask)==12
                 return stop(if(planted==0 && unchanged)"unchanged" else if(harvesting)"harvest_unverified" else "unverified",planted)
             }
             return Step.Wait
         }
-        val read=if(harvesting)VisibleRipeWheatVision.inspect(f,mask) else VisibleWheatVision.inspect(f,mask);val selection=read.selection
-        if(selection==null){last=null;if(++attempts>=5)return stop(if(harvesting){if(read.fieldCount>0)"tool" else "ripe_field"} else if(read.selectedCount>0)"seed" else "field");return Step.Wait}
-        val previous=last;last=selection
-        if(previous==null || !previous.field.stable(selection.field) || previous.selected!=selection.selected ||
-            abs(previous.seed.x-selection.seed.x)+abs(previous.seed.y-selection.seed.y)>maxOf(5,f.h/72)){
+        val read=if(harvesting)VisibleRipeWheatVision.inspect(f,mask) else VisibleWheatVision.inspect(f,mask)
+        val selection=read.selection?.takeIf{lock==null || sameBed(lock.field,it.field,lock.frame,f,mask)}
+        val original=opened
+        if(selection!=null){
+            if(original!=null && !sameBed(original,selection.field,requireNotNull(openFrame),f,mask)){
+                last=null;if(++attempts>=10)return stop("changed");return Step.Wait
+            }
+            val previous=last;last=selection
+            if(previous==null || !previous.field.stable(selection.field) || previous.selected!=selection.selected ||
+                abs(previous.seed.x-selection.seed.x)+abs(previous.seed.y-selection.seed.y)>maxOf(5,f.h/72)){
+                if(++attempts>=12)return stop("changed");return Step.Wait
+            }
+            val path=selection.field.route(selection.selected)
+            if(path.size!=12)return stop(if(harvesting)"ripe_field" else "field")
+            sent=selection.field;reference=f;return Step.Drag(listOf(selection.seed)+path)
+        }
+        last=null
+        // We have already tapped one field. Wait for its tool; never tap repeatedly.
+        if(original!=null || read.selectedCount>0){
+            if(++attempts>=10)return stop(if(harvesting)"tool" else "seed")
+            return Step.Wait
+        }
+        val fields=if(harvesting)VisibleRipeWheatVision.fields(f,mask,allowPartial=true)else VisibleWheatVision.fields(f,mask)
+        val field=fields.filter{v->lock==null||sameBed(lock.field,v,lock.frame,f,mask)}.minByOrNull{v->
+            val x=v.points.sumOf{it.x}.toDouble()/12/f.w-.5
+            val y=v.points.sumOf{it.y}.toDouble()/12/f.h-.5
+            x*x+y*y
+        }
+        if(field==null){candidate=null;if(++attempts>=6)return stop(if(harvesting)"ripe_field" else "field");return Step.Wait}
+        val prior=candidate;candidate=field
+        if(prior==null || !prior.stable(field)){
             if(++attempts>=10)return stop("changed");return Step.Wait
         }
-        val path=selection.field.route(selection.selected)
-        if(path.size!=12)return stop(if(harvesting)"ripe_field" else "field")
-        sent=selection.field;reference=f;return Step.Drag(listOf(selection.seed)+path)
+        val available=if(harvesting)VisibleRipeWheatVision.ripePoints(f,field,mask)else field.points
+        val target=available.minByOrNull{it.x}?:return stop(if(harvesting)"ripe_field" else "field")
+        opened=field;openFrame=f;attempts=0
+        return Step.Tap(target)
+    }
+}
+
+/** The 120-second clock begins at successful completion of the sowing gesture,
+ * never at the beginning of harvest or at the first seed. A fixed bed identity
+ * is carried between phases; no fallback to a different bed or blind gesture. */
+internal data class WheatBedChoice(val field:VisibleWheatField,val sowing:Boolean)
+internal class WheatProductionCycle(private val autoHarvest:Boolean=true,private val autoPlant:Boolean=true) {
+    sealed class Step {
+        data object InspectAgain:Step()
+        data class Action(val points:List<OverlayPoint>,val sowing:Boolean):Step()
+        data class Growing(val remainingMs:Long):Step()
+        data class Stop(val reason:String,val verified:Int=0):Step()
+    }
+    private var bed:WheatBedLock?=null
+    private var action:VisibleWheatCycle?=null
+    private var sowing=false
+    private var lastSeedAt:Long?=null
+    private var due:Long?=null
+    private var startedGrowing=false
+    private var terminal:Step.Stop?=null
+    private fun stop(reason:String,verified:Int=0)=Step.Stop(reason,verified).also{terminal=it}
+    private fun nextPhase(sow:Boolean) {sowing=sow;action=VisibleWheatCycle(harvesting=!sow,lock=bed)}
+    fun choices(f:HarvestFrame,mask:ScanBox?):List<WheatBedChoice> {
+        val ripe=VisibleRipeWheatVision.fields(f,mask,allowPartial=true)
+        val empty=VisibleWheatVision.fields(f,mask)
+        return (ripe.map{WheatBedChoice(it,false)}+empty.map{WheatBedChoice(it,true)})
+            .filter{if(it.sowing)autoPlant else autoHarvest}
+            .sortedWith(compareBy({it.field.points.sumOf{p->p.y}/maxOf(1,f.h/8)},{it.field.points.sumOf{p->p.x}}))
+    }
+    fun select(choice:WheatBedChoice,f:HarvestFrame) {
+        require(action==null && bed==null && (if(choice.sowing)autoPlant else autoHarvest))
+        bed=WheatBedLock(choice.field,f);nextPhase(choice.sowing)
+    }
+    fun returnToBed(choice:WheatBedChoice,f:HarvestFrame,now:Long){
+        require(!choice.sowing && due?.let{now>=it}==true)
+        bed=WheatBedLock(choice.field,f);nextPhase(false);startedGrowing=true
+    }
+    fun gestureCompleted(points:Int,sow:Boolean,now:Long) {
+        if(points==13 && sow && sowing)lastSeedAt=now
+    }
+    fun remaining(now:Long)=due?.let{(it-now).coerceAtLeast(0)}?:0
+    fun inspect(f:HarvestFrame,mask:ScanBox?,now:Long):Step {
+        terminal?.let{return it}
+        val wake=due
+        if(wake!=null){
+            if(now<wake)return Step.Growing(wake-now)
+            if(action==null){nextPhase(false);startedGrowing=true}
+        }
+        if(action==null)return stop("no_bed")
+        val current=requireNotNull(action)
+        return when(val step=current.inspect(f,mask)){
+            VisibleWheatCycle.Step.Wait->Step.InspectAgain
+            is VisibleWheatCycle.Step.Tap->Step.Action(listOf(step.point),sowing)
+            is VisibleWheatCycle.Step.Drag->Step.Action(step.points,sowing)
+            is VisibleWheatCycle.Step.Stop->when(step.reason){
+                "harvested"->{if(!autoPlant)return stop("harvested",12);bed=requireNotNull(current.verifiedBed);due=null;startedGrowing=false;nextPhase(true);Step.InspectAgain}
+                "planted"->{if(!autoHarvest)return stop("planted",12);bed=requireNotNull(current.verifiedBed);val t=lastSeedAt?:return stop("unverified",step.planted)
+                    due=t+120_000;action=null;startedGrowing=false;Step.Growing(remaining(now))}
+                // Allow visual growth lag for one minute without blindly tapping or
+                // losing the locked bed. Recheck the same field until visually ripe.
+                "ripe_field"->if(startedGrowing && wake!=null && now<wake+60_000){action=null;Step.Growing(5_000)}else stop(step.reason,step.planted)
+                else->stop(step.reason,step.planted)
+            }
+        }
     }
 }

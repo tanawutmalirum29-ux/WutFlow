@@ -78,7 +78,10 @@ class VisibleWheatTaskTest {
         assertEquals(12,VisibleRipeWheatVision.ripe(f,field,null))
         assertNull(VisibleRipeWheatVision.inspect(f).selection)
         assertTrue(VisibleRipeWheatVision.fields(ripeFarm(corn=true)).isEmpty())
-        val cycle=VisibleWheatCycle(harvesting=true);repeat(4){assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(f))}
+        val cycle=VisibleWheatCycle(harvesting=true)
+        assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(f))
+        assertTrue(cycle.inspect(f) is VisibleWheatCycle.Step.Tap)
+        repeat(9){assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(f))}
         assertEquals(VisibleWheatCycle.Step.Stop("tool"),cycle.inspect(f))
         val moved=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){i->val x=i%f.w+210; if(x<f.w)f.rgb[i/f.w*f.w+x] else 0x6CAA39})
         assertTrue(VisibleRipeWheatVision.fields(moved).isEmpty())
@@ -108,6 +111,43 @@ class VisibleWheatTaskTest {
         assertEquals(VisibleWheatCycle.Step.Stop("harvested",12),cycle.inspect(f))
     }
     @Test fun unknownPickerAndAlreadyPlantedFieldNeverDispatchGesture(){
-        for(frame in listOf(farm(),farm(true))){val cycle=VisibleWheatCycle();repeat(4){assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(frame))};assertEquals(VisibleWheatCycle.Step.Stop("field"),cycle.inspect(frame));assertEquals(VisibleWheatCycle.Step.Stop("field"),cycle.inspect(frame))}
+        val cycle=VisibleWheatCycle()
+        val frame=farm(true);repeat(5){assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(frame))}
+        assertEquals(VisibleWheatCycle.Step.Stop("field"),cycle.inspect(frame))
+        val empty=VisibleWheatCycle();assertEquals(VisibleWheatCycle.Step.Wait,empty.inspect(farm()))
+        assertTrue(empty.inspect(farm()) is VisibleWheatCycle.Step.Tap)
+        repeat(9){assertEquals(VisibleWheatCycle.Step.Wait,empty.inspect(farm()))}
+        assertEquals(VisibleWheatCycle.Step.Stop("seed"),empty.inspect(farm()))
+    }
+
+    @Test fun productionSelectsOneBedHarvestsSowsAndWaitsFromLastSeed(){
+        val ripe=ripeFarm();val empty=farm();val cycle=WheatProductionCycle()
+        val choice=cycle.choices(ripe,null).single();assertFalse(choice.sowing);cycle.select(choice,ripe)
+        var now=1000L
+        fun run(frame:HarvestFrame)=cycle.inspect(frame,null,now.also{now+=100})
+        assertEquals(WheatProductionCycle.Step.InspectAgain,run(ripe))
+        val tap=run(ripe) as WheatProductionCycle.Step.Action;assertEquals(1,tap.points.size);assertFalse(tap.sowing)
+        assertEquals(WheatProductionCycle.Step.InspectAgain,run(sicklePicker()))
+        val reap=run(sicklePicker()) as WheatProductionCycle.Step.Action;assertEquals(13,reap.points.size);assertFalse(reap.sowing)
+        cycle.gestureCompleted(13,false,now)
+        assertEquals(WheatProductionCycle.Step.InspectAgain,run(empty))
+        assertEquals(WheatProductionCycle.Step.InspectAgain,run(empty))
+        assertEquals(WheatProductionCycle.Step.InspectAgain,run(empty))
+        val sowTap=run(empty) as WheatProductionCycle.Step.Action;assertEquals(1,sowTap.points.size);assertTrue(sowTap.sowing)
+        assertEquals(WheatProductionCycle.Step.InspectAgain,run(picker()))
+        val plant=run(picker()) as WheatProductionCycle.Step.Action;assertEquals(13,plant.points.size);assertTrue(plant.sowing)
+        val last=5000L;cycle.gestureCompleted(13,true,last);now=last+500
+        assertEquals(WheatProductionCycle.Step.InspectAgain,run(farm(true)))
+        assertTrue(run(farm(true)) is WheatProductionCycle.Step.Growing)
+        assertEquals(WheatProductionCycle.Step.Growing(1),cycle.inspect(ripe,null,last+119999))
+        assertEquals(WheatProductionCycle.Step.InspectAgain,cycle.inspect(ripe,null,last+120000))
+        val again=cycle.inspect(ripe,null,last+120100) as WheatProductionCycle.Step.Action
+        assertFalse(again.sowing);assertEquals(1,again.points.size)
+    }
+
+    @Test fun harvestAndPlantSwitchesChooseOnlyEligibleBeds(){
+        assertTrue(WheatProductionCycle(autoHarvest=true,autoPlant=false).choices(farm(),null).isEmpty())
+        assertTrue(WheatProductionCycle(autoHarvest=false,autoPlant=true).choices(ripeFarm(),null).isEmpty())
+        assertTrue(WheatProductionCycle(false,false).choices(ripeFarm(),null).isEmpty())
     }
 }

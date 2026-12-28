@@ -409,7 +409,7 @@ class ScreenCaptureService : Service() {
         sourceWidth = d.widthPixels
         sourceHeight = d.heightPixels
         val limit = when (captureMode) {
-            CaptureMode.HARVEST -> 640.0
+            CaptureMode.HARVEST -> if(liveRequest?.mode==HarvestMode.SCAN)640.0 else 1024.0
             CaptureMode.TEACH -> 1024.0
             else -> 2560.0
         }
