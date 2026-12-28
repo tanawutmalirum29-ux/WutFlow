@@ -31,6 +31,14 @@ jobs:
               exit 1
             fi
           fi
+          if [[ -n "$BASE" && "$BASE" != 0000000000000000000000000000000000000000 ]]; then
+            for key in wutflow-vision/release-public.der wutflow-vision/release-public-v2.der; do
+              if git cat-file -e "$BASE:$key" 2>/dev/null && ! git diff --quiet "$BASE" HEAD -- "$key"; then
+                echo "::error::Existing AI trust key is immutable; add a new signing epoch instead."
+                exit 1
+              fi
+            done
+          fi
           python3 -m unittest discover -s tools -p test_knowledge.py
           python3 - <<'PY'
           import json, subprocess, sys
@@ -39,7 +47,7 @@ jobs:
           from knowledge import validate_layout
           validate_layout(json.loads(Path("tools/layout-starter.json").read_text()))
           root=Path("wutflow-vision")
-          for name in ("latest.json","latest-v2.json"):
+          for name in ("latest.json","latest-v2.json","latest-v3.json"):
               p=json.loads((root/name).read_text())
               import re
               assert re.fullmatch(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}", p["version"])
@@ -51,6 +59,12 @@ jobs:
                   if p["version"]!="1.1.0":
                       assert manifest["min_app_version_code"]==p["min_app_version_code"]
                       assert {"reviewed.wfai","proposals.json"} <= set(manifest["files"])
+              elif name=="latest-v3.json":
+                  assert p["schema"]==3 and p["min_app_version_code"]>=18
+                  assert tuple(map(int,p["version"].split("."))) >= (1,2,0)
+                  assert manifest["min_app_version_code"]==p["min_app_version_code"]
+                  assert {"reviewed.wfai","proposals.json","layout.json"} <= set(manifest["files"])
+                  subprocess.run([sys.executable,"tools/validate_knowledge.py",str(target/"reviewed.wfai")],check=True)
               else:
                   assert "reviewed.wfai" not in manifest["files"] and "proposals.json" not in manifest["files"]
               subprocess.run([sys.executable,"tools/validate_knowledge.py",str(target)],check=True)

@@ -47,9 +47,9 @@ internal class VisionReleases(private val context: Context,
         return requireNotNull(data)
     }
     fun latest():String {
-        val info=JSONObject(remote("latest-v2.json",1024).decodeToString())
-        require(info.getInt("schema")==2 && info.getInt("min_app_version_code") in 15..BuildConfig.VERSION_CODE)
-        return info.getString("version").also { require(it.matches(VERSION)) }
+        val info=JSONObject(remote("latest-v3.json",1024).decodeToString())
+        require(info.getInt("schema")==3 && info.getInt("min_app_version_code") in 18..BuildConfig.VERSION_CODE)
+        return info.getString("version").also { require(it.matches(VERSION) && signerAsset(it)=="release-public-v2.der") }
     }
 
     private fun download(path: String, hash: String, size: Int): ByteArray {
@@ -92,7 +92,7 @@ internal class VisionReleases(private val context: Context,
         }
         val raw = header("manifest.json",16384)
         val signature = header("manifest.sig",256)
-        val pinned = fixtureKey ?: context.assets.open("release-public.der").use { it.readBytes() }
+        val pinned = fixtureKey ?: context.assets.open(signerAsset(version)).use { it.readBytes() }
         val verifier = Signature.getInstance("SHA256withECDSA")
         verifier.initVerify(KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pinned)))
         verifier.update(raw)
@@ -169,6 +169,11 @@ internal class VisionReleases(private val context: Context,
     }
 
     companion object {
+        // Scope the old trust key to immutable legacy snapshots. New releases must use v2.
+        fun signerAsset(version: String): String {
+            require(version.matches(VERSION))
+            return if (version=="1.2.0" || newer(version,"1.2.0")) "release-public-v2.der" else "release-public.der"
+        }
         fun newer(candidate: String, current: String): Boolean {
             require(candidate.matches(VERSION) && current.matches(VERSION))
             val before = current.split('.')

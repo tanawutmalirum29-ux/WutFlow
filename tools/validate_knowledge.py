@@ -2,15 +2,19 @@
 import argparse
 from pathlib import Path
 import subprocess
+import json
 from knowledge import ROOT, load, Embedder, check, dedup
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("path", type=Path)
-parser.add_argument("--public-key", default=ROOT / "wutflow-vision/release-public.der")
+parser.add_argument("--public-key", type=Path)
 args = parser.parse_args()
 path = args.path
 if path.is_dir():
-    subprocess.run(["openssl", "dgst", "-sha256", "-keyform", "DER", "-verify", args.public_key,
+    manifest=json.loads((path / "manifest.json").read_text())
+    modern=tuple(map(int,manifest["ai_version"].split("."))) >= (1,2,0)
+    key=args.public_key or ROOT / "wutflow-vision" / ("release-public-v2.der" if modern else "release-public.der")
+    subprocess.run(["openssl", "dgst", "-sha256", "-keyform", "DER", "-verify", key,
                     "-signature", path / "manifest.sig", path / "manifest.json"], check=True)
 spec, labels, samples, vectors = load(path)
 check(len(dedup(samples, vectors)[0]) == len(samples), "duplicate")

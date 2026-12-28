@@ -633,6 +633,12 @@ class PrototypeDeviceTest {
 
     /** Signed OTA fixture: no production key, no network or personal data. */
     private fun checkAiUpdateTransaction() {
+        assertEquals("release-public.der",VisionReleases.signerAsset("1.1.0"))
+        assertEquals("release-public-v2.der",VisionReleases.signerAsset("1.2.0"))
+        assertEquals("release-public-v2.der",VisionReleases.signerAsset("2.0.0"))
+        val oldPin=context.assets.open("release-public.der").use { it.readBytes() }
+        val newPin=context.assets.open("release-public-v2.der").use { it.readBytes() }
+        assertFalse(oldPin.contentEquals(newPin))
         val key=java.security.KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
         val original=context.assets.open("vision/manifest.json").use { org.json.JSONObject(it.readBytes().decodeToString()) }
         val inventory=original.getJSONObject("files")
@@ -651,7 +657,7 @@ class PrototypeDeviceTest {
         val data=mapOf("reviewed.wfai" to sample,"proposals.json" to proposal.toString().toByteArray(),
             "layout.json" to layout.toString().toByteArray())
         for((name,bytes) in data) inventory.put(name,org.json.JSONObject().put("sha256",bytes.sha256()).put("bytes",bytes.size))
-        original.put("ai_version","1.2.0").put("database_version","1.2.0").put("min_app_version_code",16)
+        original.put("ai_version","1.2.0").put("database_version","1.2.0").put("min_app_version_code",18)
         val manifest=original.toString().toByteArray()
         val sig=java.security.Signature.getInstance("SHA256withECDSA").apply {
             initSign(key.private);update(manifest)
@@ -663,7 +669,7 @@ class PrototypeDeviceTest {
         val repo=VisionReleases(context,fetch={url,offset,consume->
             val name=url.substringAfterLast('/')
             val bytes=when(name) {
-                "latest-v2.json" -> """{"schema":2,"version":"1.2.0","min_app_version_code":16}""".toByteArray()
+                "latest-v3.json" -> """{"schema":3,"version":"1.2.0","min_app_version_code":18}""".toByteArray()
                 "manifest.json" -> manifest
                 "manifest.sig" -> sig
                 "reviewed.wfai" -> if(corrupt) sample.copyOf().apply { this[0]=(this[0].toInt() xor 1).toByte() } else sample
@@ -692,6 +698,28 @@ class PrototypeDeviceTest {
         } finally { prefs.edit().clear().commit();cache.deleteRecursively() }
     }
 
+    private fun checkProductionAiRelease() {
+        val cache=File(context.cacheDir,"ota-production-fixture").apply { deleteRecursively();mkdirs() }
+        val prefs=context.getSharedPreferences("vision-release-fixture",android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val repo=VisionReleases(context,fixtureCache=cache,fetch={url,offset,consume ->
+            val bytes=instrumentation.context.assets.open("ai-1.2.0/"+url.substringAfterLast('/')).use { it.readBytes() }
+            consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
+        })
+        try {
+            assertEquals("1.2.0",repo.latest())
+            repo.open("1.2.0",true).use {
+                assertEquals(223,it.reviewed?.size)
+                assertEquals(23,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
+                assertEquals(FarmLayoutTemplate.starter,it.layout)
+            }
+            repo.activate("1.2.0")
+            repo.open("1.2.0").use { assertEquals(223,it.reviewed?.size) }
+            repo.activate(repo.original)
+            assertEquals(repo.original,repo.current)
+        } finally { prefs.edit().clear().commit();cache.deleteRecursively() }
+    }
+
     @Test fun hayDayFeatureMenu() {
         try {
             device.setOrientationNatural()
@@ -707,6 +735,7 @@ class PrototypeDeviceTest {
             assertEquals(23,memory.bundledReview.map { it.label.id }.distinct().size)
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.field_empty" })
             checkAiUpdateTransaction()
+            checkProductionAiRelease()
             // Seed only a disposable scan observation to verify the standard-layout/export UI.
             ScanLayoutJournal.begin()
             try {

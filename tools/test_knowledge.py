@@ -1,5 +1,6 @@
 """Run with python -m unittest discover -s tools. No network or game data required."""
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,3 +51,21 @@ class KnowledgeTest(unittest.TestCase):
         write_zip(path, files)
         with self.assertRaises(ValueError):
             load(path)
+
+
+class ReleaseSigningEpochTest(unittest.TestCase):
+    def test_legacy_and_new_keys_are_distinct_and_not_interchangeable(self):
+        root=ROOT / "wutflow-vision"
+        old=root / "release-public.der"
+        new=root / "release-public-v2.der"
+        self.assertNotEqual(old.read_bytes(),new.read_bytes())
+        for ver, correct, wrong in [("1.1.0",old,new),("1.2.0",new,old)]:
+            release=root/"releases"/ver
+            def verify(key):
+                return subprocess.run(["openssl","dgst","-sha256","-keyform","DER","-verify",str(key),
+                    "-signature",str(release/"manifest.sig"),str(release/"manifest.json")],capture_output=True).returncode
+            self.assertEqual(verify(correct),0)
+            self.assertNotEqual(verify(wrong),0)
+        _, labels, samples, _=load(root/"releases/1.2.0/reviewed.wfai")
+        self.assertEqual(len(labels),23)
+        self.assertEqual(len(samples),223)
