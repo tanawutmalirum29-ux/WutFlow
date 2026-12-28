@@ -31,6 +31,19 @@ class BundledBakeryKnowledgeTest {
         val index=VectorIndex(key,combined,Thresholds(.90,.75,.02))
         for(sample in combined) assertEquals(sample.label.id,index.search(key,sample.vector).choices.first().label.id)
     }
+    @Test fun additionalReviewedOcclusionPackIsVerifiedAndContainsOnlyKnownTypes() {
+        val pack=File("src/main/assets",BundledBakeryKnowledge.OCCLUSION_ASSET)
+        val samples=BundledBakeryKnowledge.readOcclusion(key){pack.inputStream()}
+        val old=BundledBakeryKnowledge.read(key){asset.inputStream()} +
+            BundledBakeryKnowledge.readFarm(key){File("src/main/assets",BundledBakeryKnowledge.FARM_ASSET).inputStream()}
+        assertEquals(143,(old+samples).size)
+        assertEquals(old.map { it.label.id }.toSet(),samples.map { it.label.id }.toSet())
+        assertTrue(samples.none { it.label.state=="preview" })
+        val broken=pack.readBytes().also { it[0]=(it[0].toInt() xor 1).toByte() }
+        assertThrows(IllegalArgumentException::class.java) {
+            BundledBakeryKnowledge.readOcclusion(key){broken.inputStream()}
+        }
+    }
     @Test fun incompatibleModelAndTamperedAssetCannotBeUsed() {
         assertTrue(BundledBakeryKnowledge.read(key.copy(version="2.0.0")) { error("Must not open the pack") }.isEmpty())
         val broken=asset.readBytes().also { it[0]=(it[0].toInt() xor 1).toByte() }

@@ -4,7 +4,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Read-only bounding boxes in analysis pixels. No world coordinates or gesture API. */
-internal data class ScanBox(val x: Int, val y: Int, val w: Int, val h: Int) {
+internal enum class ScanHint { NONE, COOP, PRODUCT }
+internal data class ScanBox(val x: Int, val y: Int, val w: Int, val h: Int, val hint: ScanHint=ScanHint.NONE) {
     val right get() = x+w
     val bottom get() = y+h
     fun fits(width: Int,height: Int) = w >= 20 && h >= 20 && x >= 0 && y >= 0 && right <= width && bottom <= height
@@ -19,6 +20,7 @@ internal data class ScanBox(val x: Int, val y: Int, val w: Int, val h: Int) {
     fun sameObject(other: ScanBox): Boolean {
         val dx=abs(x+w/2-other.x-other.w/2)
         val dy=abs(y+h/2-other.y-other.h/2)
+        if(hint==ScanHint.COOP && other.hint==ScanHint.COOP && dx>=minOf(w,other.w)*.45) return false
         return iou(other) >= .40 || (dx < minOf(w,other.w)*.43 && dy < minOf(h,other.h)*.43)
     }
 }
@@ -56,13 +58,13 @@ internal class ScreenObjectScan(
         internal fun windows(width: Int,height: Int): List<ScanBox> {
             val side=minOf(width,height)
             if (side < 48) return emptyList()
-            val sizes=listOf(.34 to .31,.50 to .34,.25 to .25,.16 to .16,.65 to .42,.20 to .33,.32 to .22)
+            val sizes=listOf(.34 to .31,.50 to .34,.25 to .25,.16 to .16,.65 to .42,.20 to .33,.32 to .22,.10 to .11,.13 to .12,.12 to .16)
             fun axis(limit: Int,size: Int,step: Int) =
                 if (size>limit) emptyList() else ((0..(limit-size) step step).toList()+(limit-size)).distinct()
             val bands=sizes.map { (a,b) ->
                 val w=(side*a).roundToInt().coerceAtLeast(20)
                 val h=(side*b).roundToInt().coerceAtLeast(20)
-                val step=(minOf(w,h)*.40).roundToInt().coerceAtLeast(20)
+                val step=(minOf(w,h)*(if(a<.16) .65 else .40)).roundToInt().coerceAtLeast(20)
                 axis(height,h,step).flatMap { y -> axis(width,w,step).map { x -> ScanBox(x,y,w,h) } }
                     .sortedBy { box ->
                         val dx=(box.x+box.w*.5-width*.5)/width
@@ -73,7 +75,19 @@ internal class ScreenObjectScan(
             return buildList {
                 for (i in 0 until (bands.maxOfOrNull { it.size } ?: 0))
                     for (band in bands) band.getOrNull(i)?.let { add(it) }
-            }.distinct()
+            }.distinct().let { base ->
+                // Include visible fragments at all four screen boundaries.
+                val edge=base.flatMap { b ->
+                    val w=(b.w*.65).roundToInt();val h=(b.h*.65).roundToInt()
+                    buildList {
+                        if(b.x==0 && w>=20)add(b.copy(w=w))
+                        if(b.right==width && w>=20)add(b.copy(x=width-w,w=w))
+                        if(b.y==0 && h>=20)add(b.copy(h=h))
+                        if(b.bottom==height && h>=20)add(b.copy(y=height-h,h=h))
+                    }
+                }.distinct()
+                base.take(80)+edge+base.drop(80)
+            }
         }
 
         internal fun sample(frame: HarvestFrame,box: ScanBox): IntArray =
@@ -190,7 +204,7 @@ internal class ScreenObjectScan(
         }
         if(scene.size!=samples.size || moved) {
             scene=samples
-            carry=emptyList();pending.clear();pending.addAll(queue)
+            carry=emptyList();pending.clear();pending.addAll(ScreenProposalModel.propose(frame));pending.addAll(queue)
             if(moved) tracks=emptyList()
         } else if(dirty.isNotEmpty()) {
             val changed=dirty.map { tiles[it] }
@@ -199,7 +213,7 @@ internal class ScreenObjectScan(
             val affected=queue.filter { b -> changed.any { it.overlaps(b) } }
             val first=affected.take(maxChecks/2)
             val rest=pending.toList()
-            pending.clear();pending.addAll(first);pending.addAll(rest);pending.addAll(affected)
+            pending.clear();pending.addAll(ScreenProposalModel.propose(frame).filter { b -> changed.any { it.overlaps(b) } });pending.addAll(first);pending.addAll(rest);pending.addAll(affected)
         }
         if(lastMask!=mask) lastMask?.let { old -> pending.addAll(queue.filter { old.overlaps(it) }) }
         lastMask=mask
@@ -240,16 +254,17 @@ internal class ScreenObjectScan(
         carry=boxes.drop(checkedCount).filter { b -> priority.none { it.match.box==b } }
         // Any track explicitly rechecked without the same label is removed.
         val next=followed.filter { it.match.box !in checked }.toMutableList()
-        for(m in batch.matches.sortedByDescending { it.score }) {
+        for(m in batch.matches.sortedWith(compareByDescending<ScanMatch> { it.box.hint!=ScanHint.NONE }.thenByDescending { it.score })) {
             if(m.box !in checked || !m.box.fits(width,height) || mask?.overlaps(m.box)==true) continue
             val previous=followed.firstOrNull { it.match.label.id==m.label.id && it.match.box.sameObject(m.box) }
+            if(m.box.hint==ScanHint.NONE && next.count { it.match.box.hint!=ScanHint.NONE && it.match.box.overlaps(m.box) }>=2) continue
             val conflict=next.any { it.match.box.sameObject(m.box) && it.match.label.id!=m.label.id }
             if(conflict) { next.removeAll { it.match.box.sameObject(m.box) };continue }
             if(next.any { it.match.box.sameObject(m.box) }) continue
             val votes=minOf(2,(previous?.votes ?: 0)+1)
             next+=Track(m,sample(frame,m.box),votes,tick,votes>=2)
         }
-        tracks=next.sortedWith(compareByDescending<Track> { it.votes }.thenByDescending { it.match.score }).take(16)
+        tracks=next.sortedWith(compareByDescending<Track> { it.votes }.thenByDescending { it.match.score }).take(64)
         displayed=tracks.filter { it.visible }.map { it.match }
         return displayed
     }

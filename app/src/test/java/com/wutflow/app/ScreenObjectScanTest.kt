@@ -124,4 +124,26 @@ class ScreenObjectScanTest {
         assertEquals(start,seen.first())
         assertTrue(scan.remaining>0)
     }
+
+    @Test fun moreThanSixteenVisibleInstancesAreNotLostToInferenceBudget() {
+        val w=480;val h=270
+        val candidates=ScreenObjectScan.windows(w,h)
+        val wanted=mutableListOf<ScanBox>()
+        for(box in candidates.filter { it.w in 25..40 && it.h in 25..45 }) {
+            if(wanted.none { it.overlaps(box) })wanted+=box
+            if(wanted.size==20)break
+        }
+        assertEquals(20,wanted.size)
+        val target=wanted.toSet()
+        val image=HarvestFrame(w,h,IntArray(w*h){i ->
+            val n=(i*73+(i/w)*191) and 255
+            0xff000000.toInt() or (n shl 16) or ((255-n) shl 8) or ((n*3) and 255)
+        })
+        val scan=ScreenObjectScan({ _,boxes ->
+            ScanBatch(boxes.size,boxes.filter { it in target }.map { ScanMatch(it,oven,.97) })
+        },64)
+        var seen=emptyList<ScanMatch>()
+        repeat(250){ seen=scan.observe(image) }
+        assertEquals(target,seen.map { it.box }.toSet())
+    }
 }

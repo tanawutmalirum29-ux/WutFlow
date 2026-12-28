@@ -33,6 +33,18 @@ internal object BundledBakeryKnowledge {
         return samples
     }
 
+    const val OCCLUSION_ASSET = "knowledge/reviewed-occlusion.wfai"
+    fun readOcclusion(key: ModelKey, input: () -> InputStream): List<VectorSample> {
+        if(key != model) return emptyList()
+        val bytes = input().use { it.limited(400_000) }
+        require(bytes.sha256() == "316c57dfeffef666b7ca022791bd815d61f502712607fba1f06a50b91e475ddf")
+        val samples=Knowledge.read(bytes.inputStream(),key)
+        require(samples.size==100 && samples.map { it.label.id }.distinct().size==22)
+        require(samples.all { it.label.category in setOf("animal","machine","building","crop","product") && it.label.state!="preview" })
+        return samples
+    }
+
     fun load(context: Context,key: ModelKey) =
-        read(key) { context.assets.open(ASSET) } + readFarm(key) { context.assets.open(FARM_ASSET) }
+        read(key) { context.assets.open(ASSET) } + readFarm(key) { context.assets.open(FARM_ASSET) } +
+        readOcclusion(key) { context.assets.open(OCCLUSION_ASSET) }
 }
