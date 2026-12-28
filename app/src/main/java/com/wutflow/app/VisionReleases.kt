@@ -20,8 +20,8 @@ internal class VisionRelease(val version: String, val database: String, val key:
 
 /** Only the signed manifest can choose the content hashes. GitHub supplies no URLs or code paths. */
 internal class VisionReleases(private val context: Context,
-    private val fetch: (String,Int,(InputStream,Boolean)->Unit)->Unit = VisionPacks.Companion::fetch,
-    private val fixtureKey: ByteArray? = null, private val fixtureCache: File? = null) {
+    private val fixtureKey: ByteArray? = null, private val fixtureCache: File? = null,
+    private val fetch: (String,Int,(InputStream,Boolean)->Unit)->Unit = VisionPacks.Companion::fetch) {
     init { require(fixtureKey==null || (BuildConfig.DEBUG && fixtureCache!=null)) }
     private val prefs = context.getSharedPreferences(if(fixtureCache!=null) "vision-release-fixture" else "vision-release",Context.MODE_PRIVATE)
     private val cache = (fixtureCache ?: File(context.filesDir,"vision-releases")).apply { mkdirs() }
