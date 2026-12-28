@@ -79,9 +79,11 @@ internal object VisionBrain {
             if(!box.fits(frame.w,frame.h)) continue
             val result=index.search(index.key,current.release.engine.extract(frame,box.crop()))
             val best=result.best ?: continue
+            if(box.hint==ScanHint.COOP && best.id!="animal.chicken") continue
+            if(box.hint==ScanHint.PRODUCT && best.category!="product") continue
             if(best.category !in setOf("machine","building","animal","product","crop")) continue
             val confidence=result.choices.firstOrNull { it.label.id==best.id }?.cosine ?: continue
-            val limit=maxOf(index.thresholds.high,if(best.category=="product") .93 else .90)
+            val limit=maxOf(index.thresholds.high,if(best.category=="product" && box.hint!=ScanHint.PRODUCT) .93 else .90)
             if(confidence>=limit) matches+=ScanMatch(box,best,confidence)
         }
         ScanBatch(checked,matches)
