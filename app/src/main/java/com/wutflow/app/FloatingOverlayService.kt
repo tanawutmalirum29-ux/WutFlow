@@ -706,10 +706,10 @@ class FloatingOverlayService : Service() {
                 })
                 content.line(button(tr("ผังมาตรฐาน / ส่งออกข้อมูล","Standard layout / export")) { openOwn(LayoutMemoryActivity::class.java) })
                 addSavedFarm(content)
-                content.line(button(if (savedFarm==null) tr("ตั้งค่าฟาร์มครั้งแรก","First farm setup")
+                content.line(button(if (savedFarm==null) tr("เครื่องมือผังแบบเดิม","Legacy farm calibration")
                     else tr("ตั้งค่าผังใหม่","New farm setup"),blue) { startSetup() })
-                content.addView(text(result ?: tr("ให้เห็นรั้วคอกวัวและแปลงข้าวในจอเดียวกัน ปิดเมนูแล้วเลือกระยะซูมที่จะใช้เป็น 100%",
-                    "Show a cow pen and a field together. Close menus and set your reference zoom."),13f,light)
+                content.addView(text(result ?: tr("สแกนทั้งจอเพื่อจำเครื่องและแปลง 4×3 จากภาพจริง หยุดแล้วส่งออกข้อมูลได้ ไม่ต้องตั้งกริดสำหรับการสแกน",
+                    "Scan visible machines and 4×3 fields. Stop and export observations; no grid needed for scanning."),13f,light)
                     .apply { setPadding(dp(4),dp(8),dp(4),dp(4)) })
                 if (savedFarm!=null) content.line(toggle(tr("กู้ผังเมื่อเปิด W","Restore when W starts"),
                     preferences.getBoolean("resume_farm",true)) { preferences.edit().putBoolean("resume_farm",it).apply() })

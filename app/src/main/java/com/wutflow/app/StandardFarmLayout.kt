@@ -24,14 +24,14 @@ internal data class FarmLayoutTemplate(val version:String,val points:List<Layout
         /** Initial fragment from the user's confirmed row of three pens and oven.
          * Silo and crop-bed locations are landmarks; crops are not fixed species.
          * The rest of the farm must be surveyed/exported rather than invented. */
-        val starter=FarmLayoutTemplate("1.0.0",listOf(
+        val starter=FarmLayoutTemplate("1.1.0",listOf(
             LayoutPoint("coop-1","animal.chicken","เล้าไก่ 1",0.0,0.0,1.48,1.27),
             LayoutPoint("coop-2","animal.chicken","เล้าไก่ 2",.89,.47,1.48,1.27),
             LayoutPoint("coop-3","animal.chicken","เล้าไก่ 3",1.78,.94,1.48,1.27),
             LayoutPoint("bakery","machine.bakery","เตาอบ",2.15,-.18,1.27,1.10),
             LayoutPoint("silo","building.silo","ไซโล",3.76,-1.02,.70,1.40),
-            LayoutPoint("field-a","plot.field","แปลงปลูก A",-.62,.75,1.25,.88),
-            LayoutPoint("field-b","plot.field","แปลงปลูก B",.34,1.42,1.30,.83)
+            LayoutPoint("field-a","plot.field","แปลง 4×3 A",-.69,.87,1.80,1.17),
+            LayoutPoint("field-b","plot.field","แปลง 4×3 B",.48,1.64,1.80,1.17)
         ))
         fun decode(bytes:ByteArray):FarmLayoutTemplate {
             val root=JSONObject(bytes.decodeToString())

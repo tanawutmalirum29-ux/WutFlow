@@ -51,4 +51,14 @@ class BundledBakeryKnowledgeTest {
             BundledBakeryKnowledge.read(key) { broken.inputStream() }
         }
     }
+
+    @Test fun additionalCropBedAndSiloTrainingIsAvailableOffline() {
+        val pack=File("src/main/assets",BundledBakeryKnowledge.FIELD_ASSET)
+        val field=BundledBakeryKnowledge.readField(key){pack.inputStream()}
+        assertEquals(80,field.size)
+        assertEquals(setOf("crop.field_empty","crop.wheat","crop.tomato","building.silo"),field.map{it.label.id}.toSet())
+        assertTrue(field.any{it.label.id=="crop.field_empty" && it.label.state=="empty"})
+        val checksumModified=pack.readBytes().also{it[0]=(it[0].toInt() xor 1).toByte()}
+        assertThrows(IllegalArgumentException::class.java){BundledBakeryKnowledge.readField(key){checksumModified.inputStream()}}
+    }
 }

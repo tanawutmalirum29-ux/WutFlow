@@ -57,4 +57,28 @@ class ScreenProposalModelTest {
         assertTrue(edge.all { it.hint==ScanHint.BAKERY && it.fits(960,540) })
         assertEquals(1,ScreenProposalModel.bakeryCandidates(350,119,24,frame).size)
     }
+
+    @Test fun distinctFieldsProposedFromColoredAndFurrowedGroups() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for((cx,cy) in listOf(125 to 100,350 to 220)) {
+            for(y in cy-45..cy+45)for(x in cx-80..cx+80) {
+                if(kotlin.math.abs(x-cx)/80.0+kotlin.math.abs(y-cy)/45.0<=1) {
+                    pixels[y*640+x]=if(((x+2*y)/4)%2==0)0xb5622a else 0x994819
+                }
+            }
+        }
+        val frame=HarvestFrame(640,360,pixels)
+        val fields=ScreenProposalModel.propose(frame).filter { it.hint==ScanHint.FIELD && it.expectedId=="crop.field_empty" }
+        assertTrue(fields.any { it.x<125 && it.right>125 && it.y<100 && it.bottom>100 })
+        assertTrue(fields.any { it.x<350 && it.right>350 && it.y<220 && it.bottom>220 })
+        assertTrue(fields.all { it.fits(640,360) })
+    }
+    @Test fun topClippedSiloUsesGoldWindowAndWhiteTrim() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 4 until 105)for(x in 495 until 555) {
+            pixels[y*640+x]=when(x){521,523->0xf1ead5;522->0xd8ae41;else->0xba1b18}
+        }
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels)).filter{it.hint==ScanHint.SILO}
+        assertTrue(hits.any { it.x<525 && it.right>525 && it.y<35 && it.bottom>=100 })
+    }
 }

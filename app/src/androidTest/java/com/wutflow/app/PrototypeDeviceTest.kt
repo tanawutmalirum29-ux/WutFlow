@@ -143,7 +143,7 @@ class PrototypeDeviceTest {
             assertFalse(device.hasObject(By.text("Flow Studio")))
             assertFalse(device.hasObject(By.text("ครอบป้าย")))
             shot("00-general-window")
-            click("ตั้งค่าฟาร์มครั้งแรก")
+            click("เครื่องมือผังแบบเดิม")
             findText("บันทึกขอบจอ")
             shot("00-setup")
             click("บันทึกขอบจอ")
@@ -697,14 +697,15 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main()
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
-                VisionBrain.state?.bundledReview?.size == 143
+                VisionBrain.state?.bundledReview?.size == 223
             })
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
             assertFalse(memory.live.labels.any { it.id == "machine.bakery" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.wheat" && it.state == "ripe" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.tomato" && it.state == "ripe" })
-            assertEquals(22,memory.bundledReview.map { it.label.id }.distinct().size)
+            assertEquals(23,memory.bundledReview.map { it.label.id }.distinct().size)
+            assertTrue(memory.reviewLive.labels.any { it.id=="crop.field_empty" })
             checkAiUpdateTransaction()
             // Seed only a disposable scan observation to verify the standard-layout/export UI.
             ScanLayoutJournal.begin()
@@ -714,9 +715,25 @@ class PrototypeDeviceTest {
                     memory.release.version,memory.release.key,FarmLayoutTemplate.starter)
                 context.startActivity(Intent(context,LayoutMemoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 findText("ผังฟาร์มมาตรฐาน")
-                scrollTo("สร้างไฟล์ข้อมูลสแกน JSON")
-                assertTrue(findText("สร้างไฟล์ข้อมูลสแกน JSON").isEnabled)
-                shot("10-layout-export")
+                scrollTo("ส่งออก JSON • บันทึกและแชร์")
+                assertTrue(findText("ส่งออก JSON • บันทึกและแชร์").isEnabled)
+                val previous=ScanExportStore.lastSaved
+                click("ส่งออก JSON • บันทึกและแชร์")
+                assertTrue("Real export click created a file",eventually(15_000) {
+                    val saved=ScanExportStore.lastSaved
+                    saved!=null && saved!=previous
+                })
+                val saved=requireNotNull(ScanExportStore.lastSaved)
+                val payload=requireNotNull(context.contentResolver.openInputStream(saved.uri)).use{it.readBytes()}
+                assertEquals(saved.bytes,payload.size)
+                val exported=org.json.JSONObject(payload.decodeToString())
+                assertEquals("wutflow-layout-observations",exported.getString("kind"))
+                assertEquals(1,exported.getJSONArray("frames").length())
+                val share=ScanExportStore.share(saved)
+                assertEquals(Intent.ACTION_SEND,share.action)
+                assertEquals("application/json",share.type)
+                assertTrue(share.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION!=0)
+                shot("10-layout-export-created")
                 device.pressBack()
                 main()
             } finally { ScanLayoutJournal.begin() }
