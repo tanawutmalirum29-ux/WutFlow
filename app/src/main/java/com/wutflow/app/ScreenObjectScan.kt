@@ -4,7 +4,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Read-only bounding boxes in analysis pixels. No world coordinates or gesture API. */
-internal enum class ScanHint { NONE, COOP, PRODUCT, BAKERY, SILO, SUGAR, POPCORN, FIELD, OBJECT, LAYOUT }
+internal enum class ScanHint { NONE, COOP, PRODUCT, BAKERY, SILO, SUGAR, POPCORN, DAIRY, FIELD, OBJECT, LAYOUT }
 internal data class ScanBox(val x: Int, val y: Int, val w: Int, val h: Int, val hint: ScanHint=ScanHint.NONE,val expectedId:String?=null,val strongLayout:Boolean=false) {
     val right get() = x+w
     val bottom get() = y+h
@@ -349,9 +349,9 @@ internal class ScreenObjectScan(
         val boxes=priority.map { it.match.box }.toMutableList()
         fun covered(b:ScanBox)=followed.any {
             val expected=when(b.hint){ScanHint.BAKERY->"machine.bakery";ScanHint.SILO->"building.silo";
-                ScanHint.SUGAR->"machine.sugar_mill";ScanHint.POPCORN->"machine.popcorn_pot";else->b.expectedId}
+                ScanHint.SUGAR->"machine.sugar_mill";ScanHint.POPCORN->"machine.popcorn_pot";ScanHint.DAIRY->"machine.dairy";else->b.expectedId}
             val compatible=when(expected){null->true;"crop.*"->it.match.label.category=="crop";else->it.match.label.id==expected}
-            it.match.box.sameObject(b) && compatible && !(b.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.FIELD) &&
+            it.match.box.sameObject(b) && compatible && !(b.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) &&
                 it.match.box.hint!=b.hint)
         }
         for (b in carry) {
@@ -378,14 +378,14 @@ internal class ScreenObjectScan(
         carry=boxes.drop(checkedCount).filter { b -> priority.none { it.match.box==b } }
         // Any track explicitly rechecked without the same label is removed.
         val next=followed.filter { it.match.box !in checked }.toMutableList()
-        for(m in batch.matches.sortedWith(compareByDescending<ScanMatch> { it.box.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.FIELD) }.thenByDescending { it.box.hint!=ScanHint.NONE }.thenByDescending { it.score })) {
+        for(m in batch.matches.sortedWith(compareByDescending<ScanMatch> { it.box.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) }.thenByDescending { it.box.hint!=ScanHint.NONE }.thenByDescending { it.score })) {
             if(m.box !in checked || !m.box.fits(width,height) || mask?.overlaps(m.box)==true) continue
             val previous=followed.firstOrNull { it.match.label.id==m.label.id && sameInstance(it.match,m) }
             if(m.box.hint==ScanHint.NONE && next.count { it.match.box.hint!=ScanHint.NONE && it.match.box.overlaps(m.box) }>=2) continue
             val conflict=next.any { it.match.label.id!=m.label.id && it.match.box.sameObject(m.box) &&
                 (!(it.match.label.category=="crop" || m.label.category=="crop") || it.match.box.iou(m.box)>=.65) }
             if(conflict) { next.removeAll { it.match.box.sameObject(m.box) };continue }
-            if(m.box.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.FIELD)) {
+            if(m.box.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD)) {
                 next.removeAll { it.match.label.id==m.label.id && it.match.box.hint!=m.box.hint && sameInstance(it.match,m) }
             }
             if(next.any { sameInstance(it.match,m) }) continue
@@ -393,7 +393,7 @@ internal class ScreenObjectScan(
             next+=Track(m,sample(frame,m.box),votes,tick,votes>=2)
         }
         val unique=mutableListOf<Track>()
-        for(t in next.sortedWith(compareByDescending<Track> { it.votes }.thenByDescending { it.match.box.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.FIELD) }
+        for(t in next.sortedWith(compareByDescending<Track> { it.votes }.thenByDescending { it.match.box.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) }
             .thenByDescending { it.match.box.w*it.match.box.h }.thenByDescending { it.match.score })) {
             if(unique.none { it.match.label.id==t.match.label.id && sameInstance(it.match,t.match) })unique+=t
         }

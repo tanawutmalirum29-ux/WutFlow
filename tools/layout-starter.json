@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "1.5.0",
+  "version": "1.6.0",
   "points": [
     {
       "slot": "coop-1",
@@ -64,6 +64,15 @@
       "y": 2.7,
       "w": 1.13,
       "h": 0.93
+    },
+    {
+      "slot": "dairy",
+      "id": "machine.dairy",
+      "name": "โรงผลิตนม",
+      "x": 3.62,
+      "y": 1.56,
+      "w": 2.02,
+      "h": 1.55
     },
     {
       "slot": "field-01",

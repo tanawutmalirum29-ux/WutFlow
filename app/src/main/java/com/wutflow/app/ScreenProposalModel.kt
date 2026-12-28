@@ -150,6 +150,7 @@ internal object ScreenProposalModel {
         val badges=BooleanArray(pixels.size)
         val blue=BooleanArray(pixels.size)
         val gray=BooleanArray(pixels.size)
+        val dairyRoof=BooleanArray(pixels.size)
         val darkSilo=BooleanArray(pixels.size)
         val redShaft=BooleanArray(pixels.size)
         val soilField=BooleanArray(pixels.size)
@@ -168,6 +169,7 @@ internal object ScreenProposalModel {
             badges[i]=pale(r,g,b)
             blue[i]=b>r+12 && b>g+3 && b<220 && r<155 && g>r-7
             gray[i]=mx<170 && mn>35 && mx-mn<45
+            dairyRoof[i]=r in 155..248 && g in 55..155 && b<=115 && r-g>=46 && g-b>=14 && r<g*2.9
             foreground[i]=!(g>r+6 && g>b+8) && mx>45 && (mx-mn>18 || mx>170)
         }
         val hits=mutableListOf<Pair<Double,List<ScanBox>>>()
@@ -248,6 +250,21 @@ internal object ScreenProposalModel {
                 // Close/partially obscured views may hide the wooden base behind UI.
                 if(c.w>90 || c.h>90)workBox(c.x-.05*c.w,c.y-.03*c.h,1.20*c.w,1.20*c.h,ScanHint.POPCORN,frame)else null)
         }
+        // Both orientations of the dairy have the terracotta roof and pale
+        // walls below. Use whole-building proposals in both directions.
+        val dairies=components(close(dairyRoof,2)).flatMap { c ->
+            if(c.w !in 28..240 || c.h !in 15..155 || c.area<c.w*c.h*.23)return@flatMap emptyList()
+            var paleWall=0;var total=0
+            for(y in c.y+c.h until minOf(H,c.y+c.h+(c.h*1.2).roundToInt()))
+                for(x in c.x until minOf(W,c.x+c.w)){
+                    val p=pixels[y*W+x];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+                    total++;if(r>150 && g>135 && b>105 && r-g<45 && g-b<48)paleWall++
+                }
+            if(total==0 || paleWall<total*.12)return@flatMap emptyList()
+            listOfNotNull(
+                workBox(c.x-.07*c.w,c.y-.04*c.h,1.49*c.w,1.69*c.h,ScanHint.DAIRY,frame),
+                workBox(c.x-.50*c.w,c.y-.07*c.h,1.66*c.w,1.72*c.h,ScanHint.DAIRY,frame))
+        }.take(20)
         // The silo's charcoal oval roof can touch the dark barn in a looser mask.
         // A stricter roof component and red vertical body below it localize the entire silo.
         val silos=components(darkSilo).mapNotNull { c ->
@@ -334,7 +351,7 @@ internal object ScreenProposalModel {
         val secondary=selected.mapNotNull { it.getOrNull(1) }
         val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
         val landmarks=buildList {
-            val lists=listOf(silos+clippedSilos,ovens,sugar,popcorn,
+            val lists=listOf(silos+clippedSilos,ovens,sugar,popcorn,dairies,
                 first.filter { it.hint!=ScanHint.PRODUCT },fieldFirst)
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))
                 for(list in lists)list.getOrNull(i)?.let{add(it)}

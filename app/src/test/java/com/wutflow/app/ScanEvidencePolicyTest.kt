@@ -53,4 +53,12 @@ class ScanEvidencePolicyTest {
         assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.LAYOUT,expectedId=oven.id,strongLayout=true),rank(.82,.67),t))
     }
 
+    @Test fun dairyMustMatchDistinctRoofOrVerifiedPlacement() {
+        val milk=Identity("machine.dairy","โรงผลิตนม","Dairy","machine",Place.MACHINE)
+        val choices=VectorIndex.rank(listOf(Candidate(milk,.93),Candidate(oven,.73)),t)
+        assertNull(ScanEvidencePolicy.verify(base,choices,t))
+        assertNotNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.DAIRY),choices,t))
+        assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.BAKERY),choices,t))
+    }
+
 }

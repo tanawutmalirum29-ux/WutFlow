@@ -59,7 +59,7 @@ class ReleaseSigningEpochTest(unittest.TestCase):
         old=root / "release-public.der"
         new=root / "release-public-v2.der"
         self.assertNotEqual(old.read_bytes(),new.read_bytes())
-        for ver, correct, wrong in [("1.1.0",old,new),("1.2.0",new,old),("1.3.0",new,old),("1.3.1",new,old),("1.4.0",new,old),("1.5.0",new,old)]:
+        for ver, correct, wrong in [("1.1.0",old,new),("1.2.0",new,old),("1.3.0",new,old),("1.3.1",new,old),("1.4.0",new,old),("1.5.0",new,old),("1.6.0",new,old)]:
             release=root/"releases"/ver
             def verify(key):
                 return subprocess.run(["openssl","dgst","-sha256","-keyform","DER","-verify",str(key),
@@ -105,3 +105,15 @@ class ReleaseSigningEpochTest(unittest.TestCase):
         layout=json.loads((root/"layout.json").read_text())
         self.assertEqual(layout["version"],"1.5.0")
         self.assertEqual(sum(p["id"]=="plot.field" for p in layout["points"]),8)
+
+    def test_dairy_rotation_and_new_layout_release(self):
+        root=ROOT/"wutflow-vision/releases/1.6.0"
+        _, labels, samples, _=load(root/"reviewed.wfai")
+        self.assertEqual(len(samples),577)
+        self.assertEqual(len(labels),26)
+        self.assertEqual(sum(x["id"]=="machine.dairy" for x in samples),56)
+        layout=json.loads((root/"layout.json").read_text())
+        self.assertEqual(layout["version"],"1.6.0")
+        self.assertEqual(len(layout["points"]),16)
+        self.assertEqual(sum(p["id"]=="machine.dairy" for p in layout["points"]),1)
+        self.assertEqual({p["slot"] for p in layout["points"] if p["id"]=="plot.field"},{f"field-{n:02d}" for n in range(1,9)})

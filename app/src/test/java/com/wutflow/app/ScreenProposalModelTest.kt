@@ -148,4 +148,13 @@ class ScreenProposalModelTest {
             it.y<=157 && it.bottom>=352})
     }
 
+    @Test fun dairyRoofAndPaleWallProposeBothOrientations() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 80 until 140)for(x in 270 until 360)pixels[y*640+x]=0xc66c36
+        for(y in 140 until 207)for(x in 280 until 350)pixels[y*640+x]=0xe3d5c9
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels)).filter{it.hint==ScanHint.DAIRY}
+        assertTrue(hits.any{it.x<270 && it.right>380 && it.y<80 && it.bottom>=175})
+        assertTrue(hits.any{it.x<240 && it.right>=360 && it.y<80 && it.bottom>=175})
+    }
+
 }

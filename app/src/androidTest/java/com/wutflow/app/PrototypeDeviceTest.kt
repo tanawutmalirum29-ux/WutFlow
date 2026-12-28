@@ -707,10 +707,10 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         })
         try {
-            assertEquals("1.5.0",repo.latest())
-            repo.open("1.5.0").use {
-                assertEquals(521,it.reviewed?.size)
-                assertEquals(25,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
+            assertEquals("1.6.0",repo.latest())
+            repo.open("1.6.0").use {
+                assertEquals(577,it.reviewed?.size)
+                assertEquals(26,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
                 assertEquals(FarmLayoutTemplate.starter,it.layout)
             }
             repo.open("1.2.0",true).use { assertEquals(223,it.reviewed?.size) }
@@ -726,17 +726,18 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main()
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
-                VisionBrain.state?.bundledReview?.size == 521
+                VisionBrain.state?.bundledReview?.size == 577
             })
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
             assertFalse(memory.live.labels.any { it.id == "machine.bakery" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.wheat" && it.state == "ripe" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.tomato" && it.state == "ripe" })
-            assertEquals(25,memory.bundledReview.map { it.label.id }.distinct().size)
+            assertEquals(26,memory.bundledReview.map { it.label.id }.distinct().size)
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.field_empty" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.sugar_mill" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.popcorn_pot" })
+            assertTrue(memory.reviewLive.labels.any { it.id=="machine.dairy" })
             checkAiUpdateTransaction()
             checkProductionAiRelease()
             // Seed only a disposable scan observation to verify the standard-layout/export UI.
@@ -756,7 +757,7 @@ class PrototypeDeviceTest {
                 context.startActivity(Intent(context,LayoutMemoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 findText("ผังฟาร์มมาตรฐาน")
                 scrollTo("ผังที่ AI พบจริงในรอบนี้")
-                scrollTo("ยืนยันพิกัด 1/1 มุม • 6/15 จุดอ้างอิงที่พบจริง")
+                scrollTo("ยืนยันพิกัด 1/1 มุม • 6/16 จุดอ้างอิงที่พบจริง")
                 scrollTo("ดูรายการและคะแนนมุมนี้")
                 click("ดูรายการและคะแนนมุมนี้")
                 scrollTo("ซ่อนรายการมุมนี้")

@@ -14,6 +14,7 @@ internal object ScanEvidencePolicy {
         if(box.hint==ScanHint.SILO && best.id!="building.silo")return null
         if(box.hint==ScanHint.SUGAR && best.id!="machine.sugar_mill")return null
         if(box.hint==ScanHint.POPCORN && best.id!="machine.popcorn_pot")return null
+        if(box.hint==ScanHint.DAIRY && best.id!="machine.dairy")return null
         if(box.hint==ScanHint.PRODUCT && best.category!="product")return null
         if(box.hint==ScanHint.FIELD && (best.category!="crop" || box.expectedId!=best.id))return null
         val candidate=result.choices.firstOrNull { it.label.id==best.id } ?: return null
@@ -23,7 +24,8 @@ internal object ScanEvidencePolicy {
         // placement. Generic sliding-window similarity alone is not enough.
         if(best.id=="machine.sugar_mill" && box.hint!=ScanHint.SUGAR &&
             !(box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId==best.id))return null
-        val independent=box.hint in setOf(ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN) ||
+        if(best.id=="machine.dairy" && box.hint!=ScanHint.DAIRY && !(box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId==best.id))return null
+        val independent=box.hint in setOf(ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY) ||
             (box.hint==ScanHint.LAYOUT && box.strongLayout && (box.expectedId==best.id ||
                 box.expectedId=="crop.*" && best.id=="crop.field_empty" && fieldStructure)) ||
             (box.hint==ScanHint.FIELD && box.expectedId==best.id)
