@@ -642,9 +642,16 @@ class PrototypeDeviceTest {
             proposal.put(name,org.json.JSONObject().put("weights",org.json.JSONArray(model.weights))
                 .put("bias",model.bias).put("cutoff",model.cutoff))
         }
-        val data=mapOf("reviewed.wfai" to sample,"proposals.json" to proposal.toString().toByteArray())
+        val template=FarmLayoutTemplate.starter
+        val layout=org.json.JSONObject().put("schema",1).put("version",template.version)
+            .put("points",org.json.JSONArray(template.points.map { p ->
+                org.json.JSONObject().put("slot",p.slot).put("id",p.id).put("name",p.name)
+                    .put("x",p.x).put("y",p.y).put("w",p.w).put("h",p.h)
+            }))
+        val data=mapOf("reviewed.wfai" to sample,"proposals.json" to proposal.toString().toByteArray(),
+            "layout.json" to layout.toString().toByteArray())
         for((name,bytes) in data) inventory.put(name,org.json.JSONObject().put("sha256",bytes.sha256()).put("bytes",bytes.size))
-        original.put("ai_version","1.2.0").put("database_version","1.2.0").put("min_app_version_code",15)
+        original.put("ai_version","1.2.0").put("database_version","1.2.0").put("min_app_version_code",16)
         val manifest=original.toString().toByteArray()
         val sig=java.security.Signature.getInstance("SHA256withECDSA").apply {
             initSign(key.private);update(manifest)
@@ -656,7 +663,7 @@ class PrototypeDeviceTest {
         val repo=VisionReleases(context,fetch={url,offset,consume->
             val name=url.substringAfterLast('/')
             val bytes=when(name) {
-                "latest-v2.json" -> """{"schema":2,"version":"1.2.0","min_app_version_code":15}""".toByteArray()
+                "latest-v2.json" -> """{"schema":2,"version":"1.2.0","min_app_version_code":16}""".toByteArray()
                 "manifest.json" -> manifest
                 "manifest.sig" -> sig
                 "reviewed.wfai" -> if(corrupt) sample.copyOf().apply { this[0]=(this[0].toInt() xor 1).toByte() } else sample
@@ -673,6 +680,7 @@ class PrototypeDeviceTest {
             repo.open("1.2.0",true).use { update ->
                 assertEquals(100,update.reviewed?.size)
                 assertEquals(ScreenProposalModel.baseline,update.proposals)
+                assertEquals(template,update.layout)
                 assertEquals("1.2.0",update.version)
             }
             repo.activate("1.2.0")
@@ -698,6 +706,20 @@ class PrototypeDeviceTest {
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.tomato" && it.state == "ripe" })
             assertEquals(22,memory.bundledReview.map { it.label.id }.distinct().size)
             checkAiUpdateTransaction()
+            // Seed only a disposable scan observation to verify the standard-layout/export UI.
+            ScanLayoutJournal.begin()
+            try {
+                val oven=memory.reviewLive.labels.first { it.id=="machine.bakery" }
+                ScanLayoutJournal.record(listOf(ScanMatch(ScanBox(360,100,200,180),oven,.98)),960,540,
+                    memory.release.version,memory.release.key,FarmLayoutTemplate.starter)
+                context.startActivity(Intent(context,LayoutMemoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                findText("ผังฟาร์มมาตรฐาน")
+                scrollTo("สร้างไฟล์ข้อมูลสแกน JSON")
+                assertTrue(findText("สร้างไฟล์ข้อมูลสแกน JSON").isEnabled)
+                shot("10-layout-export")
+                device.pressBack()
+                main()
+            } finally { ScanLayoutJournal.begin() }
             assertFalse(device.hasObject(By.text("จำลอง")))
             scrollTo("ตั้งค่า Hay Day")
             click("ตั้งค่า Hay Day")

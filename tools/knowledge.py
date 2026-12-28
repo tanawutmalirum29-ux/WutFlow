@@ -16,7 +16,7 @@ PRE = {"version": "rgb-nearest-v1", "shape": [1, 224, 224, 3], "color": "RGB",
 DEFAULTS = {"high": 0.85, "medium": 0.66, "margin": 0.07}
 MAX = 2048
 DATA = {"labels.json", "objects.json", "embeddings.bin"}
-EXTRA_RELEASE = {"reviewed.wfai", "proposals.json"}
+EXTRA_RELEASE = {"reviewed.wfai", "proposals.json", "layout.json"}
 RELEASE = DATA | {"model.tflite", "preprocessing.json", "thresholds.json", "LICENSE"}
 KINDS = set("PLOT HOUSE BOARD BARN SILO MACHINE PEN COW_PEN CHICKEN_PEN TREE STORAGE SHOP ROAD WATER OTHER SOIL RIPE GROWING FEED_MILL BAKERY TRUCK MENU".split())
 
@@ -125,7 +125,7 @@ def load(path):
         version(manifest["ai_version"])
         version(manifest["database_version"])
         if listed & EXTRA_RELEASE:
-            check(listed & EXTRA_RELEASE == EXTRA_RELEASE and isinstance(manifest.get("min_app_version_code"), int)
+            check({"reviewed.wfai","proposals.json"} <= listed and isinstance(manifest.get("min_app_version_code"), int)
                   and manifest["min_app_version_code"] >= 15, "incomplete OTA snapshot")
             with zipfile.ZipFile(path / "reviewed.wfai") as archive:
                 check(set(archive.namelist()) == DATA | {"manifest.json"}, "review archive")
@@ -133,6 +133,9 @@ def load(path):
             check(rmodel == model and rsamples and all(x["state"] != "preview" for x in rsamples)
                   and all(x["category"] in {"animal","building","machine","crop","product"} for x in rlabels), "review snapshot")
             validate_proposals(json.loads(files["proposals.json"]))
+            if "layout.json" in listed:
+                check(manifest["min_app_version_code"] >= 16, "layout requires app 0.6.5+")
+                validate_layout(json.loads(files["layout.json"]))
         t = json.loads(files["thresholds.json"])
         check(0 < t["medium"] < t["high"] <= 1 and 0 < t["margin"] <= 1, "thresholds")
     labels = json.loads(files["labels.json"])
@@ -152,6 +155,21 @@ def validate_proposals(obj):
         check(all(isinstance(x,(float,int)) and math.isfinite(x) and -100 <= x <= 100
                   for x in p["weights"]+[p["bias"]]), "proposal coefficients")
         check(.10 <= p["cutoff"] <= .99, "proposal cutoff")
+
+def validate_layout(root):
+    import math
+    check(set(root)=={"schema","version","points"} and root["schema"]==1, "layout schema")
+    version(root["version"])
+    points=root["points"]
+    check(isinstance(points,list) and 2<=len(points)<=80, "layout size")
+    slots=set()
+    for p in points:
+        check(set(p)=={"slot","id","name","x","y","w","h"} and re.fullmatch(r"[a-z0-9_-]{1,32}",p["slot"])
+              and p["slot"] not in slots and re.fullmatch(r"[a-z][a-z0-9_]{0,31}\.[a-z0-9_-]{1,48}",p["id"]), "layout identifiers")
+        slots.add(p["slot"])
+        check(isinstance(p["name"],str) and 1<=len(p["name"])<=70 and not re.search(r"[\x00-\x1f\x7f-\x9f]",p["name"]), "layout label")
+        check(all(isinstance(p[k],(int,float)) and math.isfinite(p[k]) and -40<=p[k]<=40 for k in ("x","y")) and
+              all(isinstance(p[k],(int,float)) and math.isfinite(p[k]) and .1<=p[k]<=12 for k in ("w","h")), "layout geometry")
 
 def add_label(labels, obj):
     previous = labels.setdefault(obj["id"], obj)

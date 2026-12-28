@@ -1,0 +1,27 @@
+package com.wutflow.app
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class ScanEvidencePolicyTest {
+    private val oven=Identity("machine.bakery","เตาอบ","Bakery","machine",Place.BAKERY)
+    private val silo=Identity("building.silo","ไซโล","Silo","building",Place.SILO)
+    private val base=ScanBox(10,20,100,120)
+    private val t=Thresholds(.85,.70,.07)
+    private fun rank(score:Double,other:Double)=VectorIndex.rank(listOf(Candidate(oven,score),Candidate(silo,other)),t)
+    @Test fun lowerThresholdNeedsIndependentTypeEvidenceAndClearMargin() {
+        assertNull(ScanEvidencePolicy.verify(base,rank(.86,.72),t))
+        assertNotNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.BAKERY),rank(.86,.72),t))
+        assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.BAKERY),rank(.86,.78),t))
+        assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.BAKERY),rank(.849,.60),t))
+        assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.SILO),rank(.96,.70),t))
+    }
+    @Test fun layoutMustHaveExactTypeAndMultipleAnchors() {
+        val box=base.copy(hint=ScanHint.LAYOUT,expectedId=oven.id)
+        assertNull(ScanEvidencePolicy.verify(box,rank(.86,.71),t))
+        assertNotNull(ScanEvidencePolicy.verify(box.copy(strongLayout=true),rank(.86,.71),t))
+        assertNull(ScanEvidencePolicy.verify(box.copy(strongLayout=true,expectedId=silo.id),rank(.96,.70),t))
+        assertNull(ScanEvidencePolicy.verify(box.copy(strongLayout=true),Neighbors(emptyList(),null),t))
+        assertNull(ScanEvidencePolicy.verify(box.copy(strongLayout=true),rank(.86,.71),Thresholds(.90,.70,.07)))
+    }
+}

@@ -704,6 +704,7 @@ class FloatingOverlayService : Service() {
                 content.line(button(tr("สแกนทั้งจอ • อ่านภาพ","Scan screen • read only"),blue) {
                     startHarvest(QuickProfile.Harvest(HarvestArea.screen),HarvestMode.SCAN)
                 })
+                content.line(button(tr("ผังมาตรฐาน / ส่งออกข้อมูล","Standard layout / export")) { openOwn(LayoutMemoryActivity::class.java) })
                 addSavedFarm(content)
                 content.line(button(if (savedFarm==null) tr("ตั้งค่าฟาร์มครั้งแรก","First farm setup")
                     else tr("ตั้งค่าผังใหม่","New farm setup"),blue) { startSetup() })
@@ -1893,7 +1894,7 @@ class FloatingOverlayService : Service() {
         }
         try {
             startActivity(intent)
-            if (screen == ZoomCheckActivity::class.java || screen == VisionMemoryActivity::class.java) {
+            if (screen == ZoomCheckActivity::class.java || screen == VisionMemoryActivity::class.java || screen == LayoutMemoryActivity::class.java) {
                 expanded = false
                 showOverlay()
             }

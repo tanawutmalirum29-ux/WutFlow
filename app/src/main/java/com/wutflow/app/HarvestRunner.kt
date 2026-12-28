@@ -70,7 +70,7 @@ internal class HarvestRunner(
     private val survey = WorldSurvey(request.memory)
     private val check = MapCheck()
     private val training = FarmLearning()
-    private val screenScanner = ScreenObjectScan(VisionBrain::screenScan,propose=VisionBrain::proposalBoxes,aiVersion=VisionBrain::activeVersion)
+    private val screenScanner = ScreenObjectScan(VisionBrain::screenScan,propose=VisionBrain::proposalBoxes,aiVersion=VisionBrain::activeVersion,layout=VisionBrain::layoutBoxes)
     private val cadence = FrameCadence()
     private var requestedAt = 0L
     private var focus = FocusGuard()
@@ -83,6 +83,7 @@ internal class HarvestRunner(
     private var startupPolls = 0
     private var frames = 0
     private var lateScanFrames=0
+    private var journalToken:Int?=null
     private var before = 0
     private var swept = false
     private var width = 0
@@ -119,6 +120,7 @@ internal class HarvestRunner(
     private fun pausedForName(at: Long) = request.mode==HarvestMode.MAP && request.nameEdit.paused(at)
 
     fun start() {
+        if(request.mode==HarvestMode.SCAN) journalToken=ScanLayoutJournal.begin()
         if (readOnly) { next(650); return }
         HarvestAccess.onLost = { end(lost) }
         HarvestAccess.onWindowChange = {
@@ -227,6 +229,9 @@ internal class HarvestRunner(
                             FloatingOverlayService.scanFrame(request,tracked,fw,fh,displayWidth,displayHeight)
                         }
                     }
+                }.also { matches ->
+                    val current=VisionBrain.state
+                    ScanLayoutJournal.record(matches,fw,fh,current?.release?.version,current?.release?.key,VisionBrain.farmTemplate(),journalToken)
                 }
             }
             bitmap.recycle()

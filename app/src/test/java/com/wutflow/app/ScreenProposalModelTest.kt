@@ -34,4 +34,27 @@ class ScreenProposalModelTest {
         assertEquals(3,distinct.size)
         assertTrue(ScreenProposalModel.propose(HarvestFrame(640,360,IntArray(640*360){0x65ad36})).isEmpty())
     }
+
+    @Test fun siloRoofAndTallRedBodyProposeOneFullBuilding() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 90 until 130)for(x in 320 until 400) {
+            val dx=(x-360)/40.0;val dy=(y-110)/20.0
+            if(dx*dx+dy*dy<1)pixels[y*640+x]=0x302d2a
+        }
+        for(y in 130 until 230)for(x in 326 until 394)pixels[y*640+x]=
+            if(x in 354..365)0xeed19b else 0xa82018
+        val boxes=ScreenProposalModel.propose(HarvestFrame(640,360,pixels)).filter { it.hint==ScanHint.SILO }
+        assertTrue(boxes.isNotEmpty())
+        assertTrue(boxes.any { it.x<326 && it.y<=90 && it.bottom>=220 && it.right>394 })
+    }
+
+    @Test fun clippedBakeryUsesAlternateCropBeforeWholeObjectCrop() {
+        val frame=HarvestFrame(960,540,IntArray(960*540))
+        val edge=ScreenProposalModel.bakeryCandidates(77,285,27,frame)
+        assertEquals(2,edge.size)
+        assertEquals(540,edge.first().bottom)
+        assertTrue(edge.first().x>edge.last().x)
+        assertTrue(edge.all { it.hint==ScanHint.BAKERY && it.fits(960,540) })
+        assertEquals(1,ScreenProposalModel.bakeryCandidates(350,119,24,frame).size)
+    }
 }

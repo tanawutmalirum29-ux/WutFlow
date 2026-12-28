@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from knowledge import ROOT, DEFAULTS, PRE, Embedder, fingerprint, version, encode, check, label, pack, merge, add_label, write_zip, validate_proposals
+from knowledge import ROOT, DEFAULTS, PRE, Embedder, fingerprint, version, encode, check, label, pack, merge, add_label, write_zip, validate_proposals, validate_layout
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("version", type=version)
@@ -20,8 +20,10 @@ parser.add_argument("--thresholds", type=Path)
 parser.add_argument("--reviewed", nargs="+", help="complete set of read-only WFAI training packs")
 parser.add_argument("--proposals", type=Path, help="trained proposal coefficients, schema 1")
 parser.add_argument("--min-app-code", type=int, default=15)
+parser.add_argument("--layout", type=Path, help="reviewed standard layout JSON (requires app code >=16)")
 args = parser.parse_args()
 check(bool(args.reviewed)==bool(args.proposals), "OTA requires both reviewed knowledge and proposals")
+check(not args.layout or (args.reviewed and args.min_app_code>=16), "layout requires full OTA snapshot and app code 16+")
 model = args.model.read_bytes()
 spec = fingerprint(model, args.model_version)
 Embedder(args.model)
@@ -49,6 +51,9 @@ if args.reviewed:
         extra["reviewed.wfai"] = review.read_bytes()
     extra["proposals.json"] = args.proposals.read_bytes()
     check(args.min_app_code >= 15, "OTA minimum app code")
+    if args.layout:
+        validate_layout(json.loads(args.layout.read_bytes()))
+        extra["layout.json"]=args.layout.read_bytes()
 files = pack(spec, list(catalog.values()), samples, vectors, {
     "model.tflite": model, "preprocessing.json": encode(PRE),
     "thresholds.json": encode(thresholds), "LICENSE": args.license.read_bytes(), **extra},
