@@ -59,6 +59,29 @@ internal object VisionBrain {
         }
     }
 
+    /** Bounded read-only screen crops. No preview samples, no action.
+     * Share the serialized interpreter so updates cannot close it mid-scan. */
+    fun screenScan(frame: HarvestFrame,boxes: List<ScanBox>): ScanBatch = synchronized(lock) {
+        val current=state ?: return ScanBatch(0,emptyList())
+        val index=current.live
+        if(index.samples.isEmpty()) return ScanBatch(boxes.size,emptyList())
+        val deadline=SystemClock.elapsedRealtime()+300
+        val matches=mutableListOf<ScanMatch>()
+        var checked=0
+        for(box in boxes.take(16)) {
+            if(checked>0 && SystemClock.elapsedRealtime()>=deadline) break
+            checked++
+            if(!box.fits(frame.w,frame.h)) continue
+            val result=index.search(index.key,current.release.engine.extract(frame,box.crop()))
+            val best=result.best ?: continue
+            if(best.category !in setOf("machine","building","animal","product","crop")) continue
+            val confidence=result.choices.firstOrNull { it.label.id==best.id }?.cosine ?: continue
+            val limit=maxOf(index.thresholds.high,if(best.category=="product") .93 else .90)
+            if(confidence>=limit) matches+=ScanMatch(box,best,confidence)
+        }
+        ScanBatch(checked,matches)
+    }
+
     /** Only a deliberate selection can consult empty-pen layout previews. */
     fun inspect(frame: HarvestFrame, geometry: AnchorGeometry, ground: Boolean? = null): Neighbors? =
         synchronized(lock) {

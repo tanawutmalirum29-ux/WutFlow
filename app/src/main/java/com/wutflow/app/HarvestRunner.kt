@@ -9,7 +9,7 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal enum class HarvestMode { AUTO, INSPECT, ONE_PASS, PLANT, MAP, LEARN }
+internal enum class HarvestMode { AUTO, INSPECT, ONE_PASS, PLANT, MAP, LEARN, SCAN }
 internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val thai: Boolean,
                               var mode: HarvestMode = HarvestMode.AUTO, var farm: FarmPlan? = null) {
     var restoring = false
@@ -67,6 +67,7 @@ internal class HarvestRunner(
     private val survey = WorldSurvey(request.memory)
     private val check = MapCheck()
     private val training = FarmLearning()
+    private val screenScanner = ScreenObjectScan(VisionBrain::screenScan)
     private val cadence = FrameCadence()
     private var requestedAt = 0L
     private var focus = FocusGuard()
@@ -152,7 +153,10 @@ internal class HarvestRunner(
             main.postDelayed(timeout, 4000)
             capturedMode = request.mode
             requestedAt = SystemClock.elapsedRealtime()
-            capture()
+            if (capturedMode == HarvestMode.SCAN) {
+                FloatingOverlayService.hideScanAnnotations(request)
+                main.postDelayed({ if (valid() && HarvestAccess.foreground()) capture() else end(lost) },80)
+            } else capture()
         }
         if (request.mode == HarvestMode.MAP) request.wake = {
             main.removeCallbacks(pending)
@@ -196,6 +200,37 @@ internal class HarvestRunner(
             else tr("จำขอบแล้ว ","Learned edges • ") + sample.pictures.size + tr(" ภาพ"," images"))
     }
 
+    /** Explicit separate path: no farm tracker, planner or gesture injection. */
+    private fun receiveScan(bitmap: Bitmap,displayWidth: Int,displayHeight: Int,taken: Long) {
+        val fw=bitmap.width;val fh=bitmap.height
+        val bubble=FloatingOverlayService.bubbleBounds()
+        val mask=bubble?.let {
+            val x=(it.left.toDouble()*fw/displayWidth).roundToInt()
+            val y=(it.top.toDouble()*fh/displayHeight).roundToInt()
+            val right=(it.right.toDouble()*fw/displayWidth).roundToInt()
+            val bottom=(it.bottom.toDouble()*fh/displayHeight).roundToInt()
+            ScanBox(x,y,right-x,bottom-y)
+        }
+        worker.execute {
+            val result=runCatching {
+                val pixels=IntArray(fw*fh)
+                bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
+                screenScanner.observe(HarvestFrame(fw,fh,pixels),mask)
+            }
+            bitmap.recycle()
+            main.post {
+                if(!valid() || request.mode!=HarvestMode.SCAN || !HarvestAccess.foreground()) { end(lost);return@post }
+                if(result.isFailure || SystemClock.elapsedRealtime()-taken>1100L) {
+                    FloatingOverlayService.hideScanAnnotations(request)
+                    end(tr("ตรวจภาพไม่ทัน • หยุดแล้ว","Scan frame too old. Stopped."))
+                    return@post
+                }
+                FloatingOverlayService.scanFrame(request,result.getOrThrow(),fw,fh,displayWidth,displayHeight)
+                next(330)
+            }
+        }
+    }
+
     fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int) {
         if (valid() && pausedForName(requestedAt)) { bitmap.recycle(); next(200); return }
         if (!valid() || (!readOnly && !HarvestAccess.foreground())) { bitmap.recycle(); end(lost); return }
@@ -213,6 +248,10 @@ internal class HarvestRunner(
             // A frame requested before dismissing the map controls is not a clean field scan.
             bitmap.recycle()
             next(150)
+            return
+        }
+        if (mode == HarvestMode.SCAN) {
+            receiveScan(bitmap,displayWidth,displayHeight,taken)
             return
         }
         val pending = request.pendingFarm
