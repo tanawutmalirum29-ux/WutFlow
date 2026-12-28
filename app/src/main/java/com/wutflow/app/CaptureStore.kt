@@ -62,7 +62,7 @@ class CaptureStore(private val context: Context) {
     /** Compression does not make the file visible in the gallery. Only the
      * current capture owner publishes on its main-thread completion check. */
     fun prepareCapture(bitmap: Bitmap, mode: CaptureMode = CaptureMode.NORMAL): File {
-        require(mode != CaptureMode.HARVEST) { "Live frames cannot be saved" }
+        require(mode == CaptureMode.NORMAL || mode == CaptureMode.DEBUG) { "Live frames cannot be saved" }
         require(bitmap.width in 1..MAX_EDGE && bitmap.height in 1..MAX_EDGE)
         check(captureFiles(includeDebug=true).size < MAX_CAPTURES) { "คลังภาพเต็ม กรุณาลบภาพเก่าก่อน (สูงสุด $MAX_CAPTURES)" }
         // Clean only abandoned unpublished temporaries, never gallery PNGs.

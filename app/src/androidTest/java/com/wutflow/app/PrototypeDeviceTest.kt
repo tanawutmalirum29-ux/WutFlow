@@ -435,6 +435,69 @@ class PrototypeDeviceTest {
         assertFalse(windows.contains("WutFlow Farm"))
     }
 
+    private fun closeTeaching(window: String) {
+        requireNotNull(device.wait(Until.findObject(By.desc("ปิดโหมดสอน AI และกลับแผง W")), 8_000)).click()
+        findText("สอน AI สด")
+        assertEquals(window,controlWindow())
+        assertTrue("Returns to W and ends the projection",eventually { !ScreenCaptureService.active })
+        assertFalse(device.hasObject(By.desc("พื้นที่สอน AI สด")))
+    }
+
+    private fun teachOnScreen() {
+        val store = CaptureStore(context)
+        val before = store.captureFiles(includeDebug = true).toSet()
+        assertFalse(ReviewInbox(context).enabled())
+        click("สอน AI สด")
+        consent()
+        findText("วาดกรอบ")
+        val window = controlWindow()
+        val canvas = By.desc("พื้นที่สอน AI สด")
+        assertTrue(device.hasObject(canvas))
+        // Touch the Debug tab through the transparent draw surface. The underlying tab must not open.
+        device.click(device.displayWidth * 3/4,device.displayHeight * 14/100)
+        device.waitForIdle(1_000)
+        assertTrue(device.hasObject(canvas))
+        val w = device.displayWidth
+        val h = device.displayHeight
+        // Select the barn in WutFlow's own illustration on this disposable emulator.
+        device.swipe(w*66/100,h*22/100,w*91/100,h*35/100,25)
+        assertTrue(eventually { device.findObject(By.text("ปรับกรอบ"))?.isEnabled == true })
+        shot("00-live-draw")
+        click("ให้ AI ทาย")
+        findText("แก้ชื่อ")
+        shot("00-live-guess")
+        click("แก้ชื่อ")
+        val field = requireNotNull(device.wait(Until.findObject(By.desc("ชื่อวัตถุสด")),8_000))
+        field.text = "Sample barn"
+        click("ใช้ชื่อ")
+        findText("ชื่อที่เลือก • Sample barn")
+        click("บันทึก")
+        findText("บันทึกแล้ว 1 ภาพ • เลือกต่อได้")
+        val saved = requireNotNull(VisionBrain.state).personal.single {
+            it.reviewedPhoto && it.sample.label.th == "Sample barn"
+        }
+        val crop = requireNotNull(BitmapFactory.decodeFile(requireNotNull(saved.image).path))
+        assertTrue(crop.width in 12 until w/2 && crop.height in 12 until h/2)
+        crop.recycle()
+        assertFalse(ReviewInbox(context).enabled())
+        // Request another real projection frame without a second consent or saving the full image.
+        device.swipe(w*65/100,h*21/100,w*90/100,h*35/100,25)
+        click("ให้ AI ทาย")
+        click("ทิ้ง")
+        click("เลื่อนจอ")
+        assertFalse(device.hasObject(canvas))
+        assertEquals(window,controlWindow())
+        shot("00-live-pan")
+        click("วาดกรอบ")
+        assertTrue(device.hasObject(canvas))
+        assertFalse(findText("ปรับกรอบ").isEnabled)
+        click("สลับขอบ")
+        assertTrue(findText("ให้ AI ทาย").visibleBounds.centerY() < h/2)
+        closeTeaching(window)
+        findText("สแกนทั้งจอ • อ่านภาพ")
+        assertEquals(before, store.captureFiles(includeDebug = true).toSet())
+    }
+
     @Test fun overlayPortraitLandscape() {
         try {
             device.setOrientationNatural()
@@ -475,6 +538,7 @@ class PrototypeDeviceTest {
             assertEquals("WutFlow", panelHandle().text)
             assertEquals(windowId, controlWindow())
             click("สแกน")
+            teachOnScreen()
             panelHandle().click()
             bubble()
             click("Debug")
@@ -880,6 +944,19 @@ class PrototypeDeviceTest {
             assertFalse("Debug PNG excluded from analysis gallery", store.captureFiles().contains(file))
             file.copyTo(File(evidence,"10-debug-captured.png"),overwrite=true)
             assertTrue("Overlay restored after debug", eventually { visibleOverlay() })
+            // Enter teaching from a previous projection, then return to the same tab over a real app.
+            device.setOrientationLeft()
+            assertTrue(eventually { device.displayWidth > device.displayHeight })
+            click("อัปเดต AI")
+            click("สอน AI สด")
+            findText("วาดกรอบ")
+            val live = controlWindow()
+            shot("11-live-landscape")
+            click("เลื่อนจอ")
+            assertEquals(target,device.currentPackageName)
+            closeTeaching(live)
+            findText("ตรวจอัปเดต AI")
+            assertEquals(target,device.currentPackageName)
         } finally { cleanup() }
     }
 
