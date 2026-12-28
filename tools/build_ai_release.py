@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from knowledge import ROOT, DEFAULTS, PRE, Embedder, fingerprint, version, encode, check, label, pack, merge, add_label, write_zip, validate_proposals, validate_layout
+from knowledge import ROOT, DEFAULTS, PRE, Embedder, fingerprint, version, encode, check, label, pack, merge, add_label, write_zip, validate_proposals, validate_layout, load
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("version", type=version)
@@ -47,10 +47,15 @@ if args.reviewed:
     check(rmodel == spec and rsamples and all(x["state"] != "preview" for x in rsamples)
           and all(x["category"] in {"animal","building","machine","crop","product"} for x in rlabels), "invalid review-only data")
     validate_proposals(json.loads(args.proposals.read_bytes()))
-    with tempfile.TemporaryDirectory() as tmp:
-        review = Path(tmp) / "reviewed.wfai"
-        write_zip(review, pack(spec, rlabels, rsamples, rvectors))
-        extra["reviewed.wfai"] = review.read_bytes()
+    # A layout-only release can reuse the already validated immutable review pack.
+    # Keeping its exact SHA-256 avoids redownloading the vector database on device.
+    if len(args.reviewed)==1 and Path(args.reviewed[0]).is_file() and len(load(args.reviewed[0])[2])==len(rsamples):
+        extra["reviewed.wfai"] = Path(args.reviewed[0]).read_bytes()
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            review = Path(tmp) / "reviewed.wfai"
+            write_zip(review, pack(spec, rlabels, rsamples, rvectors))
+            extra["reviewed.wfai"] = review.read_bytes()
     extra["proposals.json"] = args.proposals.read_bytes()
     check(args.min_app_code >= 15, "OTA minimum app code")
     if args.layout:

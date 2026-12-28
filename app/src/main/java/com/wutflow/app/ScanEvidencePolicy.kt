@@ -12,11 +12,13 @@ internal object ScanEvidencePolicy {
         if(box.hint==ScanHint.COOP && best.id!="animal.chicken")return null
         if(box.hint==ScanHint.BAKERY && best.id!="machine.bakery")return null
         if(box.hint==ScanHint.SILO && best.id!="building.silo")return null
+        if(box.hint==ScanHint.SUGAR && best.id!="machine.sugar_mill")return null
+        if(box.hint==ScanHint.POPCORN && best.id!="machine.popcorn_pot")return null
         if(box.hint==ScanHint.PRODUCT && best.category!="product")return null
         if(box.hint==ScanHint.FIELD && (best.category!="crop" || box.expectedId!=best.id))return null
         val candidate=result.choices.firstOrNull { it.label.id==best.id } ?: return null
         val runnerUp=result.choices.firstOrNull { it.label.id!=best.id }
-        val independent=box.hint in setOf(ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO) ||
+        val independent=box.hint in setOf(ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN) ||
             (box.hint==ScanHint.LAYOUT && box.strongLayout && (box.expectedId==best.id ||
                 box.expectedId=="crop.*" && best.id=="crop.field_empty" && fieldStructure)) ||
             (box.hint==ScanHint.FIELD && box.expectedId==best.id)

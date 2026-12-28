@@ -1,0 +1,11 @@
+{
+  "id": "machine.popcorn_pot",
+  "name_th": "เตาป๊อปคอน",
+  "name_en": "Popcorn pot",
+  "category": "machine",
+  "kind": "MACHINE",
+  "version": 1,
+  "states": ["idle", "working", "ready"],
+  "grid_anchor": "base_center",
+  "references": []
+}

@@ -111,4 +111,41 @@ class ScreenProposalModelTest {
             it.x<300 && it.right>300 && it.y<190 && it.bottom>190 })
         assertTrue(boxes.any { it.hint==ScanHint.BAKERY && it.y==0 && it.x<391 && it.right>404 })
     }
+    @Test fun distinctSugarAndPopcornMachineProposals() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 114 until 139)for(x in 251 until 287)pixels[y*640+x]=0x286496
+        for(y in 96 until 114)for(x in 254 until 284)pixels[y*640+x]=0xb92620
+        for(y in 174 until 212)for(x in 414 until 452)pixels[y*640+x]=0x64676b
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
+        assertTrue(hits.any{it.hint==ScanHint.SUGAR && it.x<251 && it.y<114 && it.right>287})
+        assertTrue(hits.any{it.hint==ScanHint.POPCORN && it.x<414 && it.y<=174 && it.bottom>212})
+    }
+    @Test fun sugarMillCloseZoomStillProposesWholeMachine() {
+        val pixels=IntArray(640*360){0x65ad36}
+        // Rounded roller/body component in the closest view spans ~140x147.
+        for(y in 85 until 232)for(x in 268 until 408)pixels[y*640+x]=0x286496
+        for(y in 60 until 85)for(x in 284 until 392)pixels[y*640+x]=0xb92620
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
+        assertTrue(hits.any{it.hint==ScanHint.SUGAR && it.x<=268 && it.right>=408 &&
+            it.y<=60 && it.y>=45 && it.bottom>=232 && it.bottom<=260})
+    }
+
+    @Test fun popcornPotCloseZoomSupportsPartialBodyAtEdge() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 210 until 315)for(x in 33 until 137)pixels[y*640+x]=0x64676b
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
+        assertTrue(hits.any{it.hint==ScanHint.POPCORN && it.x<=33 && it.right>=137 &&
+            it.y>=195 && it.y<=210 && it.bottom>=315 && it.bottom<350})
+    }
+
+    @Test fun siloAtMaximumZoomIncludesRoofAndBase() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 157 until 214)for(x in 156 until 262)pixels[y*640+x]=0x302d2a
+        for(y in 214 until 352)for(x in 162 until 256)pixels[y*640+x]=
+            if(x in 199..212)0xeed19b else 0xa82018
+        val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels))
+        assertTrue(hits.any{it.hint==ScanHint.SILO && it.x<=156 && it.right>=262 &&
+            it.y<=157 && it.bottom>=352})
+    }
+
 }

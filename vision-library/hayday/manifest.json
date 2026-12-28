@@ -257,6 +257,23 @@
       "bytes": 306
     },
     {
+      "id": "machine.popcorn_pot",
+      "category": "machine",
+      "name_th": "เตาป๊อปคอน",
+      "name_en": "Popcorn pot",
+      "version": 1,
+      "files": [
+        {
+          "path": "machines/popcorn_pot/object.json",
+          "role": "definition",
+          "state": "",
+          "bytes": 265,
+          "sha256": "6f5d3a7fb5ae8bdbb007374f1bf4acca0266a2f6a16dece9278c2633da1bbcb4"
+        }
+      ],
+      "bytes": 265
+    },
+    {
       "id": "machine.sugar_mill",
       "category": "machine",
       "name_th": "โรงงานน้ำตาล",

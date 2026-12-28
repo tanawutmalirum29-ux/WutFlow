@@ -65,11 +65,125 @@ class StandardFarmLayoutTest {
     }
     @Test fun layoutEightBedsAndKnownAnchorsGuideVisibleNeighborsOnly() {
         assertEquals(8,t.points.count { it.field })
-        assertTrue(t.points.single{it.slot=="field-g"}.w<t.points.single{it.slot=="field-h"}.w)
+        assertTrue(t.points.single{it.slot=="field-07"}.w<t.points.single{it.slot=="field-08"}.w)
         val visual=listOf("coop-1","coop-2","coop-3","bakery").map(::hit)
         val hints=StandardFarmLayout.proposals(t,visual,1400,900)
         assertTrue(hints.filter { it.expectedId=="crop.*" }.all { it.strongLayout })
         assertTrue(hints.count { it.expectedId=="crop.*" }>=4)
         assertTrue(hints.all { it.fits(1400,900) })
     }
+    private fun field(slot:String,ox:Double,oy:Double,s:Double,score:Double=.88,kind:String="crop.field_empty"):ScanMatch {
+        val p=t.points.single{it.slot==slot}
+        val bw=(p.w*s).roundToInt();val bh=(p.h*s).roundToInt()
+        val name=if(kind=="crop.wheat")"ข้าวสาลี" else "แปลงว่าง"
+        val label=Identity(kind,name,"Field","crop",Place.SOIL)
+        return ScanMatch(ScanBox((ox+p.x*s-bw*.5).roundToInt(),(oy+p.y*s-bh*.5).roundToInt(),bw,bh,ScanHint.FIELD),label,score)
+    }
+    @Test fun multipleFieldPatternIdentifiesPermanentSlotsAtDifferentZooms() {
+        val slots=(1..6).map{"field-%02d".format(it)}
+        val first=slots.map{field(it,355.0,18.0,80.0)}
+        val fit=StandardFarmLayout.fit(t,first,640,360)
+        assertNotNull(fit);assertTrue(fit!!.stable)
+        assertEquals(slots,StandardFarmLayout.assign(t,first,640,360,fit).map{it.layoutPoint?.slot})
+        val scaled=slots.map{field(it,260.0,30.0,60.0)}
+        val zoom=StandardFarmLayout.fit(t,scaled,640,360)
+        assertTrue(zoom?.stable==true)
+        assertEquals(slots,StandardFarmLayout.assign(t,scaled,640,360,zoom).map{it.layoutPoint?.slot})
+        assertNull(StandardFarmLayout.fit(t,first.take(2),640,360))
+        val changed=field("field-04",287.0,-14.0,80.0,kind="crop.wheat")
+        val prior=fit.moved(-68,-32)
+        val carried=StandardFarmLayout.fit(t,listOf(changed),640,360,prior)
+        assertTrue(carried?.stable==true)
+        val identified=StandardFarmLayout.assign(t,listOf(changed),640,360,carried).single()
+        assertEquals("field-04",identified.layoutPoint?.slot)
+        assertEquals("crop.wheat",identified.label.id)
+        assertTrue(identified.title(true).contains("แปลง 4"))
+    }
+    @Test fun journalWritesStableSlotIdAndNeverNumbersAmbiguousPair() {
+        val sample=(1..6).map{field("field-%02d".format(it),355.0,18.0,80.0)}
+        val fit=StandardFarmLayout.fit(t,sample,640,360)!!
+        val identified=StandardFarmLayout.assign(t,sample,640,360,fit)
+        val key=ModelKey("mobilenetv3-small","1.0.0","a".repeat(64),PREPROCESS,DIM)
+        ScanLayoutJournal.begin()
+        try {
+            ScanLayoutJournal.record(identified,640,360,"1.4.0",key,t,registration=fit)
+            val obs=JSONObject(ScanLayoutJournal.export()).getJSONArray("frames").getJSONObject(0).getJSONArray("observations")
+            val ids=(0 until obs.length()).map{obs.getJSONObject(it).getString("slot_id")}
+            assertEquals((1..6).map{"field-%02d".format(it)}.toSet(),ids.toSet())
+            assertTrue(StandardFarmLayout.assign(t,sample.take(2),640,360,null).all{it.layoutPoint==null})
+        } finally {ScanLayoutJournal.begin()}
+    }
+    @Test fun resetSessionSealsOldFramesAndNewScanStartsEmpty() {
+        val one=field("field-04",355.0,18.0,80.0)
+        val key=ModelKey("mobilenetv3-small","1.0.0","a".repeat(64),PREPROCESS,DIM)
+        val first=ScanLayoutJournal.begin()
+        try {
+            ScanLayoutJournal.record(listOf(one),640,360,"1.5.0",key,t,session=first)
+            assertNull(ScanLayoutJournal.snapshot())
+            ScanLayoutJournal.seal(first)
+            assertNotNull(ScanLayoutJournal.snapshot())
+            ScanLayoutJournal.record(listOf(one.copy(box=one.box.copy(x=one.box.x+20))),640,360,"1.5.0",key,t,session=first)
+            assertEquals(1,ScanLayoutJournal.count())
+            val second=ScanLayoutJournal.begin()
+            assertNotEquals(first,second)
+            assertEquals(0,ScanLayoutJournal.count())
+            ScanLayoutJournal.record(listOf(one),640,360,"1.5.0",key,t,session=first)
+            assertEquals(0,ScanLayoutJournal.count())
+            ScanLayoutJournal.clear()
+            assertFalse(ScanLayoutJournal.isScanning())
+            assertNull(ScanLayoutJournal.snapshot())
+        } finally { ScanLayoutJournal.clear() }
+    }
+    @Test fun separatorMachinesAreDistinctLandmarksInNewTemplate() {
+        assertTrue(t.points.any{it.id=="machine.sugar_mill"})
+        assertTrue(t.points.any{it.id=="machine.popcorn_pot"})
+        val scale=70.0;val ox=270.0;val oy=30.0
+        val machines=t.points.filter{it.id in setOf("machine.sugar_mill","machine.popcorn_pot")}.map { p ->
+            val w=(p.w*scale).roundToInt();val h=(p.h*scale).roundToInt()
+            ScanMatch(ScanBox((ox+p.x*scale-w*.5).roundToInt(),(oy+p.y*scale-h*.5).roundToInt(),w,h),
+                Identity(p.id,p.name,p.slot,"machine",Place.MACHINE),.91)
+        }
+        val beds=(1..5).map{field("field-%02d".format(it),ox,oy,scale)}
+        val fit=StandardFarmLayout.fit(t,machines+beds,640,360)
+        assertTrue(fit?.stable==true)
+        assertEquals((1..5).map{"field-%02d".format(it)},StandardFarmLayout.assign(t,beds,640,360,fit).map{it.layoutPoint?.slot})
+    }
+    @Test fun registeredFarmRejectsFalseSingletonButRetainsUnknownAndUncertainViews() {
+        val anchors=listOf("coop-1","coop-2","coop-3","silo").map(::hit)
+        val oven=hit("bakery")
+        // User report: red machine beside silo was called bakery, actual bakery farther down.
+        val falseOven=oven.copy(box=oven.box.copy(x=680,y=40))
+        val unknown=oven.copy(label=Identity("machine.unknown_fixture","Unknown","Unknown","machine",Place.MACHINE),box=oven.box.copy(x=780,y=240))
+        val visual=anchors+listOf(oven,falseOven,unknown)
+        val fit=StandardFarmLayout.fit(t,visual,w,h)!!
+        assertTrue(fit.stable)
+        val resolved=StandardFarmLayout.assign(t,visual,w,h,fit)
+        assertEquals(1,resolved.count{it.label.id=="machine.bakery"})
+        assertTrue(resolved.any{it.layoutPoint?.slot=="bakery" && it.box==oven.box})
+        assertTrue(resolved.any{it.label.id=="machine.unknown_fixture"})
+        // Not enough independent anchors: do not use an uncertain map to erase a visual hit.
+        assertEquals(2,StandardFarmLayout.assign(t,listOf(oven,falseOven),w,h,null).size)
+        val onlyOven=StandardFarmLayout.assign(t,listOf(falseOven),w,h,fit)
+        assertEquals(1,onlyOven.size)
+        val hints=StandardFarmLayout.proposals(t,anchors+falseOven,w,h,fit)
+        assertTrue(hints.any{it.expectedId=="machine.bakery" && it.strongLayout})
+    }
+
+    @Test fun userReportedSiloAndCoopsLocateRealBakeryNotRedMachine() {
+        fun observed(slot:String,x:Int,y:Int,w:Int,h:Int)=
+            hit(slot).copy(box=ScanBox(x,y,w,h),score=.93)
+        // Measured bounding rectangles from the reported overview, without image data.
+        val anchors=listOf(observed("coop-1",98,449,184,155),
+            observed("coop-2",203,502,183,157),observed("coop-3",300,554,194,164),
+            observed("silo",573,313,97,161))
+        val actual=observed("bakery",372,440,134,113)
+        val falseBakery=observed("bakery",658,287,110,107)
+        val all=anchors+listOf(actual,falseBakery)
+        val fit=StandardFarmLayout.fit(t,all,1280,720)!!
+        assertTrue(fit.stable)
+        val visible=StandardFarmLayout.assign(t,all,1280,720,fit)
+        assertEquals(listOf(actual.box),visible.filter{it.label.id=="machine.bakery"}.map{it.box})
+        assertEquals("bakery",visible.single{it.label.id=="machine.bakery"}.layoutPoint?.slot)
+    }
+
 }

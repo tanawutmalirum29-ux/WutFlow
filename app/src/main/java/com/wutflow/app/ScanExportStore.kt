@@ -22,9 +22,10 @@ internal data class SavedScanExport(val uri:Uri,val name:String,val inDownloads:
 internal object ScanExportStore {
     @Volatile var lastSaved:SavedScanExport?=null
         private set
+    fun clearLastSaved(){lastSaved=null}
     private const val MAX=5*1024*1024
     internal fun directory(context:Context)=File(context.cacheDir,"scan-exports").apply{mkdirs()}
-    fun save(context:Context,payload:String):SavedScanExport {
+    fun save(context:Context,payload:String,session:Int=ScanLayoutJournal.sessionId()):SavedScanExport {
         val data=payload.toByteArray(Charsets.UTF_8)
         require(data.size in 1..MAX)
         val name="WutFlow-layout-"+System.currentTimeMillis()+".json"
@@ -55,7 +56,7 @@ internal object ScanExportStore {
                 SavedScanExport(Uri.Builder().scheme("content").authority(context.packageName+".scanexport").appendPath(name).build(),name,false,data.size)
             } finally {tmp.delete()}
         }
-        lastSaved=saved
+        ScanLayoutJournal.publishIfCurrent(session){lastSaved=saved}
         return saved
     }
     fun share(saved:SavedScanExport):Intent=Intent(Intent.ACTION_SEND).setType("application/json")
