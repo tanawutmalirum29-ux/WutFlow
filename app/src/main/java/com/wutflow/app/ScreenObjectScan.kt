@@ -51,7 +51,7 @@ internal class ScreenObjectScan(
             if (side < 48) return emptyList()
             val sizes=listOf(.34 to .31,.50 to .34,.25 to .25,.16 to .16,.65 to .42,.20 to .33,.32 to .22)
             fun axis(limit: Int,size: Int,step: Int) =
-                if (size>limit) emptyList() else ((0..limit-size step step).toList()+limit-size).distinct()
+                if (size>limit) emptyList() else ((0..(limit-size) step step).toList()+(limit-size)).distinct()
             val bands=sizes.map { (a,b) ->
                 val w=(side*a).roundToInt().coerceAtLeast(20)
                 val h=(side*b).roundToInt().coerceAtLeast(20)
