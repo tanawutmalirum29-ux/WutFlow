@@ -5,7 +5,7 @@ import kotlin.math.roundToInt
 
 /** Read-only bounding boxes in analysis pixels. No world coordinates or gesture API. */
 internal enum class ScanHint { NONE, COOP, PRODUCT, BAKERY, SILO, OBJECT, LAYOUT }
-internal data class ScanBox(val x: Int, val y: Int, val w: Int, val h: Int, val hint: ScanHint=ScanHint.NONE,val expectedId:String?=null) {
+internal data class ScanBox(val x: Int, val y: Int, val w: Int, val h: Int, val hint: ScanHint=ScanHint.NONE,val expectedId:String?=null,val strongLayout:Boolean=false) {
     val right get() = x+w
     val bottom get() = y+h
     fun fits(width: Int,height: Int) = w >= 20 && h >= 20 && x >= 0 && y >= 0 && right <= width && bottom <= height
@@ -202,7 +202,7 @@ internal class ScreenObjectScan(
     private fun visiblePart(box:ScanBox):ScanBox? {
         val l=box.x.coerceAtLeast(0);val t=box.y.coerceAtLeast(0)
         val r=box.right.coerceAtMost(width);val b=box.bottom.coerceAtMost(height)
-        return ScanBox(l,t,r-l,b-t,box.hint).takeIf { it.fits(width,height) &&
+        return box.copy(x=l,y=t,w=r-l,h=b-t).takeIf { it.fits(width,height) &&
             it.w.toLong()*it.h>=box.w.toLong()*box.h*.50 }
     }
     /** Compare the original template against only pixels that remain visible.

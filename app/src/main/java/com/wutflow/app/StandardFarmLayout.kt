@@ -103,7 +103,8 @@ internal object StandardFarmLayout {
             val w=(p.w*fit.scale).roundToInt();val h=(p.h*fit.scale).roundToInt()
             val x=(fit.x(p)-w/2.0).roundToInt();val y=(fit.y(p)-h/2.0).roundToInt()
             val l=x.coerceAtLeast(0);val t=y.coerceAtLeast(0);val r=(x+w).coerceAtMost(width);val b=(y+h).coerceAtMost(height)
-            val box=ScanBox(l,t,r-l,b-t,ScanHint.LAYOUT,if(p.field)"crop.*" else p.id)
+            val box=ScanBox(l,t,r-l,b-t,ScanHint.LAYOUT,if(p.field)"crop.*" else p.id,
+                strongLayout=fit.anchors>=2 && fit.residual<=.22 && !p.field)
             box.takeIf { it.fits(width,height) && it.w.toLong()*it.h>=w.toLong()*h*.55 &&
                 matches.none { m -> (m.label.id==p.id || p.field && m.label.category=="crop") && m.box.sameObject(it) } }
         }

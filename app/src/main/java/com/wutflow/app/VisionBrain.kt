@@ -93,17 +93,8 @@ internal object VisionBrain {
                 val pixels=IntArray(box.w*box.h) { i -> frame.rgb[(box.y+i/box.w)*frame.w+box.x+i%box.w] }
                 MuffinColorReview.review(HarvestFrame(box.w,box.h,pixels),initial,index.labels.map { it.id }.toSet(),index.thresholds).neighbors
             } else initial
-            val best=result.best ?: continue
-            if(box.hint==ScanHint.LAYOUT && box.expectedId!=best.id &&
-                !(box.expectedId=="crop.*" && best.category=="crop"))continue
-            if(box.hint==ScanHint.COOP && best.id!="animal.chicken") continue
-            if(box.hint==ScanHint.BAKERY && best.id!="machine.bakery") continue
-            if(box.hint==ScanHint.SILO && best.id!="building.silo") continue
-            if(box.hint==ScanHint.PRODUCT && best.category!="product") continue
-            if(best.category !in setOf("machine","building","animal","product","crop")) continue
-            val confidence=result.choices.firstOrNull { it.label.id==best.id }?.cosine ?: continue
-            val limit=maxOf(index.thresholds.high,if(best.category=="product" && box.hint!=ScanHint.PRODUCT) .93 else .90)
-            if(confidence>=limit) matches+=ScanMatch(box,best,confidence,vector)
+            val verified=ScanEvidencePolicy.verify(box,result,index.thresholds) ?: continue
+            matches+=ScanMatch(box,verified.label,verified.cosine,vector)
         }
         ScanBatch(checked,matches)
     }
