@@ -1,0 +1,12 @@
+name = "wutflow-learning-inbox"
+main = "worker.mjs"
+compatibility_date = "2026-12-28"
+workers_dev = true
+preview_urls = false
+account_id = "YOUR_ACCOUNT_ID"
+[observability]
+enabled = false
+[[d1_databases]]
+binding = "DB"
+database_name = "wutflow-learning-inbox"
+database_id = "YOUR_DATABASE_ID"

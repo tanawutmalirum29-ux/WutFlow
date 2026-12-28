@@ -1,0 +1,10 @@
+# WutFlow learning relay
+
+This service is a deliberately anonymous write-only intake for individually confirmed game-object crops, not a login or a model-serving API. The app is usable offline without opting in. Sharing requires explicit consent; no identity, screenshot, account password, GitHub token, farm position or device identifier is submitted. Raw crop/label data is private to the owner. Never place the relay's admin token, GitHub credentials or raw learning samples into the public WutFlow repository.
+
+- Public: `GET /health`, `POST /v1/submit` with confirmed schema 1 payload and `Idempotency-Key` equal to the exact SHA-256 of the JSON bytes. A success acknowledges durable queue receipt, not approval for training. Retries are idempotent. Invalid content, quota and service failure leave the device's local data intact.
+- Limits: 1.5 MB per JSON, 60 accepted examples per UTC day, 30 per network/day (rotating HMAC, no raw address stored), 120 undelivered at once. No public read endpoint or CORS allowance. Content is still untrusted; curator validates actual PNG decoding and recomputes the embedding.
+- Owner-only: `GET /admin/v1/next` with a server-only bearer secret returns the oldest queued record and `X-WutFlow-SHA256`. Commit exact verified bytes to the private `WutFlow-Learning` repo as `review-inbox/<sha256>.json`; verify the committed bytes and private visibility before acknowledging via `POST /admin/v1/ack/<sha256>`. Ack removes the queued payload but retains its receipt. Never acknowledge failed, corrupted or unverified transfers. Test using synthetic data, never public/private user images in logs.
+- The service cannot change the official AI. Review the private captures, then use `tools/import_review_inbox.py` to build a curated candidate, run regressions and sign the AI release as usual.
+
+Test locally with Node 24: `node --test learning-relay/worker.test.mjs` from the repository root. Deploy to the dedicated account/Worker/D1 binding only; the admin secret is supplied through Wrangler secret administration outside git. Never change other Workers, billing, or database deployments.

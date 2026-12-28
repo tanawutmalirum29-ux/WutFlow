@@ -5,7 +5,6 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
-import android.text.InputType
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -77,9 +76,9 @@ class AIReviewActivity : Activity() {
         change=btn("สแกนภาพใหม่"){frame?.let{scan(it)}}
         erase=btn("ลบภาพต้นฉบับ"){eraseImage()}
         addRow(change,erase,btn("แคปใหม่"){if(!ScreenCaptureService.requestShot(this))startActivity(Intent(this,CaptureConsentActivity::class.java));finish()})
-        syncStatus=text("คลังกลาง: ยังไม่ได้เชื่อม")
+        syncStatus=text("คลังกลาง: เก็บในเครื่อง")
         body.addView(syncStatus)
-        addRow(btn("ตั้งค่าคลังกลาง"){configure()},btn("ซิงก์ที่ค้าง"){sync()})
+        addRow(btn("ตั้งค่าการส่งความรู้"){configure()},btn("ซิงก์ที่ค้าง"){sync()})
         arrange();refreshGallery();refreshSync();controls()
     }
     private fun arrange(){
@@ -101,7 +100,7 @@ class AIReviewActivity : Activity() {
         (body.parent as? android.view.ViewGroup)?.removeView(body)
         arrange()
     }
-    override fun onResume(){ super.onResume();if(::syncStatus.isInitialized)refreshSync() }
+    override fun onResume(){ super.onResume();if(::syncStatus.isInitialized){refreshSync();if(ReviewInbox(this).enabled())sync()} }
     private fun controls(){
         val box=image?.box();val valid=box!=null && box.width>=12 && box.height>=12
         yes.isEnabled=!busy && valid && guess!=null;correct.isEnabled=!busy && valid;discard.isEnabled=!busy && valid
@@ -182,7 +181,7 @@ class AIReviewActivity : Activity() {
         if(busy)return;val f=frame ?: return;val box=image?.box() ?: return
         // A crop of a single object, never the complete source screenshot.
         if(box.width.toLong()*box.height>=f.w.toLong()*f.h*.85){status.text="กรอบใหญ่เกินไป • เลือกเฉพาะวัตถุ ไม่ส่งทั้งหน้าจอ";return}
-        val crop=runCatching{ReviewImageScan.crop(f,box)}.getOrNull() ?: return
+        val crop=runCatching{ReviewImageScan.forStorage(ReviewImageScan.crop(f,box))}.getOrNull() ?: run { status.text="กรอบไม่เหมาะกับการบันทึก • เลือกวัตถุใหม่"; return }
         busy=true;controls();status.text="กำลังบันทึกตัวอย่างที่ยืนยัน…";val id=++generation
         VisionBrain.task(this,{app,state->
             FarmStore(app).use{VisionStore(it).teachPhoto(app.filesDir,crop,label,state.release,reviewed=true)}
@@ -205,33 +204,25 @@ class AIReviewActivity : Activity() {
     }
     private fun refreshSync(){
         val inbox=ReviewInbox(this);val rows=VisionBrain.state?.personal.orEmpty();val(a,b)=inbox.count(rows)
-        syncStatus.text=if(syncBusy)"คลังกลาง: กำลังส่ง…" else if(inbox.config()==null)"คลังกลาง: ยังไม่ได้เชื่อม • เก็บในเครื่อง $a" else "คลังกลาง: ส่งแล้ว $b/$a • ค้าง ${a-b}"
+        syncStatus.text=if(syncBusy)"คลังกลาง: กำลังส่ง…" else if(!inbox.enabled())"คลังกลาง: ปิดส่ง • เก็บในเครื่อง $a" else "คลังกลาง: รับเข้าคิว $b/$a • ค้าง ${a-b}"
     }
     private fun configure(){
         if(syncBusy)return
         val inbox=ReviewInbox(this)
-        val repo=EditText(this).apply{setSingleLine();hint="owner/private-repo";setText(inbox.config()?.repo ?: "tanawutmalirum29-ux/WutFlow-Learning")}
-        val token=EditText(this).apply{setSingleLine();hint="Fine-grained GitHub token";inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD}
-        val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(12),0,dp(12),0);addView(text("ใช้คลัง Private เท่านั้น • token ให้สิทธิ์ Contents read/write เฉพาะคลังนี้\nส่งเฉพาะภาพตัดและเวกเตอร์ที่ยืนยัน ไม่ส่งภาพเต็มจอ\nข้อมูลที่ส่งแล้วอยู่ในประวัติ Git แม้ลบจากเครื่อง"));addView(repo);addView(token)}
-        AlertDialog.Builder(this).setTitle("เชื่อมคลังความรู้ส่วนตัว").setView(panel).setNegativeButton("ยกเลิก",null)
-            .setNeutralButton("ยกเลิกเชื่อม"){_,_->inbox.disconnect();refreshSync()}
-            .setPositiveButton("เชื่อมและส่งที่ยืนยันแล้ว"){_,_->
-                val c=runCatching{ReviewInbox.Config(repo.text.toString().trim(),token.text.toString().trim())}.getOrNull()
-                token.text.clear();if(c==null){syncStatus.text="ตรวจชื่อคลังและ token";return@setPositiveButton}
-                syncBusy=true;refreshSync();worker.execute{
-                    val result=runCatching{inbox.connect(c)};runOnUiThread{if(dead)return@runOnUiThread;syncBusy=false
-                        result.onSuccess{refreshSync();sync()}.onFailure{syncStatus.text="เชื่อมไม่สำเร็จ • ต้องเป็นคลัง Private และมีสิทธิ์เขียน"}}
-                }
-            }.show()
+        AlertDialog.Builder(this).setTitle("ส่งความรู้ที่ยืนยันให้คลังกลาง")
+            .setMessage("ไม่ต้องมีบัญชี ไม่ต้องล็อกอิน และไม่ต้องใส่รหัส ส่งเฉพาะภาพตัด ชื่อ และเวกเตอร์ของตัวอย่างที่คุณยืนยันเองไปยังคลังส่วนตัวเพื่อให้ผู้ดูแลตรวจสอบ ไม่ส่งภาพเต็มจอหรือพิกัด การปิดส่งจะหยุดส่งครั้งถัดไป แต่ไม่ลบข้อมูลที่ส่งแล้ว")
+            .setNegativeButton("ยกเลิก",null)
+            .setNeutralButton("ปิดส่ง"){_,_->inbox.setEnabled(false);refreshSync()}
+            .setPositiveButton("อนุญาตส่งและซิงก์"){_,_->inbox.setEnabled(true);refreshSync();sync()}.show()
     }
     private fun sync(){
         if(syncBusy)return
-        val inbox=ReviewInbox(this);if(inbox.config()==null){refreshSync();return}
+        val inbox=ReviewInbox(this);if(!inbox.enabled()){refreshSync();return}
         val state=VisionBrain.state ?: run {
             syncBusy=true;refreshSync();VisionBrain.task(this,{_,s->s}){r->runOnUiThread{if(!dead){syncBusy=false;if(r.isSuccess)sync() else syncStatus.text="อ่านความจำ AI ไม่สำเร็จ"}}};return
         };val rows=state.personal.filter{it.reviewedPhoto};val key=state.release.key;val version=state.release.version
         syncBusy=true;refreshSync()
-        worker.execute{val result=runCatching{inbox.sync(rows,key,version)};runOnUiThread{if(dead)return@runOnUiThread;syncBusy=false;refreshSync();result.onFailure{syncStatus.text="คลังกลาง: ส่งไม่สำเร็จ • ยังอยู่ในเครื่อง กดซิงก์ใหม่"};if(result.isSuccess && inbox.count(VisionBrain.state?.personal.orEmpty()).let{it.first>it.second})sync()}}
+        worker.execute{val result=runCatching{inbox.sync(rows,key,version)};runOnUiThread{if(dead)return@runOnUiThread;syncBusy=false;refreshSync();result.onFailure{syncStatus.text="คลังกลาง: ส่งไม่สำเร็จ • ยังอยู่ในเครื่อง กดซิงก์ใหม่"};if(result.getOrDefault(0)>0 && inbox.count(VisionBrain.state?.personal.orEmpty()).let{it.first>it.second})sync()}}
     }
     override fun onDestroy(){dead=true;generation++;image?.release();image=null;worker.shutdown();super.onDestroy()}
 }

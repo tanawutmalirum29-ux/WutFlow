@@ -32,6 +32,14 @@ internal object ReviewImageScan {
         require(b.width>=12 && b.height>=12 && b.x>=0 && b.y>=0 && b.x+b.width<=frame.w && b.y+b.height<=frame.h)
         return HarvestFrame(b.width,b.height,IntArray(b.width*b.height){i -> frame.rgb[(b.y+i/b.width)*frame.w+b.x+i%b.width]})
     }
+    // Bound PNG size before computing the vector so the server sees the same crop as the model.
+    fun forStorage(frame:HarvestFrame):HarvestFrame {
+        val longest=maxOf(frame.w,frame.h)
+        if(longest<=512)return frame
+        val w=(frame.w.toLong()*512/longest).toInt();val h=(frame.h.toLong()*512/longest).toInt()
+        require(minOf(w,h)>=12)
+        return HarvestFrame(w,h,IntArray(w*h){i -> frame.rgb[((i/w).toLong()*frame.h/h).toInt()*frame.w+((i%w).toLong()*frame.w/w).toInt()]})
+    }
     fun guess(frame:HarvestFrame,current:VisionState):Neighbors {
         val initial=current.reviewLive.search(current.release.key,current.release.engine.extract(frame))
         return MuffinColorReview.review(frame,initial,current.reviewLive.labels.map { it.id }.toSet(),current.reviewLive.thresholds).neighbors
