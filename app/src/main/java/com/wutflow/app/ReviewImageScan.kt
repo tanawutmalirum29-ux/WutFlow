@@ -1,0 +1,43 @@
+package com.wutflow.app
+
+/** Saved-image scan uses the same visual evidence and farm registration as live scan.
+ * No tracking votes are manufactured from repeated copies of the same frame. All hits are suggestions. */
+internal object ReviewImageScan {
+    fun scan(frame:HarvestFrame):List<ScanMatch> {
+        val hits=mutableListOf<ScanMatch>()
+        fun candidates(boxes:List<ScanBox>,limit:Int) {
+            var remaining=boxes.distinct().take(limit)
+            while(remaining.isNotEmpty()) {
+                val result=VisionBrain.screenScan(frame,remaining)
+                if(result.checked<=0)break
+                hits+=result.matches
+                remaining=remaining.drop(result.checked)
+            }
+        }
+        candidates(VisionBrain.proposalBoxes(frame),180)
+        candidates(ScreenObjectScan.windows(frame.w,frame.h),96)
+        fun unique():List<ScanMatch> {
+            val found=mutableListOf<ScanMatch>()
+            for(hit in hits.sortedByDescending { it.score }) if(found.none { hit.box.sameObject(it.box) })found+=hit
+            return found
+        }
+        val map=VisionBrain.farmTemplate()
+        val first=unique()
+        candidates(StandardFarmLayout.proposals(map,first,frame.w,frame.h),48)
+        val visible=unique()
+        return StandardFarmLayout.assign(map,visible,frame.w,frame.h,StandardFarmLayout.fit(map,visible,frame.w,frame.h))
+            .sortedWith(compareBy({it.box.y},{it.box.x}))
+    }
+    fun crop(frame:HarvestFrame,b:CropRegion):HarvestFrame {
+        require(b.width>=12 && b.height>=12 && b.x>=0 && b.y>=0 && b.x+b.width<=frame.w && b.y+b.height<=frame.h)
+        return HarvestFrame(b.width,b.height,IntArray(b.width*b.height){i -> frame.rgb[(b.y+i/b.width)*frame.w+b.x+i%b.width]})
+    }
+    fun guess(frame:HarvestFrame,current:VisionState):Neighbors {
+        val initial=current.reviewLive.search(current.release.key,current.release.engine.extract(frame))
+        return MuffinColorReview.review(frame,initial,current.reviewLive.labels.map { it.id }.toSet(),current.reviewLive.thresholds).neighbors
+    }
+    fun custom(name:String):Identity {
+        val value=name.trim(); require(value.length in 1..70 && value.none(Char::isISOControl))
+        return Identity("review."+value.lowercase().toByteArray(Charsets.UTF_8).sha256().take(32),value,value,"review",Place.OTHER)
+    }
+}

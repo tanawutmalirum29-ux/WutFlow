@@ -21,6 +21,12 @@ internal class VisionCropView(context: Context, private val frame: HarvestFrame)
     var changed: ((CropRegion?) -> Unit)? = null
     fun box(): CropRegion? = if (selection.isEmpty) null else
         CropRegion(selection.left,selection.top,selection.width(),selection.height())
+    var reviewMatches: List<ScanMatch> = emptyList()
+        set(value) { field = value; invalidate() }
+    fun select(region: CropRegion?) {
+        if (region == null) selection.setEmpty() else selection.set(region.x,region.y,region.x+region.width,region.y+region.height)
+        invalidate()
+    }
     private val guide = android.graphics.DashPathEffect(floatArrayOf(10f,6f),0f)
     private var startX = 0
     private var startY = 0
@@ -39,6 +45,16 @@ internal class VisionCropView(context: Context, private val frame: HarvestFrame)
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawBitmap(bitmap,null,bounds,null)
+        val sxAll = bounds.width()/frame.w; val syAll = bounds.height()/frame.h
+        val names = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize=12*resources.displayMetrics.scaledDensity; color=Color.WHITE }
+        for (m in reviewMatches) {
+            val b=m.box; val l=bounds.left+b.x*sxAll; val t=bounds.top+b.y*syAll
+            line.color=Color.rgb(39,230,100); canvas.drawRect(l,t,bounds.left+b.right*sxAll,bounds.top+b.bottom*syAll,line)
+            val title=m.label.name(true); val ty=(t+names.textSize).coerceAtMost(bounds.bottom)
+            val bg=Paint().apply { color=0xcc16462a.toInt() }; canvas.drawRect(l,ty-names.textSize,l+names.measureText(title)+6,ty+3,bg)
+            canvas.drawText(title,l+3,ty,names)
+        }
+        line.color=Color.CYAN
         if (!selection.isEmpty) {
             val sx = bounds.width()/frame.w
             val sy = bounds.height()/frame.h
@@ -68,7 +84,13 @@ internal class VisionCropView(context: Context, private val frame: HarvestFrame)
             }
             MotionEvent.ACTION_MOVE,MotionEvent.ACTION_UP -> {
                 selection.set(minOf(startX,x),minOf(startY,y),maxOf(startX,x),maxOf(startY,y))
-                if (event.actionMasked == MotionEvent.ACTION_UP) parent.requestDisallowInterceptTouchEvent(false)
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    if (selection.width() < 12 && selection.height() < 12) {
+                        reviewMatches.filter { x in it.box.x..it.box.right && y in it.box.y..it.box.bottom }
+                            .minByOrNull { it.box.w*it.box.h }?.let { b -> select(b.box.crop()) }
+                    }
+                    parent.requestDisallowInterceptTouchEvent(false)
+                }
             }
             MotionEvent.ACTION_CANCEL -> {
                 selection.setEmpty()

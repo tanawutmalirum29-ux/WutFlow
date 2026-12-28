@@ -623,6 +623,37 @@ class PrototypeDeviceTest {
             context.startActivity(Intent(context,CaptureStudioActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             assertTrue(device.wait(Until.hasObject(By.text("Screen Capture Studio")), 8_000))
             shot("06-capture-studio")
+            click("สอน AI • ให้ทายก่อน")
+            assertTrue(device.wait(Until.hasObject(By.text("สอน AI • ตรวจแล้วก่อนบันทึก")), 8_000))
+            assertTrue(device.wait(Until.hasObject(By.text("ตั้งค่าคลังกลาง")),8_000))
+            assertTrue(device.wait(Until.hasObject(By.desc("ภาพและกรอบ AI")),10_000))
+            shot("06a-ai-review")
+            val dbName="qa-reviewed-photo.db"
+            context.deleteDatabase(dbName)
+            VisionReleases(context).open(VisionReleases(context).original).use { release ->
+                FarmStore(context,dbName).use { db ->
+                    val store=VisionStore(db)
+                    val frame=HarvestFrame(96,96,IntArray(96*96) { i ->
+                        if ((i/96/4+i%96/4)%2==0) 0xffe9a131.toInt() else 0xff105ca1.toInt()
+                    })
+                    val label=ReviewImageScan.custom("QA review crop")
+                    store.teachPhoto(context.cacheDir,frame,label,release,reviewed=true)
+                    val item=store.list(release.key).single()
+                    assertTrue(item.reviewedPhoto)
+                    val active=VisionState(release,listOf(item))
+                    assertTrue(active.index.labels.none{it.id==label.id})
+                    assertTrue(active.reviewLive.labels.any{it.id==label.id})
+                    val payload=org.json.JSONObject(ReviewInbox.payload(item,release.key,release.version).decodeToString())
+                    assertTrue(payload.getBoolean("confirmed"))
+                    assertFalse(payload.has("coordinates"));assertFalse(payload.has("screenshot"))
+                    assertEquals(item.image!!.readBytes().sha256(),payload.getString("crop_sha256"))
+                    store.delete(item.row)
+                    assertTrue(store.list(release.key).isEmpty())
+                }
+            }
+            context.deleteDatabase(dbName)
+
+
         } finally { cleanup() }
     }
 

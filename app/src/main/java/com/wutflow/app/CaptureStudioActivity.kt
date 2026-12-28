@@ -106,6 +106,12 @@ class CaptureStudioActivity : Activity() {
         gallery=Spinner(this)
         root.addView(line("คลังภาพที่อนุญาต"))
         root.addView(gallery)
+        root.addView(button("สอน AI • ให้ทายก่อน",primary=true) {
+            val i=Intent(this,AIReviewActivity::class.java)
+            selected?.takeIf{CaptureMode.analysisEligible(it.name)}?.let { i.putExtra("capture",it.name) }
+            startActivity(i)
+        })
+        root.addView(line("ด้านล่างเป็นเทมเพลตเก่า แยกจากความจำ AI"))
         gallery.onItemSelectedListener=object: android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent:android.widget.AdapterView<*>?) = Unit
             override fun onItemSelected(parent:android.widget.AdapterView<*>?,v:View?,position:Int,id:Long) { selectCapture(files.getOrNull(position)) }

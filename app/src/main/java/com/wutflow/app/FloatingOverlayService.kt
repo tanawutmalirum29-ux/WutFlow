@@ -821,6 +821,7 @@ class FloatingOverlayService : Service() {
         content.addView(text(tr("AI ที่ใช้อยู่ ","Active AI ")+(current?:"…"),15f,light))
         content.addView(text(aiStatus?:tr("ตรวจและอัปเดตได้ในเกม • ไม่ต้องออกจากเกม","Check and update in-game"),13f,light))
         content.line(button(tr("ตรวจอัปเดต AI","Check AI update"),green){checkAiUpdate()}.apply{isEnabled=!aiBusy})
+        content.line(button(tr("สอน AI • ให้ทายก่อน","Teach AI • review guesses"),muted){openOwn(AIReviewActivity::class.java)}.apply{isEnabled=!aiBusy})
         aiAvailable?.takeIf{current!=null && VisionReleases.newer(it,current)}?.let{next->
             content.line(button(tr("ดาวน์โหลดและติดตั้ง AI ","Download and install AI ")+next,blue){
                 downloadAiUpdate(next)
@@ -886,6 +887,7 @@ class FloatingOverlayService : Service() {
             content.line(button(tr("แคปปกติ • ซ่อน W", "Capture clean • hide W")) { openOwn(CaptureConsentActivity::class.java) },
                 button(tr("แคป Debug • ติด W", "Capture debug • show W")) { openOwn(CaptureConsentActivity::class.java, debug = true) })
             content.line(button(tr("หยุดสิทธิ์แคปภาพ", "End capture session")) { ScreenCaptureService.stopSession(this) })
+            content.line(button(tr("สอน AI • ให้ทายก่อน", "Teach AI • review guesses"),green) { openOwn(AIReviewActivity::class.java) })
             content.line(button(tr("คลังภาพ / ROI", "Image library / ROI")) { openOwn(CaptureStudioActivity::class.java) },
                 button("Flow Studio") { openOwn(FlowStudioActivity::class.java) })
             content.line(button(tr("แอปหลัก", "Main app")) { openMain() },
