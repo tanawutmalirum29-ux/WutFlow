@@ -24,14 +24,20 @@ internal data class FarmLayoutTemplate(val version:String,val points:List<Layout
         /** Initial fragment from the user's confirmed row of three pens and oven.
          * Silo and crop-bed locations are landmarks; crops are not fixed species.
          * The rest of the farm must be surveyed/exported rather than invented. */
-        val starter=FarmLayoutTemplate("1.1.0",listOf(
+        val starter=FarmLayoutTemplate("1.3.0",listOf(
             LayoutPoint("coop-1","animal.chicken","เล้าไก่ 1",0.0,0.0,1.48,1.27),
             LayoutPoint("coop-2","animal.chicken","เล้าไก่ 2",.89,.47,1.48,1.27),
             LayoutPoint("coop-3","animal.chicken","เล้าไก่ 3",1.78,.94,1.48,1.27),
             LayoutPoint("bakery","machine.bakery","เตาอบ",2.15,-.18,1.27,1.10),
             LayoutPoint("silo","building.silo","ไซโล",3.76,-1.02,.70,1.40),
-            LayoutPoint("field-a","plot.field","แปลง 4×3 A",-.69,.87,1.80,1.17),
-            LayoutPoint("field-b","plot.field","แปลง 4×3 B",.48,1.64,1.80,1.17)
+            LayoutPoint("field-a","plot.field","แปลง A",-.85,.81,2.03,1.02),
+            LayoutPoint("field-b","plot.field","แปลง B",.55,1.51,2.03,1.02),
+            LayoutPoint("field-c","plot.field","แปลง C",-1.98,1.33,2.03,1.02),
+            LayoutPoint("field-d","plot.field","แปลง D",-.57,2.07,2.03,1.02),
+            LayoutPoint("field-e","plot.field","แปลง E",1.96,2.21,2.03,1.02),
+            LayoutPoint("field-f","plot.field","แปลง F",.83,2.77,2.03,1.02),
+            LayoutPoint("field-g","plot.field","แปลง G (ไม่เต็ม)",3.09,2.70,1.42,.57),
+            LayoutPoint("field-h","plot.field","แปลง H",2.24,3.47,2.03,1.02)
         ))
         fun decode(bytes:ByteArray):FarmLayoutTemplate {
             val root=JSONObject(bytes.decodeToString())
@@ -53,11 +59,13 @@ internal object StandardFarmLayout {
     private fun cx(m:ScanMatch)=m.box.x+m.box.w*.5
     private fun cy(m:ScanMatch)=m.box.y+m.box.h*.5
     private fun size(m:ScanMatch,p:LayoutPoint)=(m.box.w/p.w+m.box.h/p.h)/2
+    private fun corresponds(m:ScanMatch,p:LayoutPoint)=if(p.field) m.label.category=="crop" && m.box.hint in setOf(ScanHint.FIELD,ScanHint.LAYOUT) else p.id==m.label.id
     fun fit(template:FarmLayoutTemplate,matches:List<ScanMatch>,width:Int,height:Int):LayoutFit? {
         val candidates=matches.filter { it.score>=.90 && it.box.fits(width,height) &&
             it.box.x>0 && it.box.y>0 && it.box.right<width && it.box.bottom<height }
             .take(24)
-        val pairs=candidates.flatMap { m -> template.points.filter { !it.field && it.id==m.label.id }.map { m to it } }
+        if(candidates.none { m -> template.points.any { !it.field && corresponds(m,it) } })return null
+        val pairs=candidates.flatMap { m -> template.points.filter { corresponds(m,it) }.map { m to it } }
             .sortedBy { pair -> template.points.count { it.id==pair.second.id } }.take(72)
         if(pairs.isEmpty())return null
         val found=mutableListOf<LayoutFit>()
@@ -68,7 +76,7 @@ internal object StandardFarmLayout {
             if(evaluated.size>=128 || !evaluated.add(key))return
             val used=mutableSetOf<String>();var total=0.0
             for(m in candidates.sortedByDescending { it.score }) {
-                val p=template.points.filter { !it.field && it.id==m.label.id && it.slot !in used }
+                val p=template.points.filter { corresponds(m,it) && it.slot !in used }
                     .minByOrNull { hypot(cx(m)-ox-it.x*s,cy(m)-oy-it.y*s) }?:continue
                 val error=hypot(cx(m)-ox-p.x*s,cy(m)-oy-p.y*s)/s
                 if(error<=.34 && size(m,p)/s in .55..1.75){used+=p.slot;total+=error}
@@ -99,12 +107,12 @@ internal object StandardFarmLayout {
     }
     fun proposals(template:FarmLayoutTemplate,matches:List<ScanMatch>,width:Int,height:Int):List<ScanBox> {
         val fit=fit(template,matches,width,height)?:return emptyList()
-        return template.points.mapNotNull { p ->
+        return template.points.sortedByDescending{it.field}.mapNotNull { p ->
             val w=(p.w*fit.scale).roundToInt();val h=(p.h*fit.scale).roundToInt()
             val x=(fit.x(p)-w/2.0).roundToInt();val y=(fit.y(p)-h/2.0).roundToInt()
             val l=x.coerceAtLeast(0);val t=y.coerceAtLeast(0);val r=(x+w).coerceAtMost(width);val b=(y+h).coerceAtMost(height)
             val box=ScanBox(l,t,r-l,b-t,ScanHint.LAYOUT,if(p.field)"crop.*" else p.id,
-                strongLayout=fit.anchors>=2 && fit.residual<=.22 && !p.field)
+                strongLayout=fit.anchors>=2 && fit.residual<=.22)
             box.takeIf { it.fits(width,height) && it.w.toLong()*it.h>=w.toLong()*h*.55 &&
                 matches.none { m -> (m.label.id==p.id || p.field && m.label.category=="crop") && m.box.sameObject(it) } }
         }

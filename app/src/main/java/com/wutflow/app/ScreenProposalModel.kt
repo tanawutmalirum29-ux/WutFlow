@@ -44,8 +44,9 @@ internal object ScreenProposalModel {
     )
     internal fun probability(features:DoubleArray,hint:ScanHint)=baseline.get(hint).probability(features)
 
-    private data class Component(val x:Int,val y:Int,val w:Int,val h:Int,val area:Int)
-    private fun components(mask:BooleanArray): List<Component> {
+    private data class Component(val x:Int,val y:Int,val w:Int,val h:Int,val area:Int,
+                                 val diagonal:IntArray?=null)
+    private fun components(mask:BooleanArray,diagonal:Boolean=false): List<Component> {
         val queue=IntArray(mask.size)
         val result=mutableListOf<Component>()
         for(i in mask.indices) {
@@ -61,7 +62,17 @@ internal object ScreenProposalModel {
                 if(y>0)add(at-W)
                 if(y<H-1)add(at+W)
             }
-            if(tail>=30)result+=Component(l,t,r-l+1,b-t+1,tail)
+            if(tail>=30) {
+                // Trim the connected component in isometric coordinates: nearby orange signs or
+                // road corners can otherwise enlarge the enclosing rectangle and spoil the crop.
+                val axes=if(diagonal && tail>=600) {
+                    val u=IntArray(tail){ i->queue[i]%W+2*(queue[i]/W) }.apply{sort()}
+                    val v=IntArray(tail){ i->queue[i]%W-2*(queue[i]/W) }.apply{sort()}
+                    val cut=(tail*.02).toInt()
+                    intArrayOf(u[cut],u[tail-1-cut],v[cut],v[tail-1-cut])
+                } else null
+                result+=Component(l,t,r-l+1,b-t+1,tail,axes)
+            }
         }
         return result
     }
@@ -126,7 +137,7 @@ internal object ScreenProposalModel {
         // second, tighter edge geometry and still require visual classification.
         val edge=x-2.25*w<0 || y-1.25*w<0 || x+2.9*w>W || y+3.15*w>H
         val alternate=if(edge)workBox(x-1.86*w,y-1.30*w,4.89*w,4.60*w,ScanHint.BAKERY,frame) else null
-        return listOfNotNull(alternate,primary).distinct().filter { it.w>=frame.w*.09 && it.h>=frame.h*.13 }
+        return listOfNotNull(alternate,primary).distinct().filter { it.w>=maxOf(24,(frame.w*.045).roundToInt()) && it.h>=maxOf(24,(frame.h*.065).roundToInt()) }
     }
     fun propose(frame:HarvestFrame,weights:ProposalWeights=baseline):List<ScanBox> {
         if(frame.w<240 || frame.h<135 || frame.w.toDouble()/frame.h !in 1.4..2.4)return emptyList()
@@ -164,7 +175,7 @@ internal object ScreenProposalModel {
             val coverage=area.toDouble()/(w*h)
             val coop=hint==ScanHint.COOP
             if(coop) {
-                if(w !in 12..82 || h !in 9..61 || ratio !in .75..3.2 || coverage<.30)return
+                if(w !in 8..82 || h !in 6..61 || ratio !in .75..3.2 || coverage<.30)return
             } else {
                 if(w !in 24..68 || h !in 9..43 || ratio !in 1.15..4.0 || coverage<.38)return
                 x=(x-erosion).coerceAtLeast(0);y=(y-erosion).coerceAtLeast(0)
@@ -203,7 +214,7 @@ internal object ScreenProposalModel {
         // A blue oven-door anchor is cheap to find throughout the frame, including the top edge.
         // It is only a location hint: the complete crop must independently verify machine.bakery.
         val ovens=components(close(blue,2)).flatMap { c ->
-            if(c.w !in 14..42 || c.h !in 10..32 || c.area<50)emptyList()
+            if(c.w !in 8..42 || c.h !in 6..32 || c.area<30)emptyList()
             else bakeryCandidates(c.x,c.y,c.w,frame)
         }.take(24)
         // The silo's charcoal oval roof can touch the dark barn in a looser mask.
@@ -244,15 +255,28 @@ internal object ScreenProposalModel {
         // visually coherent crop patch rather than waiting for small grid windows.
         fun fields(mask:BooleanArray,id:String):List<ScanBox>{
             val merged=if(id=="crop.tomato")morph(mask,3,false) else close(mask,2)
-            return components(merged).filter { c -> c.w in 38..350 && c.h in 20..230 &&
-                c.w.toDouble()/c.h in .9..4.5 && c.area>=c.w*c.h*.30
+            return components(merged,id=="crop.field_empty").filter { c ->
+                c.w in (if(id=="crop.field_empty")24 else 38)..350 && c.h in (if(id=="crop.field_empty")14 else 20)..230 &&
+                c.w.toDouble()/c.h in .8..4.5 && c.area>=c.w*c.h*.30
             }.sortedByDescending{it.area}.take(10).flatMap { c ->
+                val iso=if(id=="crop.field_empty")c.diagonal?.let { a ->
+                    val dw=(a[1]-a[0]+a[3]-a[2])*.5
+                    val dh=dw*.5
+                    val fill=c.area/(((a[1]-a[0])*(a[3]-a[2])*.25).coerceAtLeast(1.0))
+                    if(fill in .62..1.30 && dw in 38.0..350.0)workBox((a[0]+a[2])*.5,(a[0]-a[3])*.25,dw,dh,ScanHint.FIELD,frame) else null
+                } else null
                 val wide=if(id=="crop.field_empty")workBox(c.x-.04*c.w,c.y-.20*c.h,1.14*c.w,1.33*c.h,ScanHint.FIELD,frame)
                     else workBox(c.x-.04*c.w,c.y-.06*c.h,1.08*c.w,1.12*c.h,ScanHint.FIELD,frame)
                 val tight=if(id=="crop.field_empty")workBox(c.x.toDouble(),c.y.toDouble(),c.w.toDouble(),c.h.toDouble(),ScanHint.FIELD,frame)
                     else workBox(c.x+.02*c.w,c.y+.02*c.h,.96*c.w,.96*c.h,ScanHint.FIELD,frame)
-                listOfNotNull(wide,tight).map{it.copy(expectedId=id)}.filter { b ->
-                    id!="crop.field_empty" || PlantVision.isSoil(frame,OverlayPoint(b.x+b.w/2,b.y+b.h/2),b.w,b.h)
+                // A clipped visible component may overlap the HUD. Verify a smaller interior
+                // crop as a distinct candidate rather than losing the entire visible bed.
+                val edge=if(id=="crop.field_empty" && c.x<=3)
+                    workBox(c.x+.40*c.w,c.y+.20*c.h,.60*c.w,.72*c.h,ScanHint.FIELD,frame)
+                    else if(id=="crop.field_empty" && c.x+c.w>=W-3)
+                        workBox(c.x.toDouble(),c.y+.10*c.h,.60*c.w,.80*c.h,ScanHint.FIELD,frame) else null
+                listOfNotNull(iso,tight,edge,wide).map{it.copy(expectedId=id)}.filter { b ->
+                    id!="crop.field_empty" || PlantVision.isVisibleBed(frame,OverlayPoint(b.x+b.w/2,b.y+b.h/2),b.w,b.h)
                 }
             }.distinct()
         }
@@ -260,10 +284,14 @@ internal object ScreenProposalModel {
         val wheat=fields(wheatField,"crop.wheat")
         val tomato=fields(tomatoField,"crop.tomato")
         // Interleave across crop types and groups so empty fields are not starved.
+        // Take one crop per distinct visible bed first, not three variants of the first bed.
+        val uniqueSoil=mutableListOf<ScanBox>()
+        for(b in soil)if(uniqueSoil.none{it.sameObject(b)})uniqueSoil+=b
         val fieldFirst=buildList {
-            val lists=listOf(soil,wheat,tomato)
+            addAll(uniqueSoil)
+            val lists=listOf(wheat,tomato,soil.filter{it !in uniqueSoil})
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))for(list in lists)list.getOrNull(i)?.let{add(it)}
-        }.take(30)
+        }.take(40)
         // Broad color-separated components provide proposals for other known types
         // instead of forcing all first checks to start in a center-first grid.
         val regions=components(close(foreground,1)).filter { c ->

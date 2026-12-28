@@ -31,13 +31,19 @@ val verifyReleaseSigning by tasks.registering {
     }
 }
 
-val visionVersion = providers.gradleProperty("visionVersion").orElse("1.1.0").get()
+val visionVersion = providers.gradleProperty("visionVersion").orElse("1.3.1").get()
 require(visionVersion.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
 val visionRoot = rootProject.file("wutflow-vision")
 val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
     val folder = visionRoot.resolve("releases/$visionVersion")
-    val files = listOf("manifest.json", "manifest.sig", "model.tflite", "labels.json", "objects.json",
+    val baseFiles = listOf("manifest.json", "manifest.sig", "model.tflite", "labels.json", "objects.json",
         "preprocessing.json", "thresholds.json", "embeddings.bin", "LICENSE")
+    val manifest = JsonSlurper().parse(folder.resolve("manifest.json")) as Map<*,*>
+    val inventory = manifest["files"] as Map<*,*>
+    val files = baseFiles + listOf("reviewed.wfai","proposals.json","layout.json").filter { inventory.containsKey(it) }
+    val components = visionVersion.split('.').map { it.toInt() }
+    val modern = components[0] > 1 || components[0] == 1 && components[1] >= 2
+    check(inventory.keys.toSet() == files.drop(2).toSet()) { "Unexpected signed AI files" }
     inputs.property("aiVersion",visionVersion)
     from(folder) { include(files); into("vision") }
     from(visionRoot.resolve("release-public.der"))
@@ -47,12 +53,10 @@ val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
         files.forEach { check(folder.resolve(it).isFile) { "Missing AI file $it" } }
         val signature = Signature.getInstance("SHA256withECDSA")
         signature.initVerify(KeyFactory.getInstance("EC").generatePublic(
-            X509EncodedKeySpec(visionRoot.resolve("release-public.der").readBytes())))
+            X509EncodedKeySpec(visionRoot.resolve(if(modern) "release-public-v2.der" else "release-public.der").readBytes())))
         signature.update(folder.resolve("manifest.json").readBytes())
         check(signature.verify(folder.resolve("manifest.sig").readBytes()))
-        val manifest = JsonSlurper().parse(folder.resolve("manifest.json")) as Map<*,*>
         check(manifest["ai_version"] == visionVersion)
-        val inventory = manifest["files"] as Map<*,*>
         for (name in files.drop(2)) {
             val entry = inventory[name] as Map<*,*>
             val data = folder.resolve(name).readBytes()
@@ -81,8 +85,8 @@ android {
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
-        versionName = "0.6.7"
+        versionCode = 19
+        versionName = "0.6.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

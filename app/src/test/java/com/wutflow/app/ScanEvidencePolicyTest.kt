@@ -33,5 +33,9 @@ class ScanEvidencePolicyTest {
         assertNotNull(ScanEvidencePolicy.verify(field,result,t))
         assertNull(ScanEvidencePolicy.verify(field.copy(expectedId=wheat.id),result,t))
         assertNull(ScanEvidencePolicy.verify(base,result,t))
+        val layout=base.copy(hint=ScanHint.LAYOUT,expectedId="crop.*",strongLayout=true)
+        assertNull(ScanEvidencePolicy.verify(layout,result,t))
+        assertNotNull(ScanEvidencePolicy.verify(layout,result,t,true))
+        assertNull(ScanEvidencePolicy.verify(layout.copy(strongLayout=false),result,t,true))
     }
 }
