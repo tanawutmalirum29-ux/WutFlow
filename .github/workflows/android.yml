@@ -88,7 +88,18 @@ jobs:
           echo "Release key certificate SHA-256: $input_cert"
           test "$input_cert" = "$expected" || { echo "::error::Stored key does not match pinned certificate"; exit 1; }
           chmod +x gradlew
-          ./gradlew --no-daemon --console=plain :app:assembleRelease
+          build_log=$(mktemp)
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --console=plain :app:assembleRelease 2>&1 | tee "$build_log"; then
+              rm -f "$build_log"
+              break
+            fi
+            if [ "$attempt" = 3 ] || ! grep -q 'Received status code 429' "$build_log"; then
+              rm -f "$build_log"; exit 1
+            fi
+            echo "::warning::Maven rate limited dependency download; retrying after backoff"
+            sleep $((attempt * 45))
+          done
       - name: Remove temporary signing key
         if: always()
         run: rm -f "${{ runner.temp }}/wutflow-release.p12"

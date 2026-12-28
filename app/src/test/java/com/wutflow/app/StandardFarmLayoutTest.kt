@@ -186,4 +186,35 @@ class StandardFarmLayoutTest {
         assertEquals("bakery",visible.single{it.label.id=="machine.bakery"}.layoutPoint?.slot)
     }
 
+    @Test fun previewMatchesExportAndNeverInventsUnseenSlots() {
+        val beds=(1..6).map{field("field-%02d".format(it),355.0,18.0,80.0)}
+        val fit=StandardFarmLayout.fit(t,beds,640,360)!!
+        val key=ModelKey("mobilenetv3-small","1.0.0","a".repeat(64),PREPROCESS,DIM)
+        val token=ScanLayoutJournal.begin()
+        try{
+            ScanLayoutJournal.record(beds,640,360,"1.5.0",key,t,session=token,registration=fit)
+            ScanLayoutJournal.seal(token)
+            val review=ScanLayoutJournal.review()
+            assertEquals(6,review.count)
+            assertEquals(6,review.aligned.size)
+            assertEquals((1..6).map{"field-%02d".format(it)}.toSet(),review.aligned.map{it.slot}.toSet())
+            assertEquals(review,ScanReview.from(ScanLayoutJournal.snapshot()!!.payload))
+            assertFalse(ScanLayoutJournal.export().contains("machine.bakery"))
+            val next=ScanLayoutJournal.begin()
+            ScanLayoutJournal.record(listOf(beds.first()),640,360,"1.5.0",key,t,session=next)
+            assertEquals(1,ScanLayoutJournal.review().count)
+            assertTrue(ScanLayoutJournal.review().aligned.isEmpty())
+        }finally{ScanLayoutJournal.clear()}
+    }
+
+    @Test fun coopAndSiloLocateBakeryWithTwoIndependentAnchors() {
+        val anchors=listOf(hit("coop-1"),hit("silo"))
+        val fit=StandardFarmLayout.fit(t,anchors,w,h)!!
+        assertTrue(fit.stable)
+        val hints=StandardFarmLayout.proposals(t,anchors,w,h,fit).filter{it.expectedId=="machine.bakery"}
+        assertTrue(hints.size>=2 && hints.all{it.strongLayout})
+        val falseOven=hit("bakery").let{it.copy(box=it.box.copy(x=680,y=40))}
+        assertFalse(StandardFarmLayout.assign(t,anchors+falseOven,w,h,fit).any{it.label.id=="machine.bakery"})
+    }
+
 }

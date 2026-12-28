@@ -18,6 +18,10 @@ class LayoutMemoryActivity:Activity() {
     private val thai by lazy {getSharedPreferences("MainActivity",MODE_PRIVATE).getBoolean("thai",true)}
     private fun tr(th:String,en:String)=if(thai)th else en
     private var saving=false
+    private var selectedFrame=-1
+    private var reviewSession=-1
+    private var showReference=false
+    private var showDetails=false
     private lateinit var body:LinearLayout
     private lateinit var status:TextView
     private fun dp(x:Int)=(resources.displayMetrics.density*x).toInt()
@@ -39,9 +43,48 @@ class LayoutMemoryActivity:Activity() {
         body.removeAllViews()
         button(tr("‹ กลับ","‹ Back")){finish()}
         label(tr("ผังฟาร์มมาตรฐาน","Standard farm layout"),24f)
-        val n=ScanLayoutJournal.count()
+        val review=ScanLayoutJournal.review()
+        if(reviewSession!=review.session){reviewSession=review.session;selectedFrame=-1;showDetails=false}
+        val n=review.frames.size
         label(tr("รอบสแกน ","Scan session ")+ScanLayoutJournal.sessionId()+if(ScanLayoutJournal.isScanning())tr(" • กำลังสแกน"," • scanning") else tr(" • หยุดแล้ว"," • stopped"),13f)
-        label(tr("เก็บได้ ","Collected ")+n+tr(" มุม • "," views • ")+ScanLayoutJournal.objectCount()+tr(" รายการ"," observations"))
+        label(tr("เก็บได้ ","Collected ")+n+tr(" มุม • "," views • ")+review.count+tr(" รายการ"," observations"))
+        label(tr("ข้อมูลตำแหน่ง กรอบ และเวกเตอร์จากสิ่งที่เห็นจริง ไม่ส่งรูปเต็มหรือข้อมูลบัญชี และไม่อัปโหลดเอง",
+            "Only observed geometry, boxes and vectors; no full screen, account data or automatic upload."),13f)
+        val template=VisionBrain.farmTemplate()
+        val names=VisionBrain.state?.reviewLive?.labels?.associate{it.id to it.name(thai)}.orEmpty()
+        label(tr("ผังที่ AI พบจริงในรอบนี้","Observed farm this session"),20f)
+        if(n==0){
+            label(tr("ยังไม่มีสิ่งที่พบ • ไม่แสดงผังถาวรแทนผลสแกน","No observations yet • template is not scan data"))
+        }else{
+            val aligned=review.aligned
+            val matched=aligned.mapNotNull{it.slot}.toSet()
+            label(tr("ยืนยันพิกัด ", "Registered ")+review.registered+"/"+n+tr(" มุม • ", " views • ")+
+                matched.size+"/"+template.points.size+tr(" จุดอ้างอิงที่พบจริง", " observed landmarks"),14f)
+            if(aligned.isNotEmpty()){
+                body.addView(ObservedSketch(this,aligned,names,null),LinearLayout.LayoutParams(-1,dp(210)))
+                val notSeen=template.points.filter{it.slot !in matched}.map{it.name}
+                if(notSeen.isNotEmpty())label(tr("ยังไม่พบในผังที่ยืนยัน: ","Not yet located: ")+notSeen.joinToString(", "),13f)
+            }else label(tr("ยังจัดตำแหน่งบนผังรวมไม่ได้ • ดูภาพสแกนแต่ละมุมด้านล่าง","No reliable joint map yet • inspect each actual view below"),13f)
+            val ix=if(selectedFrame<0)n-1 else selectedFrame.coerceIn(0,n-1)
+            val f=review.frames[ix]
+            label(tr("มุมที่ ","View ")+(ix+1)+"/"+n+" • "+f.hits.size+tr(" รายการ", " observations")+
+                " • "+when(f.registration){
+                    "multi_anchor"->tr("ผังยืนยันแล้ว","registered")
+                    "tracked"->tr("ติดตามจากมุมก่อน","tracked")
+                    "single_anchor_estimate"->tr("จุดเดียว • ยังไม่ยืนยัน","one anchor • uncertain")
+                    else->tr("ยังไม่ยืนยันผัง","unregistered")
+                },15f)
+            body.addView(LinearLayout(this).apply{
+                orientation=LinearLayout.HORIZONTAL
+                addView(Button(context).apply{text=tr("‹ มุมก่อน","‹ Previous");isEnabled=ix>0;setOnClickListener{selectedFrame=ix-1;render()}},LinearLayout.LayoutParams(0,-2,1f))
+                addView(Button(context).apply{text=tr("มุมถัดไป ›","Next ›");isEnabled=ix<n-1;setOnClickListener{selectedFrame=ix+1;render()}},LinearLayout.LayoutParams(0,-2,1f))
+            })
+            body.addView(ObservedSketch(this,f.hits,names,f),LinearLayout.LayoutParams(-1,dp(200)))
+            button(if(showDetails)tr("ซ่อนรายการมุมนี้","Hide view details") else tr("ดูรายการและคะแนนมุมนี้","View names and scores")){showDetails=!showDetails;render()}
+            if(showDetails)for(hit in f.hits)label(hit.title(names)+" • "+String.format(java.util.Locale.US,"%.3f",hit.confidence)+
+                if(hit.slot==null)tr(" • ไม่ทราบช่อง"," • unregistered slot") else " • "+hit.slot,13f)
+        }
+        button(tr("รีเฟรชจาก RAM","Refresh observations")){render()}
         status=label(tr("ส่งออกผลของรอบล่าสุดเท่านั้น • เริ่มใหม่หรือปิด W ล้างผลเก่า","Export this session only • new scan or Close W clears old results"),13f)
         ScanExportStore.lastSaved?.let { status.text=savedText(it) }
         button(tr("ส่งออก JSON • บันทึกและแชร์","Export JSON • save and share"),!saving) {
@@ -55,20 +98,12 @@ class LayoutMemoryActivity:Activity() {
         button(tr("แชร์ไฟล์ที่บันทึกแล้ว","Share saved file"),!saving && ScanExportStore.lastSaved!=null){
             ScanExportStore.lastSaved?.let(::share)
         }
-        label(tr("ข้อมูลตำแหน่ง กรอบ และเวกเตอร์จากสิ่งที่เห็นจริง ไม่ส่งรูปเต็มหรือข้อมูลบัญชี และไม่อัปโหลดเอง",
-            "Only observed geometry, boxes and vectors; no full screen, account data or automatic upload."),13f)
-        val template=VisionBrain.farmTemplate()
-        label(tr("ต้นแบบ ","Template ")+template.version+" • "+template.points.size+tr(" จุดอ้างอิง"," landmarks"))
-        label(when(ScanLayoutJournal.lastRegistration()) {
-            "multi_anchor"->tr("ผังตรงกับหลายจุดอ้างอิง • ระบุหมายเลขแปลงได้","Multiple anchors align • plot numbering verified")
-            "tracked"->tr("ผังต่อเนื่องจากมุมก่อนหน้า","Layout tracked from previous view")
-            "single_anchor_estimate"->tr("พบจุดอ้างอิงเดียว • ตำแหน่งข้างเคียงยังเป็นการประมาณ","One anchor • neighboring positions are estimates")
-            else->tr("ยังไม่ยืนยันผัง • จัดตามแผนภาพแล้วสแกน","Layout unresolved • arrange as shown and scan")
-        },13f)
-        label(tr("ผังหลักมีหมายเลขแปลงถาวร 1–8 ชนิดพืชเปลี่ยนได้ หากผังยังไม่แน่ใจจะไม่แสดงหมายเลข ต้องเห็นภาพจริงก่อนขึ้นกรอบเขียว",
-            "Permanent plot numbers 1–8; crop species can change. Uncertain slots stay unnumbered. Visual confirmation is required."))
-        body.addView(Sketch(this,template),LinearLayout.LayoutParams(-1,dp(240)))
-        label(tr("ส่วนเริ่มต้นของฟาร์ม • ชนิดพืชในแปลงเปลี่ยนได้","Starter region • crop species can change."),13f)
+        label(tr("ผังถาวรสำหรับเทียบเท่านั้น","Permanent reference only"),20f)
+        label(tr("ต้นแบบ ","Template ")+template.version+" • "+template.points.size+tr(" จุดอ้างอิง"," landmarks"),13f)
+        button(if(showReference)tr("ซ่อนผังถาวร","Hide reference") else tr("แสดงผังถาวรเพื่อเทียบ","Show permanent reference")){showReference=!showReference;render()}
+        if(showReference)body.addView(Sketch(this,template),LinearLayout.LayoutParams(-1,dp(240)))
+        label(tr("สีเขียว = พบตำแหน่งตรงผัง • สีส้ม = พบภาพแต่ยังไม่ยืนยันช่อง • ผังถาวรไม่ถูกส่งออก",
+            "Green = verified slot • amber = observed without a slot • template is never exported."),13f)
         button(tr("ล้างข้อมูลสแกนใน RAM","Clear scan observations"),!saving && n>0){
             android.app.AlertDialog.Builder(this).setMessage(tr("ล้างข้อมูลรอบนี้หรือไม่ ไฟล์ที่ส่งออกแล้วไม่ถูกลบ","Clear this session? Exported files remain."))
                 .setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok){_,_->ScanLayoutJournal.clear();render()}.show()
@@ -99,6 +134,39 @@ class LayoutMemoryActivity:Activity() {
                 }.onFailure {status.text=tr("ส่งออกไม่สำเร็จ • ตรวจพื้นที่จัดเก็บแล้วลองใหม่","Export failed. Check storage and retry.")}
             }
         }.start()
+    }
+    private class ObservedSketch(context:android.content.Context,val hits:List<ReviewHit>,
+                                 val names:Map<String,String>,val frame:ReviewFrame?):View(context){
+        private val p=Paint(Paint.ANTI_ALIAS_FLAG)
+        private data class Item(val hit:ReviewHit,val x:Double,val y:Double,val w:Double,val h:Double)
+        override fun onDraw(c:Canvas){
+            super.onDraw(c)
+            c.drawColor(Color.rgb(221,234,222))
+            if(hits.isEmpty())return
+            val items=if(frame!=null)hits.map{Item(it,it.x*frame.width,it.y*frame.height,it.w*frame.width,it.h*frame.height)}
+                else hits.filter{it.aligned}.map{Item(it,it.farmX!!-it.farmW!!/2,it.farmY!!-it.farmH!!/2,it.farmW!!,it.farmH!!)}
+            if(items.isEmpty())return
+            val minX=if(frame!=null)0.0 else items.minOf{it.x}
+            val minY=if(frame!=null)0.0 else items.minOf{it.y}
+            val maxX=if(frame!=null)frame.width.toDouble() else items.maxOf{it.x+it.w}
+            val maxY=if(frame!=null)frame.height.toDouble() else items.maxOf{it.y+it.h}
+            val s=minOf((width-20.0)/(maxX-minX).coerceAtLeast(.01),(height-20.0)/(maxY-minY).coerceAtLeast(.01))
+            if(s<=0)return
+            val ox=(width-(maxX-minX)*s)/2-minX*s
+            val oy=(height-(maxY-minY)*s)/2-minY*s
+            for(a in items){
+                val left=(ox+a.x*s).toFloat();val top=(oy+a.y*s).toFloat()
+                val right=(ox+(a.x+a.w)*s).toFloat();val bottom=(oy+(a.y+a.h)*s).toFloat()
+                p.color=if(a.hit.slot!=null)Color.rgb(43,137,91) else Color.rgb(187,122,35)
+                p.style=Paint.Style.FILL;p.alpha=80;c.drawRect(left,top,right,bottom,p)
+                p.alpha=255;p.style=Paint.Style.STROKE;p.strokeWidth=2f;c.drawRect(left,top,right,bottom,p)
+                p.style=Paint.Style.FILL;p.textAlign=Paint.Align.CENTER;p.textSize=13f*resources.displayMetrics.scaledDensity
+                val title=a.hit.title(names)
+                val maxWidth=(right-left-4).coerceAtLeast(10f)
+                if(p.measureText(title)>maxWidth)p.textSize=(p.textSize*maxWidth/p.measureText(title)).coerceAtLeast(9f)
+                c.drawText(title,(left+right)/2,((top+bottom)/2-(p.ascent()+p.descent())/2),p)
+            }
+        }
     }
     private class Sketch(context:android.content.Context,val template:FarmLayoutTemplate):View(context){
         private val p=Paint(Paint.ANTI_ALIAS_FLAG)

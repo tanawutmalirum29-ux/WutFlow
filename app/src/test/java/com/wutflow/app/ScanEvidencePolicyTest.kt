@@ -38,4 +38,19 @@ class ScanEvidencePolicyTest {
         assertNotNull(ScanEvidencePolicy.verify(layout,result,t,true))
         assertNull(ScanEvidencePolicy.verify(layout.copy(strongLayout=false),result,t,true))
     }
+    @Test fun genericSugarGuessNeedsIndependentShapeOrRegisteredSlot() {
+        val sugar=Identity("machine.sugar_mill","เครื่องคั้นอ้อย","Sugar mill","machine",Place.MACHINE)
+        val result=VectorIndex.rank(listOf(Candidate(sugar,.94),Candidate(oven,.78)),t)
+        assertNull(ScanEvidencePolicy.verify(base,result,t))
+        assertNotNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.SUGAR),result,t))
+        assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.LAYOUT,expectedId=sugar.id),result,t))
+        assertNotNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.LAYOUT,expectedId=sugar.id,strongLayout=true),result,t))
+    }
+    @Test fun verifiedLayoutAllowsPartlyObscuredOvenWithRealVisualMargin() {
+        val cropped=rank(.862,.771)
+        assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.BAKERY),cropped,t))
+        assertNotNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.LAYOUT,expectedId=oven.id,strongLayout=true),cropped,t))
+        assertNull(ScanEvidencePolicy.verify(base.copy(hint=ScanHint.LAYOUT,expectedId=oven.id,strongLayout=true),rank(.82,.67),t))
+    }
+
 }

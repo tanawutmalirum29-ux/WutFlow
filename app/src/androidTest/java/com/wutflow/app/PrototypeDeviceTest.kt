@@ -755,6 +755,12 @@ class PrototypeDeviceTest {
                 ScanLayoutJournal.seal(scanToken)
                 context.startActivity(Intent(context,LayoutMemoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 findText("ผังฟาร์มมาตรฐาน")
+                scrollTo("ผังที่ AI พบจริงในรอบนี้")
+                scrollTo("ยืนยันพิกัด 1/1 มุม • 6/15 จุดอ้างอิงที่พบจริง")
+                scrollTo("ดูรายการและคะแนนมุมนี้")
+                click("ดูรายการและคะแนนมุมนี้")
+                scrollTo("ซ่อนรายการมุมนี้")
+                click("ซ่อนรายการมุมนี้")
                 scrollTo("ส่งออก JSON • บันทึกและแชร์")
                 assertTrue(findText("ส่งออก JSON • บันทึกและแชร์").isEnabled)
                 val previous=ScanExportStore.lastSaved
