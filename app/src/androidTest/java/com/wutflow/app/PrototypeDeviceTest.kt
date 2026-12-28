@@ -124,6 +124,8 @@ class PrototypeDeviceTest {
         try {
             device.setOrientationNatural()
             main(debug = false)
+            shot("00-start")
+            findText("เปิด W และเข้าเกม")
             scrollTo("อัปเดตแอป WutFlow")
             click("อัปเดตแอป WutFlow")
             findText("อัปเดตแอป WutFlow")
@@ -137,6 +139,7 @@ class PrototypeDeviceTest {
             assertTrue(eventually { device.displayWidth > device.displayHeight })
             device.waitForIdle(2_500)
             findText("เปิด W และเข้าเกม")
+            shot("00-general-landscape")
             click("เปิด W และเข้าเกม")
             assertTrue(eventually { visibleOverlay() })
             // Pixel launchers may force portrait even after UiDevice locks rotation.
@@ -454,11 +457,15 @@ class PrototypeDeviceTest {
             val title = requireNotNull(device.wait(Until.findObject(By.desc("ชื่อหัวแผง")), 8_000))
             title.text = "Farm 01"
             click("บันทึกชื่อ")
-            assertEquals("Farm 01", panelHandle().text)
+            assertTrue("Saved title in header", eventually {
+                device.hasObject(By.desc("WutFlow • ลากย้าย / แตะย่อ").text("Farm 01"))
+            })
             assertEquals(windowId, controlWindow())
             panelHandle().click()
             openBubble()
-            assertEquals("Farm 01", panelHandle().text)
+            assertTrue("Saved title in header", eventually {
+                device.hasObject(By.desc("WutFlow • ลากย้าย / แตะย่อ").text("Farm 01"))
+            })
             click("เปลี่ยนหัวข้อ")
             click("คืนชื่อ WutFlow")
             assertEquals("WutFlow", panelHandle().text)

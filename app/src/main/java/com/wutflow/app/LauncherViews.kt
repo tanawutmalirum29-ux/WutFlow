@@ -88,15 +88,18 @@ internal class LauncherViews(private val context: Context, private val thai: Boo
                 cornerRadius = dp(24).toFloat()
             }
             clipToOutline = true
+            // Both layers must have a bounded height. A match-parent scrim can consume
+            // the remaining window height during a ScrollView measurement pass.
+            val artHeight = dp(150)
             val landscape = FrameLayout(context).apply {
                 addView(ImageView(context).apply {
                     setImageResource(R.drawable.night_farm)
                     scaleType = ImageView.ScaleType.FIT_END
-                }, FrameLayout.LayoutParams(-1, dp(150), Gravity.END or Gravity.BOTTOM))
+                }, FrameLayout.LayoutParams(-1, artHeight, Gravity.END or Gravity.BOTTOM))
                 addView(View(context).apply {
                     background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                         intArrayOf(0xFF27244E.toInt(), 0xC227244E.toInt(), 0x0027244E))
-                }, FrameLayout.LayoutParams(dp(192), -1))
+                }, FrameLayout.LayoutParams(dp(192), artHeight, Gravity.START or Gravity.BOTTOM))
                 val captions = line(true).apply {
                     setPadding(dp(18), dp(19), 0, dp(15))
                     addView(text(if (running) tr("●  W เปิดอยู่", "●  W is on") else tr("○  W ปิดอยู่", "○  W is off"),
@@ -140,7 +143,7 @@ internal class LauncherViews(private val context: Context, private val thai: Boo
         addView(ImageView(context).apply {
             background = context.rounded(if (good) 0xFFD7F6E9.toInt() else soft, 12)
             setImageResource(if (good) R.drawable.ic_checked else icon)
-            setColorFilter(tint)
+            if (!good) setColorFilter(tint)
             setPadding(dp(9), dp(9), dp(9), dp(9))
         }, dp(38), dp(38))
         addView(line(true).apply {

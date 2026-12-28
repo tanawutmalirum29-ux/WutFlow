@@ -660,6 +660,8 @@ class FloatingOverlayService : Service() {
         content.line(button(tr("หยุดสิทธิ์แคปภาพ", "End capture session"), red) {
             ScreenCaptureService.stopSession(this)
         })
+        if (result == null) content.note(tr("ใช้ภาพปกติสำหรับตรวจจับ ภาพ Debug จะแยกเก็บไว้ดูตำแหน่ง W",
+            "Use clean captures for detection. Debug images are saved separately to check W’s position."))
     }
 
     private fun buildTools(content: LinearLayout) {
@@ -678,7 +680,8 @@ class FloatingOverlayService : Service() {
         content.line(button(tr("แชร์ / นำเข้าโปรไฟล์", "Share / import profiles"), muted) {
             openOwn(ProfileTransferActivity::class.java)
         }.withIcon(R.drawable.ic_profiles))
-        result?.let { content.note(it, true) }
+        content.note(result ?: tr("เลือกแอปเป้าหมายครั้งเดียว แล้วแตะกลับแอปเพื่อเปิดอีกครั้ง",
+            "Choose a target once, then tap Return to app to reopen it."), result != null)
     }
 
     private fun buildTargetPicker(content: LinearLayout) {

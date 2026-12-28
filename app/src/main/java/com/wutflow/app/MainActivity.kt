@@ -219,7 +219,7 @@ class MainActivity : Activity() {
         val config = resources.configuration
         val wide = config.screenWidthDp >= 680 && config.fontScale < 1.4f
         val margin = dp(maxOf(16, (config.screenWidthDp - if (wide) 980 else 520) / 2))
-        val frame = ScrollView(this).apply { isFillViewport = true }
+        val frame = ScrollView(this)
         scroll = frame
         val body = column().apply { setPadding(margin, 0, margin, dp(18)) }
         body.addBlock(ui.header(debug, wide, {
