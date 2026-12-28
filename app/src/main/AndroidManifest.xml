@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Only explicit GitHub catalog requests use the network. Accessibility, overlay and screen capture
+    <!-- Only explicit GitHub catalog and update requests use the network. Accessibility, overlay and screen capture
          require independent, explicit Android consent. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
@@ -38,6 +39,8 @@
         <activity android:name=".ZoomCheckActivity" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".VisionMemoryActivity" android:exported="false" />
+        <activity android:name=".AppUpdateActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <provider android:name=".ApkUpdateProvider" android:authorities="${applicationId}.apkupdate" android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".LayoutMemoryActivity" android:exported="false" />
         <provider android:name=".ScanExportProvider" android:authorities="${applicationId}.scanexport" android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".AnchorLibraryActivity" android:exported="false" />

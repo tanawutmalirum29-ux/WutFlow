@@ -113,6 +113,14 @@ class PrototypeDeviceTest {
         try {
             device.setOrientationNatural()
             main(debug = false)
+            scrollTo("อัปเดตแอป WutFlow")
+            click("อัปเดตแอป WutFlow")
+            findText("อัปเดตแอป WutFlow")
+            scrollTo("ตรวจอัปเดตแอป")
+            assertTrue(findText("ตรวจอัปเดตแอป").isEnabled)
+            shot("00-app-update")
+            device.pressBack()
+            main(debug = false)
             assertFalse(device.hasObject(By.text("เก็บเกี่ยวอัตโนมัติ")))
             device.setOrientationLeft()
             assertTrue(eventually { device.displayWidth > device.displayHeight })
@@ -138,6 +146,12 @@ class PrototypeDeviceTest {
             assertFalse(HarvestAccess.foreground())
             device.waitForIdle(2_500)
             openBubble()
+            findText("ผังฟาร์ม")
+            click("อัปเดต AI")
+            findText("AI ที่ใช้อยู่ 1.6.2")
+            assertTrue(findText("ตรวจอัปเดต AI").isEnabled)
+            shot("00-floating-ai-update")
+            click("‹ กลับ")
             findText("ผังฟาร์ม")
             assertTrue("Still landscape immediately before setup", device.displayWidth > device.displayHeight)
             assertFalse(device.hasObject(By.text("Flow Studio")))
@@ -707,9 +721,9 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         })
         try {
-            assertEquals("1.6.0",repo.latest())
-            repo.open("1.6.0").use {
-                assertEquals(595,it.reviewed?.size)
+            assertEquals("1.6.2",repo.latest())
+            repo.open("1.6.2").use {
+                assertEquals(693,it.reviewed?.size)
                 assertEquals(27,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
                 assertEquals(FarmLayoutTemplate.starter,it.layout)
             }
@@ -726,7 +740,7 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main()
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
-                VisionBrain.state?.bundledReview?.size == 595
+                VisionBrain.state?.bundledReview?.size == 693
             })
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })

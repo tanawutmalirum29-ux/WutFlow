@@ -71,6 +71,38 @@ internal object StandardFarmLayout {
         val bounds=if(p.field) .63..1.50 else .52..1.75
         return wr in bounds && hr in bounds
     }
+    private val fixedMachines=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","machine.dairy","building.silo")
+    /**
+     * A fixed object at a clearly impossible relative angle/distance/scale
+     * cannot become a second anchor. Use only a stronger, fully visible,
+     * unique current observation, and reject only when every plausible zoom
+     * from that observation disagrees. One anchor still never proves a slot.
+     */
+    fun rejectContradictions(template:FarmLayoutTemplate,matches:List<ScanMatch>,width:Int,height:Int):List<ScanMatch>{
+        fun point(m:ScanMatch)=template.points.singleOrNull{it.id==m.label.id && m.label.id in fixedMachines}
+        val trusted=matches.filter{m->
+            val p=point(m)
+            p!=null && m.score>=.90 && m.box.x>=2 && m.box.y>=2 &&
+                m.box.right<=width-2 && m.box.bottom<=height-2 &&
+                (m.box.w.toDouble()/m.box.h)/(p.w/p.h) in .65..1.55
+        }
+        return matches.filter{m->
+            val p=point(m)?:return@filter true
+            if(m.score>=.92 || m.box.x<=2 || m.box.y<=2 || m.box.right>=width-2 || m.box.bottom>=height-2)return@filter true
+            val independent=trusted.filter{a->a.label.id!=m.label.id && a.score>=m.score+.025}
+            if(independent.isEmpty())return@filter true
+            fun plausible(a:ScanMatch):Boolean {
+                val q=point(a)!!
+                val estimate=size(a,q)
+                return (0..14).any{i->
+                    val s=estimate*(.65+.05*i)
+                    s>=10 && hypot(cx(m)-cx(a)-(p.x-q.x)*s,cy(m)-cy(a)-(p.y-q.y)*s)<=s*.85 &&
+                        m.box.w/(p.w*s) in .36..2.1 && m.box.h/(p.h*s) in .36..2.1
+                }
+            }
+            independent.any(::plausible)
+        }
+    }
     private data class Pairing(val m:Int,val p:Int)
     private data class Edge(val m:Int,val p:Int,val residual:Double,val cost:Double)
     private data class CandidateFit(val fit:LayoutFit,val cost:Double,val nonFields:Int)
@@ -139,6 +171,17 @@ internal object StandardFarmLayout {
             if(carried!=null && carried.fit.residual<=.18 && carried.fit.anchors>=maxOf(1,f.anchors-1))
                 return carried.fit.copy(stable=true)
             if(!ambiguous && f.anchors==1 && candidates.size==1 && best.nonFields==1)return f
+            // A strong single unique landmark may still suggest search areas
+            // when unrelated objects are visible. It cannot number plots.
+            val unique=candidates.filter{m->points.count{it.id==m.label.id}==1 &&
+                m.label.id in fixedMachines && m.score>=.90}.sortedByDescending{it.score}
+            val a=unique.firstOrNull()
+            if(a!=null && (unique.size==1 || a.score-unique[1].score>=.025)){
+                val p=points.single{it.id==a.label.id}
+                val s=size(a,p)
+                if(s in minOf(width,height)*.05..minOf(width,height)*.9)
+                    return LayoutFit(cx(a)-p.x*s,cy(a)-p.y*s,s,1,0.0)
+            }
         } else if(carried!=null && carried.fit.residual<=.18) return carried.fit.copy(stable=true)
         return null
     }
@@ -151,14 +194,19 @@ internal object StandardFarmLayout {
     }
     /** One slot per visual hit; position cannot create a rectangle on its own. */
     fun assign(template:FarmLayoutTemplate,matches:List<ScanMatch>,width:Int,height:Int,fit:LayoutFit?):List<ScanMatch> {
-        if(fit==null || !fit.stable)return matches.map{it.copy(layoutPoint=null)}
+        if(fit==null || !fit.stable)return rejectContradictions(template,matches,width,height).map{it.copy(layoutPoint=null)}
         val choices=matches.mapIndexed { i,m ->
             template.points.mapIndexedNotNull { j,p ->
                 if(!corresponds(m,p))return@mapIndexedNotNull null
                 val expected=projected(p,fit,width,height)?:return@mapIndexedNotNull null
                 val d=hypot(cx(m)-expected.x-expected.w*.5,cy(m)-expected.y-expected.h*.5)/fit.scale
                 val overlap=m.box.iou(expected)
-                if(d<=.38 && overlap>=.18)Edge(i,j,d,d+.15*(1-overlap)) else null
+                // Ripe corn's tall canopy shifts the visual box from its bed.
+                // Keep permanent footprint/ID; allow a slightly larger center
+                // tolerance only with stable geometry and real overlap.
+                val tallCorn=p.field && m.label.id=="crop.corn"
+                if(d<=(if(tallCorn).50 else .38) && overlap>=(if(tallCorn).25 else .18))
+                    Edge(i,j,d,d+.15*(1-overlap)) else null
             }.sortedBy{it.cost}.let{ list ->
                 val first=list.firstOrNull()
                 if(first!=null && (list.size==1 || list[1].cost-first.cost>.12))first else null
@@ -170,9 +218,20 @@ internal object StandardFarmLayout {
         // at a contradictory location when >=2 OTHER current visual anchors
         // independently corroborate the transform. Unmapped/unknown types and
         // uncertain or lone-anchor views retain normal visual recognition.
-        val singletonIds=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","machine.dairy","building.silo")
+        val singletonIds=fixedMachines
         return matches.mapIndexedNotNull { i,m ->
             val point=byMatch[i]
+            // A crop classifier may see a roof or wooden machine base as soil.
+            // With multiple anchors, the observed box must not occupy a known
+            // machine/pen location better than any actual plot location.
+            if(point==null && m.label.category=="crop" && fit.anchors>=3 && fit.residual<=.20 && byMatch.size>=3){
+                val fields=template.points.filter{it.field}.mapNotNull{projected(it,fit,width,height)}
+                val other=template.points.filterNot{it.field}.mapNotNull{projected(it,fit,width,height)}
+                val fieldOverlap=fields.maxOfOrNull{m.box.iou(it)}?:0.0
+                if(other.any{b->m.box.iou(b)>=.35 && m.box.iou(b)>fieldOverlap+.15 &&
+                    hypot(cx(m)-b.x-b.w*.5,cy(m)-b.y-b.h*.5)<=fit.scale*.45})
+                    return@mapIndexedNotNull null
+            }
             val known=if(point==null && m.label.id in singletonIds)
                 template.points.singleOrNull { it.id==m.label.id } else null
             val otherAnchors=if(known!=null && fit.residual<=.14 && fit.anchors>=2)

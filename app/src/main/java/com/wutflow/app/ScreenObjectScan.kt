@@ -280,13 +280,14 @@ internal class ScreenObjectScan(
 
     private fun identify(matches:List<ScanMatch>):List<ScanMatch> {
         val t=template()?:return matches
-        val key=t.version+";"+matches.sortedWith(compareBy<ScanMatch>{it.label.id}.thenBy{it.box.x}.thenBy{it.box.y})
+        val consistent=StandardFarmLayout.rejectContradictions(t,matches,width,height)
+        val key=t.version+";"+consistent.sortedWith(compareBy<ScanMatch>{it.label.id}.thenBy{it.box.x}.thenBy{it.box.y})
             .joinToString(";") { m -> listOf(m.label.id,m.box.x/4,m.box.y/4,m.box.w/4,m.box.h/4).joinToString(",") }
         if(key!=registrationKey) {
             registrationKey=key
-            registration=StandardFarmLayout.fit(t,matches,width,height,registration)
+            registration=StandardFarmLayout.fit(t,consistent,width,height,registration)
         }
-        return StandardFarmLayout.assign(t,matches,width,height,registration)
+        return StandardFarmLayout.assign(t,consistent,width,height,registration)
     }
 
     fun observe(raw: HarvestFrame,mask: ScanBox? = null,annotationsVisible: Boolean = false,

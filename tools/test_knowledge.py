@@ -59,7 +59,7 @@ class ReleaseSigningEpochTest(unittest.TestCase):
         old=root / "release-public.der"
         new=root / "release-public-v2.der"
         self.assertNotEqual(old.read_bytes(),new.read_bytes())
-        for ver, correct, wrong in [("1.1.0",old,new),("1.2.0",new,old),("1.3.0",new,old),("1.3.1",new,old),("1.4.0",new,old),("1.5.0",new,old),("1.6.0",new,old)]:
+        for ver, correct, wrong in [("1.1.0",old,new),("1.2.0",new,old),("1.3.0",new,old),("1.3.1",new,old),("1.4.0",new,old),("1.5.0",new,old),("1.6.0",new,old),("1.6.1",new,old),("1.6.2",new,old)]:
             release=root/"releases"/ver
             def verify(key):
                 return subprocess.run(["openssl","dgst","-sha256","-keyform","DER","-verify",str(key),
@@ -118,3 +118,12 @@ class ReleaseSigningEpochTest(unittest.TestCase):
         self.assertEqual(len(layout["points"]),16)
         self.assertEqual(sum(p["id"]=="machine.dairy" for p in layout["points"]),1)
         self.assertEqual({p["slot"] for p in layout["points"] if p["id"]=="plot.field"},{f"field-{n:02d}" for n in range(1,9)})
+
+    def test_ai_only_updates_keep_permanent_layout_and_old_model(self):
+        root=ROOT/"wutflow-vision/releases"
+        for ver,count in [("1.6.1",665),("1.6.2",693)]:
+            _, labels, samples, _=load(root/ver/"reviewed.wfai")
+            self.assertEqual(len(samples),count)
+            self.assertEqual(len(labels),27)
+            self.assertEqual((root/ver/"layout.json").read_bytes(),(root/"1.6.0"/"layout.json").read_bytes())
+            self.assertEqual((root/ver/"model.tflite").read_bytes(),(root/"1.6.0"/"model.tflite").read_bytes())
