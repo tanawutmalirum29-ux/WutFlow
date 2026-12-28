@@ -6,14 +6,14 @@ import org.junit.Test
 class OverlayMenuTest {
     @Test fun oneTopicAtATimeAndNoDebugToolsInGeneralMode() {
         val general = OverlayMenu(false)
-        assertEquals(listOf(OverlayTopic.SCAN, OverlayTopic.PROFILES, OverlayTopic.AI, OverlayTopic.SETTINGS),
+        assertEquals(listOf(OverlayTopic.SCAN, OverlayTopic.GAME_FEATURES, OverlayTopic.AI, OverlayTopic.SETTINGS),
             general.topics)
         assertEquals(OverlayTopic.SCAN, general.topic)
         assertThrows(IllegalArgumentException::class.java) { general.select(OverlayTopic.CAPTURE) }
         assertThrows(IllegalArgumentException::class.java) { general.edit(OverlayEditor.TARGET) }
         val debug = OverlayMenu(true)
         assertEquals(OverlayTopic.CAPTURE, debug.topic)
-        assertThrows(IllegalArgumentException::class.java) { debug.select(OverlayTopic.PROFILES) }
+        assertThrows(IllegalArgumentException::class.java) { debug.select(OverlayTopic.GAME_FEATURES) }
         for (topic in debug.topics + general.topics) {
             assertTrue(topic.label(true).isNotBlank() && topic.label(false).isNotBlank())
         }
@@ -21,8 +21,8 @@ class OverlayMenuTest {
 
     @Test fun changingTabsDismissesInlineEditorsWithoutStacking() {
         val general = OverlayMenu(false)
-        general.select(OverlayTopic.PROFILES)
-        general.edit(OverlayEditor.PROFILE)
+        general.select(OverlayTopic.GAME_FEATURES)
+        general.edit(OverlayEditor.WHEAT)
         general.select(OverlayTopic.SETTINGS)
         assertNull(general.editor)
         general.edit(OverlayEditor.TITLE)

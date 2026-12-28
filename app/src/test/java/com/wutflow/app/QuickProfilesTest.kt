@@ -15,7 +15,7 @@ class QuickProfilesTest {
         val calibrated = HarvestArea.center.copy(centers = listOf(CalibrationPoint(500000, 400000)))
         for (area in listOf(retired, calibrated)) {
             for (mode in HarvestMode.entries) {
-                assertThrows(IllegalArgumentException::class.java) { HarvestRequest(area, false, true, mode) }
+                assertThrows(IllegalArgumentException::class.java) { HarvestRequest(area, true, mode) }
             }
         }
     }

@@ -3,7 +3,7 @@ package com.wutflow.app
 /** Only one section and (optionally) one inline editor can be visible. */
 internal enum class OverlayTopic(val th: String, val en: String, val icon: Int) {
     SCAN("สแกน", "Scan", R.drawable.ic_scan),
-    PROFILES("โปรไฟล์", "Profiles", R.drawable.ic_profiles),
+    GAME_FEATURES("ฟังก์ชันหลักเกม", "Game functions", R.drawable.ic_profiles),
     CAPTURE("จับภาพ", "Capture", R.drawable.ic_camera),
     TOOLS("เครื่องมือ", "Tools", R.drawable.ic_tools),
     AI("อัปเดต AI", "AI", R.drawable.ic_ai),
@@ -12,13 +12,13 @@ internal enum class OverlayTopic(val th: String, val en: String, val icon: Int) 
     fun label(thai: Boolean) = if (thai) th else en
 }
 
-internal enum class OverlayEditor { PROFILE, TARGET, TITLE }
+internal enum class OverlayEditor { HARVEST, WHEAT, PLOT, TARGET, TITLE }
 
 internal class OverlayMenu(debug: Boolean) {
     val topics = if (debug) {
         listOf(OverlayTopic.CAPTURE, OverlayTopic.TOOLS, OverlayTopic.AI, OverlayTopic.SETTINGS)
     } else {
-        listOf(OverlayTopic.SCAN, OverlayTopic.PROFILES, OverlayTopic.AI, OverlayTopic.SETTINGS)
+        listOf(OverlayTopic.SCAN, OverlayTopic.GAME_FEATURES, OverlayTopic.AI, OverlayTopic.SETTINGS)
     }
     var topic = topics.first()
         private set
@@ -33,7 +33,7 @@ internal class OverlayMenu(debug: Boolean) {
 
     fun edit(next: OverlayEditor) {
         when (next) {
-            OverlayEditor.PROFILE -> require(topic == OverlayTopic.PROFILES)
+            OverlayEditor.HARVEST, OverlayEditor.WHEAT, OverlayEditor.PLOT -> require(topic == OverlayTopic.GAME_FEATURES)
             OverlayEditor.TARGET -> require(topic == OverlayTopic.TOOLS)
             OverlayEditor.TITLE -> require(topic == OverlayTopic.SETTINGS)
         }
