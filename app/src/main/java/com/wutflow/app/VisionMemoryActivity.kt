@@ -126,6 +126,20 @@ class VisionMemoryActivity : Activity() {
         status = label(data.message.ifEmpty { tr("พร้อมใช้ออฟไลน์","Ready offline") })
         label("MobileNetV3 Small Vision · AI ${release.version} · DB ${release.database}\n" +
             tr("โมเดล","Model")+" ${release.key.version} · ${release.bytes} B · ${DIM}D")
+        label(tr("อัปเดต AI ได้โดยไม่ต้องติดตั้ง APK ใหม่ • รุ่นที่ใช้อยู่ ","Update AI without reinstalling APK • active ")+release.version,14f)
+        button(tr("ตรวจอัปเดต AI","Check AI update"),primary=true) {
+            runTask { app,s ->
+                version = VisionReleases(app).latest()
+                if (VisionReleases.newer(requireNotNull(version),s.release.version))
+                    tr("พบ AI รุ่นใหม่ ","New AI available ")+version else tr("AI เป็นรุ่นล่าสุดแล้ว","AI is up to date")
+            }
+        }
+        version?.takeIf { VisionReleases.newer(it,release.version) }?.let { next ->
+            label(tr("พร้อมดาวน์โหลด AI ","AI ready to download ")+next)
+            button(tr("ดาวน์โหลดและติดตั้ง AI ","Download and install AI ")+next,primary=true) { switch(next,true) }
+        }
+        if(release.version!=data.previous)
+            button(tr("ย้อนกลับ AI รุ่น ","Rollback AI to ")+data.previous) { switch(data.previous) }
         label(tr("เรียนรู้แล้ว","Learned types")+" ${state.reviewIndex.labels.size} · "+
             tr("ภาพส่วนตัว","Photos")+" ${rows.count { it.image != null }}\n"+
             tr("เวกเตอร์ส่วนกลาง","Global vectors")+" ${release.global.samples.size} · "+
@@ -141,7 +155,7 @@ class VisionMemoryActivity : Activity() {
             label(tr("ส่วนกลาง • ","Global • ")+type.label.name(thai)+" · "+stateName)
         }
         if (state.bundledReview.isNotEmpty()) {
-            label(tr("ชุดฝึกฟาร์มและเบเกอรี่ติดแอป • อ่านภาพเท่านั้น","Bundled farm and bakery training • read-only")+
+            label(tr("ชุดความรู้ที่ตรวจแล้ว • อ่านภาพเท่านั้น","Reviewed knowledge • read-only")+
                 " · ${state.bundledReview.size}")
             for (type in state.bundledReview.distinctBy { it.label.id })
                 label(type.label.name(thai))
@@ -150,18 +164,6 @@ class VisionMemoryActivity : Activity() {
         button(tr("สร้างเวกเตอร์ใหม่จากภาพ","Rebuild from photos")) {
             runTask { app,_ -> VisionBrain.load(app,rebuild=true); tr("สร้างใหม่แล้ว","Rebuilt") }
         }
-        button(tr("ตรวจรุ่น AI บน GitHub","Check AI version on GitHub")) {
-            runTask { app,s ->
-                version = VisionReleases(app).latest()
-                if (VisionReleases.newer(requireNotNull(version),s.release.version))
-                    tr("พบรุ่นใหม่ ","Update available ")+version else tr("เป็นรุ่นล่าสุดแล้ว","Up to date")
-            }
-        }
-        version?.takeIf { VisionReleases.newer(it,release.version) }?.let { next ->
-            button(tr("ดาวน์โหลด / ทำต่อ ","Download / resume ")+next) { switch(next,true) }
-        }
-        if (release.version != data.previous)
-            button(tr("ย้อนรุ่น ","Rollback to ")+data.previous) { switch(data.previous) }
         if (release.version != data.original || data.previous != data.original)
             button(tr("ลบชุดดาวน์โหลด • ใช้รุ่นในแอป","Remove downloads • restore bundled AI"),danger=true) {
                 confirm(tr("กลับไปใช้โมเดลใน APK โดยเก็บข้อมูลส่วนตัวไว้","Keep personal data and restore bundled AI?")) {
@@ -240,8 +242,10 @@ class VisionMemoryActivity : Activity() {
         page = 0
         runTask { app,_ ->
             VisionBrain.load(app,version=next,download=download,remove=remove)
-            tr("ตรวจลายเซ็นแล้ว • ","Signature verified • ")+next
+            tr("ตรวจลายเซ็นแล้ว • AI พร้อมใช้งาน ","Signature verified • AI ready ")+next
         }
+        if(download) status.text=tr("กำลังดาวน์โหลดและตรวจไฟล์ AI… ใช้รุ่นเดิมจนกว่าจะเสร็จ",
+            "Downloading and verifying AI… Previous version remains active.")
     }
 
     private fun rename(type: Identity) {

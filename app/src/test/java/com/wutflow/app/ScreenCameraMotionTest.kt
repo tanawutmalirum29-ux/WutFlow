@@ -1,0 +1,61 @@
+package com.wutflow.app
+
+import kotlin.math.abs
+import org.junit.Assert.*
+import org.junit.Test
+
+class ScreenCameraMotionTest {
+    private val w=480
+    private val h=270
+    private val oven=Identity("machine.bakery","เตาอบ","Bakery","machine",Place.BAKERY)
+    private fun scene(dx:Int=0,dy:Int=0):HarvestFrame {
+        val colors=IntArray(160*90){i ->
+            val n=((i*1103515245+12345) xor (i*7919)) ushr 8
+            n and 0xffffff
+        }
+        return HarvestFrame(w,h,IntArray(w*h) { i ->
+            val x=i%w-dx;val y=i/w-dy
+            if(x in 0 until w && y in 0 until h) colors[(y/3)*160+x/3] else 0x34b025
+        })
+    }
+    @Test fun coherentPanFromManyPointsAndNoPanForFlatFrame() {
+        val p=ScreenCameraMotion.estimate(scene(),scene(45,-27),null)
+        assertNotNull(p)
+        assertTrue(abs(p!!.dx-45)<=3)
+        assertTrue(abs(p.dy+27)<=3)
+        assertNull(ScreenCameraMotion.estimate(scene(),scene(),null))
+        val flat=HarvestFrame(w,h,IntArray(w*h){0x34b025})
+        assertNull(ScreenCameraMotion.estimate(scene(),flat,null))
+    }
+    @Test fun confirmedBoxesMoveBeforeModelAndStayOffscreenWhenGone() {
+        val target=ScanBox(150,100,96,85,ScanHint.BAKERY)
+        var teach=true
+        val scanner=ScreenObjectScan({ _,boxes ->
+            ScanBatch(boxes.size,boxes.filter { it==target && teach }.map { ScanMatch(it,oven,.98) })
+        },propose={listOf(target)})
+        scanner.observe(scene())
+        assertEquals(1,scanner.observe(scene()).size)
+        teach=false
+        var immediate=emptyList<ScanMatch>()
+        val moved=scanner.observe(scene(45,-27),onTracked={ immediate=it })
+        assertEquals(1,immediate.size)
+        assertTrue(abs(immediate.first().box.x-(target.x+45))<=4)
+        assertTrue(abs(immediate.first().box.y-(target.y-27))<=4)
+        assertEquals(1,moved.size)
+        val flat=HarvestFrame(w,h,IntArray(w*h){0x34b025})
+        assertTrue(scanner.observe(flat).isEmpty())
+    }
+    @Test fun fullOvenAndLearnedFragmentsDoNotBecomeThreeMachines() {
+        val whole=ScanBox(180,75,110,100,ScanHint.BAKERY)
+        val left=ScanBox(165,78,65,93)
+        val right=ScanBox(220,83,76,84)
+        val target=setOf(whole,left,right)
+        val scan=ScreenObjectScan({ _,boxes ->
+            ScanBatch(boxes.size,boxes.filter { it in target }.map { ScanMatch(it,oven,.98) })
+        },propose={listOf(left,right,whole)})
+        scan.observe(scene())
+        val result=scan.observe(scene())
+        assertEquals(1,result.size)
+        assertEquals(whole,result.single().box)
+    }
+}

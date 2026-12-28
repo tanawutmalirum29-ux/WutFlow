@@ -87,3 +87,24 @@ python tools/index_vision.py
 ## ชุดฝึกฟาร์มและเบเกอรี่ V3 ติด APK (0.6.1)
 
 โหมดอ่านภาพและทดสอบภาพรวมเวกเตอร์ติดแอป 43 ตัวอย่างจาก 22 ประเภท (รวมข้าวสาลีและมะเขือเทศระยะโตเต็มที่)ที่ยืนยันชื่อแล้วเข้ากับความรู้เดิม โดยไม่ต้องนำเข้าเอง มีเฉพาะชื่อทั่วไปและเวกเตอร์ ไม่รวมภาพหรือพิกัดฟาร์ม ไม่บันทึกซ้ำลงฐานส่วนตัว และไม่เปลี่ยนดัชนีที่ใช้กับคำสั่งเกม เวกเตอร์ชุดนี้ใช้เฉพาะ model key ที่ตรงกันทั้งหมดเท่านั้น
+
+## ตั้งแต่แอป 0.6.4: อัปเดตชุดฝึกและโมเดลตำแหน่งแยกจาก APK
+
+เปิด **ความจำ AI → ตรวจอัปเดต AI → ดาวน์โหลดและติดตั้ง AI**. ใช้งานชุดล่าสุดออฟไลน์หลังตรวจความสมบูรณ์แล้ว รุ่นแอปกับรุ่น AI แยกกัน. ถ้ารุ่น AI ใหม่ต้องใช้โค้ดของตัวแอป (เช่นรูปแบบโมเดลใหม่ที่ไม่รองรับ) จึงค่อยเพิ่มรุ่น APK.
+
+จัดทำ AI 1.2.0 หรือสูงกว่าโดยให้ snapshot อ่านภาพรวมครบทุกชุดที่ต้องการเก็บไว้ (ไม่ใช่เฉพาะส่วนที่เพิ่ม). ตัวอย่าง:
+
+```sh
+python tools/build_ai_release.py 1.2.0 \
+  wutflow-vision/releases/1.1.0/model.tflite \
+  wutflow-vision/releases/1.1.0 \
+  --key "$VISION_KEY" --database-version 1.2.0 \
+  --thresholds wutflow-vision/releases/1.1.0/thresholds.json \
+  --reviewed app/src/main/assets/knowledge/farm-reviewed.wfai \
+    app/src/main/assets/knowledge/bakery-v3.wfai \
+    app/src/main/assets/knowledge/reviewed-occlusion.wfai \
+  --proposals tools/proposals-baseline.json
+python tools/validate_knowledge.py wutflow-vision/releases/1.2.0
+```
+
+กุญแจต้องตรงกับ release-public.der และอยู่ภายนอก repo ณ ตอนลงนาม. ส่งเฉพาะไดเรกทอรีรุ่นใหม่และ latest-v2.json ใน PR; ห้ามแก้รุ่นเดิม ห้ามส่งภาพต้นฉบับ พิกัด หรือกุญแจ. ทั้งสองไฟล์เสริม (reviewed.wfai และ proposals.json) ต้องมาพร้อมกันในรุ่น OTA. ชุดฝึกอ่านภาพถูกแยกจาก global vectors ที่ใช้ตรวจการกระทำ. น้ำหนักใหม่ต้องใช้คุณลักษณะเดิม 9 ค่า/ตัว รวมถึงรูปแบบ schema 1. หากเปลี่ยนโมเดล embedding ต้องสร้างเวกเตอร์เดิมใหม่ด้วยโมเดลเดียวกันและตรวจความเข้ากันได้ก่อนส่ง. AI-only PR ผ่าน WutFlow AI package checks โดยไม่เรียกงานสร้าง APK. latest.json สำหรับแอปเก่าคงเดิม.

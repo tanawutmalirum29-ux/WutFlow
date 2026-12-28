@@ -50,7 +50,7 @@ internal object VisionBrain {
             val snapshot = FarmStore(app).use {
                 val store = VisionStore(it)
                 store.index(active,rebuild)
-                VisionState(active,store.list(active.key),BundledBakeryKnowledge.load(app,active.key))
+                VisionState(active,store.list(active.key),active.reviewed ?: BundledBakeryKnowledge.load(app,active.key))
             }
             if (version != null || active.version != releases.current) releases.activate(active.version,remove)
             synchronized(lock) {
@@ -64,22 +64,34 @@ internal object VisionBrain {
         }
     }
 
+    fun proposalBoxes(frame:HarvestFrame):List<ScanBox> {
+        val weights=state?.release?.proposals ?: ScreenProposalModel.baseline
+        return ScreenProposalModel.propose(frame,weights)
+    }
+    fun activeVersion()=state?.release?.version
+
     /** Bounded read-only screen crops. No preview samples, no action.
      * Share the serialized interpreter so updates cannot close it mid-scan. */
     fun screenScan(frame: HarvestFrame,boxes: List<ScanBox>): ScanBatch = synchronized(lock) {
         val current=state ?: return ScanBatch(0,emptyList())
         val index=current.reviewLive
         if(index.samples.isEmpty()) return ScanBatch(boxes.size,emptyList())
-        val deadline=SystemClock.elapsedRealtime()+300
+        val deadline=SystemClock.elapsedRealtime()+240
         val matches=mutableListOf<ScanMatch>()
         var checked=0
-        for(box in boxes.take(32)) {
+        for(box in boxes.take(64)) {
             if(checked>0 && SystemClock.elapsedRealtime()>=deadline) break
             checked++
             if(!box.fits(frame.w,frame.h)) continue
-            val result=index.search(index.key,current.release.engine.extract(frame,box.crop()))
+            val initial=index.search(index.key,current.release.engine.extract(frame,box.crop()))
+            val result=if(box.hint==ScanHint.PRODUCT && initial.choices.size>=2 &&
+                initial.choices.take(2).all { it.label.id.endsWith("_muffin") }) {
+                val pixels=IntArray(box.w*box.h) { i -> frame.rgb[(box.y+i/box.w)*frame.w+box.x+i%box.w] }
+                MuffinColorReview.review(HarvestFrame(box.w,box.h,pixels),initial,index.labels.map { it.id }.toSet(),index.thresholds).neighbors
+            } else initial
             val best=result.best ?: continue
             if(box.hint==ScanHint.COOP && best.id!="animal.chicken") continue
+            if(box.hint==ScanHint.BAKERY && best.id!="machine.bakery") continue
             if(box.hint==ScanHint.PRODUCT && best.category!="product") continue
             if(best.category !in setOf("machine","building","animal","product","crop")) continue
             val confidence=result.choices.firstOrNull { it.label.id==best.id }?.cosine ?: continue

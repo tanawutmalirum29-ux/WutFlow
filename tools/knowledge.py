@@ -16,6 +16,7 @@ PRE = {"version": "rgb-nearest-v1", "shape": [1, 224, 224, 3], "color": "RGB",
 DEFAULTS = {"high": 0.85, "medium": 0.66, "margin": 0.07}
 MAX = 2048
 DATA = {"labels.json", "objects.json", "embeddings.bin"}
+EXTRA_RELEASE = {"reviewed.wfai", "proposals.json"}
 RELEASE = DATA | {"model.tflite", "preprocessing.json", "thresholds.json", "LICENSE"}
 KINDS = set("PLOT HOUSE BOARD BARN SILO MACHINE PEN COW_PEN CHICKEN_PEN TREE STORAGE SHOP ROAD WATER OTHER SOIL RIPE GROWING FEED_MILL BAKERY TRUCK MENU".split())
 
@@ -101,7 +102,10 @@ def write_zip(path, files):
 def load(path):
     path = Path(path)
     if path.is_dir():
-        files = {k: (path / k).read_bytes() for k in RELEASE | {"manifest.json"}}
+        manifest = json.loads((path / "manifest.json").read_bytes())
+        listed = set(manifest["files"])
+        check(RELEASE <= listed <= RELEASE | EXTRA_RELEASE, "unexpected release files")
+        files = {k: (path / k).read_bytes() for k in listed | {"manifest.json"}}
     else:
         with zipfile.ZipFile(path) as archive:
             check(sorted(archive.namelist()) == sorted(DATA | {"manifest.json"}), "unexpected files")
@@ -120,6 +124,15 @@ def load(path):
               json.loads(files["preprocessing.json"]) == PRE, "model/preprocessing mismatch")
         version(manifest["ai_version"])
         version(manifest["database_version"])
+        if listed & EXTRA_RELEASE:
+            check(listed & EXTRA_RELEASE == EXTRA_RELEASE and isinstance(manifest.get("min_app_version_code"), int)
+                  and manifest["min_app_version_code"] >= 15, "incomplete OTA snapshot")
+            with zipfile.ZipFile(path / "reviewed.wfai") as archive:
+                check(set(archive.namelist()) == DATA | {"manifest.json"}, "review archive")
+            rmodel, rlabels, rsamples, _ = load(path / "reviewed.wfai")
+            check(rmodel == model and rsamples and all(x["state"] != "preview" for x in rsamples)
+                  and all(x["category"] in {"animal","building","machine","crop","product"} for x in rlabels), "review snapshot")
+            validate_proposals(json.loads(files["proposals.json"]))
         t = json.loads(files["thresholds.json"])
         check(0 < t["medium"] < t["high"] <= 1 and 0 < t["margin"] <= 1, "thresholds")
     labels = json.loads(files["labels.json"])
@@ -129,6 +142,16 @@ def load(path):
     validate(labels, samples, vectors)
     return model, labels, samples, vectors
 
+
+def validate_proposals(obj):
+    import math
+    check(set(obj) == {"schema","coop","badge"} and obj["schema"] == 1, "proposal schema")
+    for kind in ("coop","badge"):
+        p = obj[kind]
+        check(set(p) == {"weights","bias","cutoff"} and len(p["weights"]) == 9, "proposal shape")
+        check(all(isinstance(x,(float,int)) and math.isfinite(x) and -100 <= x <= 100
+                  for x in p["weights"]+[p["bias"]]), "proposal coefficients")
+        check(.10 <= p["cutoff"] <= .99, "proposal cutoff")
 
 def add_label(labels, obj):
     previous = labels.setdefault(obj["id"], obj)

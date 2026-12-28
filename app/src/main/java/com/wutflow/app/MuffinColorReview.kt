@@ -10,7 +10,7 @@ internal object MuffinColorReview {
     data class Result(val neighbors: Neighbors, val colorReviewed: Boolean = false)
 
     fun review(frame: HarvestFrame, original: Neighbors, available: Set<String>, thresholds: Thresholds): Result {
-        // Only a crop of one object in the manual image tester may call this.
+        // Only an isolated crop of one object (manual tester or badge-localized product) may call this.
         if (!available.containsAll(ids) || original.choices.size < 2 ||
             original.choices.take(2).any { it.label.id !in ids || it.label.category != "product" } ||
             original.choices.first().cosine < thresholds.high) return Result(original)

@@ -70,7 +70,7 @@ internal class HarvestRunner(
     private val survey = WorldSurvey(request.memory)
     private val check = MapCheck()
     private val training = FarmLearning()
-    private val screenScanner = ScreenObjectScan(VisionBrain::screenScan)
+    private val screenScanner = ScreenObjectScan(VisionBrain::screenScan,propose=VisionBrain::proposalBoxes,aiVersion=VisionBrain::activeVersion)
     private val cadence = FrameCadence()
     private var requestedAt = 0L
     private var focus = FocusGuard()
@@ -82,6 +82,7 @@ internal class HarvestRunner(
     private var started = false
     private var startupPolls = 0
     private var frames = 0
+    private var lateScanFrames=0
     private var before = 0
     private var swept = false
     private var width = 0
@@ -218,22 +219,37 @@ internal class HarvestRunner(
             val result=runCatching {
                 val pixels=IntArray(fw*fh)
                 bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
-                screenScanner.observe(HarvestFrame(fw,fh,pixels),mask,annotationsVisible=true)
+                screenScanner.observe(HarvestFrame(fw,fh,pixels),mask,annotationsVisible=true) { tracked ->
+                    main.post {
+                        if(valid() && request.mode==HarvestMode.SCAN && HarvestAccess.foreground() &&
+                            SystemClock.elapsedRealtime()-taken<600L) {
+                            request.scanCount=tracked.size
+                            FloatingOverlayService.scanFrame(request,tracked,fw,fh,displayWidth,displayHeight)
+                        }
+                    }
+                }
             }
             bitmap.recycle()
             main.post {
                 if(!valid() || request.mode!=HarvestMode.SCAN || !HarvestAccess.foreground()) { end(lost);return@post }
-                if(result.isFailure || SystemClock.elapsedRealtime()-taken>1100L) {
+                if(result.isFailure) {
                     FloatingOverlayService.hideScanAnnotations(request)
                     end(tr("ตรวจภาพไม่ทัน • หยุดแล้ว","Scan frame too old. Stopped."))
                     return@post
                 }
+                // An isolated slow frame cannot stop read-only scanning or leave stale boxes.
+                if(SystemClock.elapsedRealtime()-taken>850L) {
+                    if(++lateScanFrames>=3) FloatingOverlayService.hideScanAnnotations(request)
+                    next(35)
+                    return@post
+                }
+                lateScanFrames=0
                 val matches=result.getOrThrow()
                 request.scanFrames++
                 request.scanChecks+=screenScanner.lastChecked
                 request.scanCount=matches.size
                 FloatingOverlayService.scanFrame(request,matches,fw,fh,displayWidth,displayHeight)
-                next(330)
+                next(if(screenScanner.lastMoving) 35 else 80)
             }
         }
     }

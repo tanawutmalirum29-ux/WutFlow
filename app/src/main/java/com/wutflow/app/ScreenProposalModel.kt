@@ -1,5 +1,6 @@
 package com.wutflow.app
 
+import org.json.JSONObject
 import kotlin.math.exp
 import kotlin.math.roundToInt
 
@@ -9,17 +10,39 @@ import kotlin.math.roundToInt
  * independent reviewed-image embedding must still verify each object name.
  * No image capture, persistent coordinates or game input is performed here.
  */
+internal data class AnchorClassifier(val weights: List<Double>,val bias:Double,val cutoff:Double) {
+    init { require(weights.size==9 && weights.all { it.isFinite() && it in -100.0..100.0 } &&
+        bias.isFinite() && bias in -100.0..100.0 && cutoff in 0.10..0.99) }
+    fun probability(features: DoubleArray):Double {
+        require(features.size==weights.size)
+        return 1.0/(1.0+exp(-(bias+weights.indices.sumOf{weights[it]*features[it]})))
+    }
+}
+internal data class ProposalWeights(val coop:AnchorClassifier,val badge:AnchorClassifier) {
+    fun get(hint:ScanHint)=if(hint==ScanHint.COOP)coop else badge
+    companion object {
+        fun decode(bytes:ByteArray):ProposalWeights {
+            val json=JSONObject(bytes.decodeToString())
+            require(json.keys().asSequence().toSet()==setOf("schema","coop","badge") && json.getInt("schema")==1)
+            fun part(name:String):AnchorClassifier {
+                val p=json.getJSONObject(name)
+                require(p.keys().asSequence().toSet()==setOf("weights","bias","cutoff"))
+                val a=p.getJSONArray("weights")
+                require(a.length()==9)
+                return AnchorClassifier(List(9){a.getDouble(it)},p.getDouble("bias"),p.getDouble("cutoff"))
+            }
+            return ProposalWeights(part("coop"),part("badge"))
+        }
+    }
+}
 internal object ScreenProposalModel {
     private const val H=360
     private const val W=640
-    private val coopWeights=doubleArrayOf(1.480866239,2.609469317,-6.425225427,6.021824735,11.324747610,1.505940719,3.837282013,-.337317832,1.114607129)
-    private val badgeWeights=doubleArrayOf(1.348949209,.215121616,3.729714366,5.238657002,-.772148630,4.314810621,.882244395,5.523556023,-.010797361)
-    internal fun probability(features: DoubleArray, hint: ScanHint): Double {
-        val weights=if(hint==ScanHint.COOP) coopWeights else badgeWeights
-        var z=if(hint==ScanHint.COOP) -5.797899160 else -11.363994133
-        for(i in weights.indices) z+=weights[i]*features[i]
-        return 1.0/(1.0+exp(-z))
-    }
+    val baseline=ProposalWeights(
+        AnchorClassifier(listOf(1.480866239,2.609469317,-6.425225427,6.021824735,11.324747610,1.505940719,3.837282013,-.337317832,1.114607129),-5.797899160,.55),
+        AnchorClassifier(listOf(1.348949209,.215121616,3.729714366,5.238657002,-.772148630,4.314810621,.882244395,5.523556023,-.010797361),-11.363994133,.55)
+    )
+    internal fun probability(features:DoubleArray,hint:ScanHint)=baseline.get(hint).probability(features)
 
     private data class Component(val x:Int,val y:Int,val w:Int,val h:Int,val area:Int)
     private fun components(mask:BooleanArray): List<Component> {
@@ -70,7 +93,23 @@ internal object ScreenProposalModel {
                 (-radius..radius).all { dy -> (-radius..radius).all { dx -> mask[i+dy*W+dx] } }
         }
     }
-    fun propose(frame:HarvestFrame):List<ScanBox> {
+    private fun close(mask:BooleanArray,radius:Int):BooleanArray {
+        val expanded=BooleanArray(mask.size)
+        for(i in mask.indices)if(mask[i]) {
+            val x=i%W;val y=i/W
+            for(yy in maxOf(0,y-radius)..minOf(H-1,y+radius))
+                for(xx in maxOf(0,x-radius)..minOf(W-1,x+radius))expanded[yy*W+xx]=true
+        }
+        return shrink(expanded,radius)
+    }
+    private fun workBox(x:Double,y:Double,w:Double,h:Double,hint:ScanHint,frame:HarvestFrame):ScanBox? {
+        val l=(x*frame.w/W).roundToInt().coerceAtLeast(0)
+        val t=(y*frame.h/H).roundToInt().coerceAtLeast(0)
+        val r=((x+w)*frame.w/W).roundToInt().coerceAtMost(frame.w)
+        val b=((y+h)*frame.h/H).roundToInt().coerceAtMost(frame.h)
+        return ScanBox(l,t,r-l,b-t,hint).takeIf { it.fits(frame.w,frame.h) }
+    }
+    fun propose(frame:HarvestFrame,weights:ProposalWeights=baseline):List<ScanBox> {
         if(frame.w<240 || frame.h<135 || frame.w.toDouble()/frame.h !in 1.4..2.4)return emptyList()
         val pixels=IntArray(W*H) { i ->
             val x=(2*(i%W)+1)*frame.w/(2*W)
@@ -79,11 +118,15 @@ internal object ScreenProposalModel {
         }
         val roof=BooleanArray(pixels.size)
         val badges=BooleanArray(pixels.size)
+        val blue=BooleanArray(pixels.size)
+        val foreground=BooleanArray(pixels.size)
         for(i in pixels.indices) {
             val p=pixels[i];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
             val mx=maxOf(r,g,b);val mn=minOf(r,g,b)
             roof[i]=mx<120 && mx-mn<42
             badges[i]=pale(r,g,b)
+            blue[i]=b>r+12 && b>g+3 && b<220 && r<155 && g>r-7
+            foreground[i]=!(g>r+6 && g>b+8) && mx>45 && (mx-mn>18 || mx>170)
         }
         val hits=mutableListOf<Pair<Double,List<ScanBox>>>()
         fun evaluate(c:Component,hint:ScanHint,erosion:Int=0) {
@@ -112,8 +155,9 @@ internal object ScreenProposalModel {
             val n=((right-x)*(bottom-y)).toDouble().coerceAtLeast(1.0)
             val features=doubleArrayOf(w.toDouble()/H,h.toDouble()/H,w.toDouble()/h/4,
                 area.toDouble()/(w*h),red/n,white/n,dark/n,light/n,green/n)
-            val score=probability(features,hint)
-            if(score>=.55) {
+            val classifier=weights.get(hint)
+            val score=classifier.probability(features)
+            if(score>=classifier.cutoff) {
                 val boxes=project(x,y,w,h,hint,frame.w,frame.h)
                 if(boxes.isNotEmpty())hits+=score to boxes
             }
@@ -127,7 +171,26 @@ internal object ScreenProposalModel {
             if(selected.none { it.first().sameObject(boxes.first()) })selected+=boxes
             if(selected.size>=40)break
         }
-        // First try one crop per object, then alternate geometries.
-        return selected.map { it.first() }+selected.mapNotNull { it.getOrNull(1) }
+        // A blue oven-door anchor is cheap to find throughout the frame, including the top edge.
+        // It is only a location hint: the complete crop must independently verify machine.bakery.
+        val ovens=components(close(blue,2)).mapNotNull { c ->
+            if(c.w !in 14..42 || c.h !in 10..32 || c.area<50)return@mapNotNull null
+            workBox(c.x-2.25*c.w,c.y-1.25*c.w,5.15*c.w,4.4*c.w,ScanHint.BAKERY,frame)
+                ?.takeIf { it.w>=frame.w*.09 && it.h>=frame.h*.13 }
+        }.take(20)
+        // Broad color-separated components provide proposals for other known types
+        // instead of forcing all first checks to start in a center-first grid.
+        val regions=components(close(foreground,1)).filter { c ->
+            c.w in 23..180 && c.h in 18..150 && c.area>=c.w*c.h*.23
+        }.sortedByDescending { it.area }.take(32).mapNotNull { c ->
+            workBox(c.x-c.w*.15,c.y-c.h*.15,c.w*1.3,c.h*1.3,ScanHint.OBJECT,frame)
+        }
+        val first=selected.map { it.first() }
+        val secondary=selected.mapNotNull { it.getOrNull(1) }
+        val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
+        val proposals=if(menu)first.filter { it.hint==ScanHint.PRODUCT }+
+            first.filter { it.hint!=ScanHint.PRODUCT }+ovens+secondary+regions
+            else ovens+first+regions+secondary
+        return proposals.distinct()
     }
 }
