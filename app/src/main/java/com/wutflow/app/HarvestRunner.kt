@@ -197,7 +197,7 @@ internal class HarvestRunner(
                 if(outcome.isFailure || SystemClock.elapsedRealtime()-taken>(if(navigating)1800L else 1100L)){end(tr("ภาพไม่ชัดหรือไม่ทัน • ไม่ส่งคำสั่งซ้ำ","Frame incomplete or stale. No repeated gesture."));return@post}
                 val read=outcome.getOrThrow()
                 if(read.nav!=null){
-                    when(val nav=read.nav){
+                    when(val nav=requireNotNull(read.nav)){
                         WheatMapNavigator.Step.WaitForCrop->{
                             lastFound=null
                             if(cropWaitStarted==0L)cropWaitStarted=SystemClock.elapsedRealtime()
