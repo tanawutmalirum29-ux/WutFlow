@@ -120,11 +120,26 @@ class PrototypeDeviceTest {
             findText("เปิด W และเข้าเกม")
             click("เปิด W และเข้าเกม")
             assertTrue(eventually { visibleOverlay() })
-            // AOSP 28's Home activity is locked to portrait even under setOrientationLeft.
-            if (android.os.Build.VERSION.SDK_INT>=30) device.pressHome()
-            device.waitForIdle(1_000)
+            // Pixel launchers may force portrait even after UiDevice locks rotation.
+            // Keep the actual overlay on a landscape-capable, non-game fixture instead.
+            // This exercises the production landscape guard rather than bypassing it.
+            val fixture = listOf("com.google.android.calculator", "com.android.calculator2",
+                "com.android.chrome").mapNotNull {
+                context.packageManager.getLaunchIntentForPackage(it)
+            }.firstOrNull()
+            if (fixture != null) {
+                context.startActivity(fixture.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                assertTrue("External fixture visible", eventually { device.currentPackageName == fixture.component?.packageName })
+            }
+            device.setOrientationLeft()
+            assertTrue("Farm setup requires a landscape foreground", eventually {
+                device.displayWidth > device.displayHeight
+            })
+            assertFalse(HarvestAccess.foreground())
+            device.waitForIdle(2_500)
             openBubble()
             findText("ผังฟาร์ม")
+            assertTrue("Still landscape immediately before setup", device.displayWidth > device.displayHeight)
             assertFalse(device.hasObject(By.text("Flow Studio")))
             assertFalse(device.hasObject(By.text("ครอบป้าย")))
             shot("00-general-window")
