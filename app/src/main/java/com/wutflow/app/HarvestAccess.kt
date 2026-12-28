@@ -50,14 +50,14 @@ class HarvestAccess : AccessibilityService() {
                 .getOrDefault(false)
         }
 
-        internal fun perform(points: List<OverlayPoint>, finished: (Boolean) -> Unit): Boolean {
+        internal fun perform(points: List<OverlayPoint>, durationMs:Long?=null, finished: (Boolean) -> Unit): Boolean {
             val service = instance.get() ?: return false
             if (points.isEmpty() || points.size > 26 || !service.inGame()) return false
             val path = Path().apply {
                 moveTo(points.first().x.toFloat(),points.first().y.toFloat())
                 for (point in points.drop(1)) lineTo(point.x.toFloat(), point.y.toFloat())
             }
-            val duration = if (points.size == 1) 74L else (points.size*88L).coerceIn(650L,1950L)
+            val duration = if (points.size == 1) 74L else durationMs?.coerceIn(650L,2600L) ?: (points.size*88L).coerceIn(650L,1950L)
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path,0L,duration)).build()
             return runCatching {

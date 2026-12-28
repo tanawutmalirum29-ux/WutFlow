@@ -183,6 +183,11 @@ class PrototypeDeviceTest {
             assertFalse(ScreenCaptureService.active)
             assertEquals(firstWindow, controlWindow())
             click("โปรไฟล์")
+            val sow="ปลูกข้าว • แปลงที่เลือก";val reap="เกี่ยวข้าว • แปลงที่เลือก"
+            assertTrue(findText(sow).isEnabled);assertTrue(findText(reap).isEnabled)
+            click(sow);assertFalse("Sowing cannot act in the external fixture",ScreenCaptureService.active)
+            click(reap);assertFalse("Harvesting cannot act in the external fixture",ScreenCaptureService.active)
+            assertEquals(firstWindow,controlWindow())
             findText("เก็บเกี่ยวอัตโนมัติ")
             device.wait(Until.findObject(By.descStartsWith("เลือกโปรไฟล์ • ")), 5_000)!!.click()
             click("ข้าวสาลี • กลางจอ")
