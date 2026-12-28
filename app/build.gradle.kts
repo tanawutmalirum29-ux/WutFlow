@@ -128,6 +128,7 @@ tasks.configureEach {
 }
 dependencies {
     implementation("com.google.ai.edge.litert:litert:1.4.1")
+    implementation("androidx.core:core:1.20.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

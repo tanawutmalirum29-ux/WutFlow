@@ -120,8 +120,32 @@ class PrototypeDeviceTest {
         }
         return error.toDouble() / count.coerceAtLeast(1)
     }
+    private fun verifyUpdateHandoff() {
+        // Exercise FileProvider with disposable fixture bytes. Never launch the installer in CI.
+        val root = File(context.cacheDir,"apk-updates")
+        val pending = File(root,"pending").apply { mkdirs() }
+        val part = File(pending,"provider-fixture.apk").apply { writeText("fixture") }
+        assertTrue(runCatching { AppUpdates.installerFor(context,part) }.isFailure)
+        val file = AppUpdates.retainVerified(root,part,"a".repeat(64))
+        try {
+            val intent = AppUpdates.installerFor(context,file)
+            val uri = requireNotNull(intent.data)
+            assertEquals(Intent.ACTION_VIEW,intent.action)
+            assertEquals("content",uri.scheme)
+            assertEquals(context.packageName+".apkupdate",uri.authority)
+            assertEquals("application/vnd.android.package-archive",intent.type)
+            assertEquals(0,intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+            assertEquals("fixture",context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() })
+            assertTrue("Debug builds cannot install unverified data",runCatching {
+                AppUpdates.installIntent(context,AppUpdates.Downloaded(AppUpdate("10.0.0",999),file,"a".repeat(64)))
+            }.isFailure)
+        } finally { file.delete() }
+    }
+
     @Test fun generalProfiles() {
         try {
+            verifyUpdateHandoff()
             device.setOrientationNatural()
             main(debug = false)
             shot("00-start")
