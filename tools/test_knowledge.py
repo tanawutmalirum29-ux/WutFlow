@@ -59,7 +59,7 @@ class ReleaseSigningEpochTest(unittest.TestCase):
         old=root / "release-public.der"
         new=root / "release-public-v2.der"
         self.assertNotEqual(old.read_bytes(),new.read_bytes())
-        for ver, correct, wrong in [("1.1.0",old,new),("1.2.0",new,old),("1.3.0",new,old),("1.3.1",new,old)]:
+        for ver, correct, wrong in [("1.1.0",old,new),("1.2.0",new,old),("1.3.0",new,old),("1.3.1",new,old),("1.4.0",new,old)]:
             release=root/"releases"/ver
             def verify(key):
                 return subprocess.run(["openssl","dgst","-sha256","-keyform","DER","-verify",str(key),
@@ -87,3 +87,11 @@ class ReleaseSigningEpochTest(unittest.TestCase):
         layout=json.loads((root/"layout.json").read_text())
         self.assertEqual(layout["version"],"1.3.0")
         self.assertEqual(sum(p["id"]=="plot.field" for p in layout["points"]),8)
+
+    def test_numbered_layout_is_signed_and_stable(self):
+        root=ROOT / "wutflow-vision/releases/1.4.0"
+        _, labels, samples, _=load(root/"reviewed.wfai")
+        self.assertEqual(len(samples),419)
+        p=json.loads((root/"layout.json").read_text())
+        self.assertEqual(p["version"],"1.4.0")
+        self.assertEqual({x["slot"] for x in p["points"] if x["id"]=="plot.field"},{f"field-{n:02d}" for n in range(1,9)})

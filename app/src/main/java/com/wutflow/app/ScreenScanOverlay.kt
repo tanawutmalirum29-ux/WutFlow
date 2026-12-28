@@ -43,7 +43,7 @@ internal class ScreenScanOverlay(context: Context,private val manager: WindowMan
             pen.style=Paint.Style.STROKE;pen.strokeWidth=2.5f*size;pen.color=Color.rgb(30, 255, 124)
             canvas.drawRect(l,t,r,bot,pen)
             pen.style=Paint.Style.FILL;pen.textSize=13*size
-            val title=m.label.name(thai)+if(m.label.category=="crop" && m.label.state=="ripe")
+            val title=m.title(thai)+if(m.label.category=="crop" && m.label.state=="ripe")
                 if(thai) " • โตเต็มที่" else " • ripe" else ""
             val textY=(t-4*size).coerceAtLeast(15*size)
             pen.color=Color.rgb(8,45,28)

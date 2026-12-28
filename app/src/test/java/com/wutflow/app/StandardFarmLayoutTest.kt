@@ -65,11 +65,52 @@ class StandardFarmLayoutTest {
     }
     @Test fun layoutEightBedsAndKnownAnchorsGuideVisibleNeighborsOnly() {
         assertEquals(8,t.points.count { it.field })
-        assertTrue(t.points.single{it.slot=="field-g"}.w<t.points.single{it.slot=="field-h"}.w)
+        assertTrue(t.points.single{it.slot=="field-07"}.w<t.points.single{it.slot=="field-08"}.w)
         val visual=listOf("coop-1","coop-2","coop-3","bakery").map(::hit)
         val hints=StandardFarmLayout.proposals(t,visual,1400,900)
         assertTrue(hints.filter { it.expectedId=="crop.*" }.all { it.strongLayout })
         assertTrue(hints.count { it.expectedId=="crop.*" }>=4)
         assertTrue(hints.all { it.fits(1400,900) })
+    }
+    private fun field(slot:String,ox:Double,oy:Double,s:Double,score:Double=.88,kind:String="crop.field_empty"):ScanMatch {
+        val p=t.points.single{it.slot==slot}
+        val bw=(p.w*s).roundToInt();val bh=(p.h*s).roundToInt()
+        val name=if(kind=="crop.wheat")"ข้าวสาลี" else "แปลงว่าง"
+        val label=Identity(kind,name,"Field","crop",Place.SOIL)
+        return ScanMatch(ScanBox((ox+p.x*s-bw*.5).roundToInt(),(oy+p.y*s-bh*.5).roundToInt(),bw,bh,ScanHint.FIELD),label,score)
+    }
+    @Test fun multipleFieldPatternIdentifiesPermanentSlotsAtDifferentZooms() {
+        val slots=(1..6).map{"field-%02d".format(it)}
+        val first=slots.map{field(it,355.0,18.0,80.0)}
+        val fit=StandardFarmLayout.fit(t,first,640,360)
+        assertNotNull(fit);assertTrue(fit!!.stable)
+        assertEquals(slots,StandardFarmLayout.assign(t,first,640,360,fit).map{it.layoutPoint?.slot})
+        val scaled=slots.map{field(it,260.0,30.0,60.0)}
+        val zoom=StandardFarmLayout.fit(t,scaled,640,360)
+        assertTrue(zoom?.stable==true)
+        assertEquals(slots,StandardFarmLayout.assign(t,scaled,640,360,zoom).map{it.layoutPoint?.slot})
+        assertNull(StandardFarmLayout.fit(t,first.take(2),640,360))
+        val changed=field("field-04",287.0,-14.0,80.0,kind="crop.wheat")
+        val prior=fit.moved(-68,-32)
+        val carried=StandardFarmLayout.fit(t,listOf(changed),640,360,prior)
+        assertTrue(carried?.stable==true)
+        val identified=StandardFarmLayout.assign(t,listOf(changed),640,360,carried).single()
+        assertEquals("field-04",identified.layoutPoint?.slot)
+        assertEquals("crop.wheat",identified.label.id)
+        assertTrue(identified.title(true).contains("แปลง 4"))
+    }
+    @Test fun journalWritesStableSlotIdAndNeverNumbersAmbiguousPair() {
+        val sample=(1..6).map{field("field-%02d".format(it),355.0,18.0,80.0)}
+        val fit=StandardFarmLayout.fit(t,sample,640,360)!!
+        val identified=StandardFarmLayout.assign(t,sample,640,360,fit)
+        val key=ModelKey("mobilenetv3-small","1.0.0","a".repeat(64),PREPROCESS,DIM)
+        ScanLayoutJournal.begin()
+        try {
+            ScanLayoutJournal.record(identified,640,360,"1.4.0",key,t,registration=fit)
+            val obs=JSONObject(ScanLayoutJournal.export()).getJSONArray("frames").getJSONObject(0).getJSONArray("observations")
+            val ids=(0 until obs.length()).map{obs.getJSONObject(it).getString("slot_id")}
+            assertEquals((1..6).map{"field-%02d".format(it)}.toSet(),ids.toSet())
+            assertTrue(StandardFarmLayout.assign(t,sample.take(2),640,360,null).all{it.layoutPoint==null})
+        } finally {ScanLayoutJournal.begin()}
     }
 }

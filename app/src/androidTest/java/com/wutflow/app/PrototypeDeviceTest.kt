@@ -707,8 +707,8 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         })
         try {
-            assertEquals("1.3.1",repo.latest())
-            repo.open("1.3.1").use {
+            assertEquals("1.4.0",repo.latest())
+            repo.open("1.4.0").use {
                 assertEquals(419,it.reviewed?.size)
                 assertEquals(23,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
                 assertEquals(FarmLayoutTemplate.starter,it.layout)
@@ -740,9 +740,16 @@ class PrototypeDeviceTest {
             // Seed only a disposable scan observation to verify the standard-layout/export UI.
             ScanLayoutJournal.begin()
             try {
-                val oven=memory.reviewLive.labels.first { it.id=="machine.bakery" }
-                ScanLayoutJournal.record(listOf(ScanMatch(ScanBox(360,100,200,180),oven,.98)),960,540,
-                    memory.release.version,memory.release.key,FarmLayoutTemplate.starter)
+                val soil=memory.reviewLive.labels.first { it.id=="crop.field_empty" }
+                val t=FarmLayoutTemplate.starter
+                val beds=t.points.filter{it.field && (it.number?:99)<=6}.map { p ->
+                    val w=(p.w*80).toInt();val h=(p.h*80).toInt()
+                    ScanMatch(ScanBox((355+p.x*80-w*.5).toInt(),(18+p.y*80-h*.5).toInt(),w,h,ScanHint.FIELD),soil,.88)
+                }
+                val fitted=StandardFarmLayout.fit(t,beds,640,360)
+                assertTrue(fitted?.stable==true)
+                val numbered=StandardFarmLayout.assign(t,beds,640,360,fitted)
+                ScanLayoutJournal.record(numbered,640,360,memory.release.version,memory.release.key,t,registration=fitted)
                 context.startActivity(Intent(context,LayoutMemoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 findText("ผังฟาร์มมาตรฐาน")
                 scrollTo("ส่งออก JSON • บันทึกและแชร์")
@@ -759,6 +766,9 @@ class PrototypeDeviceTest {
                 val exported=org.json.JSONObject(payload.decodeToString())
                 assertEquals("wutflow-layout-observations",exported.getString("kind"))
                 assertEquals(1,exported.getJSONArray("frames").length())
+                val obs=exported.getJSONArray("frames").getJSONObject(0).getJSONArray("observations")
+                assertEquals((1..6).map{"field-%02d".format(it)}.toSet(),
+                    (0 until obs.length()).map{obs.getJSONObject(it).getString("slot_id")}.toSet())
                 val share=ScanExportStore.share(saved)
                 assertEquals(Intent.ACTION_SEND,share.action)
                 assertEquals("application/json",share.type)

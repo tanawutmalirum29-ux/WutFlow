@@ -19,7 +19,7 @@ internal object ScanLayoutJournal {
     @Synchronized fun lastRegistration()=frames.lastOrNull()?.optString("layout_registration") ?: "unresolved"
     @Synchronized fun objectCount()=frames.sumOf{it.getJSONArray("observations").length()}
     private fun rounded(x:Double)=kotlin.math.round(x*10000)/10000
-    @Synchronized fun record(matches:List<ScanMatch>,w:Int,h:Int,version:String?,key:ModelKey?,template:FarmLayoutTemplate,session:Int?=null) {
+    @Synchronized fun record(matches:List<ScanMatch>,w:Int,h:Int,version:String?,key:ModelKey?,template:FarmLayoutTemplate,session:Int?=null,registration:LayoutFit?=null) {
         if(session!=null && session!=generation)return
         if(w<=0 || h<=0 || key==null || version==null)return
         val visible=matches.filter { it.box.fits(w,h) && it.score.isFinite() && it.score>=.85 &&
@@ -28,17 +28,18 @@ internal object ScanLayoutJournal {
         if(visible.isEmpty())return
         // Ignore small jitter and repeat scans of exactly the same view.
         val signature=version+";"+visible.sortedWith(compareBy<ScanMatch>{it.label.id}.thenBy{it.box.x}.thenBy{it.box.y})
-            .joinToString(";"){"${it.label.id}:${it.box.x*30/w},${it.box.y*30/h},${it.box.w*30/w},${it.box.h*30/h}"}
+            .joinToString(";"){"${it.label.id}:${it.box.x*30/w},${it.box.y*30/h},${it.box.w*30/w},${it.box.h*30/h}:"+it.layoutPoint?.slot.orEmpty()}
         val now=System.nanoTime()
         if(signature==lastKey || (session!=null && lastRecordNanos!=0L && now-lastRecordNanos<350_000_000L))return
         lastKey=signature;lastRecordNanos=now
-        val fit=StandardFarmLayout.fit(template,visible,w,h)
-        val observations=visible.map { hit ->
+        val fit=registration ?: StandardFarmLayout.fit(template,visible,w,h)
+        val observations=StandardFarmLayout.assign(template,visible,w,h,fit).map { hit ->
             val b=hit.box;val o=JSONObject()
                 .put("type_id",hit.label.id).put("category",hit.label.category).put("state",hit.label.state)
                 .put("confidence",rounded(hit.score)).put("human_reviewed",false).put("source","visual")
                 .put("box",JSONObject().put("x",rounded(b.x.toDouble()/w)).put("y",rounded(b.y.toDouble()/h))
                     .put("w",rounded(b.w.toDouble()/w)).put("h",rounded(b.h.toDouble()/h)))
+            hit.layoutPoint?.let { p -> o.put("slot_id",p.slot).put("slot_name",p.name) }
             if(fit!=null)o.put("layout_center",JSONObject()
                 .put("x",rounded((b.x+b.w*.5-fit.ox)/fit.scale)).put("y",rounded((b.y+b.h*.5-fit.oy)/fit.scale)))
             hit.vector?.takeIf { it.size==DIM && it.all { v -> v.isFinite() } }?.let {
@@ -48,7 +49,7 @@ internal object ScanLayoutJournal {
         }
         val frame=JSONObject().put("ai_version",version).put("model",key.json()).put("layout_version",template.version)
             .put("width",w).put("height",h).put("observations",JSONArray(observations))
-            .put("anchors",fit?.anchors?:0).put("layout_registration",if(fit==null)"unresolved" else if(fit.anchors>=2)"multi_anchor" else "single_anchor_estimate")
+            .put("anchors",fit?.anchors?:0).put("layout_registration",if(fit==null)"unresolved" else if(fit.stable && fit.anchors<2)"tracked" else if(fit.anchors>=2)"multi_anchor" else "single_anchor_estimate")
         frames.addLast(frame)
         while(frames.size>MAX_FRAMES)frames.removeFirst()
     }

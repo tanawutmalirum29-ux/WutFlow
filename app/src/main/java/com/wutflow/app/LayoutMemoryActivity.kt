@@ -57,12 +57,13 @@ class LayoutMemoryActivity:Activity() {
         val template=VisionBrain.farmTemplate()
         label(tr("ต้นแบบ ","Template ")+template.version+" • "+template.points.size+tr(" จุดอ้างอิง"," landmarks"))
         label(when(ScanLayoutJournal.lastRegistration()) {
-            "multi_anchor"->tr("ผังตรงกับหลายจุดอ้างอิง","Multiple anchors align")
+            "multi_anchor"->tr("ผังตรงกับหลายจุดอ้างอิง • ระบุหมายเลขแปลงได้","Multiple anchors align • plot numbering verified")
+            "tracked"->tr("ผังต่อเนื่องจากมุมก่อนหน้า","Layout tracked from previous view")
             "single_anchor_estimate"->tr("พบจุดอ้างอิงเดียว • ตำแหน่งข้างเคียงยังเป็นการประมาณ","One anchor • neighboring positions are estimates")
             else->tr("ยังไม่ยืนยันผัง • จัดตามแผนภาพแล้วสแกน","Layout unresolved • arrange as shown and scan")
         },13f)
-        label(tr("จัดเล้าไก่สามอัน เตาอบ ไซโล และกลุ่มแปลง 4×3 ตามภาพ การคาดตำแหน่งไม่ใช่การยืนยันชนิด ต้องเห็นภาพจริงก่อนขึ้นกรอบเขียว",
-            "Arrange three coops, bakery, silo and 4×3 crop-bed groups as shown. Locations are priors, not verified labels."))
+        label(tr("ผังหลักมีหมายเลขแปลงถาวร 1–8 ชนิดพืชเปลี่ยนได้ หากผังยังไม่แน่ใจจะไม่แสดงหมายเลข ต้องเห็นภาพจริงก่อนขึ้นกรอบเขียว",
+            "Permanent plot numbers 1–8; crop species can change. Uncertain slots stay unnumbered. Visual confirmation is required."))
         body.addView(Sketch(this,template),LinearLayout.LayoutParams(-1,dp(240)))
         label(tr("ส่วนเริ่มต้นของฟาร์ม • ชนิดพืชในแปลงเปลี่ยนได้","Starter region • crop species can change."),13f)
         button(tr("ล้างข้อมูลสแกนใน RAM","Clear scan observations"),!saving && n>0){
