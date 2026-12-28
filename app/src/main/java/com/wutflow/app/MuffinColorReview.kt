@@ -15,11 +15,11 @@ internal object MuffinColorReview {
             original.choices.take(2).any { it.label.id !in ids || it.label.category != "product" } ||
             original.choices.first().cosine < thresholds.high) return Result(original)
 
-        val color = fruitColor(frame)
-        val candidate = color?.let { i ->
-            original.choices.firstOrNull { it.label.id == ids[i] && it.label.category == "product" &&
-                it.cosine >= thresholds.high }
-        }
+        // An absent cue is not a contradictory cue. Preserve the original
+        // high-confidence decision; an ambiguous original remains uncertain.
+        val color = fruitColor(frame) ?: return Result(original, colorReviewed = true)
+        val candidate = original.choices.firstOrNull { it.label.id == ids[color] &&
+            it.label.category == "product" && it.cosine >= thresholds.high }
         // If the two independent cues disagree or the crop is unclear, don't
         // silently force a name. A color-supported shortlist match can resolve
         // an ambiguous embedding result, not an already conflicting confident one.

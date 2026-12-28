@@ -36,8 +36,9 @@ class MuffinColorReviewTest {
         val certain = ranked(red to .99,purple to .88,blue to .80)
         assertEquals(red,certain.best)
         assertNull(MuffinColorReview.review(frame(0xff6b214f.toInt()),certain,ids,t).neighbors.best)
-        assertNull(MuffinColorReview.review(frame(),certain,ids,t).neighbors.best)
+        assertEquals(red,MuffinColorReview.review(frame(),certain,ids,t).neighbors.best)
         val ambiguous = ranked(red to .96,purple to .95,blue to .89)
+        assertNull(MuffinColorReview.review(frame(),ambiguous,ids,t).neighbors.best)
         assertNull(MuffinColorReview.review(frame(0xffeb1530.toInt(),0xff6b214f.toInt()),
             ambiguous,ids,t).neighbors.best)
         // Color evidence does not override the minimum embedding similarity.
