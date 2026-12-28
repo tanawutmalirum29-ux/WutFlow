@@ -58,4 +58,70 @@ class ScreenObjectScanTest {
         val fake=ScreenObjectScan({ _,boxes -> ScanBatch(0,boxes.map { ScanMatch(it,oven,.999) }) })
         repeat(3){ assertTrue(fake.observe(frame(start)).isEmpty()) }
     }
+    @Test fun completedStableScreenKeepsConfirmedBoxesWithoutReclassifying() {
+        var calls=0
+        val scan=ScreenObjectScan({ _,boxes ->
+            calls++
+            ScanBatch(boxes.size,boxes.filter { it==start }.map { ScanMatch(it,oven,.97) })
+        })
+        assertTrue(scan.observe(frame(start)).isEmpty())
+        assertEquals(listOf(start),scan.observe(frame(start)).map { it.box })
+        repeat(100) { scan.observe(frame(start)) }
+        assertEquals(0,scan.remaining)
+        val before=calls
+        repeat(10) { assertEquals(listOf(start),scan.observe(frame(start)).map { it.box }) }
+        assertEquals(before,calls)
+    }
+
+    private fun withAnnotation(base: HarvestFrame,box: ScanBox): HarvestFrame {
+        val pixels=base.rgb.copyOf()
+        for(y in box.y until box.bottom) for(x in box.x until box.right)
+            if(x==box.x || x==box.right-1 || y==box.y || y==box.bottom-1)
+                pixels[y*width+x]=0xff19ef75.toInt()
+        return HarvestFrame(width,height,pixels)
+    }
+
+    @Test fun visibleAnnotationsDoNotFlickerOrHideAnObjectThatActuallyDisappears() {
+        var target: ScanBox?=start
+        val scan=ScreenObjectScan({ _,boxes ->
+            ScanBatch(boxes.size,boxes.filter { it==target }.map { ScanMatch(it,oven,.97) })
+        })
+        assertTrue(scan.observe(frame(target),annotationsVisible=true).isEmpty())
+        assertEquals(listOf(start),scan.observe(frame(target),annotationsVisible=true).map { it.box })
+        repeat(5) {
+            assertEquals(listOf(start),scan.observe(withAnnotation(frame(target),start),
+                annotationsVisible=true).map { it.box })
+        }
+        target=null
+        assertTrue(scan.observe(withAnnotation(frame(null),start),annotationsVisible=true).isEmpty())
+    }
+
+    @Test fun smallMotionRetainsConfirmedLabelAtNewLocation() {
+        var target=start
+        val scan=ScreenObjectScan({ _,boxes ->
+            ScanBatch(boxes.size,boxes.filter { it==target }.map { ScanMatch(it,oven,.97) })
+        })
+        scan.observe(frame(target))
+        assertEquals(listOf(start),scan.observe(frame(target)).map { it.box })
+        target=start.copy(x=start.x+4,y=start.y+4)
+        assertEquals(listOf(target),scan.observe(frame(target)).map { it.box })
+    }
+
+    @Test fun completedCameraRestartsDiscoveryWhenTheViewMoves() {
+        var seen=emptyList<ScanBox>()
+        val scan=ScreenObjectScan({ _,boxes ->
+            seen=boxes
+            ScanBatch(boxes.size,emptyList())
+        },8)
+        repeat(150) { scan.observe(frame(start)) }
+        assertEquals(0,scan.remaining)
+        val next=HarvestFrame(width,height,IntArray(width*height) { i ->
+            val n=(i*73+(i/width)*191) and 255
+            0xff000000.toInt() or (n shl 16) or ((255-n) shl 8) or ((n*3) and 255)
+        })
+        scan.observe(next)
+        assertEquals(8,scan.lastChecked)
+        assertEquals(start,seen.first())
+        assertTrue(scan.remaining>0)
+    }
 }

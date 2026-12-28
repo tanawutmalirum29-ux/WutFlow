@@ -73,7 +73,7 @@ internal object VisionBrain {
         val deadline=SystemClock.elapsedRealtime()+300
         val matches=mutableListOf<ScanMatch>()
         var checked=0
-        for(box in boxes.take(16)) {
+        for(box in boxes.take(32)) {
             if(checked>0 && SystemClock.elapsedRealtime()>=deadline) break
             checked++
             if(!box.fits(frame.w,frame.h)) continue

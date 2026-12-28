@@ -590,7 +590,7 @@ class FloatingOverlayService : Service() {
         val running = harvest != null && !mapping
         val scanningScreen = harvest?.mode == HarvestMode.SCAN
         val edit = livePlot != null && !mapping && !running && !debugMode
-        return button(if (scanningScreen) tr("■\nสแกน","■\nScan") else if (running) "■" else if (edit) tr("W\nปรับ","W\nEdit") else "W", if (running) red else ink) {
+        return button(if (scanningScreen) tr("■\nสแกน "+(harvest?.scanCount ?: 0),"■\nScan "+(harvest?.scanCount ?: 0)) else if (running) "■" else if (edit) tr("W\nปรับ","W\nEdit") else "W", if (running) red else ink) {
             if (running) stopHarvest(tr("หยุดแล้ว", "Stopped"))
             else {
                 expanded = true
@@ -628,7 +628,10 @@ class FloatingOverlayService : Service() {
 
     private fun stopHarvest(reason: String) {
         updateFieldPosition(harvest)
-        result = reason
+        val scan=harvest?.takeIf { it.mode==HarvestMode.SCAN }
+        result = if(scan==null) reason else reason+"\n"+
+            tr("อ่าน ${scan.scanFrames} เฟรม • ตรวจ ${scan.scanChecks} พื้นที่",
+                "${scan.scanFrames} frames • ${scan.scanChecks} regions checked")
         expanded = true
         stopCapture()
         showOverlay()
@@ -2031,6 +2034,8 @@ class FloatingOverlayService : Service() {
                                fw: Int,fh: Int,dw: Int,dh: Int) {
             active?.takeIf { !it.stopping && it.harvest===request && request.mode==HarvestMode.SCAN }?.apply {
                 if(captureHidden || !HarvestAccess.foreground()) { scanOverlay?.hide();return }
+                if (!expanded) (currentView as? android.widget.Button)?.text =
+                    tr("■\nสแกน "+request.scanCount,"■\nScan "+request.scanCount)
                 val view=scanOverlay ?: ScreenScanOverlay(overlayContext,windowManager,thai).also { scanOverlay=it }
                 try { view.update(matches,fw,fh,dw,dh) } catch (_: RuntimeException) { emergencyStop() }
             }
