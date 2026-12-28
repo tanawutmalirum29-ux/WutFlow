@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  debug:
+  checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -31,39 +31,21 @@ jobs:
       - name: Install Android platform and build tools
         run: sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0'
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-      - name: Compile, test, lint and assemble debug
+      - name: Run unit tests and lint without packaging a debug app
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+          ./gradlew --no-daemon --console=plain :app:testDebugUnitTest :app:lintDebug :app:compileDebugAndroidTestKotlin
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: WutFlow-debug-${{ github.sha }}
+          name: WutFlow-reports-${{ github.sha }}
           if-no-files-found: error
           retention-days: 14
           path: |
-            app/build/outputs/apk/debug/*.apk
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
 
-      - name: Build isolated grid test APK for pull requests
-        if: github.event_name == 'pull_request'
-        run: |
-          ./gradlew --no-daemon --console=plain -PwutflowSideBySide=true :app:assembleDebug
-          mkdir -p trial
-          cp app/build/outputs/apk/debug/app-debug.apk trial/WutFlow-Grid-Test.apk
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify trial/WutFlow-Grid-Test.apk
-          "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging trial/WutFlow-Grid-Test.apk | grep -F "package: name='com.wutflow.app.gridtest'"
-          (cd trial && sha256sum WutFlow-Grid-Test.apk > SHA256SUMS.txt)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: github.event_name == 'pull_request'
-        with:
-          name: WutFlow-Grid-Test
-          retention-days: 14
-          if-no-files-found: error
-          path: trial/
-
   release:
-    # Run signing in parallel with debug checks; both must pass for the workflow.
+    # Sign only on main. Publishing requires successful checks and release verification.
     # Secrets are not provided to pull-request code or arbitrary branch builds.
     if: github.repository == 'tanawutmalirum29-ux/WutFlow' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
@@ -138,6 +120,8 @@ jobs:
           print("Signed APK package metadata:",line)
           fields=dict(re.findall(r"([A-Za-z0-9]+)='([^']*)'",line))
           assert fields.get("name")=="com.wutflow.app", "Unexpected APK application id"
+          if any(l.strip().startswith("application-debuggable") for l in badging.splitlines()):
+              raise SystemExit("Refusing to ship a debuggable Android package")
           code=fields.get("versionCode","")
           version=fields.get("versionName","")
           assert code.isdigit() and int(code)>0 and re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+",version), "Invalid APK version"
@@ -154,7 +138,7 @@ jobs:
 
   publish:
     name: Publish verified new version to GitHub Releases
-    needs: [debug, release]
+    needs: [checks, release]
     if: github.repository == 'tanawutmalirum29-ux/WutFlow' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -182,7 +166,8 @@ jobs:
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $code =~ ^[1-9][0-9]*$ ]]
           tag="v$version"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if git diff --quiet "$tag" "$GITHUB_SHA" -- app/src/main app/build.gradle.kts build.gradle.kts settings.gradle.kts gradle.properties gradle/wrapper; then
+            test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+            if git diff --quiet "$tag" "$GITHUB_SHA" -- app/src/main app/build.gradle.kts build.gradle.kts settings.gradle.kts gradle.properties gradle/wrapper wutflow-vision/releases wutflow-vision/release-public.der; then
               echo "Release $tag already published; no application source changes."
               exit 0
             fi
@@ -207,10 +192,14 @@ jobs:
           PY
           mv distribution/WutFlow.apk "distribution/WutFlow-$version.apk"
           (cd distribution && sha256sum "WutFlow-$version.apk" > SHA256SUMS-release.txt)
-          notes="Android APK signed with the pinned WutFlow certificate. Debug build, unit tests, lint and release APK verification passed. Source: $GITHUB_SHA. Device checks are reported independently; read actual QA evidence before treating this as production-ready."
-          channel=()
-          if [[ $version == 0.* ]]; then channel=(--prerelease); fi
-          gh release create "$tag" "distribution/WutFlow-$version.apk" distribution/SHA256SUMS-release.txt distribution/signer.txt distribution/source-commit.txt distribution/version.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "WutFlow $version" --notes "$notes" "${channel[@]}"
+          notes="distribution/release-notes.md"
+          if [[ -f "docs/releases/$version.md" ]]; then
+            cat "docs/releases/$version.md" > "$notes"
+          fi
+          printf '\nดาวน์โหลด WutFlow-%s.apk สำหรับ Android ได้จาก Assets ด้านล่าง\n\nแพ็กเกจ com.wutflow.app ลงนามด้วยใบรับรองทางการของ WutFlow และตรวจ SHA-256 แล้ว\n' "$version" >> "$notes"
+          gh release create "$tag" "distribution/WutFlow-$version.apk" distribution/SHA256SUMS-release.txt distribution/signer.txt distribution/source-commit.txt distribution/version.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "WutFlow $version" --notes-file "$notes" --latest
+          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')" = "$tag"
           mkdir -p verified-download
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "WutFlow-$version.apk" --dir verified-download
           cmp "distribution/WutFlow-$version.apk" "verified-download/WutFlow-$version.apk"

@@ -8,6 +8,11 @@ plugins {
     id("com.android.application")
 }
 
+// Retired installer switches must never silently produce an APK for a different package.
+require(listOf("wutflowSideBySide", "wutflowVisionTrial").none { providers.gradleProperty(it).isPresent }) {
+    "WutFlow ships only the signed com.wutflow.app release. Remove obsolete trial build flags."
+}
+
 val signingEnvironment = listOf(
     "WUTFLOW_KEYSTORE_PATH", "WUTFLOW_KEYSTORE_PASSWORD",
     "WUTFLOW_KEY_ALIAS", "WUTFLOW_KEY_PASSWORD"
@@ -83,16 +88,6 @@ android {
         }
     }
     buildTypes {
-        debug {
-            // Optional isolated test build for devices that already have the signed release.
-            val visionTrial = providers.gradleProperty("wutflowVisionTrial").orNull == "true"
-            if (visionTrial || providers.gradleProperty("wutflowSideBySide").orNull == "true") {
-                applicationIdSuffix = if (visionTrial) ".visiontest" else ".gridtest"
-                val trialLabel = if (visionTrial) "WutFlow Smart Vision Test" else "WutFlow Grid Test"
-                manifestPlaceholders["appLabel"] = trialLabel
-                manifestPlaceholders["accessLabel"] = "$trialLabel • Hay Day"
-            }
-        }
         release {
             isMinifyEnabled = false
             if (releaseSigningReady) {

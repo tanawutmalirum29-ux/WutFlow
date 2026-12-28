@@ -12,13 +12,13 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Disposable, side-by-side test install only. No projection, accessibility or game needed. */
+/** Disposable emulator only. No projection, accessibility or game needed. */
 @RunWith(AndroidJUnit4::class)
-class TrialDebugTest {
-    @Test fun sideBySideLauncherAndFloatingPanelShareModeAndLanguage() {
+class LauncherPreferencesTest {
+    @Test fun launcherAndFloatingPanelShareModeAndLanguage() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        assumeTrue(context.packageName in listOf("com.wutflow.app.gridtest","com.wutflow.app.visiontest"))
+        assumeTrue(BuildConfig.DEBUG && context.packageName == "com.wutflow.app")
         val prefs = context.getSharedPreferences("MainActivity",Context.MODE_PRIVATE)
         val legacy = context.getSharedPreferences(MainActivity::class.java.name,Context.MODE_PRIVATE)
         val device = UiDevice.getInstance(instrumentation)
