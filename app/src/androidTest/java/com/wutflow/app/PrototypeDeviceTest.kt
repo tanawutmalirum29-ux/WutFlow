@@ -143,7 +143,7 @@ class PrototypeDeviceTest {
             assertFalse(device.hasObject(By.text("Flow Studio")))
             assertFalse(device.hasObject(By.text("ครอบป้าย")))
             shot("00-general-window")
-            click("ตั้งค่าฟาร์มครั้งแรก")
+            click("เครื่องมือผังแบบเดิม")
             findText("บันทึกขอบจอ")
             shot("00-setup")
             click("บันทึกขอบจอ")
