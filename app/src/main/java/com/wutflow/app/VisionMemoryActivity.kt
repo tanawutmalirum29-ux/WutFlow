@@ -141,7 +141,7 @@ class VisionMemoryActivity : Activity() {
             label(tr("ส่วนกลาง • ","Global • ")+type.label.name(thai)+" · "+stateName)
         }
         if (state.bundledReview.isNotEmpty()) {
-            label(tr("ชุดฝึกเบเกอรี่ติดแอป • อ่านภาพเท่านั้น","Bundled bakery training • read-only")+
+            label(tr("ชุดฝึกฟาร์มและเบเกอรี่ติดแอป • อ่านภาพเท่านั้น","Bundled farm and bakery training • read-only")+
                 " · ${state.bundledReview.size}")
             for (type in state.bundledReview.distinctBy { it.label.id })
                 label(type.label.name(thai))

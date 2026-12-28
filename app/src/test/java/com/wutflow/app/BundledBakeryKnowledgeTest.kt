@@ -20,6 +20,17 @@ class BundledBakeryKnowledgeTest {
             assertEquals(sample.label.id,index.search(key,sample.vector).choices.first().label.id)
         }
     }
+    @Test fun earlierFarmTrainingIsAlsoBundled() {
+        val farm = BundledBakeryKnowledge.readFarm(key) {
+            File("src/main/assets",BundledBakeryKnowledge.FARM_ASSET).inputStream()
+        }
+        val combined = BundledBakeryKnowledge.read(key) { asset.inputStream() } + farm
+        assertEquals(43,combined.size)
+        assertEquals(22,combined.map { it.label.id }.distinct().size)
+        assertEquals(setOf("crop.wheat","crop.tomato"),farm.filter { it.label.state=="ripe" }.map { it.label.id }.toSet())
+        val index=VectorIndex(key,combined,Thresholds(.90,.75,.02))
+        for(sample in combined) assertEquals(sample.label.id,index.search(key,sample.vector).choices.first().label.id)
+    }
     @Test fun incompatibleModelAndTamperedAssetCannotBeUsed() {
         assertTrue(BundledBakeryKnowledge.read(key.copy(version="2.0.0")) { error("Must not open the pack") }.isEmpty())
         val broken=asset.readBytes().also { it[0]=(it[0].toInt() xor 1).toByte() }
