@@ -94,7 +94,7 @@ internal object VisionBrain {
                 MuffinColorReview.review(HarvestFrame(box.w,box.h,pixels),initial,index.labels.map { it.id }.toSet(),index.thresholds).neighbors
             } else initial
             val soil=box.hint==ScanHint.LAYOUT && box.expectedId=="crop.*" && box.strongLayout &&
-                PlantVision.isBedSoil(frame,OverlayPoint(box.x+box.w/2,box.y+box.h/2),box.w,box.h)
+                PlantVision.isVisibleBed(frame,OverlayPoint(box.x+box.w/2,box.y+box.h/2),box.w,box.h)
             val verified=ScanEvidencePolicy.verify(box,result,index.thresholds,soil) ?: continue
             matches+=ScanMatch(box,verified.label,verified.cosine,vector)
         }

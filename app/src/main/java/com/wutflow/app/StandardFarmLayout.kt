@@ -24,18 +24,20 @@ internal data class FarmLayoutTemplate(val version:String,val points:List<Layout
         /** Initial fragment from the user's confirmed row of three pens and oven.
          * Silo and crop-bed locations are landmarks; crops are not fixed species.
          * The rest of the farm must be surveyed/exported rather than invented. */
-        val starter=FarmLayoutTemplate("1.2.0",listOf(
+        val starter=FarmLayoutTemplate("1.3.0",listOf(
             LayoutPoint("coop-1","animal.chicken","เล้าไก่ 1",0.0,0.0,1.48,1.27),
             LayoutPoint("coop-2","animal.chicken","เล้าไก่ 2",.89,.47,1.48,1.27),
             LayoutPoint("coop-3","animal.chicken","เล้าไก่ 3",1.78,.94,1.48,1.27),
             LayoutPoint("bakery","machine.bakery","เตาอบ",2.15,-.18,1.27,1.10),
             LayoutPoint("silo","building.silo","ไซโล",3.76,-1.02,.70,1.40),
-            LayoutPoint("field-a","plot.field","แปลง 4×3 A",-.93,.76,2.10,1.06),
-            LayoutPoint("field-b","plot.field","แปลง 4×3 B",.59,1.51,2.10,1.06),
-            LayoutPoint("field-c","plot.field","แปลง 4×3 C",-2.16,1.37,2.10,1.06),
-            LayoutPoint("field-d","plot.field","แปลง 4×3 D",-.63,2.12,2.10,1.06),
-            LayoutPoint("field-e","plot.field","แปลง 4×3 E",2.09,2.28,2.10,1.06),
-            LayoutPoint("field-f","plot.field","แปลง 4×3 F",.90,2.89,2.10,1.06)
+            LayoutPoint("field-a","plot.field","แปลง A",-.85,.81,2.03,1.02),
+            LayoutPoint("field-b","plot.field","แปลง B",.55,1.51,2.03,1.02),
+            LayoutPoint("field-c","plot.field","แปลง C",-1.98,1.33,2.03,1.02),
+            LayoutPoint("field-d","plot.field","แปลง D",-.57,2.07,2.03,1.02),
+            LayoutPoint("field-e","plot.field","แปลง E",1.96,2.21,2.03,1.02),
+            LayoutPoint("field-f","plot.field","แปลง F",.83,2.77,2.03,1.02),
+            LayoutPoint("field-g","plot.field","แปลง G (ไม่เต็ม)",3.09,2.70,1.42,.57),
+            LayoutPoint("field-h","plot.field","แปลง H",2.24,3.47,2.03,1.02)
         ))
         fun decode(bytes:ByteArray):FarmLayoutTemplate {
             val root=JSONObject(bytes.decodeToString())

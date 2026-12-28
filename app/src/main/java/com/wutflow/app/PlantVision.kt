@@ -33,6 +33,18 @@ object PlantVision {
     /** Separate read-only bed check tolerates small occlusions from ornaments/clouds. */
     internal fun isBedSoil(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int): Boolean = soilTexture(f,p,w,h,true)
 
+    /** A bed may be L-shaped, partly planted, or visually clipped. Require texture in
+     * separated parts of the visible component, not in the missing center. */
+    internal fun isVisibleBed(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int):Boolean {
+        if(isBedSoil(f,p,w,h))return true
+        var votes=0
+        for(iy in 1..3)for(ix in 1..3) {
+            val q=OverlayPoint(p.x-w/2+w*ix/4,p.y-h/2+h*iy/4)
+            if(isBedSoil(f,q,maxOf(20,w/2),maxOf(16,h/2)) && ++votes>=2)return true
+        }
+        return false
+    }
+
     private fun soilTexture(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int,bed:Boolean): Boolean {
         var earth = 0
         var samples = 0

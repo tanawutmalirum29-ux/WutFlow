@@ -707,9 +707,9 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         })
         try {
-            assertEquals("1.3.0",repo.latest())
-            repo.open("1.3.0").use {
-                assertEquals(293,it.reviewed?.size)
+            assertEquals("1.3.1",repo.latest())
+            repo.open("1.3.1").use {
+                assertEquals(419,it.reviewed?.size)
                 assertEquals(23,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
                 assertEquals(FarmLayoutTemplate.starter,it.layout)
             }
@@ -726,7 +726,7 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main()
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
-                VisionBrain.state?.bundledReview?.size == 293
+                VisionBrain.state?.bundledReview?.size == 419
             })
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })

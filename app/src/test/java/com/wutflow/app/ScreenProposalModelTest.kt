@@ -97,4 +97,18 @@ class ScreenProposalModelTest {
             x in b.x until b.right && y in b.y until b.bottom && b.w in 110..200 && b.h in 55..110
         })
     }
+    @Test fun partialLShapedBedAndSmallBakeryStillProposed() {
+        val pixels=IntArray(640*360){0x65ad36}
+        for(y in 130..250)for(x in 180..420) {
+            val u=x-300+2*(y-190);val v=x-300-2*(y-190)
+            if(u in -95..95 && v in -95..95 && (u< -20 || v>20))
+                pixels[y*640+x]=if(((x+2*y)/4)%2==0)0xb5622a else 0x994819
+        }
+        for(y in 12 until 30)for(x in 391 until 404)pixels[y*640+x]=0x286496
+        val frame=HarvestFrame(640,360,pixels)
+        val boxes=ScreenProposalModel.propose(frame)
+        assertTrue(boxes.any { it.hint==ScanHint.FIELD && it.expectedId=="crop.field_empty" &&
+            it.x<300 && it.right>300 && it.y<190 && it.bottom>190 })
+        assertTrue(boxes.any { it.hint==ScanHint.BAKERY && it.y==0 && it.x<391 && it.right>404 })
+    }
 }

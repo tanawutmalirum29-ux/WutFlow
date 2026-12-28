@@ -63,8 +63,9 @@ class StandardFarmLayoutTest {
             assertFalse(root.toString().contains("screenshot"))
         }finally{ScanLayoutJournal.begin()}
     }
-    @Test fun layoutSixBedsAndKnownAnchorsGuideVisibleNeighborsOnly() {
-        assertEquals(6,t.points.count { it.field })
+    @Test fun layoutEightBedsAndKnownAnchorsGuideVisibleNeighborsOnly() {
+        assertEquals(8,t.points.count { it.field })
+        assertTrue(t.points.single{it.slot=="field-g"}.w<t.points.single{it.slot=="field-h"}.w)
         val visual=listOf("coop-1","coop-2","coop-3","bakery").map(::hit)
         val hints=StandardFarmLayout.proposals(t,visual,1400,900)
         assertTrue(hints.filter { it.expectedId=="crop.*" }.all { it.strongLayout })
