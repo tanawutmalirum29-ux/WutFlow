@@ -24,4 +24,14 @@ class ScanEvidencePolicyTest {
         assertNull(ScanEvidencePolicy.verify(box.copy(strongLayout=true),Neighbors(emptyList(),null),t))
         assertNull(ScanEvidencePolicy.verify(box.copy(strongLayout=true),rank(.86,.71),Thresholds(.90,.70,.07)))
     }
+
+    @Test fun fieldColorAndStructureMustMatchTheVerifiedCropType() {
+        val soil=Identity("crop.field_empty","แปลงว่าง","Empty field","crop",Place.SOIL,listOf("empty"),"empty")
+        val wheat=Identity("crop.wheat","ข้าวสาลี","Wheat","crop",Place.PLOT)
+        val result=VectorIndex.rank(listOf(Candidate(soil,.87),Candidate(wheat,.72)),t)
+        val field=base.copy(hint=ScanHint.FIELD,expectedId=soil.id)
+        assertNotNull(ScanEvidencePolicy.verify(field,result,t))
+        assertNull(ScanEvidencePolicy.verify(field.copy(expectedId=wheat.id),result,t))
+        assertNull(ScanEvidencePolicy.verify(base,result,t))
+    }
 }

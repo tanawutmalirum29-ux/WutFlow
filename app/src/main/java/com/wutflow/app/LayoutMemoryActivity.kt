@@ -3,7 +3,6 @@ package com.wutflow.app
 import android.app.Activity
 import android.os.Bundle
 import android.content.Intent
-import android.net.Uri
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -18,8 +17,7 @@ import android.widget.TextView
 class LayoutMemoryActivity:Activity() {
     private val thai by lazy {getSharedPreferences("MainActivity",MODE_PRIVATE).getBoolean("thai",true)}
     private fun tr(th:String,en:String)=if(thai)th else en
-    private var saved:Uri?=null
-    private var pending:String?=null
+    private var saving=false
     private lateinit var body:LinearLayout
     private lateinit var status:TextView
     private fun dp(x:Int)=(resources.displayMetrics.density*x).toInt()
@@ -36,56 +34,65 @@ class LayoutMemoryActivity:Activity() {
         setContentView(ScrollView(this).apply {addView(body);setBackgroundColor(Color.rgb(239,247,240))})
         render()
     }
-    override fun onResume(){super.onResume();if(::body.isInitialized && pending==null)render()}
+    override fun onResume(){super.onResume();if(::body.isInitialized && !saving)render()}
     private fun render(){
         body.removeAllViews()
         button(tr("‹ กลับ","‹ Back")){finish()}
         label(tr("ผังฟาร์มมาตรฐาน","Standard farm layout"),24f)
+        val n=ScanLayoutJournal.count()
+        label(tr("เก็บได้ ","Collected ")+n+tr(" มุม • "," views • ")+ScanLayoutJournal.objectCount()+tr(" รายการ"," observations"))
+        status=label(tr("กดส่งออกหลังหยุดสแกน • ไม่ต้องเปิดตัวเลือกไฟล์","Export after stopping the scan • no file picker required"),13f)
+        ScanExportStore.lastSaved?.let { status.text=savedText(it) }
+        button(tr("ส่งออก JSON • บันทึกและแชร์","Export JSON • save and share"),!saving) {
+            if(ScanLayoutJournal.count()==0){
+                status.text=tr("ยังไม่มีข้อมูล • เปิด W สแกนทั้งจอแล้วหยุดก่อน","No observations. Scan the game and stop first.")
+                android.widget.Toast.makeText(this,status.text,android.widget.Toast.LENGTH_LONG).show()
+            } else exportNow()
+        }
+        button(tr("แชร์ไฟล์ที่บันทึกแล้ว","Share saved file"),!saving && ScanExportStore.lastSaved!=null){
+            ScanExportStore.lastSaved?.let(::share)
+        }
+        label(tr("ข้อมูลตำแหน่ง กรอบ และเวกเตอร์จากสิ่งที่เห็นจริง ไม่ส่งรูปเต็มหรือข้อมูลบัญชี และไม่อัปโหลดเอง",
+            "Only observed geometry, boxes and vectors; no full screen, account data or automatic upload."),13f)
         val template=VisionBrain.farmTemplate()
         label(tr("ต้นแบบ ","Template ")+template.version+" • "+template.points.size+tr(" จุดอ้างอิง"," landmarks"))
-        label(tr("จัดผังให้ตรงต้นแบบ: เล้าไก่สามอันติดกัน เตาอบข้างแถวเล้า และแปลงตามภาพ ผู้ช่วยผังจะใช้เฉพาะตำแหน่งที่ตรวจความสอดคล้องแล้ว สิ่งที่คาดว่าจะอยู่ข้าง ๆ ยังต้องเห็นภาพจริงก่อนขึ้นกรอบเขียว",
-            "Match this layout: three adjacent coops, bakery and crop beds. Location hints need geometric support and visual verification before a green box appears."))
-        body.addView(Sketch(this,template),LinearLayout.LayoutParams(-1,dp(260)))
-        label(tr("ผังนี้เป็นส่วนเริ่มต้นที่ตรวจแล้ว ไม่ใช่ผังฟาร์มทุกส่วน • ชนิดพืชเปลี่ยนได้",
-            "This is a verified starter region, not the complete farm. Crop species can change."),13f)
-        label(tr("ส่งออกข้อมูลจากการสแกน","Export scan observations"),20f)
-        val n=ScanLayoutJournal.count()
         label(when(ScanLayoutJournal.lastRegistration()) {
             "multi_anchor"->tr("ผังตรงกับหลายจุดอ้างอิง","Multiple anchors align")
             "single_anchor_estimate"->tr("พบจุดอ้างอิงเดียว • ตำแหน่งข้างเคียงยังเป็นการประมาณ","One anchor • neighboring positions are estimates")
             else->tr("ยังไม่ยืนยันผัง • จัดตามแผนภาพแล้วสแกน","Layout unresolved • arrange as shown and scan")
         },13f)
-        label(tr("ภาพตำแหน่งที่แตกต่าง ","Distinct views ")+n+" • "+ScanLayoutJournal.objectCount()+tr(" รายการ"," observations"))
-        status=label(tr("กดสแกนทั้งจอแล้วค่อย ๆ เลื่อนให้เห็นสิ่งต่าง ๆ หยุดสแกน จากนั้นเปิดหน้านี้เพื่อส่งออก JSON; ไม่มีภาพเต็มจอ รหัสบัญชี หรือการส่งอัตโนมัติ ข้อมูลยังไม่ได้ยืนยันโดยมนุษย์",
-            "Scan and slowly pan, then stop and export JSON here. No full screenshots, account data or automatic upload. Observations require human review."),13f)
-        button(tr("สร้างไฟล์ข้อมูลสแกน JSON","Create scan JSON"),n>0){
-            pending=ScanLayoutJournal.export()
-            runCatching { startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("application/json").putExtra(Intent.EXTRA_TITLE,"WutFlow-layout-observations.json"),41) }
-                .onFailure {pending=null;status.text=tr("เปิดตัวเลือกไฟล์ไม่ได้","File picker unavailable")}
-        }
-        button(tr("แชร์ไฟล์ที่ส่งออก","Share exported file"),saved!=null){
-            val uri=saved?:return@button
-            val intent=Intent(Intent.ACTION_SEND).setType("application/json").putExtra(Intent.EXTRA_STREAM,uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            runCatching { startActivity(Intent.createChooser(intent,tr("ส่งข้อมูลให้ผู้พัฒนา","Share with developer"))) }
-                .onFailure {status.text=tr("แชร์ไม่ได้ เลือกไฟล์จากตัวจัดการไฟล์","Share unavailable; use file manager")}
-        }
-        button(tr("ล้างข้อมูลสแกนใน RAM","Clear scan observations"),n>0){
+        label(tr("จัดเล้าไก่สามอัน เตาอบ ไซโล และกลุ่มแปลง 4×3 ตามภาพ การคาดตำแหน่งไม่ใช่การยืนยันชนิด ต้องเห็นภาพจริงก่อนขึ้นกรอบเขียว",
+            "Arrange three coops, bakery, silo and 4×3 crop-bed groups as shown. Locations are priors, not verified labels."))
+        body.addView(Sketch(this,template),LinearLayout.LayoutParams(-1,dp(240)))
+        label(tr("ส่วนเริ่มต้นของฟาร์ม • ชนิดพืชในแปลงเปลี่ยนได้","Starter region • crop species can change."),13f)
+        button(tr("ล้างข้อมูลสแกนใน RAM","Clear scan observations"),!saving && n>0){
             android.app.AlertDialog.Builder(this).setMessage(tr("ล้างข้อมูลรอบนี้หรือไม่ ไฟล์ที่ส่งออกแล้วไม่ถูกลบ","Clear this session? Exported files remain."))
                 .setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok){_,_->ScanLayoutJournal.begin();render()}.show()
         }
     }
-    @Deprecated("Activity document picker callback")
-    override fun onActivityResult(request:Int,result:Int,data:Intent?){
-        super.onActivityResult(request,result,data)
-        if(request!=41)return
-        val payload=pending;pending=null
-        val uri=data?.data
-        if(result!=RESULT_OK || uri==null || uri.scheme!="content" || payload==null)return
-        runCatching { requireNotNull(contentResolver.openOutputStream(uri,"w")).use{it.write(payload.toByteArray(Charsets.UTF_8))} }
-            .onSuccess {saved=uri;render();status.text=tr("บันทึกแล้ว กดแชร์และส่งไฟล์เข้าห้องแชต","Saved. Share the file to your conversation.")}
-            .onFailure {status.text=tr("บันทึกไฟล์ไม่สำเร็จ","Could not save file")}
+    private fun savedText(saved:SavedScanExport)=tr("บันทึกไฟล์แล้ว: ","Saved file: ")+saved.name+
+        if(saved.inDownloads)" • Download/WutFlow" else tr(" • พร้อมแชร์"," • ready to share")
+    private fun share(saved:SavedScanExport){
+        runCatching { startActivity(Intent.createChooser(ScanExportStore.share(saved),tr("ส่งข้อมูลให้ผู้พัฒนา","Share with developer"))) }
+            .onFailure {status.text=savedText(saved)+"\n"+tr("เปิดเมนูแชร์ไม่ได้ แต่ไฟล์ถูกสร้างแล้ว","Share could not open; file was created.")}
+    }
+    private fun exportNow(){
+        if(saving)return
+        saving=true;render();status.text=tr("กำลังสร้างไฟล์ JSON…","Creating JSON…")
+        val app=applicationContext
+        Thread {
+            val result=runCatching { ScanExportStore.save(app,ScanLayoutJournal.export()) }
+            runOnUiThread {
+                saving=false
+                if(isFinishing || isDestroyed)return@runOnUiThread
+                render()
+                result.onSuccess {saved->
+                    status.text=savedText(saved)
+                    android.widget.Toast.makeText(this,status.text,android.widget.Toast.LENGTH_LONG).show()
+                    share(saved)
+                }.onFailure {status.text=tr("ส่งออกไม่สำเร็จ • ตรวจพื้นที่จัดเก็บแล้วลองใหม่","Export failed. Check storage and retry.")}
+            }
+        }.start()
     }
     private class Sketch(context:android.content.Context,val template:FarmLayoutTemplate):View(context){
         private val p=Paint(Paint.ANTI_ALIAS_FLAG)

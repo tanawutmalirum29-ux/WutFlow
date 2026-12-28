@@ -13,10 +13,12 @@ internal object ScanEvidencePolicy {
         if(box.hint==ScanHint.BAKERY && best.id!="machine.bakery")return null
         if(box.hint==ScanHint.SILO && best.id!="building.silo")return null
         if(box.hint==ScanHint.PRODUCT && best.category!="product")return null
+        if(box.hint==ScanHint.FIELD && (best.category!="crop" || box.expectedId!=best.id))return null
         val candidate=result.choices.firstOrNull { it.label.id==best.id } ?: return null
         val runnerUp=result.choices.firstOrNull { it.label.id!=best.id }
         val independent=box.hint in setOf(ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO) ||
-            (box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId==best.id)
+            (box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId==best.id) ||
+            (box.hint==ScanHint.FIELD && box.expectedId==best.id)
         val wellSeparated=runnerUp!=null && result.choices.firstOrNull()?.label?.id==best.id &&
             candidate.cosine-runnerUp.cosine>=maxOf(.10,thresholds.margin)
         val floor=when {

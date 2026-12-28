@@ -39,6 +39,7 @@
             android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".VisionMemoryActivity" android:exported="false" />
         <activity android:name=".LayoutMemoryActivity" android:exported="false" />
+        <provider android:name=".ScanExportProvider" android:authorities="${applicationId}.scanexport" android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".AnchorLibraryActivity" android:exported="false" />
         <activity android:name=".CaptureStudioActivity" android:exported="false" />
         <activity android:name=".FlowStudioActivity" android:exported="false" />

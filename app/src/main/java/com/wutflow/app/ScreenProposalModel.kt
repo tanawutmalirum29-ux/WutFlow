@@ -86,22 +86,32 @@ internal object ScreenProposalModel {
         }.distinct()
     }
     private fun pale(r:Int,g:Int,b:Int)=r>225 && g>215 && b>172 && r-g<35 && g-b<65
-    private fun shrink(mask:BooleanArray, radius:Int):BooleanArray {
-        return BooleanArray(mask.size) { i ->
-            val x=i%W;val y=i/W
-            x>=radius && x<W-radius && y>=radius && y<H-radius &&
-                (-radius..radius).all { dy -> (-radius..radius).all { dx -> mask[i+dy*W+dx] } }
+    /** Square morphology in two linear passes, keeping large field masks cheap. */
+    private fun morph(mask:BooleanArray,radius:Int,erosion:Boolean):BooleanArray {
+        val span=2*radius+1
+        val horiz=BooleanArray(mask.size);val out=BooleanArray(mask.size)
+        for(y in 0 until H){
+            var count=0
+            for(x in 0..minOf(W-1,radius))if(mask[y*W+x])count++
+            for(x in 0 until W){
+                horiz[y*W+x]=if(erosion)count==span else count>0
+                if(x-radius>=0 && mask[y*W+x-radius])count--
+                if(x+radius+1<W && mask[y*W+x+radius+1])count++
+            }
         }
-    }
-    private fun close(mask:BooleanArray,radius:Int):BooleanArray {
-        val expanded=BooleanArray(mask.size)
-        for(i in mask.indices)if(mask[i]) {
-            val x=i%W;val y=i/W
-            for(yy in maxOf(0,y-radius)..minOf(H-1,y+radius))
-                for(xx in maxOf(0,x-radius)..minOf(W-1,x+radius))expanded[yy*W+xx]=true
+        for(x in 0 until W){
+            var count=0
+            for(y in 0..minOf(H-1,radius))if(horiz[y*W+x])count++
+            for(y in 0 until H){
+                out[y*W+x]=if(erosion)count==span else count>0
+                if(y-radius>=0 && horiz[(y-radius)*W+x])count--
+                if(y+radius+1<H && horiz[(y+radius+1)*W+x])count++
+            }
         }
-        return shrink(expanded,radius)
+        return out
     }
+    private fun shrink(mask:BooleanArray,radius:Int)=morph(mask,radius,true)
+    private fun close(mask:BooleanArray,radius:Int)=shrink(morph(mask,radius,false),radius)
     private fun workBox(x:Double,y:Double,w:Double,h:Double,hint:ScanHint,frame:HarvestFrame):ScanBox? {
         val l=(x*frame.w/W).roundToInt().coerceAtLeast(0)
         val t=(y*frame.h/H).roundToInt().coerceAtLeast(0)
@@ -129,12 +139,20 @@ internal object ScreenProposalModel {
         val badges=BooleanArray(pixels.size)
         val blue=BooleanArray(pixels.size)
         val darkSilo=BooleanArray(pixels.size)
+        val redShaft=BooleanArray(pixels.size)
+        val soilField=BooleanArray(pixels.size)
+        val wheatField=BooleanArray(pixels.size)
+        val tomatoField=BooleanArray(pixels.size)
         val foreground=BooleanArray(pixels.size)
         for(i in pixels.indices) {
             val p=pixels[i];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
             val mx=maxOf(r,g,b);val mn=minOf(r,g,b)
             roof[i]=mx<120 && mx-mn<42
             darkSilo[i]=mx<100 && mx-mn<30
+            redShaft[i]=r>110 && r>g*1.45 && r>b*1.35 && g<130 && b<130
+            soilField[i]=r in 130..217 && g in 48..129 && r-g>=62 && g-b>=30 && b<=85
+            wheatField[i]=r>=190 && g>=140 && g-b>=65 && r>=g-12
+            tomatoField[i]=r>=190 && r-g>=105 && r>g*1.9 && b<100
             badges[i]=pale(r,g,b)
             blue[i]=b>r+12 && b>g+3 && b<220 && r<155 && g>r-7
             foreground[i]=!(g>r+6 && g>b+8) && mx>45 && (mx-mn>18 || mx>170)
@@ -201,6 +219,51 @@ internal object ScreenProposalModel {
             if(total==0 || red<total*.18)return@mapNotNull null
             workBox(c.x-c.w*.08,c.y-c.w*.08,c.w*1.16,c.w*1.88,ScanHint.SILO,frame)
         }.take(12)
+        // Top-edge silo: roof may be absent. Locate a narrow red shaft which
+        // has the vertical gold window and off-white trim, then verify its crop.
+        val clippedSilos=components(close(redShaft,2)).flatMap { c ->
+            if(c.y>35 || c.w !in 25..110 || c.h !in 35..150 || c.w.toDouble()/c.h !in .35..1.25 ||
+                c.area<c.w*c.h*.30)return@flatMap emptyList()
+            var goldColumn=0.0;var whiteColumn=0.0
+            for(x in c.x+(c.w*.22).toInt() until c.x+(c.w*.80).toInt()){
+                var gold=0;var white=0
+                for(y in c.y until c.y+c.h){
+                    val p=pixels[y*W+x];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+                    if(r>175 && g>105 && g-b>45 && b<120)gold++
+                    if(r>185 && g>170 && b>140 && r-g<60)white++
+                }
+                goldColumn=maxOf(goldColumn,gold.toDouble()/c.h)
+                whiteColumn=maxOf(whiteColumn,white.toDouble()/c.h)
+            }
+            if(goldColumn<.25 || whiteColumn<.35)return@flatMap emptyList()
+            listOfNotNull(
+                workBox(c.x-.025*c.w,c.y+.16*c.h,.94*c.w,1.0*c.h,ScanHint.SILO,frame),
+                workBox(c.x-.025*c.w,c.y+.05*c.h,.82*c.w,1.08*c.h,ScanHint.SILO,frame))
+        }.take(10)
+        // Find crop beds across the whole view; group the furrowed diamond or
+        // visually coherent crop patch rather than waiting for small grid windows.
+        fun fields(mask:BooleanArray,id:String):List<ScanBox>{
+            val merged=if(id=="crop.tomato")morph(mask,3,false) else close(mask,2)
+            return components(merged).filter { c -> c.w in 38..350 && c.h in 20..230 &&
+                c.w.toDouble()/c.h in .9..4.5 && c.area>=c.w*c.h*.30
+            }.sortedByDescending{it.area}.take(10).flatMap { c ->
+                val wide=if(id=="crop.field_empty")workBox(c.x-.04*c.w,c.y-.20*c.h,1.14*c.w,1.33*c.h,ScanHint.FIELD,frame)
+                    else workBox(c.x-.04*c.w,c.y-.06*c.h,1.08*c.w,1.12*c.h,ScanHint.FIELD,frame)
+                val tight=if(id=="crop.field_empty")workBox(c.x,c.y,c.w,c.h,ScanHint.FIELD,frame)
+                    else workBox(c.x+.02*c.w,c.y+.02*c.h,.96*c.w,.96*c.h,ScanHint.FIELD,frame)
+                listOfNotNull(wide,tight).map{it.copy(expectedId=id)}.filter { b ->
+                    id!="crop.field_empty" || PlantVision.isSoil(frame,OverlayPoint(b.x+b.w/2,b.y+b.h/2),b.w,b.h)
+                }
+            }.distinct()
+        }
+        val soil=fields(soilField,"crop.field_empty")
+        val wheat=fields(wheatField,"crop.wheat")
+        val tomato=fields(tomatoField,"crop.tomato")
+        // Interleave across crop types and groups so empty fields are not starved.
+        val fieldFirst=buildList {
+            val lists=listOf(soil,wheat,tomato)
+            for(i in 0 until (lists.maxOfOrNull{it.size}?:0))for(list in lists)list.getOrNull(i)?.let{add(it)}
+        }.take(30)
         // Broad color-separated components provide proposals for other known types
         // instead of forcing all first checks to start in a center-first grid.
         val regions=components(close(foreground,1)).filter { c ->
@@ -212,8 +275,8 @@ internal object ScreenProposalModel {
         val secondary=selected.mapNotNull { it.getOrNull(1) }
         val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
         val proposals=if(menu)first.filter { it.hint==ScanHint.PRODUCT }+
-            first.filter { it.hint!=ScanHint.PRODUCT }+silos+ovens+secondary+regions
-            else silos+ovens+first+regions+secondary
+            first.filter { it.hint!=ScanHint.PRODUCT }+silos+clippedSilos+ovens+fieldFirst+secondary+regions
+            else silos+clippedSilos+ovens+fieldFirst+first+regions+secondary
         return proposals.distinct()
     }
 }

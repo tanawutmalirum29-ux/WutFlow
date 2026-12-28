@@ -44,7 +44,19 @@ internal object BundledBakeryKnowledge {
         return samples
     }
 
+    const val FIELD_ASSET="knowledge/field-silo-reviewed.wfai"
+    fun readField(key:ModelKey,input:()->InputStream):List<VectorSample> {
+        if(key!=model)return emptyList()
+        val bytes=input().use{it.limited(400_000)}
+        require(bytes.sha256()=="0f448917af89e474a1f4a7561270e474a6e7ddab1fbd7f5d804569e1b8197cfb")
+        val samples=Knowledge.read(bytes.inputStream(),key)
+        require(samples.size==80 && samples.map{it.label.id}.toSet()==setOf("crop.field_empty","crop.wheat","crop.tomato","building.silo"))
+        require(samples.all { it.label.category in setOf("crop","building") && it.label.state!="preview" })
+        return samples
+    }
+
     fun load(context: Context,key: ModelKey) =
         read(key) { context.assets.open(ASSET) } + readFarm(key) { context.assets.open(FARM_ASSET) } +
-        readOcclusion(key) { context.assets.open(OCCLUSION_ASSET) }
+        readOcclusion(key) { context.assets.open(OCCLUSION_ASSET) } +
+        readField(key) { context.assets.open(FIELD_ASSET) }
 }

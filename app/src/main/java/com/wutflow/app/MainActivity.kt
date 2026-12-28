@@ -255,8 +255,8 @@ class MainActivity : Activity() {
             content.addBlock(ui.banner(), 14)
             val running = FloatingOverlayService.isRunning()
             card(content, tr("ผังฟาร์มและ AI", "Farm map and AI") + "  ·  " + BuildConfig.VERSION_NAME) {
-                addBlock(label(tr("แตะ W → ผังฟาร์ม วัดรั้วคอกวัวและแปลงข้าวครั้งแรก กริดจะตามภาพเมื่อคุณเลื่อนหรือซูม",
-                    "Tap W → Farm map. Measure a fence and field once. The grid follows your pan and zoom."), 15f, subtle), 14)
+                addBlock(label(tr("แตะ W → สแกนทั้งจอ AI อ่านสิ่งที่เห็นและกรอบจะติดตามภาพเมื่อเลื่อน ผังมาตรฐานช่วยหาวัตถุข้างเคียง ไม่ต้องตั้งกริด",
+                    "Tap W → Scan screen. AI reads visible objects and tracks them as you pan. Standard layout helps locate neighbors; no grid setup required."), 15f, subtle), 14)
                 addBlock(button(if (running) tr("กลับเข้า Hay Day", "Return to Hay Day")
                     else tr("เปิด W และเข้าเกม", "Open W and game"), true) {
                     if (running) enterGame() else startOverlay()
@@ -274,8 +274,8 @@ class MainActivity : Activity() {
                 addBlock(label((if (overlay) "✓  " else "1.  ") + tr("แสดง W เหนือเกม", "Display W over the game"), 15f, ink, true))
                 if (!overlay) addBlock(button(tr("อนุญาตหน้าต่างลอย", "Allow overlay")) { requestPermission() })
                 addBlock(label((if (access) "✓  " else "2.  ") + tr("การช่วยเหลือพิเศษ • WutFlow", "Accessibility • WutFlow"), 15f, ink, true))
-                addBlock(label(tr("W ตรวจว่า Hay Day อยู่ด้านหน้าและวิเคราะห์ภาพสดในเครื่อง เก็บเฉพาะภาพจุดอ้างอิงที่กดยืนยัน ขณะล็อกผังจะติดตามกล้องต่อเนื่อง การแตะและลากในเกมเกิดเฉพาะเมื่อสั่งเก็บหรือปลูก",
-                    "W checks that Hay Day is in front. Grid lock tracks the camera locally and saves only confirmed landmark crops. Only harvest and sow actions send gestures."), 13f, subtle))
+                addBlock(label(tr("W ตรวจว่า Hay Day อยู่ด้านหน้าและวิเคราะห์ภาพสดในเครื่อง สแกนและผังมาตรฐานอ่านภาพเท่านั้น ส่งออกข้อมูลเมื่อคุณกดเอง เครื่องมือเก็บหรือปลูกเป็นเมนูแยก",
+                    "W reads visible objects locally when Hay Day is in front. Scan and standard layout are read-only; export only on request. Harvest and sow tools are separate."), 13f, subtle))
                 addBlock(button(tr("ตั้งค่าการช่วยเหลือพิเศษ", "Accessibility settings")) {
                     runCatching { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                         .onFailure { Toast.makeText(this@MainActivity, tr("เปิดการตั้งค่า Android ด้วยตนเอง", "Open Android settings manually"), Toast.LENGTH_LONG).show() }
