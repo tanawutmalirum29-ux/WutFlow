@@ -9,7 +9,7 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal enum class HarvestMode { AUTO, INSPECT, ONE_PASS, PLANT, MAP, LEARN, SCAN }
+internal enum class HarvestMode { AUTO, INSPECT, ONE_PASS, PLANT, WHEAT_TASK, MAP, LEARN, SCAN }
 internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val thai: Boolean,
                               var mode: HarvestMode = HarvestMode.AUTO, var farm: FarmPlan? = null) {
     var restoring = false
@@ -77,6 +77,7 @@ internal class HarvestRunner(
     private var focus = FocusGuard()
     private var cycle = HarvestCycle(request.repeat)
     private var plantCycle = PlantCycle()
+    private val visibleWheat = VisibleWheatCycle()
     private var capturedMode = request.mode
     private val readOnly = request.mode == HarvestMode.INSPECT && request.farm == null
     private var closed = false
@@ -264,6 +265,50 @@ internal class HarvestRunner(
         }
     }
 
+    /** Dedicated selected-field action: no legacy grid, map writes or model inference required.
+     * Every gesture is tied to a fresh, positively verified frame and the foreground game. */
+    private fun receiveVisibleWheat(bitmap:Bitmap,displayWidth:Int,displayHeight:Int,taken:Long){
+        val fw=bitmap.width;val fh=bitmap.height
+        val bubble=FloatingOverlayService.bubbleBounds()
+        val mask=bubble?.let{b->
+            val x=(b.left.toDouble()*fw/displayWidth).roundToInt();val y=(b.top.toDouble()*fh/displayHeight).roundToInt()
+            val r=(b.right.toDouble()*fw/displayWidth).roundToInt();val bottom=(b.bottom.toDouble()*fh/displayHeight).roundToInt()
+            ScanBox(x,y,r-x,bottom-y)
+        }
+        worker.execute{
+            val outcome=runCatching{
+                val pixels=IntArray(fw*fh);bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
+                visibleWheat.inspect(HarvestFrame(fw,fh,pixels),mask)
+            }
+            bitmap.recycle()
+            main.post{
+                if(!valid() || request.mode!=HarvestMode.WHEAT_TASK || !HarvestAccess.foreground()){end(lost);return@post}
+                if(outcome.isFailure || SystemClock.elapsedRealtime()-taken>1100){end(tr("ภาพไม่ชัดหรือไม่ทัน • ไม่ส่งคำสั่งซ้ำ","Frame incomplete or stale. No repeated gesture."));return@post}
+                when(val step=outcome.getOrThrow()){
+                    VisibleWheatCycle.Step.Wait->next(240)
+                    is VisibleWheatCycle.Step.Stop->end(when(step.reason){
+                        "planted"->tr("ปลูกข้าวสำเร็จ • ยืนยันต้นอ่อน 12/12 ช่อง","Wheat planted • 12/12 shoots verified")
+                        "seed"->tr("ยังยืนยันเมล็ดข้าวไม่ได้ • เปิดหน้าแรกของเมนูเมล็ด","Wheat seed not verified. Open seed page 1.")
+                        "field"->tr("ไม่พบแปลงว่าง 4×3 ที่เลือกครบ • แตะแปลงว่างให้เมล็ดแสดง","No complete selected 4×3 empty field. Open its seed picker.")
+                        "unchanged"->tr("ดินยังว่าง • ไม่ปลูกซ้ำ","Soil unchanged. No repeat drag.")
+                        "unverified"->tr("ลากแล้ว • ยืนยันต้นอ่อน ${step.planted}/12 ช่อง ไม่ลากซ้ำ","Dragged • ${step.planted}/12 shoots verified; no repeat.")
+                        else->changed
+                    })
+                    is VisibleWheatCycle.Step.Drag->{
+                        val path=step.points.map{p->OverlayPoint((p.x.toDouble()*displayWidth/fw).roundToInt(),(p.y.toDouble()*displayHeight/fh).roundToInt())}
+                        val controls=FloatingOverlayService.bubbleBounds()
+                        if(path.size!=13 || controls==null || path.any{p->p.x !in 1 until displayWidth || p.y !in 1 until displayHeight || controls.contains(p.x,p.y)} ||
+                            path.zipWithNext().any{(a,b)->Rect.intersects(controls,Rect(minOf(a.x,b.x),minOf(a.y,b.y),maxOf(a.x,b.x)+1,maxOf(a.y,b.y)+1))}){
+                            end(tr("ย้าย W ให้พ้นเมล็ดและแปลงแล้วลองใหม่","Move W away from the seed and plot."));return@post}
+                        if(!valid() || !HarvestAccess.perform(path,durationMs=2000L){ok->
+                            if(valid()){if(ok)next(720)else end(tr("การลากถูกยกเลิก","Drag cancelled"))}
+                        })end(lost)
+                    }
+                }
+            }
+        }
+    }
+
     fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int) {
         if (valid() && pausedForName(requestedAt)) { bitmap.recycle(); next(200); return }
         if (!valid() || (!readOnly && !HarvestAccess.foreground())) { bitmap.recycle(); end(lost); return }
@@ -281,6 +326,10 @@ internal class HarvestRunner(
             // A frame requested before dismissing the map controls is not a clean field scan.
             bitmap.recycle()
             next(150)
+            return
+        }
+        if (mode == HarvestMode.WHEAT_TASK) {
+            receiveVisibleWheat(bitmap,displayWidth,displayHeight,taken)
             return
         }
         if (mode == HarvestMode.SCAN) {

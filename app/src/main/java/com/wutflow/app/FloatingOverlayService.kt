@@ -649,7 +649,7 @@ class FloatingOverlayService : Service() {
         opening = false
         if(aiBusy){result=tr("รอ AI อัปเดตเสร็จก่อน","Wait for the AI update");showOverlay();return}
         if (harvest != null || (mode == HarvestMode.MAP) != (farm != null)) return
-        if (mode != HarvestMode.PLANT && mode != HarvestMode.MAP && mode != HarvestMode.SCAN &&
+        if (mode != HarvestMode.PLANT && mode != HarvestMode.WHEAT_TASK && mode != HarvestMode.MAP && mode != HarvestMode.SCAN &&
             debugMode != (mode != HarvestMode.AUTO)) return
         if (mode == HarvestMode.PLANT && profile.area.centers.isEmpty()) return
         result = when {
@@ -717,6 +717,9 @@ class FloatingOverlayService : Service() {
             if (!toolsPage) {
                 content.line(button(tr("สแกนทั้งจอ • อ่านภาพ","Scan screen • read only"),blue) {
                     startHarvest(QuickProfile.Harvest(HarvestArea.screen),HarvestMode.SCAN)
+                })
+                content.line(button(tr("ปลูกข้าว • แปลงที่เลือก (12 ช่อง)","Sow wheat • selected 12-tile bed"),green){
+                    startHarvest(QuickProfile.Harvest(HarvestArea.screen),HarvestMode.WHEAT_TASK)
                 })
                 content.line(button(tr("ผังมาตรฐาน / ส่งออกข้อมูล","Standard layout / export")) { openOwn(LayoutMemoryActivity::class.java) })
                 addSavedFarm(content)

@@ -147,6 +147,10 @@ class PrototypeDeviceTest {
             device.waitForIdle(2_500)
             openBubble()
             findText("ผังฟาร์ม")
+            val sow="ปลูกข้าว • แปลงที่เลือก (12 ช่อง)"
+            assertTrue(findText(sow).isEnabled)
+            click(sow)
+            assertFalse("Sowing may not capture or act in the external fixture",ScreenCaptureService.active)
             click("อัปเดต AI")
             findText("AI ที่ใช้อยู่ 1.6.2")
             assertTrue(findText("ตรวจอัปเดต AI").isEnabled)
