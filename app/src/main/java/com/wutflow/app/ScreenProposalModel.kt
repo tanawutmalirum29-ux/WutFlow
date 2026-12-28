@@ -274,7 +274,7 @@ internal object ScreenProposalModel {
                 val edge=if(id=="crop.field_empty" && c.x<=3)
                     workBox(c.x+.40*c.w,c.y+.20*c.h,.60*c.w,.72*c.h,ScanHint.FIELD,frame)
                     else if(id=="crop.field_empty" && c.x+c.w>=W-3)
-                        workBox(c.x,c.y+.10*c.h,.60*c.w,.80*c.h,ScanHint.FIELD,frame) else null
+                        workBox(c.x.toDouble(),c.y+.10*c.h,.60*c.w,.80*c.h,ScanHint.FIELD,frame) else null
                 listOfNotNull(iso,tight,edge,wide).map{it.copy(expectedId=id)}.filter { b ->
                     id!="crop.field_empty" || PlantVision.isVisibleBed(frame,OverlayPoint(b.x+b.w/2,b.y+b.h/2),b.w,b.h)
                 }
