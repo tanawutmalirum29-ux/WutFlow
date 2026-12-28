@@ -10,14 +10,16 @@ import android.text.InputFilter
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.ListView
 import android.widget.TextView
 import com.wutflow.app.OverlayPanelViews.Companion.ACCENT
 import com.wutflow.app.OverlayPanelViews.Companion.CORAL
@@ -57,6 +59,7 @@ internal class LiveTeacher(
     private var pending: CropRegion? = null
     private var requestFrame: (() -> Unit)? = null
     private var chosen: Identity? = null
+    private var suggestions = emptyList<Identity>()
     private var sample: HarvestFrame? = null
     private var preview: Bitmap? = null
     private var wide = false
@@ -96,6 +99,7 @@ internal class LiveTeacher(
         sample = null
         preview = null
         chosen = null
+        suggestions = emptyList()
         typed = ""
     }
 
@@ -229,9 +233,9 @@ internal class LiveTeacher(
     private fun names(height: Int) = col().apply {
         background = ui.shape(INK,16,LINE)
         setPadding(dp(9),dp(8),dp(9),dp(8))
-        val names = VisionBrain.state?.reviewIndex?.samples.orEmpty().map { it.label }
-            .filter { it.state != "preview" }.distinctBy { it.id to it.state }.sortedBy { it.name(thai) }
-        val list = col()
+        val known = VisionBrain.state?.reviewLive?.samples.orEmpty().map { it.label }
+            .distinctBy { it.id to it.state }.sortedBy { it.name(thai) }
+        val names = (suggestions + known).distinctBy { it.id to it.state }
         val title = text(tr("เลือกชื่อ หรือเพิ่มชื่อใหม่","Choose or add a name"),ACCENT,14f)
         addView(row().apply {
             addView(title,LinearLayout.LayoutParams(0,-2,1f))
@@ -248,12 +252,27 @@ internal class LiveTeacher(
             runCatching { match ?: ReviewImageScan.custom(typed) }.onSuccess(::pick)
                 .onFailure { title.text = tr("กรอกชื่อวัตถุ 1–70 ตัวอักษร","Enter a name of 1–70 characters") }
         }
-        fun filter() {
-            list.removeAllViews()
-            for (label in names.filter { it.name(thai).contains(typed.trim(),ignoreCase = true) }) {
-                val value = label.name(thai) + if (label.state.isBlank()) "" else " • "+label.state
-                list.addView(button(value) { pick(label) },LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(3) })
+        // Personal libraries can contain thousands of examples. Bind only visible rows.
+        val matches = object : BaseAdapter() {
+            var items = names
+            override fun getCount() = items.size
+            override fun getItem(position: Int) = items[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val label = getItem(position)
+                val value = label.name(thai) + if (label.state.isBlank()) "" else " • " + label.state
+                return ((convertView as? Button) ?: button("") {}).apply {
+                    text = value
+                    setOnClickListener { pick(label) }
+                }
             }
+        }
+        val list = ListView(context).apply { adapter = matches; dividerHeight = dp(3) }
+        fun filter() {
+            val query = typed.trim()
+            matches.items = names.filter { it.name(thai).contains(query,ignoreCase = true) }
+            matches.notifyDataSetChanged()
+            list.setSelection(0)
         }
         val field = EditText(context).apply {
             setSingleLine()
@@ -285,7 +304,7 @@ internal class LiveTeacher(
             cell(button(tr("กลับ","Back")) { hideKeyboard(); redraw() })
         },-1,dp(48))
         filter()
-        addView(ScrollView(context).apply { addView(list) },-1,minOf(dp(170),height/3))
+        addView(list,-1,minOf(dp(170),height/3))
     }
 
     fun layout(width: Int, height: Int) {
@@ -387,7 +406,8 @@ internal class LiveTeacher(
                 result.onSuccess { (crop,prediction) ->
                     sample = crop
                     preview = Bitmap.createBitmap(crop.rgb,crop.w,crop.h,Bitmap.Config.ARGB_8888)
-                    chosen = prediction.best ?: prediction.choices.firstOrNull()?.label
+                    suggestions = prediction.choices.map { it.label }
+                    chosen = prediction.best ?: suggestions.firstOrNull()
                     prompt = when {
                         chosen == null -> tr("ยังไม่รู้จัก • เลือกแก้ชื่อ","Unknown • edit name")
                         prediction.best == null -> tr("ไม่แน่ใจ • ","Uncertain • ") + chosen?.name(thai)
