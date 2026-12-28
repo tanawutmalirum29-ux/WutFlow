@@ -249,7 +249,7 @@ internal object ScreenProposalModel {
             }.sortedByDescending{it.area}.take(10).flatMap { c ->
                 val wide=if(id=="crop.field_empty")workBox(c.x-.04*c.w,c.y-.20*c.h,1.14*c.w,1.33*c.h,ScanHint.FIELD,frame)
                     else workBox(c.x-.04*c.w,c.y-.06*c.h,1.08*c.w,1.12*c.h,ScanHint.FIELD,frame)
-                val tight=if(id=="crop.field_empty")workBox(c.x,c.y,c.w,c.h,ScanHint.FIELD,frame)
+                val tight=if(id=="crop.field_empty")workBox(c.x.toDouble(),c.y.toDouble(),c.w.toDouble(),c.h.toDouble(),ScanHint.FIELD,frame)
                     else workBox(c.x+.02*c.w,c.y+.02*c.h,.96*c.w,.96*c.h,ScanHint.FIELD,frame)
                 listOfNotNull(wide,tight).map{it.copy(expectedId=id)}.filter { b ->
                     id!="crop.field_empty" || PlantVision.isSoil(frame,OverlayPoint(b.x+b.w/2,b.y+b.h/2),b.w,b.h)
