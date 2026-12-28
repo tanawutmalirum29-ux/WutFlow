@@ -43,6 +43,9 @@ internal class HarvestRequest(val area: HarvestArea, val repeat: Boolean, val th
     var reading: FarmReading? = null
     var verification: Verification? = null
     var focus: String? = null
+    var scanFrames = 0
+    var scanChecks = 0
+    var scanCount = 0
     var detected: Set<Int> = emptySet()
     var emptySoil: Set<Int> = emptySet()
 }
@@ -153,10 +156,10 @@ internal class HarvestRunner(
             main.postDelayed(timeout, 4000)
             capturedMode = request.mode
             requestedAt = SystemClock.elapsedRealtime()
-            if (capturedMode == HarvestMode.SCAN) {
-                FloatingOverlayService.hideScanAnnotations(request)
-                main.postDelayed({ if (valid() && HarvestAccess.foreground()) capture() else end(lost) },80)
-            } else capture()
+            // Keep displayed scan annotations visible across captures. The
+            // read-only scanner masks its own thin outlines and rejects a moved
+            // camera before it can use a contaminated frame.
+            capture()
         }
         if (request.mode == HarvestMode.MAP) request.wake = {
             main.removeCallbacks(pending)
@@ -215,7 +218,7 @@ internal class HarvestRunner(
             val result=runCatching {
                 val pixels=IntArray(fw*fh)
                 bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
-                screenScanner.observe(HarvestFrame(fw,fh,pixels),mask)
+                screenScanner.observe(HarvestFrame(fw,fh,pixels),mask,annotationsVisible=true)
             }
             bitmap.recycle()
             main.post {
@@ -225,7 +228,11 @@ internal class HarvestRunner(
                     end(tr("ตรวจภาพไม่ทัน • หยุดแล้ว","Scan frame too old. Stopped."))
                     return@post
                 }
-                FloatingOverlayService.scanFrame(request,result.getOrThrow(),fw,fh,displayWidth,displayHeight)
+                val matches=result.getOrThrow()
+                request.scanFrames++
+                request.scanChecks+=screenScanner.lastChecked
+                request.scanCount=matches.size
+                FloatingOverlayService.scanFrame(request,matches,fw,fh,displayWidth,displayHeight)
                 next(330)
             }
         }

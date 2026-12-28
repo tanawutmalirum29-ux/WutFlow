@@ -31,13 +31,20 @@ internal data class ScanBatch(val checked: Int,val matches: List<ScanMatch>)
  * before a name is displayed. No results persist when the session ends. */
 internal class ScreenObjectScan(
     private val classify: (HarvestFrame,List<ScanBox>) -> ScanBatch,
-    private val maxChecks: Int = 16
+    private val maxChecks: Int = 32
 ) {
-    private data class Track(val match: ScanMatch,val patch: IntArray,val votes: Int,val verified: Int)
+    private data class Track(val match: ScanMatch,val patch: IntArray,val votes: Int,val verified: Int,val visible: Boolean)
     private var tracks = emptyList<Track>()
     private var queue = emptyList<ScanBox>()
-    private var cursor = 0
+    private val pending = linkedSetOf<ScanBox>()
     private var carry = emptyList<ScanBox>()
+    private var scene = emptyList<IntArray>()
+    private var clean: HarvestFrame? = null
+    private var displayed = emptyList<ScanMatch>()
+    private var lastMask: ScanBox? = null
+    var lastChecked = 0
+        private set
+    val remaining get() = pending.size+carry.size
     private var tick = 0
     private var width = 0
     private var height = 0
@@ -71,8 +78,10 @@ internal class ScreenObjectScan(
 
         internal fun sample(frame: HarvestFrame,box: ScanBox): IntArray =
             IntArray(SAMPLE*SAMPLE) { i ->
-                val x=box.x+(2*(i%SAMPLE)+1)*box.w/(2*SAMPLE)
-                val y=box.y+(2*(i/SAMPLE)+1)*box.h/(2*SAMPLE)
+                val padX=(box.w*.12).roundToInt().coerceAtMost((box.w-1)/2)
+                val padY=(box.h*.12).roundToInt().coerceAtMost((box.h-1)/2)
+                val x=box.x+padX+(2*(i%SAMPLE)+1)*(box.w-2*padX)/(2*SAMPLE)
+                val y=box.y+padY+(2*(i/SAMPLE)+1)*(box.h-2*padY)/(2*SAMPLE)
                 frame.rgb[y*frame.w+x] and 0xffffff
             }
 
@@ -117,41 +126,116 @@ internal class ScreenObjectScan(
         }
     }
 
-    fun observe(frame: HarvestFrame,mask: ScanBox? = null): List<ScanMatch> {
+    /** Thin annotation pixels are restored from the preceding clean view, only in
+     * a read-only session. Interior pixels are still from the fresh screen.
+     * If the camera materially changes, drop these patches and all rectangles
+     * and reacquire a clean frame before comparing anything again. */
+    private fun withoutAnnotations(frame: HarvestFrame): HarvestFrame {
+        val prior=clean ?: return frame
+        if(displayed.isEmpty() || prior.w!=frame.w || prior.h!=frame.h) return frame
+        val pixels=frame.rgb.copyOf()
+        val side=minOf(frame.w,frame.h)
+        val edge=maxOf(3,(side*.012).roundToInt())
+        val header=maxOf(18,(side*.065).roundToInt())
+        fun restore(l: Int,t: Int,r: Int,b: Int) {
+            val left=l.coerceIn(0,frame.w);val right=r.coerceIn(left,frame.w)
+            for(y in t.coerceIn(0,frame.h) until b.coerceIn(0,frame.h)) {
+                val from=y*frame.w+left
+                prior.rgb.copyInto(pixels,from,from,y*frame.w+right)
+            }
+        }
+        for(hit in displayed) {
+            val b=hit.box
+            val titleWidth=maxOf(b.w,(hit.label.th.length.coerceAtLeast(hit.label.en.length)*side*.033).roundToInt())
+            restore(b.x-edge,b.y-header,b.x+titleWidth+edge,
+                if(b.y<header) b.y+header else b.y+edge)
+            restore(b.x-edge,b.y-edge,b.x+edge,b.bottom+edge)
+            restore(b.right-edge,b.y-edge,b.right+edge,b.bottom+edge)
+            restore(b.x-edge,b.bottom-edge,b.right+edge,b.bottom+edge)
+        }
+        return HarvestFrame(frame.w,frame.h,pixels)
+    }
+
+    private fun tiles(frame: HarvestFrame): List<ScanBox> {
+        if(frame.w<10 || frame.h<6) return emptyList()
+        return buildList {
+            for(y in 0 until 6) for(x in 0 until 10) {
+                val l=x*frame.w/10;val t=y*frame.h/6
+                add(ScanBox(l,t,(x+1)*frame.w/10-l,(y+1)*frame.h/6-t))
+            }
+        }
+    }
+
+    fun observe(raw: HarvestFrame,mask: ScanBox? = null,annotationsVisible: Boolean = false): List<ScanMatch> {
+        lastChecked=0
+        val frame=if(annotationsVisible) withoutAnnotations(raw) else raw
         tick++
         if(frame.w!=width || frame.h!=height) {
-            width=frame.w;height=frame.h;tracks=emptyList();cursor=0;carry=emptyList()
-            queue=windows(width,height)
+            width=frame.w;height=frame.h;tracks=emptyList();carry=emptyList();displayed=emptyList()
+            scene=emptyList();clean=null
+            queue=windows(width,height);pending.clear();pending.addAll(queue)
         }
+        val tiles=tiles(frame)
+        val samples=tiles.map { sample(frame,it) }
+        val dirty=if(scene.size==samples.size) tiles.indices.filter {
+            mask?.overlaps(tiles[it])!=true && similarity(scene[it],samples[it])<.93
+        } else emptyList()
+        val moved=dirty.size>=maxOf(5,tiles.size/5)
+        if(moved && annotationsVisible && displayed.isNotEmpty()) {
+            // Never classify a moved scene from pixels patched under old annotations.
+            // The overlay disappears once; the very next frame is a clean acquisition.
+            tracks=emptyList();displayed=emptyList();scene=emptyList();clean=null
+            carry=emptyList();pending.clear();pending.addAll(queue)
+            return emptyList()
+        }
+        if(scene.size!=samples.size || moved) {
+            scene=samples
+            carry=emptyList();pending.clear();pending.addAll(queue)
+            if(moved) tracks=emptyList()
+        } else if(dirty.isNotEmpty()) {
+            val changed=dirty.map { tiles[it] }
+            scene=scene.mapIndexed { i,p -> if(i in dirty) samples[i] else p }
+            // A local change only invalidates overlapping tiles, not the full camera.
+            val affected=queue.filter { b -> changed.any { it.overlaps(b) } }
+            val first=affected.take(maxChecks/2)
+            val rest=pending.toList()
+            pending.clear();pending.addAll(first);pending.addAll(rest);pending.addAll(affected)
+        }
+        if(lastMask!=mask) lastMask?.let { old -> pending.addAll(queue.filter { old.overlaps(it) }) }
+        lastMask=mask
+        clean=frame
         val followed=tracks.mapNotNull { t ->
-            follow(frame,t.match.box,t.patch,mask)?.let { b ->
-                t.copy(match=t.match.copy(box=b))
+            val old=t.match.box
+            val stable=old.fits(width,height) && mask?.overlaps(old)!=true &&
+                similarity(t.patch,sample(frame,old))>=.96
+            if(stable) t
+            else follow(frame,old,t.patch,mask)?.let { b ->
+                val keep=t.visible && similarity(t.patch,sample(frame,b))>=.97
+                t.copy(match=t.match.copy(box=b),visible=keep,verified=if(t.visible) tick-1 else t.verified)
             }
-        }.filter { tick-it.verified<=6 }
-        val priority=followed.sortedWith(compareBy<Track> { it.votes>=2 }.thenBy { it.verified })
-            .take(4)
+        }.filter { it.visible || tick-it.verified<=6 }
+        val priority=followed.filterNot { it.visible }.sortedBy { it.verified }.take(minOf(4,maxChecks))
         val boxes=priority.map { it.match.box }.toMutableList()
         for (b in carry) {
-            if(boxes.size>=maxChecks) break
-            if(mask?.overlaps(b)!=true && followed.none { it.match.box.sameObject(b) } && b !in boxes)
-                boxes+=b
+            if(mask?.overlaps(b)!=true && followed.none { it.match.box.sameObject(b) } && b !in boxes) {
+                if(boxes.size<maxChecks) boxes+=b else pending.add(b)
+            }
         }
         carry=emptyList()
-        if(queue.isNotEmpty()) {
-            var examined=0
-            while(boxes.size<maxChecks && examined<queue.size) {
-                val b=queue[cursor];cursor=(cursor+1)%queue.size;examined++
-                if(mask?.overlaps(b)==true || followed.any { it.match.box.sameObject(b) } || b in boxes) continue
-                // Low-detail empty regions cannot usefully be compared against icons.
-                if(detail(sample(frame,b))>=35) boxes+=b
-            }
+        val iter=pending.iterator()
+        while(boxes.size<maxChecks && iter.hasNext()) {
+            val b=iter.next();iter.remove()
+            if(mask?.overlaps(b)==true || followed.any { it.match.box.sameObject(b) } || b in boxes) continue
+            if(detail(sample(frame,b))>=35) boxes+=b
         }
         if(boxes.isEmpty()) {
             tracks=followed
-            return tracks.filter { it.votes>=2 }.map { it.match }
+            displayed=tracks.filter { it.visible }.map { it.match }
+            return displayed
         }
         val batch=classify(frame,boxes)
         val checkedCount=batch.checked.coerceIn(0,boxes.size)
+        lastChecked=checkedCount
         val checked=boxes.take(checkedCount).toSet()
         carry=boxes.drop(checkedCount).filter { b -> priority.none { it.match.box==b } }
         // Any track explicitly rechecked without the same label is removed.
@@ -162,9 +246,11 @@ internal class ScreenObjectScan(
             val conflict=next.any { it.match.box.sameObject(m.box) && it.match.label.id!=m.label.id }
             if(conflict) { next.removeAll { it.match.box.sameObject(m.box) };continue }
             if(next.any { it.match.box.sameObject(m.box) }) continue
-            next+=Track(m,sample(frame,m.box),minOf(2,(previous?.votes ?: 0)+1),tick)
+            val votes=minOf(2,(previous?.votes ?: 0)+1)
+            next+=Track(m,sample(frame,m.box),votes,tick,votes>=2)
         }
         tracks=next.sortedWith(compareByDescending<Track> { it.votes }.thenByDescending { it.match.score }).take(16)
-        return tracks.filter { it.votes>=2 }.map { it.match }
+        displayed=tracks.filter { it.visible }.map { it.match }
+        return displayed
     }
 }
