@@ -14,6 +14,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.util.concurrent.Executors
 
 /** Explicit check/download followed by the system installer. All network and
@@ -51,8 +53,27 @@ class AppUpdateActivity:Activity() {
                 v.setPadding(i.systemWindowInsetLeft,i.systemWindowInsetTop,i.systemWindowInsetRight,i.systemWindowInsetBottom);i
             }
         })
-        render()
+        if (BuildConfig.DEBUG) render() else restoreDownload()
     }
+
+    private fun restoreDownload() {
+        busy = true
+        message = tr("กำลังตรวจไฟล์อัปเดตที่เก็บไว้…","Checking saved update…")
+        render()
+        val app = applicationContext
+        worker.execute {
+            val restored = runCatching { AppUpdates.staged(app) }.getOrNull()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                downloaded = restored
+                available = restored?.info
+                busy = false
+                message = if (restored == null) "" else tr("ตรวจไฟล์ที่เก็บไว้แล้ว • พร้อมติดตั้ง","Saved update verified • ready to install")
+                render()
+            }
+        }
+    }
+
     override fun onResume(){super.onResume();if(::body.isInitialized && !busy)render()}
     private fun render(){
         body.removeAllViews()
@@ -70,6 +91,10 @@ class AppUpdateActivity:Activity() {
             label(tr("รุ่นใหม่ ","New version ")+next.version)
             if(downloaded==null)button(tr("ดาวน์โหลด APK ","Download APK ")+next.version,!busy && !BuildConfig.DEBUG){download(next)}
             else button(tr("ติดตั้งรุ่น ","Install version ")+next.version,!busy){install()}
+            if (!BuildConfig.DEBUG) button(tr("เปิดรุ่นนี้บน GitHub","Open release on GitHub"),!busy) {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW,AppUpdates.releasePage(next))) }
+                    .onFailure { status.text = tr("เปิดเบราว์เซอร์ไม่ได้","Could not open browser") }
+            }
         }
         if(BuildConfig.DEBUG)label(tr("รุ่นทดสอบไม่อนุญาตติดตั้ง APK ทางการทับลายเซ็นทดสอบ","Debug build cannot install over a different signer."),13f)
         label(tr("เมื่อติดตั้ง ระบบ Android จะขอให้ยืนยันเอง • AI อัปเดตแยกได้จากความจำ AI หรือหน้าต่าง W",
@@ -109,7 +134,14 @@ class AppUpdateActivity:Activity() {
                 if(isFinishing||isDestroyed)return@runOnUiThread
                 busy=false
                 result.onSuccess{downloaded=it;message=tr("ตรวจไฟล์และลายเซ็นแล้ว • พร้อมติดตั้ง","Checksum and signer verified • ready to install")}
-                    .onFailure{downloaded=null;message=tr("ดาวน์โหลดหรือยืนยันไฟล์ไม่สำเร็จ • ยังไม่ติดตั้ง","Download or verification failed • not installed")}
+                    .onFailure {
+                        downloaded = null
+                        message = when (it) {
+                            is SecurityException -> tr("SHA-256 หรือลายเซ็นไม่ตรง • ยกเลิกการติดตั้ง","Checksum or signer mismatch • installation blocked")
+                            is IOException -> tr("ดาวน์โหลดไม่ครบ • ตรวจเน็ตและพื้นที่ว่าง แล้วกดดาวน์โหลดเพื่อลองต่อ","Check network and storage, then tap download to resume.")
+                            else -> tr("ตรวจไฟล์อัปเดตไม่สำเร็จ • ยังไม่ติดตั้ง","Could not verify this update • not installed")
+                        }
+                    }
                 render()
             }
         }
@@ -128,15 +160,24 @@ class AppUpdateActivity:Activity() {
         busy=true;percent=null;message=tr("ตรวจไฟล์ก่อนติดตั้ง…","Verifying before install…");render()
         val app=applicationContext
         worker.execute{
-            val result=runCatching{AppUpdates.verifyArchive(app,update.file,update.info,update.sha)}
+            val result=runCatching { AppUpdates.installIntent(app,update) }
             runOnUiThread{
                 if(isFinishing||isDestroyed)return@runOnUiThread
                 busy=false
-                result.onSuccess{
-                    message=tr("ยืนยันการติดตั้งในหน้าต่าง Android","Confirm installation in Android");render()
-                    runCatching{startActivity(AppUpdates.installIntent(this,update))}
-                        .onFailure{status.text=tr("เปิดตัวติดตั้งไม่ได้ • ลองใหม่","Could not open installer. Retry.")}
-                }.onFailure{downloaded=null;message=tr("ไฟล์ไม่ผ่านการตรวจซ้ำ • ดาวน์โหลดใหม่","File failed verification. Download again.");render()}
+                result.onSuccess { installer ->
+                    message=tr("ยืนยันการติดตั้งในหน้าต่าง Android","Confirm installation in Android")
+                    render()
+                    runCatching { startActivity(installer) }
+                        .onFailure { status.text=tr("เปิดตัวติดตั้งไม่ได้ • ลองใหม่","Could not open installer. Retry.") }
+                }.onFailure {
+                    downloaded = null
+                    message = when (it) {
+                        is FileNotFoundException -> tr("ไม่พบไฟล์ที่เก็บไว้ • กดดาวน์โหลดอีกครั้ง","Saved file missing • download again")
+                        is SecurityException -> tr("SHA-256 หรือลายเซ็นไม่ตรง • ยกเลิกการติดตั้ง","Checksum or signer mismatch • installation blocked")
+                        else -> tr("อ่าน APK ไม่ได้หรือรุ่นไม่ตรง • ยังไม่ติดตั้ง","Unreadable APK or wrong version • not installed")
+                    }
+                    render()
+                }
             }
         }
     }

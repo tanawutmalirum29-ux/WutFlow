@@ -63,6 +63,23 @@ class AIReviewActivity : Activity() {
             }) }
         })
     }
+    private fun openLiveMenu() {
+        if (!FloatingOverlayService.hasPermission(this)) {
+            status.setText(R.string.live_overlay_permission)
+            runCatching { startActivity(FloatingOverlayService.permissionIntent(this)) }
+            return
+        }
+        val debug = getSharedPreferences("MainActivity",MODE_PRIVATE).getBoolean(FloatingOverlayService.DEBUG_MODE,false)
+        if (!FloatingOverlayService.start(this,debug,liveMenu = true)) {
+            status.setText(R.string.live_overlay_error)
+            return
+        }
+        status.setText(R.string.live_overlay_instructions)
+        if (!debug) packageManager.getLaunchIntentForPackage(HarvestAccess.GAME)?.let { game ->
+            runCatching { startActivity(game) }
+        }
+    }
+
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         initialFile=intent.getStringExtra("capture")
@@ -71,7 +88,8 @@ class AIReviewActivity : Activity() {
         imageColumn=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL}
         setContentView(root)
         body.addView(toolbar("สอน AI • ตรวจแล้วก่อนบันทึก", "กลับ"))
-        addRow(btn("เลือกภาพในเครื่อง"){pick()}.actionStyle(primary = true),btn("ความจำ AI"){startActivity(Intent(this,VisionMemoryActivity::class.java))})
+        addRow(btn("เปิด W สอนสด",::openLiveMenu).actionStyle(primary = true),
+            btn("เลือกภาพในเครื่อง"){pick()},btn("ความจำ AI"){startActivity(Intent(this,VisionMemoryActivity::class.java))})
         gallery=Spinner(this)
         imageColumn.addView(gallery)
         gallery.onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener {

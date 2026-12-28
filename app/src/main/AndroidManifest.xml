@@ -40,7 +40,11 @@
             android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".VisionMemoryActivity" android:exported="false" />
         <activity android:name=".AppUpdateActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
-        <provider android:name=".ApkUpdateProvider" android:authorities="${applicationId}.apkupdate" android:exported="false" android:grantUriPermissions="true" />
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.apkupdate"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
+        </provider>
         <activity android:name=".LayoutMemoryActivity" android:exported="false" />
         <provider android:name=".ScanExportProvider" android:authorities="${applicationId}.scanexport" android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".AIReviewActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />

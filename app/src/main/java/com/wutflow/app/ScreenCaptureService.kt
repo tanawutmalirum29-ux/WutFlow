@@ -37,6 +37,7 @@ class CaptureConsentActivity : Activity() {
     companion object {
         private const val REQUEST = 418
         const val EXTRA_FROM_OVERLAY = "wutflow.capture.fromOverlay"
+        const val EXTRA_TEACH = "wutflow.capture.teach"
         const val EXTRA_HARVEST = "wutflow.capture.harvest"
         const val EXTRA_DEBUG_CAPTURE = "wutflow.capture.debug"
     }
@@ -74,6 +75,12 @@ class CaptureConsentActivity : Activity() {
         // frame. Studio/main capture remains Normal by default.
         val debug = intent.getBooleanExtra(EXTRA_DEBUG_CAPTURE,false)
         val live = intent.getBooleanExtra(EXTRA_HARVEST,false)
+        val teaching = intent.getBooleanExtra(EXTRA_TEACH,false)
+        if (teaching && (debug || live || !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) ||
+                FloatingOverlayService.liveTeacher() == null)) {
+            closeConsent()
+            return
+        }
         if (live && (debug || !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) ||
                 FloatingOverlayService.harvestRequest() == null || ScreenCaptureService.active)) {
             closeConsent()
@@ -84,15 +91,17 @@ class CaptureConsentActivity : Activity() {
             closeConsent()
             return
         }
-        if (!live && ScreenCaptureService.requestShot(this, if(debug) CaptureMode.DEBUG else CaptureMode.NORMAL)) {
-            closeConsent()
-            return
-        }
-        leaseToken = ScreenCaptureService.reserveConsent(when {
+        val mode = when {
+            teaching -> CaptureMode.TEACH
             live -> CaptureMode.HARVEST
             debug -> CaptureMode.DEBUG
             else -> CaptureMode.NORMAL
-        }) ?: run {
+        }
+        if (!live && ScreenCaptureService.requestShot(this,mode)) {
+            closeConsent()
+            return
+        }
+        leaseToken = ScreenCaptureService.reserveConsent(mode) ?: run {
             Toast.makeText(this,"กำลังแคปภาพอยู่",Toast.LENGTH_SHORT).show()
             closeConsent()
             return
@@ -164,6 +173,7 @@ class ScreenCaptureService : Service() {
         val active: Boolean get() = sessionReady
         fun requestShot(context: Context, mode: CaptureMode = CaptureMode.NORMAL): Boolean {
             if (!sessionReady || mode == CaptureMode.HARVEST) return false
+            if (mode == CaptureMode.TEACH && FloatingOverlayService.liveTeacher() == null) return false
             val token = lease.reserve(mode)
             if (token == null) {
                 Toast.makeText(context,"กำลังแคปภาพอยู่",Toast.LENGTH_SHORT).show()
@@ -211,6 +221,8 @@ class ScreenCaptureService : Service() {
     private var leaseToken = 0L
     private var captureMode = CaptureMode.NORMAL
     private var runner: HarvestRunner? = null
+    private var teacher: LiveTeacher? = null
+    private var teachSequence = 0L
     private var liveRequest: HarvestRequest? = null
     private var endStatus: String? = null
     private var projection: MediaProjection? = null
@@ -264,6 +276,13 @@ class ScreenCaptureService : Service() {
         }
         leaseToken = token
         captureMode = mode
+        if (mode == CaptureMode.TEACH) {
+            teacher = FloatingOverlayService.liveTeacher()
+            if (teacher == null) {
+                fail("ยกเลิกการสอนสดแล้ว")
+                return START_NOT_STICKY
+            }
+        }
         if (mode == CaptureMode.HARVEST) {
             liveRequest = FloatingOverlayService.harvestRequest()
             if (liveRequest == null) {
@@ -280,7 +299,10 @@ class ScreenCaptureService : Service() {
                     fail("หมดเซสชันแคปภาพ กรุณาอนุญาตใหม่")
                     return START_NOT_STICKY
                 }
-                scheduleShot(120L)
+                if (mode == CaptureMode.TEACH) {
+                    createNotification()
+                    beginTeaching()
+                } else scheduleShot(120L)
                 return START_NOT_STICKY
             }
             createNotification()
@@ -312,7 +334,8 @@ class ScreenCaptureService : Service() {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,null,null)
             check(display != null)
             sessionReady = true
-            if (mode == CaptureMode.HARVEST) {
+            if (mode == CaptureMode.TEACH) beginTeaching()
+            else if (mode == CaptureMode.HARVEST) {
                 val request = requireNotNull(liveRequest)
                 val live = HarvestRunner(request, {
                     received = false
@@ -326,6 +349,27 @@ class ScreenCaptureService : Service() {
         } catch(e: Exception) { fail("เปิดการแคปภาพไม่สำเร็จ") }
         return START_NOT_STICKY
     }
+    private fun beginTeaching() {
+        val owner = requireNotNull(teacher)
+        owner.bind {
+            val sequence = ++teachSequence
+            fun current() = !cancelled && sequence == teachSequence && owner.awaitingFrame &&
+                owner === FloatingOverlayService.liveTeacher()
+            // Wait for the transparent shield to replace the controls on the compositor.
+            main.postDelayed({
+                if (current()) {
+                    received = false
+                    blankFrames = 0
+                    beginFrame()
+                }
+            },240L)
+            main.postDelayed({
+                if (current()) fail("อ่านหน้าจอไม่ได้ • กลับแผง W แล้ว")
+            },5500L)
+        }
+        FloatingOverlayService.restoreAfterCapture(this)
+    }
+
     private fun scheduleShot(delay: Long) {
         CaptureStore.setStatus(this,if (captureMode == CaptureMode.DEBUG) "กำลังแคปภาพ Debug…" else "กำลังแคปภาพ…")
         FloatingOverlayService.suspendForCapture(this)
@@ -364,7 +408,11 @@ class ScreenCaptureService : Service() {
         val d = realMetrics()
         sourceWidth = d.widthPixels
         sourceHeight = d.heightPixels
-        val limit = if (captureMode == CaptureMode.HARVEST) 640.0 else 2560.0
+        val limit = when (captureMode) {
+            CaptureMode.HARVEST -> 640.0
+            CaptureMode.TEACH -> 1024.0
+            else -> 2560.0
+        }
         val ratio = min(1.0,limit/max(d.widthPixels,d.heightPixels))
         width = (d.widthPixels*ratio).roundToInt().coerceAtLeast(1)
         height = (d.heightPixels*ratio).roundToInt().coerceAtLeast(1)
@@ -401,7 +449,7 @@ class ScreenCaptureService : Service() {
         var bitmap: Bitmap? = null
         var readFailed = false
         try {
-            if (captureMode == CaptureMode.HARVEST && image.timestamp > 0) {
+            if ((captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH) && image.timestamp > 0) {
                 if (image.timestamp <= lastLiveStamp) return
                 lastLiveStamp = image.timestamp
             }
@@ -434,6 +482,13 @@ class ScreenCaptureService : Service() {
         if(cancelled) { frame.recycle(); return }
         received = true
         detachReader()
+        if (captureMode == CaptureMode.TEACH) {
+            val owner = teacher
+            if (owner != null && owner === FloatingOverlayService.liveTeacher() && owner.awaitingFrame)
+                owner.receive(frame,sourceWidth,sourceHeight)
+            else frame.recycle()
+            return
+        }
         if (captureMode == CaptureMode.HARVEST) {
             // Reference crops stay in the private farm store. Full frames never enter the gallery pipeline.
             val live = runner
@@ -494,7 +549,11 @@ class ScreenCaptureService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this,CHANNEL)
             .setContentTitle("WutFlow • Screen Capture")
-            .setContentText(if (captureMode == CaptureMode.HARVEST) "กำลังตรวจภาพแปลง • แตะหยุดเพื่อปิด" else "พร้อมแคปเมื่อสั่ง • หยุดเพื่อปิดสิทธิ์เซสชัน")
+            .setContentText(when (captureMode) {
+                CaptureMode.TEACH -> "สอน AI สด • อ่านหน้าจอเมื่อสั่งให้ทาย"
+                CaptureMode.HARVEST -> "กำลังตรวจภาพแปลง • แตะหยุดเพื่อปิด"
+                else -> "พร้อมแคปเมื่อสั่ง • หยุดเพื่อปิดสิทธิ์เซสชัน"
+            })
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true).addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_menu_close_clear_cancel),"หยุด",stop).build())
             .build()
@@ -509,7 +568,7 @@ class ScreenCaptureService : Service() {
     }
     private fun shotFailed(message: String) {
         if(cancelled || leaseToken == 0L || writing) return
-        if (captureMode == CaptureMode.HARVEST) { fail(message); return }
+        if (captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH) { fail(message); return }
         CaptureStore.setStatus(this,message)
         Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
         finishShot()
@@ -550,6 +609,8 @@ class ScreenCaptureService : Service() {
         if (lease.releaseActive(leaseToken)) FloatingOverlayService.restoreAfterCapture(this)
         leaseToken = 0L
         liveRequest?.let { FloatingOverlayService.harvestEnded(it,endStatus) }
+        teacher?.let { FloatingOverlayService.teachingEnded(it) }
+        teacher = null
         if(receiverRegistered) { unregisterReceiver(screenOff); receiverRegistered = false }
         if(Build.VERSION.SDK_INT >= 29) thermalListener?.let {
             getSystemService(PowerManager::class.java)?.removeThermalStatusListener(it)

@@ -93,6 +93,7 @@ class FloatingOverlayService : Service() {
 
     private var debugMode = false
     private var harvest: HarvestRequest? = null
+    private var teacher: LiveTeacher? = null
     private var result: String? = null
     private var aiBusy=false
     private var aiAvailable:String?=null
@@ -197,7 +198,15 @@ class FloatingOverlayService : Service() {
             emergencyStop()
             return START_NOT_STICKY
         }
-        if (captureGate.isSuspended()) suspendCapture()
+        // The app shortcut opens this same panel over the game. Start projection only
+        // after the player confirms that the intended screen is in front of W.
+        if (intent?.action == ACTION_LIVE_MENU && teacher == null && harvest == null &&
+            session?.active != true && !captureHidden && !captureGate.isSuspended()) {
+            menu.select(if (debugMode) OverlayTopic.AI else OverlayTopic.SCAN)
+            expanded = true
+            result = null
+            showOverlay()
+        } else if (captureGate.isSuspended()) suspendCapture()
         else if (captureHidden && pendingLaunchToken == 0L) restoreCapture()
         else if (currentView == null && !captureHidden) showOverlay()
         handler.removeCallbacks(guard)
@@ -212,6 +221,10 @@ class FloatingOverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (teacher?.ready == true) {
+            endTeaching()
+            return
+        }
         if (harvest != null) stopHarvest(tr("หน้าจอเปลี่ยน • หยุดแล้ว", "Screen changed. Stopped."))
         if (!stopping && !captureHidden) showOverlay()
     }
@@ -253,6 +266,8 @@ class FloatingOverlayService : Service() {
 
     // Explicit component in this app. Capture service releases its MediaProjection on destruction.
     private fun stopCapture() {
+        teacher?.release()
+        teacher = null
         harvest?.takeIf{it.mode==HarvestMode.SCAN}?.let{ScanLayoutJournal.seal(it.scanJournalToken)}
         clearAnnotations()
         harvest = null
@@ -279,6 +294,12 @@ class FloatingOverlayService : Service() {
         pendingLaunchToken = 0L
         captureHidden = false
         debugCaptureVisible = false
+        if (teacher?.ready == false) {
+            teacher?.release()
+            teacher = null
+            expanded = true
+            result = tr("ยังไม่ได้อนุญาตให้อ่านหน้าจอ", "Screen sharing was not granted.")
+        }
         if (harvest != null && !ScreenCaptureService.active) {
             clearAnnotations()
             harvest = null
@@ -409,6 +430,20 @@ class FloatingOverlayService : Service() {
         val pendingTitle = if (typing) titleField?.text?.toString() else null
         resetBindings()
         val (screenWidth, screenHeight) = safeScreen()
+        teacher?.takeIf { it.ready }?.let { live ->
+            live.layout(screenWidth,screenHeight)
+            // Only PAN leaves the game touchable. Drawing never forwards or simulates input.
+            val height = if (live.panning) min(screenHeight,live.barHeight) else screenHeight
+            val layout = WindowManager.LayoutParams(screenWidth,height,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                (if (live.typing) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT).apply {
+                title = "WutFlow Floating"
+                gravity = Gravity.TOP or Gravity.LEFT
+                y = if (live.atTop) 0 else screenHeight-height
+            }
+            mountWindow(live.root,layout,null)
+            return
+        }
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
         val bubble = listOf(48, 56, 64)[scale]
         val width = min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
@@ -432,9 +467,15 @@ class FloatingOverlayService : Service() {
         // W is one tightly bounded window. Switching topics replaces its child in place.
         // Only capture and teardown remove the window.
         val view = if (expanded) buildPanel(pendingTitle) else buildBubble()
+        mountWindow(view, layout, bounds)
+    }
+
+    private fun mountWindow(view: View, layout: WindowManager.LayoutParams, bounds: OverlayBounds?) {
         val window = controlWindow ?: FrameLayout(overlayContext)
-        window.removeAllViews()
-        window.addView(view, FrameLayout.LayoutParams(-1, -1))
+        if (window.getChildAt(0) !== view) {
+            window.removeAllViews()
+            window.addView(view, FrameLayout.LayoutParams(-1, -1))
+        }
         params = layout
         geometry = bounds
         if (controlWindow == null) {
@@ -527,14 +568,39 @@ class FloatingOverlayService : Service() {
             setOnCheckedChangeListener { _, value -> change(value) }
         }
 
+    private fun startTeaching() {
+        if (stopping || teacher != null || aiBusy) return
+        if (harvest != null || ScreenCaptureService.captureInProgress) {
+            Toast.makeText(this,tr("หยุดงานปัจจุบันก่อนสอนสด","Stop the current session before teaching"),Toast.LENGTH_SHORT).show()
+            return
+        }
+        result = null
+        teacher = LiveTeacher(overlayContext,thai,::showOverlay) { endTeaching() }
+        openOwn(CaptureConsentActivity::class.java,teach = true)
+        if (!captureHidden && teacher?.ready == false) endTeaching(stop = false)
+    }
+
+    private fun endTeaching(stop: Boolean = true) {
+        val live = teacher ?: return
+        teacher = null
+        live.release()
+        if (stop) ScreenCaptureService.stopSession(this)
+        expanded = true
+        menu.dismissEditor()
+        showOverlay()
+    }
+
+    private fun teachAction(content: LinearLayout) {
+        content.line(button(tr("สอน AI สด","Teach live"),primary,::startTeaching)
+            .withIcon(R.drawable.ic_ai).apply { isEnabled = !aiBusy })
+    }
+
     private fun buildScanPage(content: LinearLayout) {
         scanAction(content)
+        teachAction(content)
         content.line(button(tr("ผังมาตรฐาน / ส่งออกข้อมูล","Standard layout / export"), muted) {
             openOwn(LayoutMemoryActivity::class.java)
         }.withIcon(R.drawable.ic_export))
-        content.line(button(tr("สอน AI จากภาพ","Teach AI from image"), muted) {
-            openOwn(AIReviewActivity::class.java)
-        }.withIcon(R.drawable.ic_ai))
         if (result == null) content.note(tr("สแกนในเกมโดยไม่แตะจอ แตะปุ่มหยุดสีแดงเมื่อต้องการส่งออกผล",
             "Read only. Tap the red stop button before exporting the scan."))
         content.line(button(tr("ตั้งค่าสิทธิ์","Permissions"),muted) { openMain() }.withIcon(R.drawable.ic_settings))
@@ -631,6 +697,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun buildAiPage(content: LinearLayout) {
+        teachAction(content)
         val current = VisionBrain.activeVersion() ?: runCatching { VisionReleases(this).current }.getOrNull()
         content.addView(text(tr("AI ที่ใช้อยู่ ", "Active AI ") + (current ?: "…"), 16f).apply {
             setPadding(dp(4), dp(8), 0, 0)
@@ -843,7 +910,8 @@ class FloatingOverlayService : Service() {
         showOverlay()
     }
 
-    private fun openOwn(screen: Class<out android.app.Activity>, debug: Boolean = false, live: Boolean = false) {
+    private fun openOwn(screen: Class<out android.app.Activity>, debug: Boolean = false, live: Boolean = false,
+                        teach: Boolean = false) {
         val intent = Intent(this,screen).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (screen == FlowStudioActivity::class.java || screen == HayDayProfileActivity::class.java ||
             screen == ProfileTransferActivity::class.java)
@@ -851,7 +919,12 @@ class FloatingOverlayService : Service() {
         val capture = screen == CaptureConsentActivity::class.java
         var token = 0L
         if (capture) {
-            if (!live && ScreenCaptureService.requestShot(this,if(debug) CaptureMode.DEBUG else CaptureMode.NORMAL)) return
+            val mode = when {
+                teach -> CaptureMode.TEACH
+                debug -> CaptureMode.DEBUG
+                else -> CaptureMode.NORMAL
+            }
+            if (!live && ScreenCaptureService.requestShot(this,mode)) return
             if (ScreenCaptureService.captureInProgress) {
                 Toast.makeText(this, tr("กำลังขอสิทธิ์หรือแคปภาพอยู่", "Consent or capture already in progress"), Toast.LENGTH_SHORT).show()
                 return
@@ -862,6 +935,7 @@ class FloatingOverlayService : Service() {
                 .putExtra(CaptureConsentActivity.EXTRA_FROM_OVERLAY, true)
                 .putExtra(CaptureConsentActivity.EXTRA_DEBUG_CAPTURE, debug)
                 .putExtra(CaptureConsentActivity.EXTRA_HARVEST, live)
+                .putExtra(CaptureConsentActivity.EXTRA_TEACH, teach)
                 .putExtra(EXTRA_CONSENT_TOKEN, token)
         }
         try {
@@ -980,6 +1054,11 @@ class FloatingOverlayService : Service() {
         fun observe(listener: Listener) { listeners.add(listener) }
         fun unobserve(listener: Listener) { listeners.remove(listener) }
         private fun notifyState() { listeners.toList().forEach { it.onOverlayChanged() } }
+        internal fun liveTeacher(): LiveTeacher? = active?.takeUnless { it.stopping }?.teacher
+        internal fun teachingEnded(owner: LiveTeacher) {
+            val service = active ?: return
+            if (service.teacher === owner && !service.stopping) service.endTeaching(stop = false)
+        }
         internal fun harvestRequest(): HarvestRequest? = active?.takeUnless { it.stopping }?.harvest
         internal fun harvestEnded(request: HarvestRequest, reason: String?) {
             val service = active ?: return
@@ -1013,6 +1092,7 @@ class FloatingOverlayService : Service() {
 
         private const val CHANNEL = "wutflow_overlay"
         private const val NOTIFICATION_ID = 1201
+        private const val ACTION_LIVE_MENU = "com.wutflow.app.overlay.LIVE_MENU"
         private const val ACTION_EMERGENCY = "com.wutflow.app.overlay.EMERGENCY"
         const val EXTRA_PAGE = "com.wutflow.app.overlay.PAGE"
         const val EXTRA_CONSENT_TOKEN = "com.wutflow.app.overlay.CONSENT_TOKEN"
@@ -1022,10 +1102,11 @@ class FloatingOverlayService : Service() {
         fun hasPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
         fun permissionIntent(context: Context) = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:" + context.packageName))
-        fun start(context: Context, debug: Boolean): Boolean {
+        fun start(context: Context, debug: Boolean, liveMenu: Boolean = false): Boolean {
             if (!hasPermission(context)) return false
             return try {
                 context.startForegroundService(Intent(context, FloatingOverlayService::class.java).apply {
+                    if (liveMenu) action = ACTION_LIVE_MENU
                     putExtra(DEBUG_MODE, debug)
                 })
                 true

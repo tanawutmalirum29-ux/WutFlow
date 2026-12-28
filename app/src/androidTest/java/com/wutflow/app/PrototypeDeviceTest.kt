@@ -120,8 +120,32 @@ class PrototypeDeviceTest {
         }
         return error.toDouble() / count.coerceAtLeast(1)
     }
+    private fun verifyUpdateHandoff() {
+        // Exercise FileProvider with disposable fixture bytes. Never launch the installer in CI.
+        val root = File(context.cacheDir,"apk-updates")
+        val pending = File(root,"pending").apply { mkdirs() }
+        val part = File(pending,"provider-fixture.apk").apply { writeText("fixture") }
+        assertTrue(runCatching { AppUpdates.installerFor(context,part) }.isFailure)
+        val file = AppUpdates.retainVerified(root,part,"a".repeat(64))
+        try {
+            val intent = AppUpdates.installerFor(context,file)
+            val uri = requireNotNull(intent.data)
+            assertEquals(Intent.ACTION_VIEW,intent.action)
+            assertEquals("content",uri.scheme)
+            assertEquals(context.packageName+".apkupdate",uri.authority)
+            assertEquals("application/vnd.android.package-archive",intent.type)
+            assertEquals(0,intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+            assertEquals("fixture",context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() })
+            assertTrue("Debug builds cannot install unverified data",runCatching {
+                AppUpdates.installIntent(context,AppUpdates.Downloaded(AppUpdate("10.0.0",999),file,"a".repeat(64)))
+            }.isFailure)
+        } finally { file.delete() }
+    }
+
     @Test fun generalProfiles() {
         try {
+            verifyUpdateHandoff()
             device.setOrientationNatural()
             main(debug = false)
             shot("00-start")
@@ -440,6 +464,74 @@ class PrototypeDeviceTest {
         assertFalse(windows.contains("WutFlow Farm"))
     }
 
+    private fun closeTeaching(window: String) {
+        requireNotNull(device.wait(Until.findObject(By.desc("ปิดโหมดสอน AI และกลับแผง W")), 8_000)).click()
+        findText("สอน AI สด")
+        assertEquals(window,controlWindow())
+        assertTrue("Returns to W and ends the projection",eventually { !ScreenCaptureService.active })
+        assertFalse(device.hasObject(By.desc("พื้นที่สอน AI สด")))
+    }
+
+    private fun teachOnScreen() {
+        val store = CaptureStore(context)
+        val before = store.captureFiles(includeDebug = true).toSet()
+        assertFalse(ReviewInbox(context).enabled())
+        click("สอน AI สด")
+        consent()
+        findText("วาดกรอบ")
+        val window = controlWindow()
+        val canvas = By.desc("พื้นที่สอน AI สด")
+        assertTrue(device.hasObject(canvas))
+        // Touch the Debug tab through the transparent draw surface. The underlying tab must not open.
+        device.click(device.displayWidth * 3/4,device.displayHeight * 14/100)
+        device.waitForIdle(1_000)
+        assertTrue(device.hasObject(canvas))
+        val w = device.displayWidth
+        val h = device.displayHeight
+        // Select the barn in WutFlow's own illustration on this disposable emulator.
+        device.swipe(w*66/100,h*22/100,w*91/100,h*35/100,25)
+        assertTrue(eventually { device.findObject(By.text("ปรับกรอบ"))?.isEnabled == true })
+        shot("00-live-draw")
+        click("ให้ AI ทาย")
+        findText("แก้ชื่อ")
+        shot("00-live-guess")
+        click("แก้ชื่อ")
+        val field = requireNotNull(device.wait(Until.findObject(By.desc("ชื่อวัตถุสด")),8_000))
+        field.text = "Sample barn"
+        click("ใช้ชื่อ")
+        findText("ชื่อที่เลือก • Sample barn")
+        click("บันทึก")
+        findText("บันทึกแล้ว 1 ภาพ • เลือกต่อได้")
+        val saved = requireNotNull(VisionBrain.state).personal.single {
+            it.reviewedPhoto && it.sample.label.th == "Sample barn"
+        }
+        val crop = requireNotNull(BitmapFactory.decodeFile(requireNotNull(saved.image).path))
+        assertTrue(crop.width in 12 until w/2 && crop.height in 12 until h/2)
+        crop.recycle()
+        assertFalse(ReviewInbox(context).enabled())
+        // Request another real projection frame without a second consent or saving the full image.
+        device.swipe(w*66/100,h*22/100,w*91/100,h*35/100,25)
+        click("ให้ AI ทาย")
+        findText("AI ทายว่า Sample barn")
+        shot("00-live-learned")
+        click("ทิ้ง")
+        click("เลื่อนจอ")
+        assertFalse(device.hasObject(canvas))
+        assertEquals(window,controlWindow())
+        shot("00-live-pan")
+        // Only in PAN can the user interact with the app behind W.
+        click("EN")
+        click("ไทย")
+        click("วาดกรอบ")
+        assertTrue(device.hasObject(canvas))
+        assertFalse(findText("ปรับกรอบ").isEnabled)
+        click("สลับขอบ")
+        assertTrue(findText("ให้ AI ทาย").visibleBounds.centerY() < h/2)
+        closeTeaching(window)
+        findText("สแกนทั้งจอ • อ่านภาพ")
+        assertEquals(before, store.captureFiles(includeDebug = true).toSet())
+    }
+
     @Test fun overlayPortraitLandscape() {
         try {
             device.setOrientationNatural()
@@ -480,6 +572,7 @@ class PrototypeDeviceTest {
             assertEquals("WutFlow", panelHandle().text)
             assertEquals(windowId, controlWindow())
             click("สแกน")
+            teachOnScreen()
             panelHandle().click()
             bubble()
             click("Debug")
@@ -885,6 +978,24 @@ class PrototypeDeviceTest {
             assertFalse("Debug PNG excluded from analysis gallery", store.captureFiles().contains(file))
             file.copyTo(File(evidence,"10-debug-captured.png"),overwrite=true)
             assertTrue("Overlay restored after debug", eventually { visibleOverlay() })
+            // Enter teaching from a previous projection, then return to the same tab over a real app.
+            device.setOrientationLeft()
+            assertTrue(eventually { device.displayWidth > device.displayHeight })
+            click("อัปเดต AI")
+            click("สอน AI สด")
+            findText("วาดกรอบ")
+            val live = controlWindow()
+            shot("11-live-landscape")
+            click("ให้ AI ทาย")
+            assertTrue("Search the live screen when there is no manual selection", eventually(65_000) {
+                device.hasObject(By.textStartsWith("พบ ")) || device.hasObject(By.textStartsWith("ไม่พบวัตถุ"))
+            })
+            shot("11-live-scan")
+            click("เลื่อนจอ")
+            assertEquals(target,device.currentPackageName)
+            closeTeaching(live)
+            findText("ตรวจอัปเดต AI")
+            assertEquals(target,device.currentPackageName)
         } finally { cleanup() }
     }
 
