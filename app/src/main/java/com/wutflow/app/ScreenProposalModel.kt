@@ -44,8 +44,9 @@ internal object ScreenProposalModel {
     )
     internal fun probability(features:DoubleArray,hint:ScanHint)=baseline.get(hint).probability(features)
 
-    private data class Component(val x:Int,val y:Int,val w:Int,val h:Int,val area:Int)
-    private fun components(mask:BooleanArray): List<Component> {
+    private data class Component(val x:Int,val y:Int,val w:Int,val h:Int,val area:Int,
+                                 val diagonal:IntArray?=null)
+    private fun components(mask:BooleanArray,diagonal:Boolean=false): List<Component> {
         val queue=IntArray(mask.size)
         val result=mutableListOf<Component>()
         for(i in mask.indices) {
@@ -61,7 +62,17 @@ internal object ScreenProposalModel {
                 if(y>0)add(at-W)
                 if(y<H-1)add(at+W)
             }
-            if(tail>=30)result+=Component(l,t,r-l+1,b-t+1,tail)
+            if(tail>=30) {
+                // Trim the connected component in isometric coordinates: nearby orange signs or
+                // road corners can otherwise enlarge the enclosing rectangle and spoil the crop.
+                val axes=if(diagonal && tail>=600) {
+                    val u=IntArray(tail){ i->queue[i]%W+2*(queue[i]/W) }.apply{sort()}
+                    val v=IntArray(tail){ i->queue[i]%W-2*(queue[i]/W) }.apply{sort()}
+                    val cut=(tail*.02).toInt()
+                    intArrayOf(u[cut],u[tail-1-cut],v[cut],v[tail-1-cut])
+                } else null
+                result+=Component(l,t,r-l+1,b-t+1,tail,axes)
+            }
         }
         return result
     }
@@ -244,15 +255,21 @@ internal object ScreenProposalModel {
         // visually coherent crop patch rather than waiting for small grid windows.
         fun fields(mask:BooleanArray,id:String):List<ScanBox>{
             val merged=if(id=="crop.tomato")morph(mask,3,false) else close(mask,2)
-            return components(merged).filter { c -> c.w in 38..350 && c.h in 20..230 &&
+            return components(merged,id=="crop.field_empty").filter { c -> c.w in 38..350 && c.h in 20..230 &&
                 c.w.toDouble()/c.h in .9..4.5 && c.area>=c.w*c.h*.30
             }.sortedByDescending{it.area}.take(10).flatMap { c ->
+                val iso=if(id=="crop.field_empty")c.diagonal?.let { a ->
+                    val dw=(a[1]-a[0]+a[3]-a[2])*.5
+                    val dh=dw*.5
+                    val fill=c.area/(((a[1]-a[0])*(a[3]-a[2])*.25).coerceAtLeast(1.0))
+                    if(fill in .62..1.30 && dw in 38.0..350.0)workBox((a[0]+a[2])*.5,(a[0]-a[3])*.25,dw,dh,ScanHint.FIELD,frame) else null
+                } else null
                 val wide=if(id=="crop.field_empty")workBox(c.x-.04*c.w,c.y-.20*c.h,1.14*c.w,1.33*c.h,ScanHint.FIELD,frame)
                     else workBox(c.x-.04*c.w,c.y-.06*c.h,1.08*c.w,1.12*c.h,ScanHint.FIELD,frame)
                 val tight=if(id=="crop.field_empty")workBox(c.x.toDouble(),c.y.toDouble(),c.w.toDouble(),c.h.toDouble(),ScanHint.FIELD,frame)
                     else workBox(c.x+.02*c.w,c.y+.02*c.h,.96*c.w,.96*c.h,ScanHint.FIELD,frame)
-                listOfNotNull(wide,tight).map{it.copy(expectedId=id)}.filter { b ->
-                    id!="crop.field_empty" || PlantVision.isSoil(frame,OverlayPoint(b.x+b.w/2,b.y+b.h/2),b.w,b.h)
+                listOfNotNull(iso,tight,wide).map{it.copy(expectedId=id)}.filter { b ->
+                    id!="crop.field_empty" || PlantVision.isBedSoil(frame,OverlayPoint(b.x+b.w/2,b.y+b.h/2),b.w,b.h)
                 }
             }.distinct()
         }
@@ -260,10 +277,14 @@ internal object ScreenProposalModel {
         val wheat=fields(wheatField,"crop.wheat")
         val tomato=fields(tomatoField,"crop.tomato")
         // Interleave across crop types and groups so empty fields are not starved.
+        // Take one crop per distinct visible bed first, not three variants of the first bed.
+        val uniqueSoil=mutableListOf<ScanBox>()
+        for(b in soil)if(uniqueSoil.none{it.sameObject(b)})uniqueSoil+=b
         val fieldFirst=buildList {
-            val lists=listOf(soil,wheat,tomato)
+            addAll(uniqueSoil)
+            val lists=listOf(wheat,tomato,soil.filter{it !in uniqueSoil})
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))for(list in lists)list.getOrNull(i)?.let{add(it)}
-        }.take(30)
+        }.take(40)
         // Broad color-separated components provide proposals for other known types
         // instead of forcing all first checks to start in a center-first grid.
         val regions=components(close(foreground,1)).filter { c ->

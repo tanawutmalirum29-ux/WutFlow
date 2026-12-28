@@ -28,7 +28,12 @@ object PlantVision {
         return PlantScan(points,empty,seeds,pickerVisible)
     }
 
-    internal fun isSoil(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int): Boolean {
+    internal fun isSoil(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int): Boolean = soilTexture(f,p,w,h,false)
+
+    /** Separate read-only bed check tolerates small occlusions from ornaments/clouds. */
+    internal fun isBedSoil(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int): Boolean = soilTexture(f,p,w,h,true)
+
+    private fun soilTexture(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int,bed:Boolean): Boolean {
         var earth = 0
         var samples = 0
         var plant = 0
@@ -42,7 +47,9 @@ object PlantVision {
             var turns = 0
             for (col in -12..12) {
                 if (abs(col)+abs(row)*2 > 12) continue
-                val c = f.rgb[(p.y+row*h/16)*f.w+p.x+col*w/36]
+                val x=p.x+col*w/36; val y=p.y+row*h/16
+                if(x !in 0 until f.w || y !in 0 until f.h) continue
+                val c = f.rgb[y*f.w+x]
                 val r = c shr 16 and 255
                 val g = c shr 8 and 255
                 val b = c and 255
@@ -61,7 +68,8 @@ object PlantVision {
             }
             if (high-low >= 21 && turns >= 2) ridged++
         }
-        return earth*100 >= samples*78 && plant*100 < samples*3 && ridged >= 3
+        return samples>=64 && earth*100 >= samples*(if(bed)75 else 78) &&
+            plant*100 < samples*(if(bed)12 else 3) && ridged >= 3
     }
 
     internal fun selected(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int): Boolean {

@@ -81,4 +81,20 @@ class ScreenProposalModelTest {
         val hits=ScreenProposalModel.propose(HarvestFrame(640,360,pixels)).filter{it.hint==ScanHint.SILO}
         assertTrue(hits.any { it.x<525 && it.right>525 && it.y<35 && it.bottom>=100 })
     }
+    @Test fun sixBedsWithOrthogonalFurrowsAndLocalObstructionStayDistinct() {
+        val pixels=IntArray(640*360){0x65ad36}
+        val centers=listOf(135 to 78,315 to 78,495 to 78,135 to 223,315 to 223,495 to 223)
+        for((cx,cy) in centers)for(y in cy-43..cy+43)for(x in cx-84..cx+84) {
+            if(kotlin.math.abs(x-cx)/84.0+kotlin.math.abs(y-cy)/43.0<=1)
+                pixels[y*640+x]=if(((x+2*y)/4)%2==0)0xb5622a else 0x994819
+        }
+        // Green ornament and a bright overlay across one bed, with furrows still visible.
+        for(y in 70..82)for(x in 103..115)pixels[y*640+x]=0x65ad36
+        val boxes=ScreenProposalModel.propose(HarvestFrame(640,360,pixels)).filter {
+            it.hint==ScanHint.FIELD && it.expectedId=="crop.field_empty"
+        }
+        for((x,y) in centers)assertTrue("Visible bed at $x,$y",boxes.any { b ->
+            x in b.x until b.right && y in b.y until b.bottom && b.w in 110..200 && b.h in 55..110
+        })
+    }
 }

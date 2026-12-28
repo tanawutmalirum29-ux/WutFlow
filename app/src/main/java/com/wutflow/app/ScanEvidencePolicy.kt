@@ -4,7 +4,7 @@ package com.wutflow.app
  * independent, type-specific shape anchor or multi-anchor layout corroborates
  * the top visual result. Never infer a name from position alone. */
 internal object ScanEvidencePolicy {
-    fun verify(box:ScanBox,result:Neighbors,thresholds:Thresholds):Candidate? {
+    fun verify(box:ScanBox,result:Neighbors,thresholds:Thresholds,fieldStructure:Boolean=false):Candidate? {
         val best=result.best ?: return null
         if(best.category !in setOf("machine","building","animal","product","crop"))return null
         if(box.hint==ScanHint.LAYOUT && box.expectedId!=best.id &&
@@ -17,7 +17,8 @@ internal object ScanEvidencePolicy {
         val candidate=result.choices.firstOrNull { it.label.id==best.id } ?: return null
         val runnerUp=result.choices.firstOrNull { it.label.id!=best.id }
         val independent=box.hint in setOf(ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO) ||
-            (box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId==best.id) ||
+            (box.hint==ScanHint.LAYOUT && box.strongLayout && (box.expectedId==best.id ||
+                box.expectedId=="crop.*" && best.id=="crop.field_empty" && fieldStructure)) ||
             (box.hint==ScanHint.FIELD && box.expectedId==best.id)
         val wellSeparated=runnerUp!=null && result.choices.firstOrNull()?.label?.id==best.id &&
             candidate.cosine-runnerUp.cosine>=maxOf(.10,thresholds.margin)

@@ -318,7 +318,7 @@ internal class ScreenObjectScan(
         val priority=followed.filterNot { it.visible }.sortedBy { it.verified }.take(minOf(12,budget))
         val boxes=priority.map { it.match.box }.toMutableList()
         fun covered(b:ScanBox)=followed.any {
-            it.match.box.sameObject(b) && !(b.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.FIELD) &&
+            it.match.box.sameObject(b) && !(b.expectedId?.startsWith("crop.")==true && it.match.label.category!="crop") && !(b.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.FIELD) &&
                 it.match.label.id==(when(b.hint){ScanHint.BAKERY->"machine.bakery";ScanHint.SILO->"building.silo";else->b.expectedId}) && it.match.box.hint!=b.hint)
         }
         for (b in carry) {
@@ -349,7 +349,8 @@ internal class ScreenObjectScan(
             if(m.box !in checked || !m.box.fits(width,height) || mask?.overlaps(m.box)==true) continue
             val previous=followed.firstOrNull { it.match.label.id==m.label.id && sameInstance(it.match,m) }
             if(m.box.hint==ScanHint.NONE && next.count { it.match.box.hint!=ScanHint.NONE && it.match.box.overlaps(m.box) }>=2) continue
-            val conflict=next.any { it.match.box.sameObject(m.box) && it.match.label.id!=m.label.id }
+            val conflict=next.any { it.match.label.id!=m.label.id && it.match.box.sameObject(m.box) &&
+                (!(it.match.label.category=="crop" || m.label.category=="crop") || it.match.box.iou(m.box)>=.65) }
             if(conflict) { next.removeAll { it.match.box.sameObject(m.box) };continue }
             if(m.box.hint in setOf(ScanHint.BAKERY,ScanHint.SILO,ScanHint.FIELD)) {
                 next.removeAll { it.match.label.id==m.label.id && it.match.box.hint!=m.box.hint && sameInstance(it.match,m) }

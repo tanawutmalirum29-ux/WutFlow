@@ -657,7 +657,7 @@ class PrototypeDeviceTest {
         val data=mapOf("reviewed.wfai" to sample,"proposals.json" to proposal.toString().toByteArray(),
             "layout.json" to layout.toString().toByteArray())
         for((name,bytes) in data) inventory.put(name,org.json.JSONObject().put("sha256",bytes.sha256()).put("bytes",bytes.size))
-        original.put("ai_version","1.2.0").put("database_version","1.2.0").put("min_app_version_code",18)
+        original.put("ai_version","9.0.0").put("database_version","9.0.0").put("min_app_version_code",18)
         val manifest=original.toString().toByteArray()
         val sig=java.security.Signature.getInstance("SHA256withECDSA").apply {
             initSign(key.private);update(manifest)
@@ -669,7 +669,7 @@ class PrototypeDeviceTest {
         val repo=VisionReleases(context,fetch={url,offset,consume->
             val name=url.substringAfterLast('/')
             val bytes=when(name) {
-                "latest-v3.json" -> """{"schema":3,"version":"1.2.0","min_app_version_code":18}""".toByteArray()
+                "latest-v3.json" -> """{"schema":3,"version":"9.0.0","min_app_version_code":18}""".toByteArray()
                 "manifest.json" -> manifest
                 "manifest.sig" -> sig
                 "reviewed.wfai" -> if(corrupt) sample.copyOf().apply { this[0]=(this[0].toInt() xor 1).toByte() } else sample
@@ -678,20 +678,20 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         },fixtureKey=key.public.encoded,fixtureCache=cache)
         try {
-            assertEquals("1.2.0",repo.latest())
+            assertEquals("9.0.0",repo.latest())
             assertEquals(repo.original,repo.current)
-            assertTrue(runCatching { repo.open("1.2.0",true).close() }.isFailure)
+            assertTrue(runCatching { repo.open("9.0.0",true).close() }.isFailure)
             assertEquals(repo.original,repo.current)
             corrupt=false
-            repo.open("1.2.0",true).use { update ->
+            repo.open("9.0.0",true).use { update ->
                 assertEquals(100,update.reviewed?.size)
                 assertEquals(ScreenProposalModel.baseline,update.proposals)
                 assertEquals(template,update.layout)
-                assertEquals("1.2.0",update.version)
+                assertEquals("9.0.0",update.version)
             }
-            repo.activate("1.2.0")
-            assertEquals("1.2.0",repo.current)
-            repo.open("1.2.0").use { assertEquals(100,it.reviewed?.size) }
+            repo.activate("9.0.0")
+            assertEquals("9.0.0",repo.current)
+            repo.open("9.0.0").use { assertEquals(100,it.reviewed?.size) }
             assertEquals(repo.original,repo.previous)
             repo.activate(repo.original)
             assertEquals(repo.original,repo.current)
@@ -707,12 +707,13 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         })
         try {
-            assertEquals("1.2.0",repo.latest())
-            repo.open("1.2.0",true).use {
-                assertEquals(223,it.reviewed?.size)
+            assertEquals("1.3.0",repo.latest())
+            repo.open("1.3.0").use {
+                assertEquals(293,it.reviewed?.size)
                 assertEquals(23,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
                 assertEquals(FarmLayoutTemplate.starter,it.layout)
             }
+            repo.open("1.2.0",true).use { assertEquals(223,it.reviewed?.size) }
             repo.activate("1.2.0")
             repo.open("1.2.0").use { assertEquals(223,it.reviewed?.size) }
             repo.activate(repo.original)
@@ -725,7 +726,7 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main()
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
-                VisionBrain.state?.bundledReview?.size == 223
+                VisionBrain.state?.bundledReview?.size == 293
             })
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
