@@ -123,6 +123,7 @@ class VisionMemoryActivity : Activity() {
         selected.retainAll(rows.map { it.row }.toSet())
         button(tr("‹ กลับ","‹ Back")) { finish() }
         label(tr("ความจำ AI","AI memory"),24f)
+        button(tr("ผังมาตรฐาน / ส่งออกข้อมูลสแกน","Standard layout / export scan")) { startActivity(Intent(this,LayoutMemoryActivity::class.java)) }
         status = label(data.message.ifEmpty { tr("พร้อมใช้ออฟไลน์","Ready offline") })
         label("MobileNetV3 Small Vision · AI ${release.version} · DB ${release.database}\n" +
             tr("โมเดล","Model")+" ${release.key.version} · ${release.bytes} B · ${DIM}D")

@@ -4,8 +4,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Read-only bounding boxes in analysis pixels. No world coordinates or gesture API. */
-internal enum class ScanHint { NONE, COOP, PRODUCT, BAKERY, OBJECT }
-internal data class ScanBox(val x: Int, val y: Int, val w: Int, val h: Int, val hint: ScanHint=ScanHint.NONE) {
+internal enum class ScanHint { NONE, COOP, PRODUCT, BAKERY, SILO, OBJECT, LAYOUT }
+internal data class ScanBox(val x: Int, val y: Int, val w: Int, val h: Int, val hint: ScanHint=ScanHint.NONE,val expectedId:String?=null) {
     val right get() = x+w
     val bottom get() = y+h
     fun fits(width: Int,height: Int) = w >= 20 && h >= 20 && x >= 0 && y >= 0 && right <= width && bottom <= height
@@ -24,7 +24,7 @@ internal data class ScanBox(val x: Int, val y: Int, val w: Int, val h: Int, val 
         return iou(other) >= .40 || (dx < minOf(w,other.w)*.43 && dy < minOf(h,other.h)*.43)
     }
 }
-internal data class ScanMatch(val box: ScanBox,val label: Identity,val score: Double)
+internal data class ScanMatch(val box: ScanBox,val label: Identity,val score: Double,val vector:FloatArray?=null)
 internal data class ScanBatch(val checked: Int,val matches: List<ScanMatch>)
 
 /** Incremental scanner for reviewed object crops. A crop classifier supplies
@@ -35,7 +35,8 @@ internal class ScreenObjectScan(
     private val classify: (HarvestFrame,List<ScanBox>) -> ScanBatch,
     private val maxChecks: Int = 64,
     private val propose: (HarvestFrame)->List<ScanBox> = { ScreenProposalModel.propose(it) },
-    private val aiVersion: ()->String? = { null }
+    private val aiVersion: ()->String? = { null },
+    private val layout: (List<ScanMatch>,Int,Int)->List<ScanBox> = { _,_,_ -> emptyList() }
 ) {
     private data class Track(val match: ScanMatch,val patch: IntArray,val votes: Int,val verified: Int,val visible: Boolean,val fullBox:ScanBox=match.box)
     private var tracks = emptyList<Track>()
@@ -53,6 +54,7 @@ internal class ScreenObjectScan(
     val remaining get() = pending.size+carry.size
     private var tick = 0
     private var currentVersion:String?=null
+    private var lastLayoutKey:String?=null
     private var width = 0
     private var height = 0
 
@@ -265,7 +267,7 @@ internal class ScreenObjectScan(
         val version=aiVersion()
         if(raw.w!=width || raw.h!=height || version!=currentVersion) {
             currentVersion=version;width=raw.w;height=raw.h
-            tracks=emptyList();carry=emptyList();displayed=emptyList();scene=emptyList();clean=null
+            tracks=emptyList();carry=emptyList();displayed=emptyList();scene=emptyList();clean=null;lastLayoutKey=null
             queue=windows(width,height);pending.clear();pending.addAll(queue)
         }
         val pan=clean?.let { ScreenCameraMotion.estimate(it,raw,mask) }
@@ -303,12 +305,20 @@ internal class ScreenObjectScan(
         if(lastMask!=mask) lastMask?.let { old -> pending.addAll(queue.filter { old.overlaps(it) }) }
         lastMask=mask
         clean=frame
+        val visual=followed.filter { it.visible }.map { it.match }
+        val layoutKey=visual.joinToString(";") { "${it.label.id}:${it.box.x/8},${it.box.y/8},${it.box.w/8},${it.box.h/8}" }
+        if(layoutKey!=lastLayoutKey || pan!=null) {
+            lastLayoutKey=layoutKey
+            val hints=layout(visual,width,height)
+            val rest=pending.toList()
+            pending.clear();pending.addAll(hints);pending.addAll(rest)
+        }
         val budget=if(lastMoving)minOf(12,maxChecks) else maxChecks
         val priority=followed.filterNot { it.visible }.sortedBy { it.verified }.take(minOf(12,budget))
         val boxes=priority.map { it.match.box }.toMutableList()
         fun covered(b:ScanBox)=followed.any {
-            it.match.box.sameObject(b) && !(b.hint==ScanHint.BAKERY &&
-                it.match.label.id=="machine.bakery" && it.match.box.hint!=ScanHint.BAKERY)
+            it.match.box.sameObject(b) && !(b.hint in setOf(ScanHint.BAKERY,ScanHint.SILO) &&
+                it.match.label.id==(if(b.hint==ScanHint.BAKERY) "machine.bakery" else "building.silo") && it.match.box.hint!=b.hint)
         }
         for (b in carry) {
             if(mask?.overlaps(b)!=true && !covered(b) && b !in boxes) {
@@ -334,21 +344,21 @@ internal class ScreenObjectScan(
         carry=boxes.drop(checkedCount).filter { b -> priority.none { it.match.box==b } }
         // Any track explicitly rechecked without the same label is removed.
         val next=followed.filter { it.match.box !in checked }.toMutableList()
-        for(m in batch.matches.sortedWith(compareByDescending<ScanMatch> { it.box.hint==ScanHint.BAKERY }.thenByDescending { it.box.hint!=ScanHint.NONE }.thenByDescending { it.score })) {
+        for(m in batch.matches.sortedWith(compareByDescending<ScanMatch> { it.box.hint in setOf(ScanHint.BAKERY,ScanHint.SILO) }.thenByDescending { it.box.hint!=ScanHint.NONE }.thenByDescending { it.score })) {
             if(m.box !in checked || !m.box.fits(width,height) || mask?.overlaps(m.box)==true) continue
             val previous=followed.firstOrNull { it.match.label.id==m.label.id && sameInstance(it.match,m) }
             if(m.box.hint==ScanHint.NONE && next.count { it.match.box.hint!=ScanHint.NONE && it.match.box.overlaps(m.box) }>=2) continue
             val conflict=next.any { it.match.box.sameObject(m.box) && it.match.label.id!=m.label.id }
             if(conflict) { next.removeAll { it.match.box.sameObject(m.box) };continue }
-            if(m.box.hint==ScanHint.BAKERY) {
-                next.removeAll { it.match.label.id==m.label.id && it.match.box.hint!=ScanHint.BAKERY && sameInstance(it.match,m) }
+            if(m.box.hint in setOf(ScanHint.BAKERY,ScanHint.SILO)) {
+                next.removeAll { it.match.label.id==m.label.id && it.match.box.hint!=m.box.hint && sameInstance(it.match,m) }
             }
             if(next.any { sameInstance(it.match,m) }) continue
             val votes=minOf(2,(previous?.votes ?: 0)+1)
             next+=Track(m,sample(frame,m.box),votes,tick,votes>=2)
         }
         val unique=mutableListOf<Track>()
-        for(t in next.sortedWith(compareByDescending<Track> { it.votes }.thenByDescending { it.match.box.hint==ScanHint.BAKERY }
+        for(t in next.sortedWith(compareByDescending<Track> { it.votes }.thenByDescending { it.match.box.hint in setOf(ScanHint.BAKERY,ScanHint.SILO) }
             .thenByDescending { it.match.box.w*it.match.box.h }.thenByDescending { it.match.score })) {
             if(unique.none { it.match.label.id==t.match.label.id && sameInstance(it.match,t.match) })unique+=t
         }

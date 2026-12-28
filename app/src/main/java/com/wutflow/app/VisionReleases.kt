@@ -14,7 +14,7 @@ import org.json.JSONObject
 internal class VisionRelease(val version: String, val database: String, val key: ModelKey,
                             val global: Knowledge, val thresholds: Thresholds, val bytes: Int,
                             val engine: Embedder, val reviewed:List<VectorSample>?=null,
-                            val proposals:ProposalWeights?=null) : AutoCloseable {
+                            val proposals:ProposalWeights?=null,val layout:FarmLayoutTemplate?=null) : AutoCloseable {
     override fun close() = engine.close()
 }
 
@@ -30,7 +30,7 @@ internal class VisionReleases(private val context: Context,
     private val limits = mapOf("model.tflite" to 10_000_000,"LICENSE" to 100_000,
         "preprocessing.json" to 4096,"thresholds.json" to 4096,"objects.json" to 1_000_000,
         "labels.json" to 4_000_000,"embeddings.bin" to 2048*4*DIM)
-    private val optionalLimits=mapOf("reviewed.wfai" to 10_000_000,"proposals.json" to 8192)
+    private val optionalLimits=mapOf("reviewed.wfai" to 10_000_000,"proposals.json" to 8192,"layout.json" to 32768)
     private fun asset(name: String) = context.assets.open("vision/$name").use { it.readBytes() }
     private val bundled by lazy { JSONObject(asset("manifest.json").decodeToString()) }
     val original get() = bundled.getString("ai_version")
@@ -106,8 +106,9 @@ internal class VisionReleases(private val context: Context,
         require(inventory.keys().asSequence().toSet().let { it.containsAll(limits.keys) &&
             it.all { name -> name in limits || name in optionalLimits } })
         if(optionalLimits.keys.any { inventory.has(it) }) {
-            require(optionalLimits.keys.all { inventory.has(it) } &&
+            require(listOf("reviewed.wfai","proposals.json").all { inventory.has(it) } &&
                 manifest.getInt("min_app_version_code") in 15..BuildConfig.VERSION_CODE)
+            if(inventory.has("layout.json")) require(manifest.getInt("min_app_version_code")>=16)
         } else if (manifest.has("min_app_version_code")) require(manifest.getInt("min_app_version_code")<=BuildConfig.VERSION_CODE)
         val files = (limits + optionalLimits.filterKeys { inventory.has(it) }).mapValues { (name,limit) ->
             val entry = manifest.getJSONObject("files").getJSONObject(name)
@@ -128,6 +129,7 @@ internal class VisionReleases(private val context: Context,
                 sample.label.category in setOf("animal","machine","building","crop","product") })
         } }
         val proposals=files["proposals.json"]?.let { ProposalWeights.decode(it) }
+        val layout=files["layout.json"]?.let { FarmLayoutTemplate.decode(it) }
         val model = files.getValue("model.tflite")
         require(key.checksum == model.sha256())
         val pre = JSONObject(files.getValue("preprocessing.json").decodeToString())
@@ -154,7 +156,7 @@ internal class VisionReleases(private val context: Context,
         try {
             // Reject corrupted/incompatible model before swapping the live interpreter.
             engine.extract(HarvestFrame(32,32,IntArray(32*32) { i -> (i*64513) and 0xffffff }))
-            return VisionRelease(version,database,key,knowledge,thresholds,model.size,engine,reviewed,proposals)
+            return VisionRelease(version,database,key,knowledge,thresholds,model.size,engine,reviewed,proposals,layout)
         } catch(e:Exception) { engine.close();throw e }
     }
 

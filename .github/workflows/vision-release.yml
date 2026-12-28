@@ -2,10 +2,10 @@ name: WutFlow AI package checks
 on:
   pull_request:
     branches: [main]
-    paths: ['wutflow-vision/**','tools/knowledge.py','tools/build_ai_release.py','tools/validate_knowledge.py','tools/proposals-baseline.json','.github/workflows/vision-release.yml']
+    paths: ['wutflow-vision/**','tools/knowledge.py','tools/build_ai_release.py','tools/validate_knowledge.py','tools/proposals-baseline.json','tools/layout-starter.json','tools/review_layout_observations.py','.github/workflows/vision-release.yml']
   push:
     branches: [main]
-    paths: ['wutflow-vision/**','tools/knowledge.py','tools/build_ai_release.py','tools/validate_knowledge.py','tools/proposals-baseline.json','.github/workflows/vision-release.yml']
+    paths: ['wutflow-vision/**','tools/knowledge.py','tools/build_ai_release.py','tools/validate_knowledge.py','tools/proposals-baseline.json','tools/layout-starter.json','tools/review_layout_observations.py','.github/workflows/vision-release.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,6 +35,9 @@ jobs:
           python3 - <<'PY'
           import json, subprocess, sys
           from pathlib import Path
+          sys.path.insert(0,"tools")
+          from knowledge import validate_layout
+          validate_layout(json.loads(Path("tools/layout-starter.json").read_text()))
           root=Path("wutflow-vision")
           for name in ("latest.json","latest-v2.json"):
               p=json.loads((root/name).read_text())

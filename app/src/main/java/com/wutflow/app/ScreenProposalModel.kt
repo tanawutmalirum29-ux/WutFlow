@@ -119,11 +119,13 @@ internal object ScreenProposalModel {
         val roof=BooleanArray(pixels.size)
         val badges=BooleanArray(pixels.size)
         val blue=BooleanArray(pixels.size)
+        val darkSilo=BooleanArray(pixels.size)
         val foreground=BooleanArray(pixels.size)
         for(i in pixels.indices) {
             val p=pixels[i];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
             val mx=maxOf(r,g,b);val mn=minOf(r,g,b)
             roof[i]=mx<120 && mx-mn<42
+            darkSilo[i]=mx<100 && mx-mn<30
             badges[i]=pale(r,g,b)
             blue[i]=b>r+12 && b>g+3 && b<220 && r<155 && g>r-7
             foreground[i]=!(g>r+6 && g>b+8) && mx>45 && (mx-mn>18 || mx>170)
@@ -178,6 +180,19 @@ internal object ScreenProposalModel {
             workBox(c.x-2.25*c.w,c.y-1.25*c.w,5.15*c.w,4.4*c.w,ScanHint.BAKERY,frame)
                 ?.takeIf { it.w>=frame.w*.09 && it.h>=frame.h*.13 }
         }.take(20)
+        // The silo's charcoal oval roof can touch the dark barn in a looser mask.
+        // A stricter roof component and red vertical body below it localize the entire silo.
+        val silos=components(darkSilo).mapNotNull { c ->
+            if(c.w !in 34..105 || c.h !in 16..65 || c.w.toDouble()/c.h !in 1.2..3.2 || c.area<c.w*c.h*.20)return@mapNotNull null
+            val bottom=minOf(H,c.y+c.h+(c.w*1.05).toInt())
+            var red=0;var total=0
+            for(y in c.y+c.h until bottom)for(x in c.x until c.x+c.w) {
+                val p=pixels[y*W+x];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+                total++;if(r>110 && r>g*1.45 && r>b*1.35)red++
+            }
+            if(total==0 || red<total*.18)return@mapNotNull null
+            workBox(c.x-c.w*.08,c.y-c.w*.08,c.w*1.16,c.w*1.88,ScanHint.SILO,frame)
+        }.take(12)
         // Broad color-separated components provide proposals for other known types
         // instead of forcing all first checks to start in a center-first grid.
         val regions=components(close(foreground,1)).filter { c ->
@@ -189,8 +204,8 @@ internal object ScreenProposalModel {
         val secondary=selected.mapNotNull { it.getOrNull(1) }
         val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
         val proposals=if(menu)first.filter { it.hint==ScanHint.PRODUCT }+
-            first.filter { it.hint!=ScanHint.PRODUCT }+ovens+secondary+regions
-            else ovens+first+regions+secondary
+            first.filter { it.hint!=ScanHint.PRODUCT }+silos+ovens+secondary+regions
+            else silos+ovens+first+regions+secondary
         return proposals.distinct()
     }
 }
