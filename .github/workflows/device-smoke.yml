@@ -2,7 +2,7 @@ name: WutFlow independent device checks
 on:
   pull_request:
     branches: [main]
-    paths-ignore: ['wutflow-vision/releases/**','wutflow-vision/latest.json','wutflow-vision/latest-v2.json']
+    paths-ignore: ['wutflow-vision/releases/**','wutflow-vision/latest.json','wutflow-vision/latest-v2.json','wutflow-vision/latest-v3.json']
   workflow_dispatch:
 permissions:
   contents: read

@@ -41,6 +41,7 @@ val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
     inputs.property("aiVersion",visionVersion)
     from(folder) { include(files); into("vision") }
     from(visionRoot.resolve("release-public.der"))
+    from(visionRoot.resolve("release-public-v2.der"))
     into(layout.buildDirectory.dir("visionAssets"))
     doFirst {
         files.forEach { check(folder.resolve(it).isFile) { "Missing AI file $it" } }
@@ -61,7 +62,15 @@ val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
     }
 }
 
+// Test the exact signed release through the installed Android verifier, without network.
+val aiReleaseTestAssets = tasks.register<Sync>("prepareAiReleaseTestAssets") {
+    from(visionRoot.resolve("releases/1.2.0")) { into("ai-1.2.0") }
+    from(visionRoot.resolve("latest-v3.json")) { into("ai-1.2.0") }
+    into(layout.buildDirectory.dir("aiReleaseTestAssets"))
+}
+
 android {
+    sourceSets["androidTest"].assets.srcDir(layout.buildDirectory.dir("aiReleaseTestAssets").get().asFile)
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("visionAssets").get().asFile)
 
     namespace = "com.wutflow.app"
@@ -72,8 +81,8 @@ android {
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.6.6"
+        versionCode = 18
+        versionName = "0.6.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
@@ -105,6 +114,7 @@ android {
 
 tasks.configureEach {
     if (name == "preBuild") dependsOn(visionAssets)
+    if (name == "mergeDebugAndroidTestAssets") dependsOn(aiReleaseTestAssets)
     if (name == "preReleaseBuild" || name == "packageRelease" || name == "bundleRelease" || name == "assembleRelease") {
         dependsOn(verifyReleaseSigning)
     }

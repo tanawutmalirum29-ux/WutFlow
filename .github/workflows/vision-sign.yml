@@ -1,8 +1,5 @@
 name: Prepare signed AI release
 on:
-  push:
-    branches: [main]
-    paths: ['tools/ai-release-request.json']
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,9 +16,8 @@ jobs:
         run: python3 -m pip install -r tools/requirements-vision.txt
       - name: Sign complete AI release using the existing pinned AI key
         env:
-          AI_KEY_B64: ${{ secrets.WUTFLOW_VISION_KEY_BASE64 }}
-          AI_KEY_PEM: ${{ secrets.WUTFLOW_VISION_KEY_PEM }}
-          LEGACY_AI_KEY: ${{ secrets.VISION_KEY }}
+          AI_KEY_B64: ${{ secrets.WUTFLOW_VISION_V2_KEY_BASE64 }}
+          AI_KEY_PEM: ${{ secrets.WUTFLOW_VISION_V2_KEY_PEM }}
         run: |
           set -euo pipefail
           umask 077
@@ -31,22 +27,20 @@ jobs:
             printf '%s' "$AI_KEY_B64" | base64 --decode > "$key"
           elif [[ -n "${AI_KEY_PEM:-}" ]]; then
             printf '%s' "$AI_KEY_PEM" > "$key"
-          elif [[ -n "${LEGACY_AI_KEY:-}" ]]; then
-            printf '%s' "$LEGACY_AI_KEY" > "$key"
           else
-            echo "::error::Existing WutFlow AI signing key is not configured in this repository. Set WUTFLOW_VISION_KEY_BASE64 or WUTFLOW_VISION_KEY_PEM securely; never replace the pinned key."
+            echo "::error::WutFlow AI v2 signing key is not configured. Use the existing offline signer or securely configure WUTFLOW_VISION_V2_KEY_BASE64/PEM. Never replace the pinned key."
             exit 1
           fi
-          unset AI_KEY_B64 AI_KEY_PEM LEGACY_AI_KEY
+          unset AI_KEY_B64 AI_KEY_PEM
           openssl pkey -in "$key" -pubout -outform DER -out "$RUNNER_TEMP/ai-signing-public.der" 2>/dev/null
-          cmp "$RUNNER_TEMP/ai-signing-public.der" wutflow-vision/release-public.der
+          cmp "$RUNNER_TEMP/ai-signing-public.der" wutflow-vision/release-public-v2.der
           version=$(python3 -c 'import json;print(json.load(open("tools/ai-release-request.json"))["version"])')
           mincode=$(python3 -c 'import json;print(json.load(open("tools/ai-release-request.json"))["min_app_version_code"])')
           db=$(python3 -c 'import json;print(json.load(open("tools/ai-release-request.json"))["database_version"])')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$mincode" =~ ^[0-9]+$ ]]
           test ! -e "wutflow-vision/releases/$version"
           mkdir -p ai-distribution
-          cp wutflow-vision/release-public.der ai-distribution/
+          cp wutflow-vision/release-public-v2.der ai-distribution/
           python3 tools/build_ai_release.py "$version" wutflow-vision/releases/1.1.0/model.tflite \
             wutflow-vision/releases/1.1.0 --key "$key" --root ai-distribution --database-version "$db" \
             --thresholds wutflow-vision/releases/1.1.0/thresholds.json \
@@ -54,7 +48,7 @@ jobs:
               app/src/main/assets/knowledge/reviewed-occlusion.wfai app/src/main/assets/knowledge/field-silo-reviewed.wfai \
             --proposals tools/proposals-baseline.json --layout tools/layout-starter.json --min-app-code "$mincode"
           python3 tools/validate_knowledge.py "ai-distribution/releases/$version"
-          rm -f ai-distribution/release-public.der
+          rm -f ai-distribution/release-public-v2.der
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: WutFlow-AI-signed-${{ github.sha }}
@@ -62,4 +56,4 @@ jobs:
           retention-days: 14
           path: |
             ai-distribution/releases/
-            ai-distribution/latest-v2.json
+            ai-distribution/latest-v3.json
