@@ -36,7 +36,7 @@ class LauncherPreferencesTest {
             launch.click()
             requireNotNull(device.wait(Until.findObject(By.descContains("WutFlow เปิดแผงควบคุม")),15_000)).click()
             assertTrue(device.wait(Until.hasObject(By.text("เทียบซูม 2 ภาพ")),15_000))
-            assertTrue(device.hasObject(By.text("กรอบแปลงใหญ่")))
+            assertTrue(!device.hasObject(By.text("กรอบแปลงใหญ่")))
         } finally {
             instrumentation.runOnMainSync { FloatingOverlayService.stop(context) }
             for ((store,old) in before) {

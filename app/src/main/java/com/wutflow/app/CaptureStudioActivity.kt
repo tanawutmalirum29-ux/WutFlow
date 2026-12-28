@@ -1,16 +1,17 @@
 package com.wutflow.app
 
+import com.wutflow.app.WutStyle.actionStyle
+import com.wutflow.app.WutStyle.information
+import com.wutflow.app.WutStyle.toolbar
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Bundle
-import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -48,7 +49,7 @@ class CaptureStudioActivity : Activity() {
     @Volatile private var generation = 0
     private var busy = false
     @Volatile private var dead = false
-    private val ink = Color.rgb(16,38,33)
+    private val ink = WutStyle.ink
     private var crop = NormalizedRoi.FULL
     private var roi = NormalizedRoi.FULL
     private fun dp(n:Int) = (n*resources.displayMetrics.density+.5f).toInt()
@@ -60,38 +61,25 @@ class CaptureStudioActivity : Activity() {
     }
     private fun button(label: String, primary: Boolean = false, destructive: Boolean = false, click: () -> Unit) = Button(this).apply {
         text = label
-        isAllCaps = false
-        minimumWidth = 0
-        minWidth = 0
-        minHeight = dp(48)
-        setTextColor(when {
-            destructive -> Color.rgb(143, 37, 31)
-            primary -> Color.WHITE
-            else -> ink
-        })
-        backgroundTintList = ColorStateList.valueOf(when {
-            destructive -> Color.rgb(255, 229, 224)
-            primary -> Color.rgb(30, 121, 83)
-            else -> Color.rgb(216, 238, 226)
-        })
+        actionStyle(primary, destructive)
+        textSize = 14f
         setOnClickListener { click() }
     }
     private fun toast(s:String) = Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store=CaptureStore(this)
-        val root = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(12),dp(12),dp(24)); setBackgroundColor(0xfff1f6f2.toInt()) }
+        val root = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),dp(12),dp(12),dp(24)); setBackgroundColor(WutStyle.canvas) }
         val scroller = ScrollView(this).apply {
             fitsSystemWindows = true
             isFillViewport = true
             addView(root)
         }
         setContentView(scroller)
-        root.addView(line("Screen Capture Studio",23f))
-        root.addView(line("แคปปกติจะซ่อน W และกรอบเพื่อใช้ตรวจภาพ แคป Debug จะเก็บทั้งสองอย่างไว้ดูตำแหน่ง ภาพทั้งหมดเก็บในเครื่อง"))
+        root.addView(toolbar("Screen Capture Studio", "กลับ"))
+        root.addView(line("แคปปกติซ่อน W เพื่อใช้ตรวจภาพ ส่วนภาพ Debug จะติด W และเก็บแยกไว้ในเครื่อง",14f).information())
         val actions = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
-        fun actionSize() = LinearLayout.LayoutParams(0, -2, 1f)
-        actions.addView(button("กลับ") { finish() }, actionSize())
+        fun actionSize() = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2),dp(6),dp(2),dp(6)) }
         actions.addView(button("แคปหน้าจอ", primary = true) {
             // Return to the prior screen after consent; the W overlay is the
             // recommended entrypoint for capturing a different application.
@@ -101,7 +89,7 @@ class CaptureStudioActivity : Activity() {
         actions.addView(button("รีเฟรช") { loadGallery() }, actionSize())
         root.addView(actions)
         root.addView(button("หยุดสิทธิ์แคปภาพ") { ScreenCaptureService.stopSession(this) })
-        status=line(CaptureStore.status(this))
+        status=line(CaptureStore.status(this)).information()
         root.addView(status)
         gallery=Spinner(this)
         root.addView(line("คลังภาพที่อนุญาต"))
@@ -288,7 +276,7 @@ private class CapturePreview(context: android.content.Context,
         p.style=Paint.Style.FILL
     }
     override fun onDraw(c:Canvas) {
-        c.drawColor(0xff142520.toInt())
+        c.drawColor(WutStyle.ink)
         val b=bitmap ?: return
         val r=pictureRect()
         c.drawBitmap(b,null,r,p)

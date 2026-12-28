@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.WindowManager
-import java.util.concurrent.atomic.AtomicReference
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -61,6 +60,18 @@ class PrototypeDeviceTest {
     private fun visibleOverlay(): Boolean =
         device.executeShellCommand("dumpsys window windows").lineSequence()
             .any { it.contains("Window{") && it.contains("WutFlow Floating") }
+    private fun panelHandle(): UiObject2 = requireNotNull(device.wait(
+        Until.findObject(By.desc("WutFlow • ลากย้าย / แตะย่อ")), 8_000))
+
+    // Check the actual WindowManager identity, not just how many buttons are visible.
+    private fun controlWindow(): String {
+        val windows = device.executeShellCommand("dumpsys window windows")
+        val ids = Regex("""Window\{(\S+) [^}\n]*WutFlow Floating\}""")
+            .findAll(windows).map { it.groupValues[1] }.toSet()
+        assertEquals("Exactly one floating control window", 1, ids.size)
+        return ids.single()
+    }
+
     private fun bubble(): UiObject2 = device.wait(
         Until.findObject(By.descContains("WutFlow เปิดแผงควบคุม")), 8_000)
         ?: error("Floating W bubble not accessible on emulator: " + device.currentPackageName + "; window=" + visibleOverlay())
@@ -140,60 +151,47 @@ class PrototypeDeviceTest {
                 assertTrue("External fixture visible", eventually { device.currentPackageName == fixture.component?.packageName })
             }
             device.setOrientationLeft()
-            assertTrue("Farm setup requires a landscape foreground", eventually {
+            assertTrue("Use a landscape foreground", eventually {
                 device.displayWidth > device.displayHeight
             })
             assertFalse(HarvestAccess.foreground())
             device.waitForIdle(2_500)
             openBubble()
-            findText("ผังฟาร์ม")
+            findText("สแกน")
+            val firstWindow = controlWindow()
+            val handleBounds = panelHandle().visibleBounds
             click("อัปเดต AI")
             findText("AI ที่ใช้อยู่ 1.6.2")
             assertTrue(findText("ตรวจอัปเดต AI").isEnabled)
             shot("00-floating-ai-update")
-            click("‹ กลับ")
-            findText("ผังฟาร์ม")
-            assertTrue("Still landscape immediately before setup", device.displayWidth > device.displayHeight)
+            assertEquals(firstWindow, controlWindow())
+            assertEquals(handleBounds, panelHandle().visibleBounds)
+            click("สแกน")
+            findText("สแกนทั้งจอ • อ่านภาพ")
+            assertFalse(device.hasObject(By.text("ตรวจอัปเดต AI")))
+            assertEquals(firstWindow, controlWindow())
+            assertTrue("Still landscape before scanning", device.displayWidth > device.displayHeight)
             assertFalse(device.hasObject(By.text("Flow Studio")))
             assertFalse(device.hasObject(By.text("ครอบป้าย")))
             shot("00-general-window")
-            click("เครื่องมือผังแบบเดิม")
-            findText("บันทึกขอบจอ")
-            shot("00-setup")
-            click("บันทึกขอบจอ")
-            findText("บันทึกขอบคอกวัว")
-            assertTrue(device.wait(Until.hasObject(By.descStartsWith("Plot corner ")),6_000))
-            shot("00-fence")
-            click("บันทึกขอบคอกวัว")
-            findText("บันทึกกริดข้าว 1 ช่อง")
-            shot("00-tile")
-            click("บันทึกกริดข้าว 1 ช่อง")
-            findText("บันทึกแปลงนาใหญ่")
-            shot("00-field")
-            click("บันทึกแปลงนาใหญ่")
-            findText("สร้างกริดและจำภาพ")
+            assertNoGrid()
+            click("สแกนทั้งจอ • อ่านภาพ")
+            findText("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")
             assertFalse(ScreenCaptureService.active)
-            shot("00-grid-preview")
-            click("WutFlow • ลากย้าย / แตะย่อ")
-            bubble()
-            shot("00-grid-pass-through")
-            openBubble()
-            click("ย้อนกลับ")
-            findText("บันทึกแปลงนาใหญ่")
-            click("บันทึกแปลงนาใหญ่")
-            click("ยกเลิก")
+            assertEquals(firstWindow, controlWindow())
             click("โปรไฟล์")
             findText("เก็บเกี่ยวอัตโนมัติ")
             device.wait(Until.findObject(By.descStartsWith("เลือกโปรไฟล์ • ")), 5_000)!!.click()
             click("ข้าวสาลี • กลางจอ")
             // Reopening W must retain the selection, even on a reused emulator.
+            shot("00-profiles")
             val beforeRepeat = findText("เก็บต่อเนื่อง").isChecked
             click("เก็บต่อเนื่อง")
             click("เก็บเกี่ยวอัตโนมัติ")
             findText("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")
             assertFalse(ScreenCaptureService.active)
             assertFalse(HarvestAccess.foreground())
-            click("WutFlow • ลากย้าย / แตะย่อ")
+            panelHandle().click()
             openBubble()
             findText("ข้าวสาลี • กลางจอ   ▾")
             assertEquals(!beforeRepeat,findText("เก็บต่อเนื่อง").isChecked)
@@ -214,10 +212,10 @@ class PrototypeDeviceTest {
             findText("กดตรวจเวอร์ชันเพื่อรับรายการครั้งแรก")
             shot("00-offline-catalog")
             device.pressBack()
-            scrollTo("คลังภาพอ้างอิงฟาร์ม")
-            click("คลังภาพอ้างอิงฟาร์ม")
-            findText("+ เพิ่มจุดอ้างอิงในเกม")
-            shot("00-private-library")
+            scrollTo("ผลสแกน")
+            click("ผลสแกน")
+            findText("ผังฟาร์มมาตรฐาน")
+            shot("00-scan-history")
         } finally { cleanup() }
     }
 
@@ -423,75 +421,14 @@ class PrototypeDeviceTest {
         } finally { root.deleteRecursively() }
     }
 
-    private fun verifyFarmOverlay() {
-        val display = requireNotNull(context.getSystemService(android.hardware.display.DisplayManager::class.java)
-            ?.getDisplay(android.view.Display.DEFAULT_DISPLAY))
-        val base = context.createDisplayContext(display)
-        val ui = if (android.os.Build.VERSION.SDK_INT >= 30)
-            base.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null) else base
-        val manager = requireNotNull(ui.getSystemService(WindowManager::class.java))
-        val w = device.displayWidth
-        val h = device.displayHeight
-        val view = LivePlotViewport(w,h,0,0,w,h)
-        val farm = FarmPlan(requireNotNull(FieldGrid.begin(WheatGrid.tile,view)),w.toDouble()/h)
-            .mark(FarmCell(1,-3),Place.HOUSE)!!
-        val pose = FarmPose(.08,-.12)
-        val hit = AtomicReference<FarmCell?>()
-        lateinit var layer: FarmOverlay
-        instrumentation.runOnMainSync {
-            layer = FarmOverlay(ui, manager, view, true) { hit.set(it) }
-            layer.update(farm,FarmReading(pose,null,null,true,24,false),emptySet(),emptySet())
-            layer.show(false)
+    private fun assertNoGrid() {
+        listOf("กริด", "ตั้งค่าผังใหม่", "เครื่องมือผังแบบเดิม", "กรอบแปลงใหญ่",
+            "Debug • กรอบแปลงเดียว", "กู้ผังเมื่อเปิด W", "คลังกรอบแปลง / Calibration").forEach {
+            assertFalse("Removed action visible: $it", device.hasObject(By.text(it)))
         }
-        try {
-            assertTrue(eventually { layer.isAttachedToWindow && layer.width > 0 })
-            fun passThrough() = (layer.layoutParams as WindowManager.LayoutParams).flags and
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0
-            assertTrue(passThrough())
-            // Being attached does not mean SurfaceFlinger has presented this translucent frame.
-            // Look for the green-blue field outline in the actual composited display.
-            val screen = view.pixel(pose.project(farm.field.at(0.0,0.0)))
-            assertTrue("Visible grid in Android screenshot",eventually {
-                val image = BitmapFactory.decodeFile(shot("02a-locked-grid").path)
-                try {
-                    var outline = 0
-                    for (y in maxOf(0,screen.y-h/3) until minOf(image.height,screen.y+h/3) step 2)
-                        for (x in maxOf(0,screen.x-w/4) until minOf(image.width,screen.x+w/4) step 2) {
-                            val rgb = image.getPixel(x,y)
-                            val red = rgb shr 16 and 255
-                            val green = rgb shr 8 and 255
-                            val blue = rgb and 255
-                            if (green-red > 76 && blue-red > 55 && green > 135) outline++
-                        }
-                    outline > 80
-                } finally { image.recycle() }
-            })
-            instrumentation.runOnMainSync { layer.show(true) }
-            instrumentation.waitForIdleSync()
-            assertFalse(passThrough())
-            val center = view.pixel(pose.project(farm.field.at(0.0,0.0)))
-            device.click(center.x,center.y)
-            assertTrue("Cell ID survives camera shift",eventually { hit.get() == FarmCell(0,0) })
-            val block = AtomicReference<Set<FarmCell>?>()
-            instrumentation.runOnMainSync { layer.rangePicked = { block.set(it) } }
-            val far = view.pixel(pose.project(farm.field.at(2.0,1.0)))
-            device.swipe(center.x,center.y,far.x,far.y,18)
-            val expected = FarmSelection.rectangle(FarmCell(0,0),FarmCell(2,1))
-            assertTrue("Drag groups cells in world space",eventually { block.get()==expected })
-            instrumentation.runOnMainSync { layer.show(false) }
-            assertTrue(passThrough())
-        } finally { instrumentation.runOnMainSync { layer.hide() } }
-    }
-
-    @Test fun gridSelectionOnAndroid() {
-        try {
-            main(debug = false)
-            device.setOrientationLeft()
-            assertTrue(eventually { device.displayWidth > device.displayHeight })
-            device.waitForIdle(2_500)
-            verifyFarmOverlay()
-            verifyAnchorStorage()
-        } finally { cleanup() }
+        val windows = device.executeShellCommand("dumpsys window windows")
+        assertFalse(windows.contains("WutFlow Plot Outline"))
+        assertFalse(windows.contains("WutFlow Farm"))
     }
 
     @Test fun overlayPortraitLandscape() {
@@ -499,13 +436,36 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main(debug = false)
             findText("เปิด W และเข้าเกม")
+            context.getSharedPreferences("floating_overlay", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("resume_farm", true).putInt("grid_opacity", 70).apply()
+            assertNoGrid()
             shot("00-general-home")
             click("เปิด W และเข้าเกม")
             assertTrue("General W visible", eventually { visibleOverlay() })
             openBubble()
-            findText("ผังฟาร์ม")
+            findText("สแกน")
+            assertNoGrid()
             shot("00-general-panel")
-            click("WutFlow • ลากย้าย / แตะย่อ")
+            val windowId = controlWindow()
+            click("ตั้งค่า")
+            findText("เปลี่ยนหัวข้อ")
+            shot("00-settings")
+            click("เปลี่ยนหัวข้อ")
+            val title = requireNotNull(device.wait(Until.findObject(By.desc("ชื่อหัวแผง")), 8_000))
+            title.text = "Farm 01"
+            click("บันทึกชื่อ")
+            assertEquals("Farm 01", panelHandle().text)
+            assertEquals(windowId, controlWindow())
+            panelHandle().click()
+            openBubble()
+            assertEquals("Farm 01", panelHandle().text)
+            click("เปลี่ยนหัวข้อ")
+            click("คืนชื่อ WutFlow")
+            assertEquals("WutFlow", panelHandle().text)
+            assertEquals(windowId, controlWindow())
+            click("สแกน")
+            panelHandle().click()
+            bubble()
             click("Debug")
             assertTrue("Changing modes closes W", eventually { !visibleOverlay() })
             click("เปิดหน้าต่างลอย")
@@ -532,28 +492,27 @@ class PrototypeDeviceTest {
             device.setOrientationLeft()
             assertTrue(eventually { device.displayWidth > device.displayHeight })
             device.waitForIdle(1_000)
-            verifyFarmOverlay()
             migrationAndDraft()
             verifyAnchorStorage()
             verifyOfflineClassifier()
             openBubble()
-            click("กรอบแปลงใหญ่")
-            assertTrue(eventually { device.executeShellCommand("dumpsys window windows").contains("WutFlow Plot Outline") })
-            shot("02b-field")
-            openBubble()
-            findText("เก็บจริง 1 รอบ")
-            click("ล็อกผังกับเกม")
-            assertTrue(eventually { device.hasObject(By.textContains("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")) })
+            findText("แคป Debug • ติด W")
+            val debugId = controlWindow()
+            assertNoGrid()
+            shot("02b-capture-landscape")
+            click("เครื่องมือ")
+            findText("เลือกแอปเป้าหมาย")
+            assertNoGrid()
+            assertEquals(debugId,controlWindow())
+            click("เลือกแอปเป้าหมาย")
+            click("ตั้งค่า")
+            findText("เปลี่ยนหัวข้อ")
+            assertEquals(debugId,controlWindow())
+            click("จับภาพ")
+            click("สแกนทั้งจอ • อ่านภาพ")
+            findText("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")
             assertFalse(ScreenCaptureService.active)
-            click("ตรวจปลูก • ข้าวสาลี")
-            assertTrue(eventually { device.hasObject(By.textContains("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")) })
-            assertFalse(ScreenCaptureService.active)
-            click("ตรวจภาพสด")
-            consent()
-            assertTrue("Read-only result",eventually(20_000) { device.hasObject(By.textContains("ไม่ได้แตะ")) })
-            assertTrue(device.hasObject(By.textContains("ดินว่าง")))
-            assertFalse(ScreenCaptureService.active)
-            shot("02c-field-result")
+            shot("02c-scan-guard")
         } finally { cleanup() }
     }
 
@@ -572,8 +531,14 @@ class PrototypeDeviceTest {
             assertTrue("Disposable emulator launcher visible", eventually { device.currentPackageName != context.packageName })
             device.waitForIdle(1_000)
             openBubble()
+            val debugWindow = controlWindow()
+            click("เครื่องมือ")
+            findText("เลือกแอปเป้าหมาย")
+            shot("03-debug-tools")
+            click("จับภาพ")
+            assertEquals(debugWindow, controlWindow())
             val capture = findText("แคปปกติ • ซ่อน W")
-            val header = findText("WutFlow • ลากย้าย / แตะย่อ")
+            val header = panelHandle()
             val headerRect = Rect(header.visibleBounds)
             val overlaid = shot("04-overlay-on-target")
             val store = CaptureStore(context)
@@ -667,7 +632,7 @@ class PrototypeDeviceTest {
         try {
             device.setOrientationNatural()
             main()
-            // Flow Studio is below the capture card. Scroll just until visible.
+            shot("07-debug-home")
             repeat(4) {
                 if (device.hasObject(By.text("เปิด Flow Studio"))) return@repeat
                 device.swipe(device.displayWidth / 2, (device.displayHeight * .8).toInt(),
@@ -848,6 +813,7 @@ class PrototypeDeviceTest {
                 main()
             } finally { ScanLayoutJournal.clear() }
             assertFalse(device.hasObject(By.text("จำลอง")))
+            assertNoGrid()
             scrollTo("ตั้งค่า Hay Day")
             click("ตั้งค่า Hay Day")
             click("วิเคราะห์ภาพ Hay Day ที่บันทึกไว้")
@@ -885,14 +851,15 @@ class PrototypeDeviceTest {
             click("เปิดหน้าต่างลอย")
             assertTrue(eventually { visibleOverlay() })
             openBubble()
-            click("Debug • กรอบแปลงเดียว")
-            assertTrue("Live calibration outline attached", eventually {
-                device.executeShellCommand("dumpsys window windows").contains("WutFlow Plot Outline")
-            })
-            assertTrue("External fixture app visible", eventually { device.currentPackageName != context.packageName })
-            shot("09-debug-live-outline")
+            click("เครื่องมือ")
+            assertNoGrid()
+            requireNotNull(device.wait(Until.findObject(By.textStartsWith("กลับแอป")), 8_000)).click()
+            assertTrue("External fixture app visible", eventually { device.currentPackageName == target })
             openBubble()
-            click("แคป Debug • ติด W/กรอบ")
+            click("จับภาพ")
+            assertNoGrid()
+            shot("09-debug-on-target")
+            click("แคป Debug • ติด W")
             consent()
             val store=CaptureStore(context)
             assertTrue("Real debug capture stored", eventually(20_000) {

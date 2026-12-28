@@ -3,7 +3,6 @@ package com.wutflow.app
 import kotlin.math.abs
 import kotlin.math.hypot
 
-internal data class LearnedObject(val cell: FarmCell, val anchor: VisualAnchor, val pictures: List<ReferencePicture>)
 
 /** Used exclusively while the user-confirmed object is visible and every W window is detached. */
 internal class FarmLearning {

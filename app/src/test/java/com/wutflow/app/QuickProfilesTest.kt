@@ -6,7 +6,18 @@ import org.junit.Test
 class QuickProfilesTest {
     @Test fun defaultProfilesHaveDistinctIds() {
         assertEquals(QuickProfile.defaults.size, QuickProfile.defaults.distinctBy { it.id }.size)
-        assertTrue(QuickProfile.defaults.all { it is QuickProfile.Harvest })
+        assertEquals(listOf(HarvestArea.screen, HarvestArea.center),
+            QuickProfile.defaults.map { (it as QuickProfile.Harvest).area })
+    }
+
+    @Test fun rejectOldLocationsBeforeStartingLiveCapture() {
+        val retired = HarvestArea.screen.copy(id = "redfinger-160x90")
+        val calibrated = HarvestArea.center.copy(centers = listOf(CalibrationPoint(500000, 400000)))
+        for (area in listOf(retired, calibrated)) {
+            for (mode in HarvestMode.entries) {
+                assertThrows(IllegalArgumentException::class.java) { HarvestRequest(area, false, true, mode) }
+            }
+        }
     }
 
     @Test fun savedProfilesRequireACompleteReadOnlyImageFlow() {

@@ -1,9 +1,11 @@
 package com.wutflow.app
 
+import com.wutflow.app.WutStyle.actionStyle
+import com.wutflow.app.WutStyle.toolbar
+
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
@@ -28,7 +30,7 @@ class ZoomCheckActivity : Activity() {
     private var reference: CropRegion? = null
     private var motion: Motion? = null
     private fun say(message: String,warning: Boolean=false) {
-        hint.setTextColor(if (warning) Color.rgb(153,54,12) else Color.rgb(19,69,54))
+        hint.setTextColor(if (warning) Color.rgb(153,54,12) else WutStyle.ink)
         hint.text = message
         (hint.parent as ScrollView).scrollTo(0,0)
     }
@@ -41,33 +43,19 @@ class ZoomCheckActivity : Activity() {
         }
         val outer = FrameLayout(this).apply {
             fitsSystemWindows = true
-            setBackgroundColor(Color.rgb(241,246,242))
+            setBackgroundColor(WutStyle.canvas)
             addView(root,-1,-1)
         }
         setContentView(outer)
-        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         fun action(title: String,primary: Boolean=false,click: ()->Unit) = Button(this).apply {
-            isAllCaps = false
             text = title
-            minHeight = dp(48)
-            setTextColor(if (primary) Color.WHITE else Color.rgb(16,58,42))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(if (primary) Color.rgb(19,109,83) else Color.rgb(216,238,226))
-            }
+            actionStyle(primary)
             setOnClickListener { click() }
         }
-        bar.addView(action(tr("กลับ","Back")) { finish() })
-        bar.addView(TextView(this).apply {
-            text = tr("เทียบซูมจาก 2 ภาพ","Compare zoom")
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(19,69,54))
-        },LinearLayout.LayoutParams(0,-2,1f))
-        root.addView(bar)
+        root.addView(toolbar(tr("เทียบซูมจาก 2 ภาพ","Compare zoom"), tr("กลับ","Back")))
         hint = TextView(this).apply { textSize=15f; setPadding(0,dp(6),0,dp(6)) }
         root.addView(ScrollView(this).apply { addView(hint) },-1,dp(86))
-        image = FrameLayout(this).apply { setBackgroundColor(Color.rgb(19,43,38)) }
+        image = FrameLayout(this).apply { setBackgroundColor(WutStyle.ink) }
         root.addView(image,LinearLayout.LayoutParams(-1,0,1f))
         choose = action("",true) {
             val next = view?.box()

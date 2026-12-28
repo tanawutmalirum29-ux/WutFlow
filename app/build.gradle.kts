@@ -74,6 +74,9 @@ val aiReleaseTestAssets = tasks.register<Sync>("prepareAiReleaseTestAssets") {
 }
 
 android {
+    // Legacy map fixtures exercise upgrades only. Never ship them in the app.
+    sourceSets["test"].kotlin.srcDir("src/sharedTest/java")
+    sourceSets["androidTest"].kotlin.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].assets.srcDir(layout.buildDirectory.dir("aiReleaseTestAssets").get().asFile)
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("visionAssets").get().asFile)
 
@@ -85,8 +88,8 @@ android {
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 24
-        versionName = "0.7.2"
+        versionCode = 25
+        versionName = "0.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

@@ -1,10 +1,8 @@
 package com.wutflow.app
 
-import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
-import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -202,29 +200,5 @@ object CalibrationJson {
                 val s=p.getJSONObject(i);s.exact("point","elapsedMs");CalibrationSample(parsePoint(s.getJSONObject("point")),s.integer("elapsedMs"))
             },CalibrationPathKind.valueOf(o.string("pathKind")),o.integer("rows"),o.integer("columns"),
             CalibrationAxis.valueOf(o.string("axis")),o.integer("startCorner"))
-    }
-}
-
-/** Single app-private metadata file. Overlay and image editor share update(),
- * which serializes read-modify-write so a concurrent viewport is not lost.
- */
-class CalibrationStore(context:Context){
-    private val data=File(context.filesDir,"plot-calibration-v1.json")
-    companion object{private val gate=Any()}
-    fun load():CalibrationBook=synchronized(gate){read()}
-    fun save(book:CalibrationBook)=synchronized(gate){write(book)}
-    fun update(transform:(CalibrationBook)->CalibrationBook):CalibrationBook=synchronized(gate){
-        val changed=transform(read());write(changed);changed
-    }
-    private fun read():CalibrationBook{
-        if(!data.isFile)return CalibrationBook()
-        require(data.length()<=CalibrationValidation.MAX_FILE_BYTES){"Calibration metadata too large"}
-        return CalibrationJson.decode(data.readText(Charsets.UTF_8))?:error("Invalid calibration metadata")
-    }
-    private fun write(book:CalibrationBook){
-        val json=CalibrationJson.encode(book)
-        val temp=File(data.parentFile,"plot-calibration-v1.tmp")
-        try{temp.writeText(json,Charsets.UTF_8);check(temp.renameTo(data)){"Calibration save failed"}}
-        finally{temp.delete()}
     }
 }

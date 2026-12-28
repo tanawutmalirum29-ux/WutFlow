@@ -3,14 +3,11 @@ package com.wutflow.app
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /** Coordinates are relative to the game display inside Android. */
 data class HarvestArea(val id: String, val name: String, val quad: CalibrationQuad, val aspect: Double? = null,
-    val centers: List<CalibrationPoint> = emptyList(), val tileWidth: Double = 0.0, val tileHeight: Double = 0.0,
-    val lattice: FieldGrid? = null) {
+    val centers: List<CalibrationPoint> = emptyList(), val tileWidth: Double = 0.0, val tileHeight: Double = 0.0) {
     fun title(thai: Boolean) = when (this) {
-        redfinger -> if (thai) "ข้าวสาลี • 160×90" else "Wheat • 160×90"
         screen -> if (thai) "ข้าวสาลี • ทั้งแปลง" else "Wheat • visible field"
         center -> if (thai) "ข้าวสาลี • กลางจอ" else "Wheat • center"
         else -> name
@@ -29,47 +26,6 @@ data class HarvestArea(val id: String, val name: String, val quad: CalibrationQu
         }
         val screen = HarvestArea("visible", "", rectangle(125000,130000,875000,855000))
         val center = HarvestArea("middle", "", rectangle(300000,240000,700000,780000))
-        val redfinger = HarvestArea("redfinger-160x90", "", screen.quad, 1280.0/720.0)
-    }
-}
-
-/** Four measured corners, clockwise from the top. The anchor is a position, not a command to tap it. */
-object WheatGrid {
-    val tile = CalibrationQuad(listOf(
-        CalibrationPoint(382031,669444), // (489,482) on 1280×720
-        CalibrationPoint(445313,734722), // (570,529)
-        CalibrationPoint(384375,794444), // (492,572)
-        CalibrationPoint(320313,723611)  // (410,521)
-    ))
-
-    private val grid = FieldGrid(tile)
-    fun point(width: Int,height: Int,col: Int,row: Int, field: FieldGrid = grid): OverlayPoint {
-        val p = field.at(col.toDouble(),row.toDouble())
-        return OverlayPoint((p.x*width.toDouble()/1_000_000).roundToInt(),(p.y*height.toDouble()/1_000_000).roundToInt())
-    }
-
-    fun route(w: Int,h: Int,field: FieldGrid = grid,ripe: (Int,Int) -> Boolean): List<OverlayPoint> {
-        if (abs(w.toDouble()/h/(1280.0/720.0)-1) > .04) return emptyList()
-        val points = ArrayList<OverlayPoint>()
-        var reverse = false
-        for (row in -14..14) {
-            val line = ArrayList<OverlayPoint>()
-            for (col in -14..14) {
-                val p = point(w,h,col,row,field)
-                if (p.x !in w/8 until w*7/8 || p.y !in h*13/100 until h*85/100 || !ripe(p.x,p.y)) continue
-                // Check a cross inside this diamond. Empty neighbors must stay out of the path.
-                val dx = max(1,w/80)
-                val dy = max(1,h/72)
-                val votes = listOf(ripe(p.x-dx,p.y),ripe(p.x+dx,p.y),ripe(p.x,p.y-dy),ripe(p.x,p.y+dy))
-                if (votes.count { it } >= 3) line.add(p)
-            }
-            if (line.isNotEmpty()) {
-                if (reverse) line.reverse()
-                points += line
-                reverse = !reverse
-            }
-        }
-        return points.take(22)
     }
 }
 
@@ -92,7 +48,7 @@ object HarvestVision {
     fun inspect(frame: HarvestFrame, area: HarvestArea): WheatPatch? {
         val w = frame.w
         val h = frame.h
-        if (w <= h || h < 140 || !CalibrationGeometry.valid(area.quad)) return null
+        if (area.centers.isNotEmpty() || w <= h || h < 140 || !CalibrationGeometry.valid(area.quad)) return null
         val tile = max(4,h/60)
         val cols = w/tile
         val rows = h/tile
@@ -131,9 +87,7 @@ object HarvestVision {
         }
         val queue = IntArray(mask.size)
         val offsets = intArrayOf(-cols,-1,1,cols)
-        val clusters = IntArray(mask.size)
         var best = IntArray(0)
-        val calibrated = area.centers.isNotEmpty()
         for (start in mask.indices) {
             if (!mask[start]) continue
             var head = 0
@@ -150,32 +104,15 @@ object HarvestVision {
                     if (mask[next]) { mask[next] = false; queue[end++] = next }
                 }
             }
-            val minimumArea = if (calibrated) .0025 else .007
+            val minimumArea = .007
             if (end*tile*tile < w*h*minimumArea || texture*5 < end) continue
             val group = queue.copyOf(end)
             val spanX = group.maxOf { it%cols } - group.minOf { it%cols }
             val spanY = group.maxOf { it/cols } - group.minOf { it/cols }
             if (spanX < 5 || spanY < 4 || end*3 < (spanX+1)*(spanY+1)) continue
-            for (idx in group) clusters[idx] = start+1
             if (end > best.size) best = group
         }
         if (best.isEmpty()) return null
-        val indices = mutableSetOf<Int>()
-        if (calibrated) {
-            val byCluster = mutableMapOf<Int,Int>()
-            area.centers.forEachIndexed { i,p ->
-                val x = (p.x*w/1e6).roundToInt()
-                val y = (p.y*h/1e6).roundToInt()
-                if (x !in 0 until cols*tile || y !in 0 until rows*tile) return@forEachIndexed
-                val group = clusters[(y/tile)*cols+x/tile]
-                if (group > 0 && wheat(frame.rgb[y*w+x])) {
-                    indices += i
-                    byCluster[group] = (byCluster[group] ?: 0)+1
-                }
-            }
-            val target = byCluster.maxByOrNull { it.value }?.key ?: return null
-            best = clusters.indices.filter { clusters[it] == target }.toIntArray()
-        }
         val left = best.minOf { it%cols }
         val right = best.maxOf { it%cols }
         val top = best.minOf { it/cols }
@@ -186,19 +123,6 @@ object HarvestVision {
         val cy = top+(bottom-top)*3/5
         val center = point(best.minBy { abs(it%cols-cx)+abs(it/cols-cy) })
         val tool = sickle(frame,left*tile,top*tile,(right+1)*tile,(bottom+1)*tile)
-        if (area.id == HarvestArea.redfinger.id || area.centers.isNotEmpty()) {
-            val ripe = BooleanArray(mask.size)
-            for (index in best) ripe[index] = true
-            fun mature(x: Int,y: Int) = x in 0 until cols*tile && y in 0 until rows*tile &&
-                ripe[(y/tile)*cols+x/tile] && wheat(frame.rgb[y*w+x])
-            val route = if (area.centers.isEmpty()) WheatGrid.route(w,h,area.lattice ?: FieldGrid(WheatGrid.tile),::mature) else {
-                // Only generated centers of the saved grid are eligible, never imported gesture paths.
-                area.centers.map { p -> OverlayPoint((p.x*w/1e6).roundToInt(),(p.y*h/1e6).roundToInt()) }
-                    .filter { mature(it.x,it.y) }.distinct().take(22)
-            }
-            val first = route.minByOrNull { abs(it.x-center.x)+abs(it.y-center.y) } ?: return null
-            return WheatPatch(first,best.size,route,tool,indices)
-        }
         val path = ArrayList<OverlayPoint>()
         val stride = max(2,(bottom-top+8)/9)
         var reverse = false

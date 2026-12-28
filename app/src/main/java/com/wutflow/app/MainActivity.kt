@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.wutflow.app.WutStyle.styleButton
 
 class MainActivity : Activity() {
     // Activity.getPreferences() uses the fully-qualified class name in suffixed APKs.
@@ -53,12 +54,10 @@ class MainActivity : Activity() {
 
     private var observed = ObservedFarm()
     private var scroll: ScrollView? = null
-    private val ink = Color.rgb(16, 38, 33)
-    private val green = Color.rgb(30, 121, 83)
-    private val subtle = Color.rgb(83, 108, 98)
-    private val cream = Color.rgb(241, 246, 242)
+    private val ink = WutStyle.ink
+    private val primary = WutStyle.primary
+    private val subtle = WutStyle.muted
     private val white = Color.WHITE
-    private val softGreen = Color.rgb(216, 238, 226)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -181,15 +180,8 @@ class MainActivity : Activity() {
     private fun button(value: String, active: Boolean = false, action: () -> Unit): Button =
         Button(this).apply {
             text = value
-            isAllCaps = false
-            textSize = 13f
-            minHeight = dp(48)
-            minimumHeight = dp(48)
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(dp(7), dp(8), dp(7), dp(8))
-            background = shape(if (active) green else softGreen, 10)
-            setTextColor(if (active) white else ink)
+            textSize = 14f
+            styleButton(if (active) primary else WutStyle.soft, if (active) white else ink)
             setOnClickListener { action() }
         }
     private fun LinearLayout.addCell(view: View, weight: Float = 1f, last: Boolean = false) {
@@ -199,7 +191,7 @@ class MainActivity : Activity() {
     }
     private fun card(parent: LinearLayout, title: String, body: LinearLayout.() -> Unit) {
         val c = column().apply {
-            background = shape(white)
+            background = shape(white, 18).apply { setStroke(dp(1), WutStyle.line) }
             setPadding(dp(14), dp(14), dp(14), dp(14))
             addBlock(label(title, 17f, ink, true), 9)
             body()
@@ -209,7 +201,7 @@ class MainActivity : Activity() {
     private fun render(keepScroll: Boolean = true) {
         val previousY = if (keepScroll) scroll?.scrollY ?: 0 else 0
         val root = column().apply {
-            setBackgroundColor(cream)
+            setBackgroundColor(WutStyle.canvas)
             // targetSdk 36 draws edge-to-edge. Protect every control from system bars/cutouts.
             setOnApplyWindowInsetsListener { view, insets ->
                 if (Build.VERSION.SDK_INT >= 30) {
@@ -224,149 +216,121 @@ class MainActivity : Activity() {
             }
         }
         val ui = LauncherViews(this, thai)
-        val header = ui.header(debug, {
+        val config = resources.configuration
+        val wide = config.screenWidthDp >= 680 && config.fontScale < 1.4f
+        val margin = dp(maxOf(16, (config.screenWidthDp - if (wide) 980 else 520) / 2))
+        val frame = ScrollView(this).apply { isFillViewport = true }
+        scroll = frame
+        val body = column().apply { setPadding(margin, 0, margin, dp(18)) }
+        body.addBlock(ui.header(debug, wide, {
             thai = !thai
             settings.edit().putBoolean("thai", thai).apply()
             render()
-        }, ::changeMode)
-        val config = resources.configuration
-        val compact = config.screenHeightDp < 500 || config.fontScale > 1.4f
-        val frame = ScrollView(this).apply { isFillViewport = true }
-        scroll = frame
-        val body = column()
-        (if (compact) body else root).addBlock(header, 0)
-        val margin = maxOf(16, (config.screenWidthDp - 520) / 2)
-        val content = column().apply { setPadding(dp(margin), dp(2), dp(margin), dp(12)) }
-        body.addBlock(content, 0)
+        }, ::changeMode), 0)
         frame.addView(body, android.widget.FrameLayout.LayoutParams(-1, -2))
         root.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
-        if (debug) {
-            val nav = row()
-            listOf(tr("หน้าหลัก", "Home"), tr("โปรไฟล์", "Profile"), tr("ระบบ", "System")).forEachIndexed { i, name ->
-                nav.addCell(button(name, page == i) { page = i; render(false) }, last = i == 2)
-            }
-            content.addBlock(nav, 12)
-            when (page) {
-                0 -> home(content)
-                1 -> profile(content)
-                else -> diagnostics(content)
-            }
-        } else {
-            content.addBlock(ui.banner(), 14)
-            val running = FloatingOverlayService.isRunning()
-            card(content, tr("ผังฟาร์มและ AI", "Farm map and AI") + "  ·  " + BuildConfig.VERSION_NAME) {
-                addBlock(label(tr("แตะ W → สแกนทั้งจอ AI อ่านสิ่งที่เห็นและกรอบจะติดตามภาพเมื่อเลื่อน ผังมาตรฐานช่วยหาวัตถุข้างเคียง ไม่ต้องตั้งกริด",
-                    "Tap W → Scan screen. AI reads visible objects and tracks them as you pan. Standard layout helps locate neighbors; no grid setup required."), 15f, subtle), 14)
-                addBlock(button(if (running) tr("กลับเข้า Hay Day", "Return to Hay Day")
-                    else tr("เปิด W และเข้าเกม", "Open W and game"), true) {
-                    if (running) enterGame() else startOverlay()
-                }.apply { isEnabled = !startingOverlay }, 0)
-                addBlock(button(tr("ความจำ AI","AI memory")) {
-                    startActivity(Intent(this@MainActivity,VisionMemoryActivity::class.java))
-                })
-                addBlock(button(tr("อัปเดตแอป WutFlow","Update WutFlow app")) {
-                    startActivity(Intent(this@MainActivity,AppUpdateActivity::class.java))
-                })
-                if (running) addBlock(button(tr("ปิดหน้าต่าง W", "Close W")) {
-                    FloatingOverlayService.stop(this@MainActivity)
-                }, 0)
-            }
-            card(content, tr("เตรียมเครื่องครั้งแรก", "First-time setup")) {
-                val overlay = FloatingOverlayService.hasPermission(this@MainActivity)
-                val access = HarvestAccess.connected
-                addBlock(label((if (overlay) "✓  " else "1.  ") + tr("แสดง W เหนือเกม", "Display W over the game"), 15f, ink, true))
-                if (!overlay) addBlock(button(tr("อนุญาตหน้าต่างลอย", "Allow overlay")) { requestPermission() })
-                addBlock(label((if (access) "✓  " else "2.  ") + tr("การช่วยเหลือพิเศษ • WutFlow", "Accessibility • WutFlow"), 15f, ink, true))
-                addBlock(label(tr("W ตรวจว่า Hay Day อยู่ด้านหน้าและวิเคราะห์ภาพสดในเครื่อง สแกนและผังมาตรฐานอ่านภาพเท่านั้น ส่งออกข้อมูลเมื่อคุณกดเอง เครื่องมือเก็บหรือปลูกเป็นเมนูแยก",
-                    "W reads visible objects locally when Hay Day is in front. Scan and standard layout are read-only; export only on request. Harvest and sow tools are separate."), 13f, subtle))
-                addBlock(button(tr("ตั้งค่าการช่วยเหลือพิเศษ", "Accessibility settings")) {
-                    runCatching { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                        .onFailure { Toast.makeText(this@MainActivity, tr("เปิดการตั้งค่า Android ด้วยตนเอง", "Open Android settings manually"), Toast.LENGTH_LONG).show() }
-                }, 0)
-            }
-            content.addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
-                startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
-            })
-            content.addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
-                startActivity(Intent(this,AnchorLibraryActivity::class.java))
-            })
-            content.addBlock(label(tr("ใช้ใน Android เครื่องเดียวกับเกม • การเล่นอัตโนมัติอาจทำให้บัญชีเกมถูกระงับ",
-                "Install on the same Android device as the game. Automation may result in account suspension."), 13f, subtle))
+        when {
+            debug && page == 1 -> profile(body)
+            debug && page == 2 -> diagnostics(body)
+            else -> home(body, ui, wide)
         }
-        if(debug)content.addBlock(button(tr("อัปเดตแอป WutFlow","Update WutFlow app")+" • "+BuildConfig.VERSION_NAME) {
-            startActivity(Intent(this,AppUpdateActivity::class.java))
-        })
+        if (debug) root.addBlock(ui.nav(page) { page = it; render(false) }, 0)
         setContentView(root)
         root.requestApplyInsets()
         frame.post { frame.scrollTo(0, previousY) }
     }
 
-    private fun home(parent: LinearLayout) {
-        card(parent, tr("หน้าต่างลอย W", "Floating W")) {
-            val allowed = FloatingOverlayService.hasPermission(this@MainActivity)
-            val running = FloatingOverlayService.isRunning()
-            addBlock(label(if (running) tr("เปิดหน้าต่างลอยแล้ว", "Floating panel is running")
-                else if (allowed) tr("อนุญาตแล้ว • ยังไม่เปิด", "Permission granted • not running")
-                else tr("ต้องอนุญาตให้แสดงเหนือแอปอื่นก่อน", "Allow display over other apps first"), 14f, subtle))
-            addBlock(button(tr("ตั้งค่าสิทธิ์หน้าต่างลอย", "Overlay permission")) {
+    private fun home(body: LinearLayout, ui: LauncherViews, wide: Boolean) {
+        val launch = column()
+        val tools = column()
+        if (wide) {
+            body.addBlock(row().apply {
+                gravity = Gravity.TOP
+                addView(launch, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(16) })
+                addView(tools, LinearLayout.LayoutParams(0, -2, 1f))
+            })
+        } else {
+            body.addBlock(launch, 0)
+            body.addBlock(tools, 0)
+        }
+        val running = FloatingOverlayService.isRunning()
+        val allowed = FloatingOverlayService.hasPermission(this)
+        val access = HarvestAccess.connected
+        val action = when {
+            debug && running -> tr("หยุดหน้าต่างลอย", "Stop floating W")
+            debug -> tr("เปิดหน้าต่างลอย", "Start floating W")
+            running -> tr("กลับเข้า Hay Day", "Return to Hay Day")
+            else -> tr("เปิด W และเข้าเกม", "Open W and game")
+        }
+        launch.addBlock(ui.banner(debug, running, action, !startingOverlay) {
+            when {
+                !running -> startOverlay()
+                debug -> FloatingOverlayService.stop(this)
+                else -> enterGame()
+            }
+        }, 10)
+        if (!debug && running) launch.addBlock(button(tr("ปิดหน้าต่าง W", "Close W")) {
+            FloatingOverlayService.stop(this)
+        }.apply { setTextColor(WutStyle.rose) })
+
+        if (debug) {
+            launch.addBlock(ui.row(tr("ตั้งค่าสิทธิ์หน้าต่างลอย", "Overlay permission"), R.drawable.ic_settings,
+                if (allowed) tr("อนุญาตแล้ว", "Allowed") else tr("ยังไม่อนุญาต", "Permission needed"), allowed) {
                 requestPermission()
             })
-            addBlock(button(if (running) tr("หยุดหน้าต่างลอย", "Stop floating W")
-                else tr("เปิดหน้าต่างลอย", "Start floating W"), true) {
-                if (running) FloatingOverlayService.stop(this@MainActivity)
-                else startOverlay()
-            }.apply { isEnabled = !startingOverlay }, 0)
+            debugTools(tools, ui)
+        } else {
+            tools.addBlock(label(tr("เครื่องมือด่วน", "Quick tools"), 18f, ink, true))
+            tools.addBlock(row().apply {
+                addCell(ui.shortcut(tr("สอน AI", "Teach AI"), R.drawable.ic_ai, 0) { open(AIReviewActivity::class.java) })
+                addCell(ui.shortcut(tr("ความจำ AI", "AI memory"), R.drawable.ic_archive, 1) { open(VisionMemoryActivity::class.java) })
+                addCell(ui.shortcut(tr("ผลสแกน", "Scans"), R.drawable.ic_scan, 2) { open(LayoutMemoryActivity::class.java) })
+                addCell(ui.shortcut(tr("คลังข้อมูลเกม", "Library"), R.drawable.ic_game, 3) { open(GameLibraryActivity::class.java) }, last = true)
+            }, 16)
+            tools.addBlock(label(tr("สิทธิ์ที่ต้องใช้", "Permissions") + "   " + listOf(allowed, access).count { it } + "/2",
+                18f, ink, true))
+            tools.addBlock(ui.row(tr("แสดง W เหนือเกม", "Display W over game"), R.drawable.ic_profiles,
+                if (allowed) tr("อนุญาตแล้ว", "Allowed") else tr("อนุญาตหน้าต่างลอย", "Allow overlay"), allowed) {
+                requestPermission()
+            })
+            tools.addBlock(ui.row(tr("การช่วยเหลือพิเศษ", "Accessibility"), R.drawable.ic_settings,
+                if (access) tr("เชื่อมต่อ WutFlow แล้ว", "WutFlow connected") else tr("ตั้งค่าการช่วยเหลือพิเศษ", "Accessibility settings"), access) {
+                runCatching { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    .onFailure { Toast.makeText(this, tr("เปิดการตั้งค่า Android ด้วยตนเอง", "Open Android settings manually"), Toast.LENGTH_LONG).show() }
+            }, 12)
         }
-        card(parent, tr("ผังฟาร์ม", "Farm map")) {
-            addBlock(button(tr("เทียบซูมจาก 2 ภาพ","Compare zoom from 2 images"),true) {
-                startActivity(Intent(this@MainActivity,ZoomCheckActivity::class.java))
-            })
-            addBlock(button(tr("คลังข้อมูลเกม","Game library")) {
-                startActivity(Intent(this@MainActivity,GameLibraryActivity::class.java))
-            })
-            addBlock(button(tr("ความจำ AI","AI memory")) {
-                startActivity(Intent(this@MainActivity,VisionMemoryActivity::class.java))
-            })
-            addBlock(button(tr("คลังภาพอ้างอิงฟาร์ม","Farm anchor library")) {
-                startActivity(Intent(this@MainActivity,AnchorLibraryActivity::class.java))
-            })
+        tools.addBlock(ui.row(tr("อัปเดตแอป WutFlow", "Update WutFlow app"), R.drawable.ic_update,
+            tr("รุ่นปัจจุบัน ", "Installed version ") + BuildConfig.VERSION_NAME) { open(AppUpdateActivity::class.java) })
+        if (!debug) tools.addBlock(label(tr("สแกนจะอ่านภาพเมื่อ Hay Day อยู่ด้านหน้า เปิดเก็บเกี่ยวแยกในโปรไฟล์ การเล่นอัตโนมัติอาจทำให้บัญชีถูกระงับ",
+            "Scan reads the screen while Hay Day is in front. Harvest is enabled separately in Profiles. Automation may result in account suspension."), 13f, subtle))
+    }
+
+    private fun open(screen: Class<out Activity>) {
+        startActivity(Intent(this, screen).putExtra("thai", thai))
+    }
+
+    private fun debugTools(tools: LinearLayout, ui: LauncherViews) {
+        fun section(title: String) {
+            tools.addBlock(label(title, 18f, ink, true).apply { setPadding(0, dp(6), 0, 0) })
         }
-        card(parent, tr("Screen Capture Studio", "Screen Capture Studio")) {
-            addBlock(button(tr("สอน AI • ให้ทายก่อน", "Teach AI • review guesses"), true) {
-                startActivity(Intent(this@MainActivity, AIReviewActivity::class.java))
-            })
-            addBlock(label(tr("Android 10 ขึ้นไปบันทึกในแอปและ Pictures/WutFlow", "Android 10+ saves to the app and Pictures/WutFlow."), 14f, subtle))
-            addBlock(button(tr("เปิดคลังภาพและตรวจจับ", "Open capture studio"), true) {
-                startActivity(Intent(this@MainActivity, CaptureStudioActivity::class.java))
-            })
-            addBlock(button(tr("ถ่ายภาพหน้าจอ", "Capture screen")) {
-                if (!ScreenCaptureService.requestShot(this@MainActivity)) startActivity(Intent(this@MainActivity, CaptureConsentActivity::class.java))
-            })
-            addBlock(button(tr("หยุดสิทธิ์แคปภาพ","End capture session")) { ScreenCaptureService.stopSession(this@MainActivity) })
-            addBlock(button(tr("คลังกรอบแปลง / Calibration", "Plot calibration library")) {
-                startActivity(Intent(this@MainActivity, PlotCalibrationActivity::class.java).putExtra("thai", thai))
-            }, 0)
+        fun link(title: String, icon: Int, action: () -> Unit) {
+            tools.addBlock(ui.row(title, icon, action = action), 5)
         }
-        card(parent, tr("Flow Studio", "Flow Studio")) {
-            addBlock(label(tr("สร้างขั้นตอนตรวจภาพ กำหนดเงื่อนไข และทดสอบทีละขั้น", "Build and test image checks and conditions step by step."), 14f, subtle))
-            addBlock(button(tr("เปิด Flow Studio", "Open Flow Studio"), true) {
-                startActivity(Intent(this@MainActivity, FlowStudioActivity::class.java).putExtra("thai", thai))
-            }, 0)
+        section(tr("ภาพและการทดสอบ", "Capture and testing"))
+        link(tr("เปิดคลังภาพและตรวจจับ", "Open capture studio"), R.drawable.ic_archive) { open(CaptureStudioActivity::class.java) }
+        link(tr("เปิด Flow Studio", "Open Flow Studio"), R.drawable.ic_tools) { open(FlowStudioActivity::class.java) }
+        link(tr("ตั้งค่า Hay Day", "Hay Day settings"), R.drawable.ic_game) { open(HayDayProfileActivity::class.java) }
+        link(tr("ถ่ายภาพหน้าจอ", "Capture screen"), R.drawable.ic_camera) {
+            if (!ScreenCaptureService.requestShot(this)) open(CaptureConsentActivity::class.java)
         }
-        card(parent, tr("เกมและโปรไฟล์", "Games and profiles")) {
-            addBlock(label(tr("กรอกสิ่งที่เห็นหรือใช้คลังภาพช่วยตรวจสอบ เพื่อรับคำแนะนำ ไม่แตะเกมจริง", "Enter observations or inspect captured templates for recommendations. No game input."), 14f))
-            addBlock(button(tr("ตั้งค่า Hay Day", "Hay Day settings"), true) {
-                startActivity(Intent(this@MainActivity, HayDayProfileActivity::class.java).putExtra("thai", thai))
-            })
-            addBlock(button(tr("แชร์ / นำเข้าโปรไฟล์", "Share / import profiles")) {
-                startActivity(Intent(this@MainActivity, ProfileTransferActivity::class.java).putExtra("thai", thai))
-            })
-            addBlock(button(tr("เปิดตัวช่วยวางแผน", "Open observation planner")) { page = 1; render(false) }, 0)
-        }
-        card(parent, tr("ข้อมูลและสิทธิ์", "Privacy and permissions")) {
-            addBlock(label(tr("ตรวจภาพในเครื่อง ไม่มีการส่งภาพฟาร์ม เชื่อมต่อ GitHub เมื่อกดตรวจคลังหรือดาวน์โหลดเท่านั้น", "On-device vision. No game image uploads. Explicit catalog requests contact GitHub."), 14f))
-            addBlock(button(tr("ตรวจสถานะเครื่อง", "View diagnostics")) { page = 2; render(false) }, 0)
-        }
+        link(tr("หยุดสิทธิ์แคปภาพ","End capture session"), R.drawable.ic_power) { ScreenCaptureService.stopSession(this) }
+        link(tr("เทียบซูมจาก 2 ภาพ","Compare zoom from 2 images"), R.drawable.ic_scan) { open(ZoomCheckActivity::class.java) }
+        section(tr("ข้อมูลเกมและ AI", "Game data and AI"))
+        link(tr("สอน AI • ให้ทายก่อน", "Teach AI • review guesses"), R.drawable.ic_ai) { open(AIReviewActivity::class.java) }
+        link(tr("ความจำ AI","AI memory"), R.drawable.ic_archive) { open(VisionMemoryActivity::class.java) }
+        link(tr("คลังข้อมูลเกม","Game library"), R.drawable.ic_game) { open(GameLibraryActivity::class.java) }
+        link(tr("ผังมาตรฐาน / ส่งออกข้อมูล", "Standard layout / export"), R.drawable.ic_export) { open(LayoutMemoryActivity::class.java) }
+        link(tr("แชร์ / นำเข้าโปรไฟล์", "Share / import profiles"), R.drawable.ic_profiles) { open(ProfileTransferActivity::class.java) }
     }
 
     private fun profile(parent: LinearLayout) {
@@ -391,7 +355,7 @@ class MainActivity : Activity() {
                 Advice.FEED -> tr("ตรวจและให้อาหารสัตว์", "Check and feed the animal.")
                 Advice.CHECK_PRODUCTION -> tr("ตรวจวัตถุดิบสำหรับผลิตอาหารสัตว์", "Check ingredients for producing feed.")
                 Advice.NO_CLEAR_TASK -> tr("ยังไม่พบงานที่ชัดเจน", "No clear task from these observations.")
-            }, 17f, green, true))
+            }, 17f, primary, true))
             addBlock(label(tr("หน้านี้ให้คำแนะนำเท่านั้น", "This page provides advice only."), 13f, subtle))
             addBlock(button(tr("ล้างข้อมูล", "Clear observations")) { observed = ObservedFarm(); render(false) }, 0)
         }
@@ -418,12 +382,12 @@ class MainActivity : Activity() {
             addBlock(label("WutFlow ${BuildConfig.VERSION_NAME}"), 0)
         }
         card(parent, tr("สิทธิ์และความเป็นส่วนตัว", "Permissions and privacy")) {
-            addBlock(label(tr("อินเทอร์เน็ต • ใช้เมื่อตรวจคลังหรือดาวน์โหลดจาก GitHub", "Internet • explicit GitHub catalog checks and downloads")))
+            addBlock(label(tr("อินเทอร์เน็ต • ใช้ตรวจอัปเดต ดาวน์โหลด และส่งตัวอย่างที่คุณอนุญาต", "Internet • updates, downloads and examples you choose to share")))
             addBlock(label(tr("จับภาพหน้าจอ: ขออนุญาตครั้งเดียวต่อเซสชัน", "Screen capture: per-session Android consent")))
             addBlock(label(tr("หน้าต่างลอย: ", "Overlay: ") +
                 if (FloatingOverlayService.hasPermission(this@MainActivity)) tr("อนุญาต", "granted") else tr("ยังไม่อนุญาต", "not granted")))
             addBlock(label("Accessibility • " + if (HarvestAccess.connected) tr("พร้อม", "Ready") else tr("ปิดอยู่", "Off")))
-            addBlock(label(tr("ภาพอยู่ในเครื่องและอาจปรากฏในแกลเลอรี ไม่เก็บรหัสผ่าน", "Images stay on this device and may appear in the gallery. No passwords are stored."), 13f, subtle), 0)
+            addBlock(label(tr("ภาพที่แคปอาจปรากฏในแกลเลอรี ตรวจภาพตัดก่อนยืนยันส่งสอน AI", "Captures may appear in the gallery. Check crops before sending them to teach AI."), 13f, subtle), 0)
         }
         card(parent, tr("เครดิตภาพ", "Artwork credits")) {
             addBlock(label("Twemoji v14.0.2 © Twitter, Inc and other contributors • CC BY 4.0\n" +

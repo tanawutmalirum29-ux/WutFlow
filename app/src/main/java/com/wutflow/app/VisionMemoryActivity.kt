@@ -1,5 +1,10 @@
 package com.wutflow.app
 
+import com.wutflow.app.WutStyle.actionStyle
+import com.wutflow.app.WutStyle.information
+import com.wutflow.app.WutStyle.styleButton
+import com.wutflow.app.WutStyle.toolbar
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
@@ -32,8 +37,8 @@ class VisionMemoryActivity : Activity() {
     private lateinit var body: LinearLayout
     private lateinit var status: TextView
     private var busy = false
-    private val green = Color.rgb(19,109,83)
-    private val ink = Color.rgb(20,57,49)
+    private val green = WutStyle.primary
+    private val ink = WutStyle.ink
     private fun dp(n: Int) = (resources.displayMetrics.density*n).toInt()
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun label(value: String, size: Float=15f) = TextView(this).apply {
@@ -43,14 +48,7 @@ class VisionMemoryActivity : Activity() {
     private fun button(value: String, primary: Boolean=false, danger: Boolean=false, action: ()->Unit) {
         body.addView(Button(this).apply {
             text = value
-            isAllCaps = false
-            minimumHeight = dp(48)
-            setPadding(dp(10),dp(8),dp(10),dp(8))
-            setTextColor(if (primary) Color.WHITE else if (danger) Color.rgb(148,45,31) else ink)
-            background = android.graphics.drawable.GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(if (primary) green else if (danger) Color.rgb(255,230,221) else Color.rgb(216,238,226))
-            }
+            actionStyle(primary, danger)
             setOnClickListener { if (!busy) action() }
         },LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(5) })
     }
@@ -68,7 +66,7 @@ class VisionMemoryActivity : Activity() {
         }
         setContentView(ScrollView(this).apply {
             addView(body)
-            setBackgroundColor(Color.rgb(239,247,240))
+            setBackgroundColor(WutStyle.canvas)
             setOnApplyWindowInsetsListener { view,insets ->
                 @Suppress("DEPRECATION")
                 view.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,
@@ -121,10 +119,9 @@ class VisionMemoryActivity : Activity() {
         val release = state.release
         val rows = state.personal
         selected.retainAll(rows.map { it.row }.toSet())
-        button(tr("‹ กลับ","‹ Back")) { finish() }
-        label(tr("ความจำ AI","AI memory"),24f)
+        body.addView(toolbar(tr("ความจำ AI","AI memory"), tr("กลับ","Back")))
         button(tr("ผังมาตรฐาน / ส่งออกข้อมูลสแกน","Standard layout / export scan")) { startActivity(Intent(this,LayoutMemoryActivity::class.java)) }
-        status = label(data.message.ifEmpty { tr("พร้อมใช้ออฟไลน์","Ready offline") })
+        status = label(data.message.ifEmpty { tr("พร้อมใช้ออฟไลน์","Ready offline") }).information()
         label("MobileNetV3 Small Vision · AI ${release.version} · DB ${release.database}\n" +
             tr("โมเดล","Model")+" ${release.key.version} · ${release.bytes} B · ${DIM}D")
         label(tr("อัปเดต AI ได้โดยไม่ต้องติดตั้ง APK ใหม่ • รุ่นที่ใช้อยู่ ","Update AI without reinstalling APK • active ")+release.version,14f)
@@ -145,8 +142,8 @@ class VisionMemoryActivity : Activity() {
             tr("ภาพส่วนตัว","Photos")+" ${rows.count { it.image != null }}\n"+
             tr("เวกเตอร์ส่วนกลาง","Global vectors")+" ${release.global.samples.size} · "+
             tr("ส่วนตัว","Personal")+" ${rows.size} · ~${data.used/1024} KiB")
-        if (state.reviewIndex.samples.isEmpty()) label(tr("ยังไม่มีตัวอย่าง เปิดผัง เลือกกริด แล้วตรวจชื่อก่อนยืนยัน",
-            "No examples yet. Open the map, select cells and confirm an object."))
+        if (state.reviewIndex.samples.isEmpty()) label(tr("ยังไม่มีตัวอย่าง เลือกรูปภาพแล้วตรวจชื่อวัตถุก่อนบันทึก",
+            "Choose a photo, then review the object name before saving."))
         button(tr("สอน AI • ให้ทายก่อน","Teach AI • review guesses"),primary=true) { startActivity(Intent(this,AIReviewActivity::class.java)) }
         button(tr("ทดสอบจากภาพในเครื่อง","Test local image"),primary=true) { picker(1) }
         button(tr("สอนจากภาพพรีวิวคอกสัตว์","Teach from a pen layout preview")) { picker(5) }
@@ -262,7 +259,6 @@ class VisionMemoryActivity : Activity() {
                 runTask { app,_ ->
                     FarmStore(app).use { db ->
                         VisionStore(db).rename(type,a,b)
-                        db.load()?.let { runOnUiThread { FloatingOverlayService.refreshFarm(it) } }
                     }
                     VisionBrain.load(app)
                     tr("เปลี่ยนชื่อแล้ว","Renamed")
@@ -304,7 +300,7 @@ class VisionMemoryActivity : Activity() {
                 isAllCaps = false
                 minimumHeight = dp(48)
                 if (label == null) {
-                    setBackgroundColor(green)
+                    styleButton(green, Color.WHITE)
                     setTextColor(Color.WHITE)
                 }
                 setOnClickListener {

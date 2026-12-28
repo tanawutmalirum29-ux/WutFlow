@@ -1,11 +1,9 @@
 package com.wutflow.app
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -13,21 +11,20 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.wutflow.app.WutStyle.ink
+import com.wutflow.app.WutStyle.muted
+import com.wutflow.app.WutStyle.primary
+import com.wutflow.app.WutStyle.px
+import com.wutflow.app.WutStyle.ripple
+import com.wutflow.app.WutStyle.rounded
+import com.wutflow.app.WutStyle.soft
+import com.wutflow.app.WutStyle.styleButton
+import com.wutflow.app.WutStyle.symbol
 
-/** The launcher is shared by both in-app modes and is independent of the APK build type. */
+/** Shared navigation and launch actions for portrait and wide displays. */
 internal class LauncherViews(private val context: Context, private val thai: Boolean) {
-    private val ink = Color.rgb(19, 54, 47)
-    private val green = Color.rgb(22, 116, 84)
-    private val muted = Color.rgb(76, 103, 93)
-    private val small = context.resources.configuration.screenHeightDp < 500
-    private fun dp(n: Int) = (n * context.resources.displayMetrics.density + .5f).toInt()
+    private fun dp(n: Int) = context.px(n)
     private fun tr(th: String, en: String) = if (thai) th else en
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radius).toFloat()
-    }
-    private fun ripple(shape: GradientDrawable) =
-        RippleDrawable(ColorStateList.valueOf(0x22004536), shape, null)
     private fun line(vertical: Boolean = false) = LinearLayout(context).apply {
         orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -37,74 +34,140 @@ internal class LauncherViews(private val context: Context, private val thai: Boo
             text = value
             textSize = size
             setTextColor(color)
-            if (bold) setTypeface(typeface, Typeface.BOLD)
+            if (bold) typeface = Typeface.DEFAULT_BOLD
         }
     private fun action(title: String, onClick: () -> Unit) = Button(context).apply {
         text = title
-        textSize = 15f
-        isAllCaps = false
-        minWidth = 0
-        minimumWidth = 0
-        minHeight = dp(48)
-        setTypeface(typeface, Typeface.BOLD)
-        setPadding(dp(6), dp(6), dp(6), dp(6))
+        textSize = 14f
+        styleButton()
         setOnClickListener { onClick() }
     }
 
-    fun header(debug: Boolean, changeLanguage: () -> Unit, changeMode: (Boolean) -> Unit): View {
+    fun header(debug: Boolean, wide: Boolean, changeLanguage: () -> Unit, changeMode: (Boolean) -> Unit): View {
         val top = line().apply {
-            setPadding(dp(16), dp(if (small) 0 else 6), dp(16), dp(if (small) 0 else 6))
-            addView(ImageView(context).apply {
-                setImageResource(R.drawable.ic_wutflow)
-                background = rounded(ink, 11)
-                clipToOutline = true
-            }, dp(36), dp(36))
-            addView(text("WutFlow", 24f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f).apply {
-                marginStart = dp(10)
-            })
+            addView(ImageView(context).apply { setImageResource(R.drawable.ic_wutflow) }, dp(38), dp(38))
+            addView(text("WutFlow", 23f, ink, true), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(9) })
+            addView(text("v" + BuildConfig.VERSION_NAME, 12f, muted).apply {
+                setPadding(dp(8), dp(5), 0, 0)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(action(tr("EN", "ไทย"), changeLanguage).apply {
-                setTextColor(Color.WHITE)
-                background = ripple(rounded(0x1FFFFFFF, 16))
+                styleButton(Color.WHITE, primary)
+                symbol(R.drawable.ic_globe, primary, 18)
                 contentDescription = tr("Switch to English", "เปลี่ยนเป็นภาษาไทย")
-            }, LinearLayout.LayoutParams(dp(56), -2))
+            })
         }
         val modes = line().apply {
-            background = rounded(Color.rgb(221, 235, 227), 20)
+            background = context.rounded(0xFFE7E7F5.toInt(), 19)
             setPadding(dp(4), dp(4), dp(4), dp(4))
             listOf(tr("ทั่วไป", "General"), "Debug").forEachIndexed { i, name ->
                 val chosen = debug == (i == 1)
+                val color = if (chosen) Color.WHITE else muted
                 addView(action(name) { if (!chosen) changeMode(i == 1) }.apply {
                     isSelected = chosen
-                    background = ripple(rounded(if (chosen) Color.WHITE else Color.TRANSPARENT, 16))
-                    setTextColor(if (chosen) green else muted)
-                    if (chosen) elevation = dp(2).toFloat()
+                    styleButton(if (chosen) primary else Color.TRANSPARENT, color, 15)
+                    symbol(if (i == 0) R.drawable.ic_game else R.drawable.ic_tools, color)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
             }
         }
-        return line(true).apply {
-            top.setBackgroundColor(Color.rgb(16, 38, 33))
-            addView(top, -1, -2)
-            addView(modes, LinearLayout.LayoutParams(-1, -2).apply {
-                setMargins(dp(16), dp(if (small) 5 else 14), dp(16), dp(if (small) 5 else 12))
-            })
+        return line(!wide).apply {
+            setPadding(0, dp(8), 0, dp(14))
+            if (wide) {
+                addView(top, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(modes, LinearLayout.LayoutParams(dp(300), -2).apply { marginStart = dp(20) })
+            } else {
+                addView(top, -1, -2)
+                addView(modes, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            }
         }
     }
 
-    fun banner(): View {
-        val heading = tr("W ลอยบนเกม", "Floating W")
-        if (small || context.resources.configuration.fontScale > 1.2f ||
-            context.resources.configuration.screenWidthDp < 340) return text(heading, 22f, ink, true)
-        return FrameLayout(context).apply {
-            background = rounded(Color.rgb(214, 242, 243), 22)
+    fun banner(debug: Boolean, running: Boolean, title: String, enabled: Boolean, onClick: () -> Unit): View =
+        line(true).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF211E49.toInt(), 0xFF443C91.toInt(), 0xFF27244E.toInt())).apply {
+                cornerRadius = dp(24).toFloat()
+            }
             clipToOutline = true
-            addView(ImageView(context).apply {
-                setImageResource(R.drawable.farm_hills)
-                scaleType = ImageView.ScaleType.FIT_XY
-            }, -1, dp(122))
-            addView(text(heading, if (thai) 23f else 19f, ink, true).apply {
-                setPadding(dp(16), dp(13), 0, 0)
-            })
+            val landscape = FrameLayout(context).apply {
+                addView(ImageView(context).apply {
+                    setImageResource(R.drawable.night_farm)
+                    scaleType = ImageView.ScaleType.FIT_END
+                }, FrameLayout.LayoutParams(-1, dp(150), Gravity.END or Gravity.BOTTOM))
+                addView(View(context).apply {
+                    background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                        intArrayOf(0xFF27244E.toInt(), 0xC227244E.toInt(), 0x0027244E))
+                }, FrameLayout.LayoutParams(dp(192), -1))
+                val captions = line(true).apply {
+                    setPadding(dp(18), dp(19), 0, dp(15))
+                    addView(text(if (running) tr("●  W เปิดอยู่", "●  W is on") else tr("○  W ปิดอยู่", "○  W is off"),
+                        12f, if (running) 0xFF8BFFCE.toInt() else WutStyle.amber, true).apply {
+                        background = context.rounded(0x3C09091B, 14)
+                        setPadding(dp(10), dp(4), dp(10), dp(4))
+                    }, -2, -2)
+                    addView(text(if (debug) "Studio" else "Hay Day", 30f, Color.WHITE, true).apply {
+                        setPadding(0, dp(7), 0, 0)
+                    })
+                    addView(text(if (debug) tr("จับภาพและทดสอบ", "Capture & test")
+                        else tr("สแกนและเก็บเกี่ยว", "Scan & harvest"), 13f, 0xFFE2DEFF.toInt()))
+                }
+                addView(captions, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL))
+            }
+            addView(landscape, -1, -2)
+            addView(action(title, onClick).apply {
+                styleButton(if (debug && running) 0xFFFFD3E0.toInt() else WutStyle.amber, ink, 16)
+                symbol(if (!running) R.drawable.ic_play else if (debug) R.drawable.ic_power else R.drawable.ic_game, ink)
+                typeface = Typeface.DEFAULT_BOLD
+                textSize = 16f
+                isEnabled = enabled
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+            }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(15), 0, dp(15), dp(15)) })
         }
+
+    fun shortcut(title: String, icon: Int, index: Int, open: () -> Unit): View = action(title, open).apply {
+        val tint = listOf(primary, 0xFFB54A33.toInt(), 0xFF20618E.toInt(), 0xFF973F78.toInt())[index]
+        val fill = listOf(soft, 0xFFFFE8D9.toInt(), 0xFFDCEDFD.toInt(), 0xFFFFE0EF.toInt())[index]
+        styleButton(fill, ink, 18)
+        symbol(icon, tint, 24, true)
+        textSize = 13f
+        setPadding(dp(2), dp(13), dp(2), dp(11))
     }
 
+    fun row(title: String, icon: Int, subtitle: String? = null, good: Boolean = false,
+            action: () -> Unit) = line().apply {
+        background = context.ripple(Color.WHITE)
+        setPadding(dp(10), dp(9), dp(12), dp(9))
+        val tint = if (good) 0xFF15735C.toInt() else primary
+        addView(ImageView(context).apply {
+            background = context.rounded(if (good) 0xFFD7F6E9.toInt() else soft, 12)
+            setImageResource(if (good) R.drawable.ic_checked else icon)
+            setColorFilter(tint)
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+        }, dp(38), dp(38))
+        addView(line(true).apply {
+            setPadding(dp(12), 0, dp(4), 0)
+            addView(text(title, 15f, ink, true))
+            if (subtitle != null) addView(text(subtitle, 13f, muted))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_right)
+            setColorFilter(muted)
+        }, dp(19), dp(19))
+        isFocusable = true
+        setOnClickListener { action() }
+    }
+
+    fun nav(page: Int, choose: (Int) -> Unit): View = line().apply {
+        setBackgroundColor(Color.WHITE)
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        val icons = listOf(R.drawable.ic_home, R.drawable.ic_profiles, R.drawable.ic_settings)
+        listOf(tr("หน้าหลัก", "Home"), tr("โปรไฟล์", "Profile"), tr("ระบบ", "System")).forEachIndexed { i, name ->
+            val color = if (page == i) primary else muted
+            addView(action(name) { choose(i) }.apply {
+                styleButton(if (page == i) soft else Color.TRANSPARENT, color)
+                isSelected = page == i
+                symbol(icons[i], color, 19, true)
+                textSize = 13f
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+    }
 }

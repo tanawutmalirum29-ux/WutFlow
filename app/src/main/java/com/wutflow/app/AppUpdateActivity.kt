@@ -1,8 +1,11 @@
 package com.wutflow.app
 
+import com.wutflow.app.WutStyle.actionStyle
+import com.wutflow.app.WutStyle.information
+import com.wutflow.app.WutStyle.toolbar
+
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -28,16 +31,21 @@ class AppUpdateActivity:Activity() {
     private lateinit var progress:ProgressBar
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     private fun label(value:String,size:Float=15f)=TextView(this).apply{
-        text=value;textSize=size;setTextColor(Color.rgb(20,57,49));setPadding(0,dp(8),0,dp(8));body.addView(this)
+        text=value;textSize=size;setTextColor(WutStyle.ink);setPadding(0,dp(8),0,dp(8));body.addView(this)
     }
     private fun button(value:String,enabled:Boolean=true,action:()->Unit){
-        body.addView(Button(this).apply{text=value;isAllCaps=false;isEnabled=enabled;setOnClickListener{action()}})
+        body.addView(Button(this).apply {
+            this.text = value
+            actionStyle(primary = true)
+            isEnabled = enabled
+            setOnClickListener { action() }
+        }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(6) })
     }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(12),dp(16),dp(20))}
         setContentView(ScrollView(this).apply{
-            addView(body);setBackgroundColor(Color.rgb(239,247,240))
+            addView(body);setBackgroundColor(WutStyle.canvas)
             setOnApplyWindowInsetsListener{v,i->
                 @Suppress("DEPRECATION")
                 v.setPadding(i.systemWindowInsetLeft,i.systemWindowInsetTop,i.systemWindowInsetRight,i.systemWindowInsetBottom);i
@@ -48,12 +56,11 @@ class AppUpdateActivity:Activity() {
     override fun onResume(){super.onResume();if(::body.isInitialized && !busy)render()}
     private fun render(){
         body.removeAllViews()
-        button(tr("‹ กลับ","‹ Back")){finish()}
-        label(tr("อัปเดตแอป WutFlow","Update WutFlow app"),24f)
-        label(tr("รุ่นที่ติดตั้ง ","Installed version ")+BuildConfig.VERSION_NAME)
+        body.addView(toolbar(tr("อัปเดตแอป WutFlow","Update WutFlow app"), tr("กลับ","Back")))
+        label(tr("รุ่นที่ติดตั้ง ","Installed version ")+BuildConfig.VERSION_NAME).information()
         label(tr("ดาวน์โหลดจาก GitHub ทางการในแอป ตรวจ SHA-256 และลายเซ็นก่อนเปิดตัวติดตั้ง Android ข้อมูลเดิมไม่ถูกลบ",
             "Download from the official GitHub release in the app. Verify checksum and signer before Android installation. Existing data is retained."),13f)
-        status=label(message.ifEmpty{tr("กดตรวจรุ่นล่าสุด","Check the latest version")},15f)
+        status=label(message.ifEmpty{tr("กดตรวจรุ่นล่าสุด","Check the latest version")},15f).information()
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
             max=100;isIndeterminate=percent==null;this.progress=percent?:0
             visibility=if(busy)android.view.View.VISIBLE else android.view.View.GONE
