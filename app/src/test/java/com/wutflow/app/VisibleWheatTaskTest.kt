@@ -1,0 +1,113 @@
+package com.wutflow.app
+
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.math.abs
+
+class VisibleWheatTaskTest {
+    /** Programmatically drawn field, never the user's screenshot. */
+    private fun farm(growing:Boolean=false):HarvestFrame {
+        val w=640;val h=360
+        val pixels=IntArray(w*h){i->
+            val x=i%w;val y=i/w;val u=x+2*y;val v=x-2*y
+            when {
+                u in 520..840 && v in -120..120 -> {
+                    if(growing && (x/3+y/3)%2==0)0x79B22E else if((x/4)%2==0)0xB55124 else 0x8A5124
+                }
+                else -> 0x6CAA39
+            }
+        }
+        return HarvestFrame(w,h,pixels)
+    }
+    @Test fun fullFieldDetectedFromGeometryWithoutUserGrid(){
+        val f=farm();val field=VisibleWheatVision.fields(f).single()
+        assertEquals(4,field.columns);assertEquals(3,field.rows);assertEquals(12,VisibleWheatVision.empty(f,field,null))
+        assertNull(VisibleWheatVision.inspect(f).selection) // no open picker => never plant
+        assertTrue(VisibleWheatVision.fields(farm(true)).isEmpty())
+        assertEquals(12,VisibleWheatVision.sprouts(farm(true),field,null))
+        assertTrue(VisibleWheatVision.fields(f,ScanBox(300,110,60,80)).isEmpty())
+    }
+    @Test fun routeStartsAtSelectedTileAndNeverCrossesToAnotherField(){
+        for(c in listOf(3,4)){
+            val r=12/c;val f=VisibleWheatField(List(12){i->OverlayPoint(i%c,i/c)},c,r,50,25)
+            for(i in 0..11){val route=f.route(i);assertEquals(12,route.size);assertEquals(f.points[i],route.first());assertEquals(12,route.distinct().size)
+                assertTrue(route.zipWithNext().all{(a,b)->abs(a.x-b.x)+abs(a.y-b.y)==1})}
+        }
+    }
+    @Test fun fingerprintRequiresNativeWheatShapeNotAUniformGoldIcon(){
+        val pattern="002002110000111110002111211002111111021111112021121111111111111012112112000121122"
+        val img=IntArray(120*120){0x885522}
+        for(j in 0..8)for(i in 0..8){val c=when(pattern[j*9+i]){'2'->0xFFEE91;'1'->0xF6CB22;else->0x885522};val x=60+(i-4)*5;val y=60+(j-4)*5;img[y*120+x]=c}
+        val f=HarvestFrame(120,120,img)
+        assertTrue(WheatSeedFingerprint.matches(f,60,60,20));assertEquals(1.0,WheatSeedFingerprint.score(f,60,60,20),.0001)
+        assertFalse(WheatSeedFingerprint.matches(HarvestFrame(120,120,IntArray(14400){0xEFC61A}),60,60,20))
+        assertFalse(WheatSeedFingerprint.matches(HarvestFrame(120,120,IntArray(14400){0x76BC39}),60,60,20))
+    }
+    private fun picker():HarvestFrame {
+        val f=farm();val field=VisibleWheatVision.fields(f).single();val p=field.points[8]
+        val w=(field.tileW*1.08).toInt();val h=(field.tileH*1.12).toInt()
+        for(dx in -w/2..w/2)for(dy in -h/2..h/2){
+            val radius=abs(dx)/(w/2.0)+abs(dy)/(h/2.0)
+            if(radius in .94..1.07)f.rgb[(p.y+dy)*f.w+p.x+dx]=0xFFFFFA
+        }
+        val u=18;val sx=p.x-2*u;val sy=p.y-4*u
+        fun dot(a:Int,b:Int,c:Int){val x=sx+a*u/4;val y=sy+b*u/4;for(dy in -1..1)for(dx in -1..1)f.rgb[(y+dy)*f.w+x+dx]=c}
+        for(a in -10..-4)for(b in -4..0)dot(a,b,if(a==-8)0x171717 else 0xFFFCE2)
+        for(a in 3..6)for(b in 2..5)dot(a,b,0xFFCF77)
+        val pattern="002002110000111110002111211002111111021111112021121111111111111012112112000121122"
+        for(b in -4..4)for(a in -4..4)dot(a,b,when(pattern[(b+4)*9+a+4]){'2'->0xFFEE91;'1'->0xF6CB22;else->0x885522})
+        return f
+    }
+    @Test fun positivePickerRequiresTwoFramesThenOneCompleteDragAndPositiveSprouts(){
+        val f=picker();val r=VisibleWheatVision.inspect(f);assertNotNull("native picker and outline",r.selection)
+        val cycle=VisibleWheatCycle();assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(f));val drag=cycle.inspect(f) as VisibleWheatCycle.Step.Drag
+        assertEquals(13,drag.points.size);assertEquals(12,drag.points.drop(1).distinct().size)
+        assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(farm(true)))
+        assertEquals(VisibleWheatCycle.Step.Stop("planted",12),cycle.inspect(farm(true)))
+        assertEquals(VisibleWheatCycle.Step.Stop("planted",12),cycle.inspect(f))
+    }
+    private fun ripeFarm(corn:Boolean=false):HarvestFrame {
+        val w=640;val h=360
+        return HarvestFrame(w,h,IntArray(w*h){i->
+            val x=i%w;val y=i/w;val inside=(0..10).any{dy->x+2*(y+dy) in 520..840 && x-2*(y+dy) in -120..120}
+            if(!inside)0x6CAA39 else if(corn && (x/3)%3==0)0x719F2C else if(x%2==0)0xFFDE28 else 0xF7B928
+        })
+    }
+    @Test fun denseRipeCanopyRequiresFullFieldAndNeverMistakesGreenCorn(){
+        val f=ripeFarm();val field=VisibleRipeWheatVision.fields(f).single()
+        assertEquals(12,VisibleRipeWheatVision.ripe(f,field,null))
+        assertNull(VisibleRipeWheatVision.inspect(f).selection)
+        assertTrue(VisibleRipeWheatVision.fields(ripeFarm(corn=true)).isEmpty())
+        val cycle=VisibleWheatCycle(harvesting=true);repeat(4){assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(f))}
+        assertEquals(VisibleWheatCycle.Step.Stop("tool"),cycle.inspect(f))
+        val moved=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){i->val x=i%f.w+210; if(x<f.w)f.rgb[i/f.w*f.w+x] else 0x6CAA39})
+        assertTrue(VisibleRipeWheatVision.fields(moved).isEmpty())
+    }
+    private fun sicklePicker():HarvestFrame {
+        val f=ripeFarm();val field=VisibleRipeWheatVision.fields(f).single();val p=field.points.minBy{it.x}
+        val rad=18;val sx=p.x-(rad*2.7).toInt();val sy=p.y-(rad*1.7).toInt()
+        fun dots(points:IntArray,color:Int){
+            for(i in points.indices step 2){
+                val x=sx+kotlin.math.round(points[i]*rad/32.0).toInt()
+                val y=sy+kotlin.math.round(points[i+1]*rad/32.0).toInt()
+                for(dx in -1..1)for(dy in -1..1)f.rgb[(y+dy)*f.w+x+dx]=color
+            }
+        }
+        dots(intArrayOf(-13,-16,-17,-8,-16,0,-12,8,-4,16,-5,-20,4,-23,16,-23,27,-20),0xDFE4F1)
+        dots(intArrayOf(-20,44,-14,41,-8,36),0xAC8C32)
+        dots(intArrayOf(13,25,20,32,30,41,40,47,46,53,50,58,17,45),0xFFDA7A)
+        dots(intArrayOf(56,42,58,48,61,56,63,60,67,66),0xFFFDF5)
+        return f
+    }
+    @Test fun sickleRouteIsOnePassAndRequiresConfirmedBareSoilAfterward(){
+        val f=sicklePicker();val read=VisibleRipeWheatVision.inspect(f);assertNotNull("selected ripe field and sickle",read.selection)
+        val cycle=VisibleWheatCycle(harvesting=true);assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(f));val drag=cycle.inspect(f) as VisibleWheatCycle.Step.Drag
+        assertEquals(13,drag.points.size);assertEquals(12,drag.points.drop(1).distinct().size)
+        assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(farm()))
+        assertEquals(VisibleWheatCycle.Step.Stop("harvested",12),cycle.inspect(farm()))
+        assertEquals(VisibleWheatCycle.Step.Stop("harvested",12),cycle.inspect(f))
+    }
+    @Test fun unknownPickerAndAlreadyPlantedFieldNeverDispatchGesture(){
+        for(frame in listOf(farm(),farm(true))){val cycle=VisibleWheatCycle();repeat(4){assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(frame))};assertEquals(VisibleWheatCycle.Step.Stop("field"),cycle.inspect(frame));assertEquals(VisibleWheatCycle.Step.Stop("field"),cycle.inspect(frame))}
+    }
+}

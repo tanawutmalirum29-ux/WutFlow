@@ -84,6 +84,25 @@ object PlantVision {
             plant*100 < samples*(if(bed)12 else 3) && ridged >= 3
     }
 
+    /** Positive post-action evidence: alternating green shoots and brown soil inside the
+     * same diamond, rather than simply assuming absence of bare soil means success. */
+    internal fun isSprouting(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int):Boolean {
+        var n=0;var green=0;var earth=0;var rows=0
+        for(row in -4..4){
+            var gr=0;var br=0
+            for(col in -12..12){
+                if(abs(col)+abs(row)*2>12)continue
+                val x=p.x+col*w/36;val y=p.y+row*h/16
+                if(x !in 0 until f.w || y !in 0 until f.h)return false
+                val c=f.rgb[y*f.w+x];val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255;n++
+                if(g>=r+6 && g>=b+12 && g>=95 || g>=130 && r>=90 && g>=r-8 && g-b>=45){green++;gr++}
+                if(r in 97..237 && g in 33..144 && r-g in 42..142 && g-b in 14..91){earth++;br++}
+            }
+            if(gr>=2 && br>=2)rows++
+        }
+        return n>=64 && green*100>=n*18 && earth*100>=n*12 && green*100<=n*72 && rows>=5
+    }
+
     internal fun selected(f: HarvestFrame,p: OverlayPoint,w: Int,h: Int): Boolean {
         var edges = 0
         for (sx in intArrayOf(-1,1)) for (sy in intArrayOf(-1,1)) {
@@ -106,7 +125,11 @@ object PlantVision {
 
     // Wheat is the gold diagonal ear above the selected tile. Require the pale quantity
     // badge with dark numerals to its left and the down-right arrow, and reject green husks.
-    private fun seedIcon(f: HarvestFrame,p: OverlayPoint): OverlayPoint? {
+    /** One additional native-size fingerprint (learned from the user's wheat picker image).
+     * Legacy calibrated profiles keep their historical behavior. The new uncalibrated action
+     * requires both the badge/arrow/ear heuristic and this independent icon appearance. */
+    internal fun verifiedWheatSeed(f:HarvestFrame,p:OverlayPoint)=seedIcon(f,p,true)
+    private fun seedIcon(f: HarvestFrame,p: OverlayPoint,requireNativePattern:Boolean=false): OverlayPoint? {
         var best = 0
         var seed: OverlayPoint? = null
         for (u in maxOf(7,f.h/24)..f.h/13) {
@@ -136,7 +159,8 @@ object PlantVision {
                     }
                     if (a in 3..6 && b in 2..5 && red>=214 && g>=167 && blue in 67..181 && red-g in 6..74) arrow++
                 }
-                if (gold>=18 && green<=6 && shine>=3 && pale>=11 && dark>=1 && arrow>=4 && gold+arrow>best) {
+                if (gold>=18 && green<=6 && shine>=3 && pale>=11 && dark>=1 && arrow>=4 && gold+arrow>best &&
+                    (!requireNativePattern || WheatSeedFingerprint.matches(f,x,y,u))) {
                     seed = OverlayPoint(x,y)
                     best = gold+arrow
                 }
