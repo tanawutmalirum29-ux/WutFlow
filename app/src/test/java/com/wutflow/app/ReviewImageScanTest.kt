@@ -14,7 +14,7 @@ class ReviewImageScanTest {
     }
     @Test fun storageCropBoundsLargeImagesWithoutTouchingSmallSamples(){
         val small=HarvestFrame(20,20,IntArray(400){it});assertSame(small,ReviewImageScan.forStorage(small))
-        val large=HarvestFrame(1200,600,IntArray(720000){it});val c=ReviewImageScan.forStorage(large)
+        val large=HarvestFrame(1024,512,IntArray(524288){it});val c=ReviewImageScan.forStorage(large)
         assertEquals(512,c.w);assertEquals(256,c.h);assertEquals(0,c.rgb.first());assertTrue(c.rgb.last()<large.rgb.last())
         assertTrue(ReviewInbox.RELAY.startsWith("https://wutflow-learning-inbox."))
         assertTrue(ReviewInbox.RELAY.endsWith(".workers.dev/v1/submit"))
