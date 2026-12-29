@@ -172,28 +172,39 @@ internal object PlantingVision {
         return Tool(s.handle)
     }
 
-    fun seed(f: HarvestFrame, field: VisibleWheatField, selected: Int, mask: ScanBox?, crop: Crop): Tool? {
-        // Require the highlighted soil and the native ear/arrow/count pattern on page one,
-        // even when the requested seed is a different one.
-        val picker = VisibleWheatVision.inspect(f, mask, field, openedBed = true).selection ?: return null
-        if (picker.selected != selected) return null
-        val p = field.points[selected]
-        val wheat = picker.seed
-        val unit = (p.y - wheat.y) / 4
-        if (unit < 6) return null
-        val badges = SeedBadge.find(f, p, unit, mask)
-        if (crop == Crop.WHEAT) {
-            val badge = badges.minByOrNull { abs(it.cx - wheat.x) + abs(it.cy - wheat.y) }
-                ?.takeIf { abs(it.cx - wheat.x) + abs(it.cy - wheat.y) < unit * 1.5 }
-            return Tool(wheat, badge?.stock)
+    fun seed(f: HarvestFrame, field: VisibleWheatField, selected: Int, mask: ScanBox?, crop: Crop,
+             page:SeedMenuPager.Page?=null,
+             classify:(HarvestFrame,List<ScanBox>)->List<Pair<ScanBox,Candidate>> = VisionBrain::plantingHints): Tool? {
+        if(selected !in field.points.indices)return null
+        val p=field.points[selected]
+        // A verified native page-one menu is a stronger independent context
+        // than guessing a fixed wheat position at every zoom. Locate icons
+        // by adjacent badge geometry without reading any stock amount.
+        if(page?.page==1) {
+            val unit=(page.diameter/2).coerceAtLeast(6)
+            val badges=SeedBadge.find(f,p,unit,mask,readStock=false)
+                .sortedBy{abs(it.cx-p.x)+abs(it.cy-p.y)}
+            val related=badges.flatMap{b->listOf(1.4,1.6,1.18).map{factor->
+                val radius=(unit*factor).toInt().coerceAtLeast(10)
+                ScanBox(b.cx-radius,b.cy-radius,radius*2,radius*2,ScanHint.PRODUCT) to b
+            }}.filter{(box,_)->box.fits(f.w,f.h)&&mask?.overlaps(box)!=true}.toMap()
+            val match=uniqueSeed(crop,classify(f,related.keys.toList()),related)
+            if(match!=null)return match.copy(stock=null)
         }
-        val boxes = badges.flatMap { badge -> badge.icons(unit).map { it to badge } }
-            .filter { (box, _) -> box.fits(f.w, f.h) && mask?.overlaps(box) != true &&
-                abs(box.x + box.w / 2 - wheat.x) + abs(box.y + box.h / 2 - wheat.y) > unit }
-            .sortedBy { (box, _) -> abs(box.w - 2 * unit) }
-        val related = boxes.toMap()
-        val matches = VisionBrain.plantingHints(f, boxes.map { it.first }.distinct())
-        return uniqueSeed(crop, matches, related)
+        // Legacy/native small wheat fingerprint remains a second independent
+        // path, never used on a known other page, with no count requirement.
+        if(page!=null && page.page!=1)return null
+        val picker=VisibleWheatVision.inspect(f,mask,field,openedBed=true).selection ?: return null
+        if(picker.selected!=selected)return null
+        val wheat=picker.seed
+        if(crop==Crop.WHEAT)return Tool(wheat)
+        val unit=(p.y-wheat.y)/4
+        if(unit<6)return null
+        val related=SeedBadge.find(f,p,unit,mask,readStock=false).flatMap{badge->badge.icons(unit).map{it to badge}}
+            .filter{(box,_)->box.fits(f.w,f.h)&&mask?.overlaps(box)!=true &&
+                abs(box.x+box.w/2-wheat.x)+abs(box.y+box.h/2-wheat.y)>unit}
+            .sortedBy{(box,_)->abs(box.w-2*unit)}.toMap()
+        return uniqueSeed(crop,classify(f,related.keys.toList()),related)?.copy(stock=null)
     }
 
     internal fun uniqueSeed(crop: Crop, results: List<Pair<ScanBox, Candidate>>,

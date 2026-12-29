@@ -264,7 +264,7 @@ internal class HarvestRunner(
         val action=when(read.status){
             WheatSearch.Status.SCANNING->tr("กำลังสแกนหาจุดอ้างอิง","Scanning for landmarks")
             WheatSearch.Status.LANDMARKS->tr("กำลังเทียบผัง","Matching layout")
-            WheatSearch.Status.NO_GRASS->tr("ยังไม่พบหญ้าว่างให้ลากจอ","No clear grass for a drag")
+            WheatSearch.Status.NO_GRASS->tr("ยังไม่พบจุดปลอดภัยให้ลากจอ","No safe camera drag start")
             WheatSearch.Status.ZOOM_IN->tr("ซูมเข้า","Zoom in")
             WheatSearch.Status.ZOOM_OUT->tr("ซูมออก","Zoom out")
             WheatSearch.Status.RELOCALIZE->tr("กำลังวัดตำแหน่งใหม่","Rechecking pose")
@@ -616,9 +616,10 @@ internal class HarvestRunner(
             if(request.record)request.trace.event("crop_observation",point.number,JSONObject()
                 .put("state",observation.state.name).put("crop",observation.crop?.id ?: JSONObject.NULL)
                 .put("score",observation.score ?: JSONObject.NULL).put("tile_count",field.tileCount),sample=true)
-        },traceCheck=if(request.record) { type,ok,stock,votes ->
-            request.trace.event(type,point.number,JSONObject().put("ok",ok).put("stock",stock ?: JSONObject.NULL)
-                .put("count",votes),sample=true)
+        },traceCheck=if(request.record) { type,ok,page,votes ->
+            val details=JSONObject().put("ok",ok).put("count",votes)
+            if(type=="seed_page_check" && page!=null)details.put("page",page)
+            request.trace.event(type,point.number,details,sample=true)
         } else null)
         FloatingOverlayService.wheatProgress(request, tr("หาแปลง", "Find"))
         return true

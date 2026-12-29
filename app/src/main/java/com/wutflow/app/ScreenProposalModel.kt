@@ -232,7 +232,7 @@ internal object ScreenProposalModel {
                 if(boxes.isNotEmpty())hits+=score to boxes
             }
         }
-        components(roof).forEach { evaluate(it,ScanHint.COOP) }
+        components(roof.copyOf()).forEach { evaluate(it,ScanHint.COOP) }
         components(shrink(badges,1)).forEach { evaluate(it,ScanHint.PRODUCT,1) }
         // Secondary erosion can separate two touching pale badge regions.
         components(shrink(badges,2)).forEach { evaluate(it,ScanHint.PRODUCT,2) }
@@ -305,6 +305,44 @@ internal object ScreenProposalModel {
                 // Roof may be cropped by the screen top; retain entire visible wall/base.
                 if(c.y<=3)workBox(c.x-.50*c.w,0.0,1.66*c.w,maxOf(c.w.toDouble(),1.72*c.h),ScanHint.DAIRY,frame)else null)
         }.take(20)
+        // The user's full red barn is much larger than a chicken-house
+        // roof or generic foreground component at close zoom. Find the
+        // charcoal roof together with its red body and white trim. These
+        // boxes remain strict, building.barn-only visual candidates.
+        val barns=components(close(roof,2)).filter { c ->
+            c.w in 46..225 && c.h in 34..215 &&
+                c.w.toDouble()/c.h in .70..2.5 && c.area>=c.w*c.h*.22
+        }.sortedByDescending { it.area }.take(8).flatMap { c ->
+            val left=maxOf(0,c.x-(c.w*.20).roundToInt())
+            val right=minOf(W,c.x+(c.w*1.2).roundToInt())
+            val bottom=minOf(H,c.y+c.h+(c.w*.48).roundToInt())
+            var red=0;var white=0;var total=0;var lastWall=0
+            for(y in c.y until bottom) {
+                var wall=0
+                for(x in left until right) {
+                    val p=pixels[y*W+x];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+                    total++
+                    if(r>110 && r>g*1.45 && r>b*1.35 && g<130 && b<130) {
+                        red++
+                        if(x in c.x until c.x+c.w)wall++
+                    }
+                    if(r>190 && g>175 && b>145 && r-g<45)white++
+                }
+                // Extend toward a substantial row of red wall under the
+                // charcoal roof, not toward isolated decorations at its side.
+                if(y>=c.y+c.h*.55 && wall>=c.w*.12)lastWall=y
+            }
+            if(total==0 || red<total*.07 || white<total*.018)return@flatMap emptyList()
+            val top=if(c.y<=3)0.0 else c.y+c.w*.04
+            val alternateTop=if(c.y<=3)0.0 else c.y-c.w*.02
+            val wallBottom=minOf(bottom.toDouble(),lastWall+c.w*.035)
+            val wide=workBox(c.x-.15*c.w,top,1.25*c.w,maxOf(c.h*1.28,c.w*1.12,wallBottom-top),ScanHint.OBJECT,frame)
+            val tight=workBox(c.x-.14*c.w,alternateTop,.98*c.w,maxOf(c.h*1.35,c.w*.90,wallBottom-alternateTop),ScanHint.OBJECT,frame)
+            // At the farther/edge view the roof is wide and shorter; the
+            // tight crop excludes more adjacent buildings and game HUD.
+            (if(c.h < c.w*.85)listOfNotNull(tight,wide) else listOfNotNull(wide,tight))
+                .map{it.copy(expectedId="building.barn")}
+        }.take(8)
         // The silo's charcoal oval roof can touch the dark barn in a looser mask.
         // A stricter roof component and red vertical body below it localize the entire silo.
         val silos=components(darkSilo).mapNotNull { c ->
@@ -392,7 +430,7 @@ internal object ScreenProposalModel {
         val secondary=selected.mapNotNull { it.getOrNull(1) }
         val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
         val landmarks=buildList {
-            val lists=listOf(CowPenProposals.propose(frame),OrderBoardEvidence.proposals(frame),silos+clippedSilos,ovens,sugar,popcorn,dairies,
+            val lists=listOf(CowPenProposals.propose(frame),OrderBoardEvidence.proposals(frame),barns,silos+clippedSilos,ovens,sugar,popcorn,dairies,
                 first.filter { it.hint!=ScanHint.PRODUCT },fieldFirst)
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))
                 for(list in lists)list.getOrNull(i)?.let{add(it)}

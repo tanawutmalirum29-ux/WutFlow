@@ -42,7 +42,7 @@ internal enum class PlotPhase(val th: String, val en: String, val blocked: Boole
     UNCLEAR("ภาพไม่ชัด • ตรวจซ้ำ", "Unclear • recheck"),
     LOST("ยังหาแปลงไม่พบ", "Plot not in view"),
     CONFIRM("ตรวจชนิดพืชหรือสิ่งบังแล้วลองใหม่", "Check crop or obstruction", true),
-    SEEDS("ตรวจเมล็ดและจำนวนที่เหลือ", "Check seeds and stock", true),
+    SEEDS("ตรวจชนิดเมล็ด", "Check seed identity", true),
     STORAGE("ตรวจยุ้งฉางและช่องที่ยังไม่ได้เกี่ยว", "Check silo and remaining tiles", true),
     POSITION("ตรวจมุมกล้อง • ยังยืนยันแปลงไม่ได้", "Check view • position unconfirmed", true),
     MAP("ผังเปลี่ยน • ยืนยันตำแหน่งใหม่", "Layout changed • confirm slot", true),

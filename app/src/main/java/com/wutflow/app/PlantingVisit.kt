@@ -95,7 +95,7 @@ internal class PlantingVisit(
 
         val tool = when {
             !same -> null
-            sow && (pager==null || pager.page==1) -> PlantingVision.seed(f, field, selected, mask, plan.crop)
+            sow && (pager==null || pager.page==1) -> PlantingVision.seed(f, pickerField, selected, mask, plan.crop,pager,classify)
             sow -> null
             else -> sickle
         }
@@ -138,13 +138,12 @@ internal class PlantingVisit(
         lastTool = tool
         val steady = previous?.stable(field) == true
         previous = field
-        traceCheck?.invoke(if(sow)"seed_check" else "sickle_check",tool!=null&&steady,tool?.stock,attempts)
-        if (tool == null || prior == null || !steady || tool.stock != prior.stock ||
+        traceCheck?.invoke(if(sow)"seed_check" else "sickle_check",tool!=null&&steady,null,attempts)
+        if (tool == null || prior == null || !steady ||
             abs(tool.point.x - prior.point.x) + abs(tool.point.y - prior.point.y) > maxOf(5, f.h / 72)) {
             if (++attempts >= 8) return fail(if (sow) PlotPhase.SEEDS else PlotPhase.CONFIRM, now)
             return Step.Again
         }
-        if (sow && (tool.stock == null || tool.stock < field.tileCount)) return fail(PlotPhase.SEEDS, now)
         val path = field.route(selected)
         if (path.size != field.tileCount || path.distinct().size != path.size) return fail(PlotPhase.CONFIRM, now)
         plan = plan.copy(phase = if (sow) PlotPhase.SOWING else PlotPhase.HARVESTING, checkedAt = now)

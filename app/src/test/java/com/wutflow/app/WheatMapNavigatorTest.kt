@@ -296,4 +296,25 @@ class WheatMapNavigatorTest {
         assertTrue(boxes.all { it.hint==ScanHint.POPCORN && it.fits(f.w,f.h) })
         assertTrue(boxes[0].w<pot.w && boxes[1].w>pot.w)
     }
+    @Test fun texturedRoadAndRecognizedWorldObjectAllowLongDragButUiAndFailedStartsStayExcluded(){
+        val fit=LayoutFit(60.0,220.0,150.0,3,.0,true)
+        val p=t.points.single{it.slot=="field-02"}
+        val road=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){i->if((i/f.w+i/3)%7<3)0xB89969 else 0xA57C4D})
+        val step=WheatMapNavigator.decide(road,null,p,fit,emptyList(),emptyList()) as WheatMapNavigator.Step.Pan
+        assertEquals(2,step.points.size)
+        assertTrue(step.points.last().x>step.points.first().x)
+        val failed=CameraPanSafety.failedStart(road,step.points.first())
+        val retry=WheatMapNavigator.decide(road,null,p,fit,emptyList(),emptyList(),avoid=listOf(failed)) as WheatMapNavigator.Step.Pan
+        assertFalse(retry.points.first().x in failed.x..failed.right && retry.points.first().y in failed.y..failed.bottom)
+        val ui=Identity("menu.seed","seed","seed","product",Place.MENU)
+        val uiMatch=ScanMatch(ScanBox(0,0,f.w,f.h),ui,.99)
+        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(road,null,p,fit,emptyList(),listOf(uiMatch)))
+        val normal=Identity("machine.bakery","oven","oven","machine",Place.BAKERY)
+        val box=ScanBox(400,220,200,140)
+        val unknown=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){0x9278A1})
+        val onMachine=WheatMapNavigator.decide(unknown,null,p,fit,emptyList(),listOf(ScanMatch(box,normal,.97))) as WheatMapNavigator.Step.Pan
+        assertTrue(onMachine.points.first().x in box.x..box.right)
+        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(unknown,null,p,fit,emptyList(),listOf(ScanMatch(box,normal,.50))))
+        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(road,ScanBox(0,0,f.w,f.h),p,fit,emptyList(),emptyList()))
+    }
 }

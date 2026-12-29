@@ -37,7 +37,7 @@ internal data class SeedBadge(val cx: Int, val cy: Int, val stock: Int?) {
             return scores.indices.singleOrNull { scores[it] == best && best <= 3 }
         }
 
-        fun find(f: HarvestFrame, selected: OverlayPoint, unit: Int, mask: ScanBox?): List<SeedBadge> {
+        fun find(f: HarvestFrame, selected: OverlayPoint, unit: Int, mask: ScanBox?, readStock:Boolean=true): List<SeedBadge> {
             val l = maxOf(1, selected.x - 13 * unit)
             val t = maxOf(1, selected.y - 10 * unit)
             val w = minOf(f.w - 1, selected.x + 6 * unit) - l
@@ -84,6 +84,16 @@ internal data class SeedBadge(val cx: Int, val cy: Int, val stock: Int?) {
                     bw.toDouble() / bh !in 1.05..3.7 || tail < bw * bh * .34) continue
                 val badge = ScanBox(l + x0, t + y0, bw, bh)
                 if (mask?.overlaps(badge) == true) continue
+                if(!readStock) {
+                    // Use the pill-shaped badge solely to localize its adjacent
+                    // icon. Never OCR or interpret the number for planting.
+                    var ink=0
+                    for(y in badge.y+1 until badge.bottom-1)for(x in badge.x+1 until badge.right-1)
+                        if(dark(x,y))ink++
+                    if(ink>=maxOf(5,bw*bh/90))
+                        result+=SeedBadge(badge.right+unit*4/5,badge.y+bh,null)
+                    continue
+                }
                 val glyphs = mutableListOf<ScanBox>()
                 var start = -1
                 var top = badge.bottom
