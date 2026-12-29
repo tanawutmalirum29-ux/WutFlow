@@ -950,6 +950,8 @@ class PrototypeDeviceTest {
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.sugar_mill" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.popcorn_pot" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.dairy" })
+            assertTrue(memory.reviewLive.labels.any { it.id=="machine.salad_bar" })
+            assertTrue(memory.reviewLive.labels.any { it.id=="animal.cow" })
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.corn" && it.state=="ripe" })
             checkAiUpdateTransaction()
             checkProductionAiRelease()
@@ -957,7 +959,8 @@ class PrototypeDeviceTest {
             val scanToken=ScanLayoutJournal.begin()
             try {
                 val soil=memory.reviewLive.labels.first { it.id=="crop.field_empty" }
-                val t=FarmLayoutTemplate.starter
+                val t=requireNotNull(memory.release.layout)
+                assertEquals(20,t.points.size)
                 val beds=t.points.filter{it.field && (it.number?:99)<=6}.map { p ->
                     val w=(p.w*80).toInt();val h=(p.h*80).toInt()
                     ScanMatch(ScanBox((355+p.x*80-w*.5).toInt(),(18+p.y*80-h*.5).toInt(),w,h,ScanHint.FIELD),soil,.88)
@@ -970,7 +973,7 @@ class PrototypeDeviceTest {
                 context.startActivity(Intent(context,LayoutMemoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 findText("ผังฟาร์มมาตรฐาน")
                 scrollTo("ผังที่ AI พบจริงในรอบนี้")
-                scrollTo("ยืนยันพิกัด 1/1 มุม • 6/16 จุดอ้างอิงที่พบจริง")
+                scrollTo("ยืนยันพิกัด 1/1 มุม • 6/${t.points.size} จุดอ้างอิงที่พบจริง")
                 scrollTo("ดูรายการและคะแนนมุมนี้")
                 click("ดูรายการและคะแนนมุมนี้")
                 scrollTo("ซ่อนรายการมุมนี้")
