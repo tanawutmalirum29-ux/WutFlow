@@ -176,6 +176,7 @@ internal object ScreenProposalModel {
         val wheatField=BooleanArray(pixels.size)
         val tomatoField=BooleanArray(pixels.size)
         val cornLeaf=BooleanArray(pixels.size)
+        val cornHead=BooleanArray(pixels.size)
         val foreground=BooleanArray(pixels.size)
         for(i in pixels.indices) {
             val p=pixels[i];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
@@ -187,6 +188,10 @@ internal object ScreenProposalModel {
             wheatField[i]=r>=190 && g>=140 && g-b>=65 && r-g>=28
             tomatoField[i]=r>=190 && r-g>=105 && r>g*1.9 && b<100
             cornLeaf[i]=r in 125..190 && g>=125 && g>=r*.90 && g-b>=65 && b<=65
+            // Golden corn heads may be much brighter than the old green-leaf
+            // band. Propose their entire canopy; the signed model still has
+            // to match crop.corn rather than wheat, soil or a roadside object.
+            cornHead[i]=r>=165 && g>=139 && g*100>=r*85 && g-b>=80 && b<=115
             badges[i]=pale(r,g,b)
             blue[i]=b>r+12 && b>g+3 && b<220 && r<155 && g>r-7
             gray[i]=mx<170 && mn>35 && mx-mn<45
@@ -366,7 +371,7 @@ internal object ScreenProposalModel {
         val soil=fields(soilField,"crop.field_empty")
         val wheat=fields(wheatField,"crop.wheat")
         val tomato=fields(tomatoField,"crop.tomato")
-        val corn=fields(dense(cornLeaf),"crop.corn")
+        val corn=fields(dense(cornHead),"crop.corn").take(8)+fields(dense(cornLeaf),"crop.corn")
         // Interleave across crop types and groups so empty fields are not starved.
         // Take one crop per distinct visible bed first, not three variants of the first bed.
         val uniqueSoil=mutableListOf<ScanBox>()

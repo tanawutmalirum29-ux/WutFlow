@@ -123,6 +123,7 @@ internal class PlantingPanel(
         val origin = screen
         // Do not acknowledge Save or leave the editor until the SQLite commit.
         book.save(plan, name(point) + tr(" • บันทึกแผน", " • Plan saved"), edit = true) {
+            request()?.takeIf{it.record}?.let{it.trace.settings(it.traceSettings())}
             if (screen == origin) navigate(OverlayEditor.PLANS)
         }
     }
@@ -158,7 +159,7 @@ internal class PlantingPanel(
                     }
                     // Commit this one row, without remounting the scroll view.
                     book.save(updated.copy(enabled=value),name(p)+tr(" • บันทึกแผน"," • Plan saved"),
-                        edit=true,failedEdit=::settled,committed=::settled)
+                        edit=true,failedEdit=::settled,committed={request()?.takeIf{it.record}?.let{it.trace.settings(it.traceSettings())};settled()})
                 }
             } as android.widget.Switch
             sw.contentDescription = tr("เปิดใช้งาน ", "Enable ") + name(p)

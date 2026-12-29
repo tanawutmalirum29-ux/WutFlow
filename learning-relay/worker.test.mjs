@@ -4,7 +4,7 @@ function chunk(tag,data){const name=Buffer.from(tag),block=Buffer.concat([name,d
 function fixture(n=1){const h=Buffer.alloc(13);h.writeUInt32BE(20);h.writeUInt32BE(20,4);h[8]=8;h[9]=2;const rows=Buffer.alloc(20*61);for(let y=0;y<20;y++)for(let x=0;x<20;x++){rows[y*61+x*3+1]=n%256;rows[y*61+x*3+2]=Math.floor(n/256)%256;rows[y*61+x*3+3]=y*x;}const png=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',h),chunk('IDAT',deflateSync(rows)),chunk('IEND',Buffer.alloc(0))]);const vector=Buffer.alloc(576*4);vector.writeFloatLE(1);return {png,vector};}
 async function sample(n){const {png,vector}=fixture(n);return {schema:1,confirmed:true,ai_version:'1.6.2',model,label:{id:'machine.bakery',name_th:'เบเกอร์รี่',name_en:'Bakery',category:'machine',kind:'BAKERY',states:[],state:''},quality:.9,embedding_le_f32:vector.toString('base64'),crop_png:png.toString('base64'),crop_sha256:await sha256(png)};}
 const raw=e=>Buffer.from(JSON.stringify(e));
-function db(){const sql=new DatabaseSync(':memory:');sql.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));return {prepare(query){const stmt=(args=[])=>({bind(...args){return stmt(args)},async run(){const result=sql.prepare(query).run(...args);return {meta:{changes:result.changes}}},async first(){return sql.prepare(query).get(...args)??null}});return stmt();}};}
+function db(){const sql=new DatabaseSync(':memory:');sql.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));sql.exec(readFileSync(new URL('./video-schema.sql',import.meta.url),'utf8'));return {prepare(query){const stmt=(args=[])=>({bind(...args){return stmt(args.map(x=>x instanceof ArrayBuffer?new Uint8Array(x):x))},async run(){const result=sql.prepare(query).run(...args);return {meta:{changes:result.changes}}},async first(){return sql.prepare(query).get(...args)??null}});return stmt();},async batch(statements){sql.exec('BEGIN');try{const rows=[];for(const stmt of statements)rows.push(await stmt.run());sql.exec('COMMIT');return rows}catch(e){sql.exec('ROLLBACK');throw e}}};}
 const env=()=>({DB:db(),ADMIN_TOKEN:token});
 const req=(path,method='GET',headers={},body)=>new Request('https://test.invalid'+path,{method,headers,body});
 async function submit(e,v,ip='192.0.2.1'){const body=raw(e),id=await sha256(body);const r=await worker.fetch(req('/v1/submit','POST',{'Content-Type':'application/json','Idempotency-Key':id,'CF-Connecting-IP':ip},body),v);return {r,id,body};}
@@ -13,3 +13,63 @@ test('exact crop hash, model, label and vector only', async()=>{const e=await sa
 test('queue, retry, protected admin, exact bytes and idempotent acknowledgement',async()=>{const v=env(),e=await sample(2);const {r,id,body}=await submit(e,v);assert.equal(r.status,201);assert.equal((await submit(e,v)).r.status,200);assert.equal((await worker.fetch(req('/admin/v1/next'),v)).status,404);assert.equal((await worker.fetch(req('/admin/v1/next','GET',{Authorization:'Bearer wrong'}),v)).status,404);const next=await worker.fetch(req('/admin/v1/next','GET',auth),v);assert.equal(next.headers.get('X-WutFlow-SHA256'),id);assert.deepEqual(Buffer.from(await next.arrayBuffer()),body);for(let i=0;i<2;i++)assert.equal((await worker.fetch(req('/admin/v1/ack/'+id,'POST',auth),v)).status,200);assert.equal((await worker.fetch(req('/admin/v1/next','GET',auth),v)).status,204);assert.equal((await (await submit(e,v)).r.json()).status,'stored');});
 test('hard per-source and global daily bounds, duplicates survive quotas',async()=>{const v=env();for(let i=0;i<MAX_PER_DAY;i++){const {r}=await submit(await sample(i+10),v,'192.0.2.'+(Math.floor(i/MAX_PER_SOURCE)+1));assert.equal(r.status,201);}assert.equal((await submit(await sample(1000),v,'192.0.2.99')).r.status,429);assert.equal((await submit(await sample(10),v)).r.status,200);});
 test('bad idempotency key, body, methods and paths rejected',async()=>{const v=env();const body=raw(await sample(3));assert.equal((await worker.fetch(req('/v1/submit','POST',{'Content-Type':'application/json','Idempotency-Key':'0'.repeat(64)},body),v)).status,400);assert.equal((await worker.fetch(req('/v1/submit','GET'),v)).status,404);assert.equal((await worker.fetch(req('/v1/submit','POST',{},body),v)).status,415);assert.equal((await worker.fetch(req('/v1/submit','POST',{'Content-Type':'application/json'},Buffer.alloc(1_500_001)),v)).status,400);assert.equal((await worker.fetch(req('/admin/v1/next','GET',auth),v)).status,204);});
+import {VIDEO_CHUNK,VIDEO_MAX} from './video.mjs';
+const videoAuth={Authorization:'Bearer '+'c'.repeat(64)};
+function mp4(size=64){const data=Buffer.alloc(size,3);data.writeUInt32BE(24,0);data.write('ftyp',4);return data}
+async function beginVideo(v,data,id='a'.repeat(32),extra={}){
+ const trace=JSON.stringify({schema:1,recording_offset_ms:0,settings:{mode:"SCAN"},dropped_events:0,events:[{t_ms:2,type:"scan",plot:null,data:{matches:[]}}]});
+ const payload={id,bytes:data.length,duration_ms:1234,sha256:await sha256(data),confirmed:true,trace,trace_sha256:await sha256(Buffer.from(trace)),...extra};
+ return worker.fetch(req('/v1/video/start','POST',videoAuth,raw(payload)),v);
+}
+async function putVideo(v,id,i,data,headers=videoAuth){
+ return worker.fetch(req('/v1/video/'+id+'/chunk/'+i,'PUT',{...headers,'X-Chunk-SHA256':await sha256(data)},data),v);
+}
+test('confirmed clip can be retrieved by admin only, bytes exact, ack removes chunks',async()=>{
+ const v=env(),id='a'.repeat(32),data=mp4(VIDEO_CHUNK+64),first=data.subarray(0,VIDEO_CHUNK),second=data.subarray(VIDEO_CHUNK);
+ assert.equal((await beginVideo(v,data,id)).status,201);
+ assert.equal((await beginVideo(v,data,id)).status,200);
+ assert.equal((await worker.fetch(req('/v1/video/'+id+'/finish','POST',videoAuth),v)).status,409);
+ assert.equal((await putVideo(v,id,0,first)).status,201);
+ assert.equal((await putVideo(v,id,0,first)).status,200);
+ assert.equal((await putVideo(v,id,1,second,{})).status,404);
+ assert.equal((await worker.fetch(req('/admin/v1/video/next','GET',auth),v)).status,204);
+ assert.equal((await putVideo(v,id,1,second)).status,201);
+ assert.equal((await worker.fetch(req('/v1/video/'+id+'/finish','POST',videoAuth),v)).status,200);
+ assert.equal((await worker.fetch(req('/admin/v1/video/next'),v)).status,404);
+ const next=await (await worker.fetch(req('/admin/v1/video/next','GET',auth),v)).json();
+ assert.equal(next.sha256,await sha256(data));assert.equal(next.bytes,data.length);assert.equal(next.state,'queued');
+ const trace=await worker.fetch(req('/admin/v1/video/'+id+'/trace','GET',auth),v);assert.equal(trace.status,200);assert.equal(await sha256(Buffer.from(await trace.arrayBuffer())),next.trace_sha256);
+ assert.equal((await worker.fetch(req('/admin/v1/video/'+id+'/trace'),v)).status,404);
+ const body=await worker.fetch(req('/admin/v1/video/'+id+'/chunk/0','GET',auth),v);
+ assert.deepEqual(Buffer.from(await body.arrayBuffer()),first);assert.equal(body.headers.get('X-Chunk-SHA256'),await sha256(first));
+ assert.equal((await worker.fetch(req('/admin/v1/video/'+id+'/ack','POST',auth),v)).status,404);
+ for(let i=0;i<2;i++)assert.equal((await worker.fetch(req('/admin/v1/video/'+id+'/ack','POST',{...auth,'X-WutFlow-SHA256':next.sha256,'X-Trace-SHA256':next.trace_sha256}),v)).status,200);
+ assert.equal((await worker.fetch(req('/admin/v1/video/next','GET',auth),v)).status,204);
+ assert.equal((await worker.fetch(req('/admin/v1/video/'+id+'/chunk/0','GET',auth),v)).status,404);
+});
+test('unconfirmed, oversize, conflicting chunk, expired or aborted session never queue',async()=>{
+ const v=env(),id='b'.repeat(32),data=mp4();
+ assert.equal((await beginVideo(v,data,id,{confirmed:false})).status,400);
+ assert.equal((await beginVideo(v,data,id,{trace_sha256:'0'.repeat(64)})).status,400);
+ assert.equal((await beginVideo(v,data,id,{bytes:VIDEO_MAX+1})).status,400);
+ assert.equal((await beginVideo(v,data,id)).status,201);
+ assert.equal((await putVideo(v,id,0,Buffer.alloc(64))).status,400);
+ assert.equal((await putVideo(v,id,0,data)).status,201);
+ const changed=Buffer.from(data);changed[10]=21;
+ assert.equal((await putVideo(v,id,0,changed)).status,409);
+ assert.equal((await worker.fetch(req('/v1/video/'+id+'/abort','POST',videoAuth),v)).status,200);
+ assert.equal((await worker.fetch(req('/v1/video/'+id+'/finish','POST',videoAuth),v)).status,404);
+ assert.equal((await worker.fetch(req('/admin/v1/video/next','GET',auth),v)).status,204);
+});
+test('video queue hard pending and source limit does not affect crop relay',async()=>{
+ const v=env(),data=mp4();
+ assert.equal((await beginVideo(v,data,'1'.repeat(32))).status,201);
+ assert.equal((await beginVideo(v,data,'2'.repeat(32))).status,201);
+ assert.equal((await beginVideo(v,data,'3'.repeat(32))).status,429);
+ assert.equal((await submit(await sample(444),v)).r.status,201);
+});
+test('schema migration is admin only and idempotent',async()=>{
+ const v=env();
+ assert.equal((await worker.fetch(req('/admin/v1/video/setup','POST'),v)).status,404);
+ for(let i=0;i<2;i++)assert.equal((await worker.fetch(req('/admin/v1/video/setup','POST',auth),v)).status,200);
+});

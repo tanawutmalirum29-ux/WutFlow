@@ -41,6 +41,42 @@ internal object PlantingVision {
         return plants >= 42 && textured >= 5
     }
 
+    /** Mature corn's tall yellow-green heads occupy the upper part of every
+     * measured diamond while stalks and exposed soil remain below. The normal
+     * green+soil seedling test can therefore vote SHOOT on a ripe corn bed.
+     * This is additional live maturity evidence only; it never supplies the
+     * species, tool identity, or a route on its own. */
+    fun matureCornTile(frame: HarvestFrame, p: OverlayPoint, w: Int, h: Int): Boolean {
+        fun sample(up: Double, minimum: Int): Boolean {
+            var total = 0
+            var yellow = 0
+            var textured = 0
+            var earth = 0
+            for (row in -4..4) {
+                var low = 255
+                var high = 0
+                for (col in -8..8) {
+                    val x = p.x + col * w / 40
+                    val y = p.y - (h * up).toInt() + row * w / 50
+                    if (x !in 0 until frame.w || y !in 0 until frame.h) return false
+                    val c = frame.rgb[y * frame.w + x]
+                    val r = c shr 16 and 255
+                    val g = c shr 8 and 255
+                    val b = c and 255
+                    if (r >= 165 && g >= 136 && g * 100 >= r * 85 && g - b >= 65 && b <= 115) yellow++
+                    if (VisibleWheatVision.earth(c)) earth++
+                    low = minOf(low, r)
+                    high = maxOf(high, r)
+                    total++
+                }
+                if (high - low >= 28) textured++
+            }
+            return yellow * 100 >= total * minimum && earth * 100 <= total * 12 && textured >= 5
+        }
+        // Require two separated upper bands, not one bright leaf or a badge.
+        return sample(.80, 65) && sample(.45, 43)
+    }
+
     /** Green canopies sometimes hide the two lower soil edges. Segment textured
      * vegetation from uniform lawn locally, then run the existing physical edge
      * and missing-cell checks on the mask. Classification uses the original RGB. */
@@ -83,19 +119,38 @@ internal object PlantingVision {
         if (empty == field.tileCount) return Observation(State.EMPTY)
         if (empty != 0) return unclear
         val sprouts = field.points.count { WheatSurvey.shoots(frame, it, w, h) }
-        if (sprouts == field.tileCount) return Observation(State.PLANTED)
+        // Only a genuinely tall, fully occupied corn canopy may challenge a
+        // seedling vote. Ordinary seedlings still short-circuit without a
+        // model guess, and mixed/obscured evidence remains non-actionable.
+        val cornTiles = if (sprouts == 0) 0 else field.points.count { p ->
+            val upper = ScanBox(p.x - w / 4, p.y - h * 3 / 2, w / 2, h * 3 / 2)
+            upper.fits(frame.w, frame.h) && mask?.overlaps(upper) != true &&
+                matureCornTile(frame, p, w, h)
+        }
+        val tallCorn = cornTiles == field.tileCount
+        if (sprouts == field.tileCount && !tallCorn) {
+            // A largely tall canopy with one missing/obscured tile is not a
+            // proven seedling bed either. Recheck, don't harvest or sow.
+            return if (cornTiles >= (field.tileCount * 3 + 3) / 4) unclear else Observation(State.PLANTED)
+        }
         if (!field.points.all { WheatSurvey.occupied(frame, it, w, h) || foliage(frame, it, w, h) }) return unclear
         val bed = field.bounds()
         val probes = listOf(bed, bed.copy(y = bed.y - h, h = bed.h + h),
             bed.copy(x = bed.x + bed.w / 8, w = bed.w * 3 / 4, y = bed.y - h / 2))
             .filter { it.fits(frame.w, frame.h) && mask?.overlaps(it) != true }
-        val hints = classify(frame, probes).map { it.second }
+        val hints = classify(frame, probes).filter { it.first in probes }.distinctBy { it.first }.map { it.second }
         val match = fieldLabel(hints)
-        if (match != null && sprouts == 0) {
+        // If normal sprouts overlap ripe corn, require two independent
+        // geometrical probes to agree with the signed ripe corn label. Other
+        // crops and the standard no-sprout path retain their prior checks.
+        val cornAgrees = tallCorn && hints.count { c -> c.label.id == Crop.CORN.fieldId &&
+            c.label.category == "crop" && c.label.kind == Place.PLOT &&
+            c.label.state == "ripe" && c.cosine >= .90 } >= 2
+        if (match != null && (sprouts == 0 || match.label.id == Crop.CORN.fieldId && cornAgrees)) {
             val crop = match.label.let { FieldCrop(it.id, it.th, it.en) }
             return Observation(State.MATURE, match.cosine, crop)
         }
-        if (hints.any { it.label.category == "crop" && it.label.state == "ripe" }) return unclear
+        if (hints.any { it.label.category == "crop" && it.label.state == "ripe" } || tallCorn) return unclear
         return Observation(State.GROWING)
     }
 

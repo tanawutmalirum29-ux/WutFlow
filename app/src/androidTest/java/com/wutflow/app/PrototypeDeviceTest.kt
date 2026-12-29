@@ -905,6 +905,16 @@ class PrototypeDeviceTest {
             val uri = requireNotNull(movie.finish())
             saved = uri
             assertNull(movie.finish())
+            val verifiedClip=requireNotNull(RecordedClip.inspect(context,uri))
+            assertTrue(verifiedClip.duration>0 && verifiedClip.bytes>0)
+            val gate=RecordingOfferGate<Any,RecordedClip>()
+            val recorded=Any();val unrecorded=Any()
+            gate.start(recorded,true)
+            assertNull("No offer until stop",gate.published(recorded,verifiedClip))
+            assertEquals(verifiedClip,gate.stopped(recorded))
+            gate.start(unrecorded,false)
+            assertNull("A subsequent unrecorded session never offers an old movie",gate.published(recorded,verifiedClip))
+            assertNull(gate.stopped(unrecorded))
             assertEquals("media", uri.authority)
             val videos = android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             val columns = mutableListOf("_display_name", "mime_type", "_size", "bucket_display_name")

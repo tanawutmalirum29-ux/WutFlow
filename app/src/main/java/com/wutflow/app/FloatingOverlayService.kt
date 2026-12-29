@@ -127,6 +127,53 @@ class FloatingOverlayService : Service() {
         panelScroll=null
         scrollPage=null
     }
+    private val videoGate=RecordingOfferGate<HarvestRequest,RecordedClip>()
+    private var videoOffer:RecordedClip?=null
+    private var videoCancel:java.util.concurrent.atomic.AtomicBoolean?=null
+    private var videoProgress:TextView?=null
+    private var videoPercent=0
+    private var videoError=false
+    private val videoWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private fun offerVideo(clip:RecordedClip?) {
+        if(clip==null || stopping || debugMode || harvest!=null)return
+        videoOffer=clip;videoPercent=0;videoError=false;expanded=true
+    }
+    private fun sendVideo(clip:RecordedClip) {
+        if(videoCancel!=null || clip!==videoOffer || clip.bytes>VideoInbox.MAX_BYTES)return
+        val cancel=java.util.concurrent.atomic.AtomicBoolean(false)
+        videoCancel=cancel;videoPercent=0;videoError=false;showOverlay()
+        videoWorker.execute {
+            val sent=runCatching{VideoInbox(applicationContext).submit(clip,cancel){percent->
+                handler.post{if(videoCancel===cancel){videoPercent=percent;videoProgress?.text=videoStatus()}}
+            }}.isSuccess
+            handler.post {
+                if(stopping||videoCancel!==cancel)return@post
+                videoCancel=null
+                if(sent){videoOffer=null;result=tr("ส่งคลิปเข้าคิวคลังส่วนตัวแล้ว","Video queued for private review")}
+                else if(cancel.get()){videoOffer=null;result=tr("หยุดส่ง • คลิปยังอยู่ในแกลเลอรี","Upload stopped • clip retained")}
+                else videoError=true
+                showOverlay()
+            }
+        }
+    }
+    private fun videoStatus()=when {
+        videoCancel!=null -> tr("กำลังส่ง $videoPercent%","Uploading $videoPercent%")
+        videoError -> tr("ส่งไม่สำเร็จ • คลิปยังอยู่ในเครื่อง","Upload failed • clip retained")
+        else -> tr("เลือกส่งเฉพาะคลิปที่เพิ่งบันทึก","Send only this finished clip")
+    }
+    private fun videoPanel(content:LinearLayout,clip:RecordedClip) {
+        content.note(tr("บันทึกวิดีโอสำเร็จแล้ว","Video saved"),true)
+        content.note(tr("ระยะเวลา ","Duration ")+plantingTime(clip.duration)+" • "+"%.1f".format(clip.bytes/1048576.0)+" MB")
+        content.note(tr("ส่งคลิปนี้พร้อมการตั้งค่าและบันทึกการตรวจ/คำสั่ง AI ไปคลัง GitHub ส่วนตัวหรือไม่? ไม่มีการส่งเอง","Send this clip, settings and AI decision log to the private GitHub library? Nothing is sent automatically."))
+        content.line(ui.note(videoStatus()).also{videoProgress=it})
+        if(videoCancel!=null) {
+            content.line(button(tr("หยุดส่ง","Cancel upload"),muted){videoCancel?.set(true)})
+        }else{
+            if(clip.bytes<=VideoInbox.MAX_BYTES)content.line(button(tr("ส่งคลิปนี้","Send this clip"),OverlayPanelViews.ACCENT){sendVideo(clip)})
+            else content.note(tr("คลิปเกิน 64 MB • เก็บในเครื่องหรือแชร์จากแกลเลอรี","Clip exceeds 64 MB • keep or share from gallery"))
+            content.line(button(tr("ไม่ส่ง","Don't send"),muted){videoOffer=null;showOverlay()})
+        }
+    }
     private var params: WindowManager.LayoutParams? = null
     private var geometry: OverlayBounds? = null
     private val displays by lazy { getSystemService(DISPLAY_SERVICE) as DisplayManager }
@@ -324,6 +371,9 @@ class FloatingOverlayService : Service() {
             active = null
             notifyState()
         }
+        videoCancel?.set(true)
+        videoWorker.shutdown()
+        videoGate.start(null,false)
         handler.removeCallbacksAndMessages(null)
         detachWindow()
         performanceHud.close()
@@ -348,6 +398,8 @@ class FloatingOverlayService : Service() {
     private fun emergencyStop() {
         if (stopping) return
         stopping = true
+        videoCancel?.set(true)
+        videoGate.start(null,false)
         ScanLayoutJournal.clear()
         handler.removeCallbacksAndMessages(null)
         detachWindow()
@@ -362,7 +414,9 @@ class FloatingOverlayService : Service() {
         teacher = null
         harvest?.takeIf{it.mode==HarvestMode.SCAN}?.let{ScanLayoutJournal.seal(it.scanJournalToken)}
         clearAnnotations()
+        val ended=harvest
         harvest = null
+        if(!stopping && ended!=null)offerVideo(videoGate.stopped(ended))
         captureGate.invalidateConsent()
         runCatching { ScreenCaptureService.cancelPendingConsent(this) }
         try {
@@ -483,6 +537,7 @@ class FloatingOverlayService : Service() {
         titleField = null
         liveButton = null
         liveDetails = null
+        videoProgress=null
         handler.removeCallbacks(updatePlanting)
         if (!debugMode) plantingUi.detach()
     }
@@ -635,6 +690,7 @@ class FloatingOverlayService : Service() {
         result = if(scan==null) reason else reason+"\n"+
             tr("อ่าน ${scan.scanFrames} เฟรม • ตรวจ ${scan.scanChecks} พื้นที่",
                 "${scan.scanFrames} frames • ${scan.scanChecks} regions checked")
+        harvest?.let { it.trace.event("stop",it.plotNumber,org.json.JSONObject().put("reason",reason)) }
         expanded = true
         stopCapture()
         if (plantingActive) menu.select(OverlayTopic.GAME_FEATURES)
@@ -660,6 +716,8 @@ class FloatingOverlayService : Service() {
             record = !debugMode && preferences.getBoolean("record_game",false)).apply {
             if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin() else progress=tr("หาแปลง","Find bed")
         }
+        videoOffer=null
+        videoGate.start(harvest,harvest?.record==true)
         expanded = false
         openOwn(CaptureConsentActivity::class.java, live = true)
         if (!captureHidden) {
@@ -1005,8 +1063,10 @@ class FloatingOverlayService : Service() {
         val content = column()
         val selected = menu.topic
         val work = harvest
-        val topics = if (work != null) emptyList() else menu.topics
+        val offer=videoOffer.takeIf{work==null}
+        val topics = if (work != null || offer!=null) emptyList() else menu.topics
         when {
+            offer!=null -> videoPanel(content,offer)
             work != null && work.mode != HarvestMode.PLANTING -> {
                 content.line(ui.note("", true).also { liveDetails = it })
                 content.line(button(tr("หยุดการทำงาน", "Stop task"), red) {
@@ -1025,7 +1085,7 @@ class FloatingOverlayService : Service() {
                 OverlayTopic.SETTINGS -> buildSettings(content)
             }
         }
-        val page=if(work!=null && work.mode!=HarvestMode.PLANTING) "task:${work.mode}" else
+        val page=if(offer!=null)"video-offer" else if(work!=null && work.mode!=HarvestMode.PLANTING) "task:${work.mode}" else
             "${selected.name}:${menu.editor?.name.orEmpty()}"+
                 (if(menu.editor==OverlayEditor.ROTATION) ":${plantingUi.targetSlot.orEmpty()}" else "")
         return ui.panel(panelTitle, topics, selected, minimize = {
@@ -1229,6 +1289,7 @@ class FloatingOverlayService : Service() {
             if (service.stopping || service.harvest !== request) return
             service.clearAnnotations()
             service.harvest = null
+            service.offerVideo(service.videoGate.stopped(request))
             service.expanded = true
             if (request.mode == HarvestMode.PLANTING) {
                 service.menu.select(OverlayTopic.GAME_FEATURES)
@@ -1238,15 +1299,19 @@ class FloatingOverlayService : Service() {
             service.result = listOfNotNull(reason ?: service.tr("หยุดแล้ว", "Stopped"), request.focus).joinToString("\n")
             service.showOverlay()
         }
-        internal fun movieSaved() {
-            active?.takeIf { !it.stopping && it.harvest == null && it.expanded && !it.debugMode &&
-                it.menu.editor == null && it.menu.topic in setOf(OverlayTopic.GAME_FEATURES, OverlayTopic.SCAN) }
-                ?.showOverlay()
+        internal fun movieFinished(request:HarvestRequest,clip:RecordedClip?) {
+            val service=active?.takeUnless{it.stopping} ?: return
+            val offer=service.videoGate.published(request,clip)
+            if(offer!=null){
+                service.offerVideo(offer)
+                service.showOverlay()
+            }
         }
 
         internal fun wheatProgress(request:HarvestRequest,message:String){
             active?.takeIf{!it.stopping && it.harvest===request && request.mode!=HarvestMode.SCAN}?.apply{
                 request.progress=message
+                if(request.record)request.trace.event("progress",request.plotNumber,org.json.JSONObject().put("status",message),sample=true)
                 refreshLiveButton()
             }
         }

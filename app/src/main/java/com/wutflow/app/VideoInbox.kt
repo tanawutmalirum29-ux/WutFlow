@@ -1,0 +1,127 @@
+package com.wutflow.app
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal data class RecordedClip(val uri:Uri,val bytes:Long,val duration:Long,val trace:String="") {
+    companion object {
+        /** A playable gallery MP4 with positive length and duration, never an
+         * earlier remembered clip or a pending MediaStore entry. */
+        fun inspect(context:Context,uri:Uri,trace:String=""):RecordedClip?=runCatching {
+            require(uri.scheme=="content" && uri.authority=="media")
+            val size=requireNotNull(context.contentResolver.openFileDescriptor(uri,"r")).use{it.statSize}
+            require(size>0)
+            val reader=MediaMetadataRetriever()
+            val duration=try{
+                reader.setDataSource(context,uri)
+                check(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)=="yes")
+                requireNotNull(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
+            }finally{reader.release()}
+            require(duration>0)
+            RecordedClip(uri,size,duration,trace)
+        }.getOrNull()
+    }
+}
+
+/** Explicit clip upload only. A user-selected source is streamed twice
+ * (digest and bounded chunks). No automatic upload, account or embedded token. */
+internal class VideoInbox(private val context:Context) {
+    companion object {
+        const val CHUNK=1048576
+        const val MAX_BYTES=64L*CHUNK
+        private const val ENDPOINT="https://wutflow-learning-inbox.tanawutmalirum29.workers.dev/v1/video"
+        private fun random(n:Int)=ByteArray(n).also{SecureRandom().nextBytes(it)}.hex()
+        private fun ByteArray.hex()=joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
+        private fun MessageDigest.hex()=digest().hex()
+    }
+    private fun checkCancelled(cancel:AtomicBoolean){if(cancel.get())throw IOException("cancelled")}
+    private fun api(path:String,method:String,token:String,body:ByteArray?=null,hash:String?=null):JSONObject {
+        var last:Exception?=null
+        repeat(2) {
+            val conn=(URL(ENDPOINT+path).openConnection() as HttpURLConnection).apply{
+                instanceFollowRedirects=false;connectTimeout=12_000;readTimeout=25_000
+                requestMethod=method
+                setRequestProperty("Authorization","Bearer "+token)
+                setRequestProperty("Accept","application/json")
+                if(hash!=null)setRequestProperty("X-Chunk-SHA256",hash)
+                if(body!=null){
+                    setRequestProperty("Content-Type",if(hash==null)"application/json" else "application/octet-stream")
+                    doOutput=true;setFixedLengthStreamingMode(body.size)
+                }
+            }
+            try{
+                if(body!=null)conn.outputStream.use{it.write(body)}
+                val code=conn.responseCode
+                if(code in 200..299) return JSONObject(requireNotNull(conn.inputStream).use{it.limited(4096)}.decodeToString())
+                if(code in 400..499)throw Rejected(code)
+                last=IOException("HTTP $code")
+            }catch(e:Rejected){throw e}
+            catch(e:Exception){last=e}
+            finally{conn.disconnect()}
+        }
+        throw IOException("upload unavailable",last)
+    }
+    private class Rejected(val code:Int):IOException("upload rejected")
+    fun submit(clip:RecordedClip,cancel:AtomicBoolean,progress:(Int)->Unit) {
+        require(clip.bytes in 32..MAX_BYTES && clip.duration>0)
+        val resolver=context.contentResolver
+        val digest=MessageDigest.getInstance("SHA-256")
+        var length=0L
+        requireNotNull(resolver.openInputStream(clip.uri)).use { input ->
+            val b=ByteArray(64*1024)
+            while(true){checkCancelled(cancel);val n=input.read(b);if(n<0)break;length+=n;require(length<=clip.bytes);digest.update(b,0,n)}
+        }
+        check(length==clip.bytes)
+        val sha=digest.hex()
+        val trace=clip.trace.toByteArray(Charsets.UTF_8)
+        require(trace.isNotEmpty()&&trace.size<=RecordingTrace.MAX_BYTES)
+        val traceSha=trace.sha256()
+        val id=random(16);val token=random(32)
+        val count=((clip.bytes+CHUNK-1)/CHUNK).toInt()
+        var accepted=false
+        var started=false
+        try {
+            checkCancelled(cancel)
+            val start=JSONObject().put("id",id).put("sha256",sha).put("bytes",clip.bytes)
+                .put("duration_ms",clip.duration).put("confirmed",true).put("trace",clip.trace).put("trace_sha256",traceSha).toString().toByteArray(Charsets.UTF_8)
+            started=true
+            val ticket=api("/start","POST",token,start)
+            check(ticket.getBoolean("accepted")&&ticket.getString("id")==id&&ticket.getString("sha256")==sha&&
+                ticket.getLong("bytes")==clip.bytes&&ticket.getString("trace_sha256")==traceSha&&ticket.getInt("chunk_count")==count&&ticket.getString("state")=="uploading")
+            val replay=MessageDigest.getInstance("SHA-256")
+            requireNotNull(resolver.openInputStream(clip.uri)).use{input->
+                for(i in 0 until count){
+                    checkCancelled(cancel)
+                    val n=minOf(CHUNK.toLong(),clip.bytes-i.toLong()*CHUNK).toInt()
+                    val bytes=ByteArray(n);var offset=0
+                    while(offset<n){val r=input.read(bytes,offset,n-offset);if(r<=0)throw IOException("changed");offset+=r}
+                    if(i==0)check(bytes.size>=12&&String(bytes,4,4,Charsets.US_ASCII)=="ftyp")
+                    replay.update(bytes)
+                    val part=bytes.sha256()
+                    val receipt=api("/$id/chunk/$i","PUT",token,bytes,part)
+                    check(receipt.getBoolean("accepted")&&receipt.getInt("index")==i&&receipt.getString("sha256")==part)
+                    progress(((i+1)*100/count).coerceAtMost(99))
+                }
+                check(input.read()==-1&&replay.hex()==sha)
+            }
+            checkCancelled(cancel)
+            val done=api("/$id/finish","POST",token)
+            check(done.getBoolean("accepted")&&done.getString("id")==id&&done.getString("sha256")==sha&&
+                done.getLong("bytes")==clip.bytes&&done.getString("trace_sha256")==traceSha&&done.getString("state") in setOf("queued","stored"))
+            accepted=true
+            progress(100)
+        }finally{
+            // Only abort unqueued sessions. A lost final receipt may already
+            // mean the confirmed file was queued; server never deletes queued.
+            if(started&&!accepted)runCatching{api("/$id/abort","POST",token)}
+        }
+    }
+}
