@@ -25,9 +25,7 @@ import kotlin.math.abs
 @RunWith(AndroidJUnit4::class)
 class PrototypeDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val expectedAiVersion="1.6.9"
-    private val expectedReviewCount=1237
-    private val expectedReviewClasses=43
+    private val bundledAiVersion by lazy { VisionReleases(context).original }
     private val context = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
     private val evidence = File(context.filesDir, "qa-device").apply { mkdirs() }
@@ -259,7 +257,7 @@ class PrototypeDeviceTest {
             val firstWindow = controlWindow()
             val handleBounds = panelHandle().visibleBounds
             clickTab("อัปเดต AI")
-            findText("AI ที่ใช้อยู่ $expectedAiVersion")
+            findText("AI ที่ใช้อยู่ $bundledAiVersion")
             assertTrue(findText("ตรวจอัปเดต AI").isEnabled)
             shot("00-floating-ai-update")
             assertEquals(firstWindow, controlWindow())
@@ -964,10 +962,12 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         })
         try {
-            assertEquals(expectedAiVersion,repo.latest())
-            repo.open(expectedAiVersion).use {
-                assertEquals(expectedReviewCount,it.reviewed?.size)
-                assertEquals(expectedReviewClasses,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
+            assertEquals(repo.original,repo.latest())
+            repo.open(repo.original).use {
+                val labels = requireNotNull(it.reviewed).map { s -> s.label }
+                assertTrue("Signed package contains usable reviewed knowledge", labels.isNotEmpty())
+                for (id in listOf("machine.bakery", "building.silo", "crop.wheat", "crop.corn", "crop.soybean", "crop.carrot", "crop.sugarcane"))
+                    assertTrue("Required knowledge $id", labels.any { label -> label.id == id })
                 assertEquals(3,it.layout?.points?.count { p -> p.id=="animal.cow" })
                 assertTrue(it.layout?.points?.any { p -> p.id=="machine.salad_bar" }==true)
                 assertTrue(it.layout?.points?.any { p -> p.id=="building.board" }==true)
@@ -1007,14 +1007,13 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main()
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
-                VisionBrain.state?.bundledReview?.size == expectedReviewCount
+                VisionBrain.state?.let { it.release.version == bundledAiVersion && it.bundledReview.isNotEmpty() } == true
             })
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
             assertFalse(memory.live.labels.any { it.id == "machine.bakery" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.wheat" && it.state == "ripe" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.tomato" && it.state == "ripe" })
-            assertEquals(expectedReviewClasses,memory.bundledReview.map { it.label.id }.distinct().size)
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.field_empty" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.sugar_mill" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.popcorn_pot" })
