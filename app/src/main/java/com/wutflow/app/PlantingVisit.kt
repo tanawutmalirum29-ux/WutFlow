@@ -1,0 +1,165 @@
+package com.wutflow.app
+
+import kotlin.math.abs
+
+/** A single slot owns the screen from travel to two post-action observations.
+ * Worker-only. Discard the entire visit when the session is invalidated. */
+internal class PlantingVisit(
+    template: FarmLayoutTemplate,
+    val point: LayoutPoint,
+    initial: PlotPlan,
+    private val scan: (HarvestFrame, ScanBox?, OverlayPoint?) -> List<ScanMatch>,
+    private val classify: (HarvestFrame, List<ScanBox>) -> List<Pair<ScanBox, Candidate>> = VisionBrain::plantingHints
+) {
+    sealed interface Step {
+        data class Navigate(val reading: WheatSearch.Reading) : Step
+        data object Again : Step
+        data class Open(val point: OverlayPoint, val sow: Boolean, val plan: PlotPlan) : Step
+        data class Drag(val route: List<OverlayPoint>, val sow: Boolean, val checkpoint: PlotPlan) : Step
+        data class End(val plan: PlotPlan, val reached: Boolean, val halt: Boolean = false) : Step
+    }
+
+    private val search = WheatSearch(template, point)
+    private var plan = initial
+    private var navigationFrames = 0
+    private var previous: VisibleWheatField? = null
+    private var lastState: PlantingVision.State? = null
+    private var lock: WheatBedLock? = null
+    private var selected = -1
+    private var sow = false
+    private var lastTool: PlantingVision.Tool? = null
+    private var dragged = false
+    private var attempts = 0
+    private var confirmed = 0
+    private var actionStarted = 0L
+
+    private fun fail(why: PlotPhase, now: Long, halt: Boolean = false) =
+        Step.End(plan.failed(why, now), lock != null, halt)
+
+    fun inspect(f: HarvestFrame, mask: ScanBox?, now: Long, elapsed: Long, completedAt: Long): Step {
+        if (PlantingVision.covered(f)) {
+            return fail(if (lock == null) PlotPhase.UNCLEAR else if (sow) PlotPhase.SEEDS else PlotPhase.STORAGE, now, true)
+        }
+        val bed = lock
+        if (bed == null) return navigate(f, mask, now, elapsed)
+        val shift = ScreenCameraMotion.estimate(bed.frame, f, mask)
+        val field = if (shift != null) bed.field.translated(shift.dx, shift.dy) else bed.field
+        val clear = field.points.all { VisibleWheatVision.inside(f, it, field.tileW, field.tileH, mask) }
+        // A known plot can move slightly when its tool opens. Require fresh edge
+        // alignment or texture consensus outside the bed, not just old coordinates.
+        val measured = if (clear) PlantingVision.measure(f, mask, field.bounds(), field.shape, field) else null
+        // The canopy estimate is slightly taller than the furrow estimate.
+        // Bound cross-detector jitter to a quarter tile, then still require
+        // strict stability across consecutive tool and result observations.
+        val same = clear && if (measured == null) ScreenCameraMotion.stationary(bed.frame, f, mask)
+            else field.sameFootprint(measured) && abs(measured.tileW - field.tileW) <= field.tileW / 10 &&
+                field.points.zip(measured.points).all { (a, b) ->
+                    abs(a.x - b.x) + abs(a.y - b.y) <= field.tileW / 4
+                }
+        if (dragged) {
+            val verified = same && completedAt > 0 && if (sow)
+                field.points.all { WheatSurvey.shoots(f, it, field.tileW, field.tileH) }
+            else VisibleWheatVision.empty(f, field, mask) == field.tileCount
+            confirmed = if (verified && previous?.stable(field) != false) confirmed + 1 else if (verified) 1 else 0
+            previous = field
+            if (confirmed >= 2) {
+                val next = if (sow) plan.growing(now, completedAt) else plan.empty(now)
+                return Step.End(next.timed(sow, elapsed - actionStarted), true)
+            }
+            if (++attempts >= 10) return fail(if (sow) PlotPhase.SEEDS else PlotPhase.STORAGE, now)
+            return Step.Again
+        }
+
+        val tool = when {
+            !same -> null
+            sow -> PlantingVision.seed(f, field, selected, mask, plan.crop)
+            else -> PlantingVision.sickle(f, field, selected, mask)
+        }
+        val prior = lastTool
+        lastTool = tool
+        val steady = previous?.stable(field) == true
+        previous = field
+        if (tool == null || prior == null || !steady || tool.stock != prior.stock ||
+            abs(tool.point.x - prior.point.x) + abs(tool.point.y - prior.point.y) > maxOf(5, f.h / 72)) {
+            if (++attempts >= 8) return fail(if (sow) PlotPhase.SEEDS else PlotPhase.CONFIRM, now)
+            return Step.Again
+        }
+        if (sow && (tool.stock == null || tool.stock < field.tileCount)) return fail(PlotPhase.SEEDS, now)
+        val path = field.route(selected)
+        if (path.size != field.tileCount || path.distinct().size != path.size) return fail(PlotPhase.CONFIRM, now)
+        plan = plan.copy(phase = if (sow) PlotPhase.SOWING else PlotPhase.HARVESTING, checkedAt = now)
+        dragged = true
+        attempts = 0
+        previous = null
+        lock = WheatBedLock(field, f)
+        return Step.Drag(listOf(tool.point) + path, sow, plan)
+    }
+
+    private fun navigate(f: HarvestFrame, mask: ScanBox?, now: Long, elapsed: Long): Step {
+        if (++navigationFrames > 40) return fail(PlotPhase.LOST, now)
+        val picker = CameraPanSafety.picker(f, mask)
+        val matches = if (picker == null) scan(f, mask, search.expectedDrag) else emptyList()
+        val beds = if (picker == null) WheatSurvey.read(f, mask) else emptyList()
+        // Use the existing landmark fit, pan verification and grass safety, but
+        // never delegate an action to the wheat-only choice function.
+        val reading = search.observe(f, mask, matches, beds, picker) { emptyList() }
+        when (reading.status) {
+            WheatSearch.Status.WRONG_WAY, WheatSearch.Status.PICKER_BLOCKED -> return fail(PlotPhase.LOST, now, true)
+            WheatSearch.Status.LIMIT, WheatSearch.Status.NO_MOTION -> return fail(PlotPhase.LOST, now)
+            else -> Unit
+        }
+        if (reading.step != WheatMapNavigator.Step.WaitForCrop) {
+            previous = null
+            lastState = null
+            return Step.Navigate(reading)
+        }
+        val field = reading.selected?.field ?: reading.projected?.let {
+            PlantingVision.measure(f, mask, it, point.wheatShape)
+        }
+        if (field == null || field.shape != point.wheatShape) {
+            previous = null
+            return if (++attempts >= 6) fail(PlotPhase.LOST, now) else Step.Navigate(reading)
+        }
+        val conflict = matches.any { m ->
+            m.label.category == "crop" && m.label.state == "ripe" && m.score >= .90 &&
+                m.label.id != plan.crop.fieldId &&
+                (m.layoutPoint?.slot == point.slot || m.box.sameObject(field.bounds()))
+        }
+        if (conflict) return fail(PlotPhase.CONFIRM, now)
+        val result = PlantingVision.inspect(f, field, mask, plan.crop, classify)
+        val stable = previous?.stable(field) == true && lastState == result.state
+        lastState = result.state
+        previous = field
+        if (!stable || result.state == PlantingVision.State.UNCLEAR) {
+            return if (++attempts >= 6) fail(PlotPhase.UNCLEAR, now) else Step.Navigate(reading)
+        }
+        when (result.state) {
+            PlantingVision.State.EMPTY -> {
+                // Recover a manual harvest or a process death after the drag.
+                // A verified harvest yields the screen before any replant.
+                if (plan.current != null) return Step.End(plan.empty(now), true)
+                if (plan.phase == PlotPhase.SOWING) return fail(PlotPhase.SEEDS, now)
+                plan = plan.empty(now)
+                sow = true
+            }
+            PlantingVision.State.PLANTED, PlantingVision.State.GROWING -> {
+                if (plan.phase == PlotPhase.HARVESTING) return fail(PlotPhase.STORAGE, now)
+                if (plan.due > 0 && now - plan.due > 60_000) return fail(PlotPhase.CONFIRM, now)
+                return Step.End(plan.growing(now), true)
+            }
+            PlantingVision.State.MATURE -> {
+                if (plan.phase == PlotPhase.HARVESTING) return fail(PlotPhase.STORAGE, now)
+                plan = plan.mature(now, requireNotNull(result.score))
+                sow = false
+            }
+            else -> return fail(PlotPhase.CONFIRM, now)
+        }
+        selected = field.points.indices.sortedBy { field.points[it].x }.firstOrNull {
+            field.route(it).size == field.tileCount
+        } ?: return fail(PlotPhase.CONFIRM, now)
+        lock = WheatBedLock(field, f)
+        attempts = 0
+        actionStarted = elapsed
+        return Step.Open(field.points[selected], sow, plan)
+    }
+}

@@ -6,17 +6,27 @@ import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.widget.Toast
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
-internal enum class HarvestMode { SCAN, WHEAT_LOOP }
+internal enum class HarvestMode { SCAN, WHEAT_LOOP, PLANTING }
 internal class HarvestRequest(val area: HarvestArea, val thai: Boolean,
-                              val mode: HarvestMode, val autoHarvest:Boolean=true, val autoPlant:Boolean=true, val targetSlot:String?=null) {
+                              val mode: HarvestMode, val autoHarvest:Boolean=true, val autoPlant:Boolean=true, val targetSlot:String?=null,
+                              val planting: PlantingBook? = null) {
     init {
         // Legacy calibrated and fixed-coordinate profiles must never reach a live session.
         require(area == HarvestArea.screen || area == HarvestArea.center)
     }
 
+    var paused = false
+        set(value) {
+            if (field == value) return
+            field = value
+            planting?.onEdit?.invoke()
+        }
+    var plotNumber: Int? = null
+    var wakeAt: Long? = null
     var focus: String? = null
     var progress: String? = null
     var scanJournalToken:Int?=null
@@ -64,7 +74,32 @@ internal class HarvestRunner(
         stop(message)
     }
 
+    private val slots = template.points.filter { it.field }.associateBy { it.slot }
+    private val beganAt = System.currentTimeMillis()
+    private val unseen = slots.keys.toMutableSet()
+    private var location: LayoutPoint? = null
+    private var visit: PlantingVisit? = null
+    private var dragCompletedAt = 0L
+    private var sleeping = false
+    private val wake = Runnable {
+        sleeping = false
+        next(0)
+    }
+
     fun start() {
+        request.planting?.let { book ->
+            book.onError = { end(tr("บันทึกแผนไม่ได้ • หยุดแล้ว", "Could not save plan. Stopped.")) }
+            book.onEdit = {
+                // A frame already in flight can finish, but its old visit can no longer act.
+                visit?.let { unseen.add(it.point.slot) }
+                visit = null
+                if (sleeping) {
+                    main.removeCallbacks(wake)
+                    sleeping = false
+                    next(100)
+                }
+            }
+        }
         if(request.mode==HarvestMode.SCAN) {
             journalToken=request.scanJournalToken ?: ScanLayoutJournal.begin()
             request.scanJournalToken=journalToken
@@ -80,6 +115,8 @@ internal class HarvestRunner(
     fun close() {
         if (closed) return
         closed = true
+        request.planting?.let { it.onEdit = null; it.onError = null }
+        visit = null
         FloatingOverlayService.hideScanAnnotations(request)
         FloatingOverlayService.restorePerformance(request)
         if(request.mode==HarvestMode.SCAN)ScanLayoutJournal.seal(journalToken)
@@ -98,14 +135,17 @@ internal class HarvestRunner(
                 return@Runnable
             }
             started = true
+            if (request.mode == HarvestMode.PLANTING && !selectVisit()) return@Runnable
             main.postDelayed(timeout, 4000)
             // Unlike a read-only scan, a frame used for a gesture must contain
             // no guide pixels. Recheck ownership after the compositor delay.
-            val hideGuide=request.mode==HarvestMode.WHEAT_LOOP && FloatingOverlayService.prepareWheatCapture(request)
+            val hideGuide=request.mode!=HarvestMode.SCAN && FloatingOverlayService.prepareWheatCapture(request)
             val hidePerformance=FloatingOverlayService.suspendPerformance(request)
             if(hideGuide || hidePerformance){
                 main.postDelayed({
-                    if(valid() && HarvestAccess.foreground())capture() else end(lost)
+                    if (!valid() || !HarvestAccess.foreground()) end(lost)
+                    else if (request.mode == HarvestMode.PLANTING && visit == null) next(100)
+                    else capture()
                 },100)
             }else capture()
         }
@@ -169,7 +209,7 @@ internal class HarvestRunner(
 
     private fun guide(message:String,fw:Int,fh:Int,dw:Int,dh:Int,
                       reading:WheatSearch.Reading?=null,path:List<OverlayPoint> = emptyList()){
-        val name=tr("แปลง","Plot")+" "+(target?.number?:"–")
+        val name=tr("แปลง","Plot")+" "+(request.plotNumber ?: target?.number?:"–")
         val status="$name  ·  #${request.scanFrames}  ·  $message"
         FloatingOverlayService.wheatFrame(request,WheatGuide(status,reading,path),fw,fh,dw,dh)
     }
@@ -358,7 +398,8 @@ internal class HarvestRunner(
         val tap=points.size==1
         val path=points.map{p->OverlayPoint((p.x.toDouble()*dw/fw).roundToInt(),(p.y.toDouble()*dh/fh).roundToInt())}
         val controls=FloatingOverlayService.bubbleBounds()
-        val validRoute=tap || if(sowing)path.drop(1).distinct().size==production.tileCount else path.size==(production.tileCount?.plus(1) ?: -1)
+        val tiles = if (request.mode == HarvestMode.PLANTING) visit?.point?.wheatShape?.tileCount else production.tileCount
+        val validRoute=tap || (tiles != null && path.drop(1).distinct().size == tiles && (sowing || path.size == tiles + 1))
         if(!validRoute || controls==null || path.any{p->p.x !in 1 until dw || p.y !in 1 until dh || controls.contains(p.x,p.y)} ||
             path.zipWithNext().any{(a,b)->Rect.intersects(controls,Rect(minOf(a.x,b.x),minOf(a.y,b.y),maxOf(a.x,b.x)+1,maxOf(a.y,b.y)+1))}){
             end(tr("ย้าย W ให้พ้นเครื่องมือและแปลงแล้วลองใหม่","Move W away from the tool and plot."));return
@@ -371,17 +412,153 @@ internal class HarvestRunner(
         if(!valid() || !HarvestAccess.perform(path,durationMs=2000L){ok->
             FloatingOverlayService.restorePerformance(request)
             if(valid()){if(ok){
-                production.gestureCompleted(points.size,sowing,SystemClock.elapsedRealtime())
+                if (request.mode == HarvestMode.PLANTING) {
+                    if (!tap) dragCompletedAt = System.currentTimeMillis()
+                } else production.gestureCompleted(points.size,sowing,SystemClock.elapsedRealtime())
                 val check=if(tap)tr("ตรวจเครื่องมือ","Check tool")else tr("ตรวจผล","Verify")
                 FloatingOverlayService.wheatProgress(request,check)
                 guide(check,fw,fh,dw,dh)
                 next(if(tap)360 else 720)}
                 else {
-                    val waiting=if(sowing && HarvestAccess.foreground())production.sowingFailed(SystemClock.elapsedRealtime()) else null
+                    val waiting=if(request.mode==HarvestMode.WHEAT_LOOP && sowing && HarvestAccess.foreground())production.sowingFailed(SystemClock.elapsedRealtime()) else null
                     if(waiting!=null)waitForGrowth(waiting.remainingMs)
                     else end(tr("การแตะหรือลากถูกยกเลิก","Gesture cancelled"))
                 }}
         })end(lost)
+    }
+
+    /** No camera frames, model calls or polling loop during a growth wait. */
+    private fun selectVisit(): Boolean {
+        val book = requireNotNull(request.planting)
+        if (book.failed || !book.ready || VisionBrain.farmTemplate() != template) {
+            end(tr("ตรวจแผนและยืนยันผังใหม่", "Check plans and confirm the layout"))
+            return false
+        }
+        if (visit != null) return true
+        request.plotNumber = null
+        request.wakeAt = null
+        if (request.paused) {
+            sleeping = true
+            FloatingOverlayService.hideScanAnnotations(request)
+            FloatingOverlayService.wheatProgress(request, tr("พัก", "Paused"))
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val decision = PlantingQueue.choose(now, slots.values.map(book::plan), slots, location, unseen, beganAt)
+        val choice = decision.choice
+        if (choice == null) {
+            val until = decision.wakeAt
+            FloatingOverlayService.hideScanAnnotations(request)
+            if (until == null) {
+                end(tr("ไม่มีงานที่พร้อม • ดูสถานะแต่ละแปลง", "No eligible work. Check plot status."))
+                return false
+            }
+            request.wakeAt = until
+            sleeping = true
+            FloatingOverlayService.wheatProgress(request, plantingTime(until - now))
+            main.postDelayed(wake, (until - now).coerceIn(1L, 1_800_000L))
+            return false
+        }
+        val point = choice.point
+        val plan = book.plan(point)
+        val reason = when {
+            choice.urgent -> tr("รอนานสุด", "longest wait")
+            unseen.contains(point.slot) -> tr("ตรวจเมื่อเริ่ม", "initial check")
+            plan.phase == PlotPhase.EMPTY -> tr("ดินว่าง", "empty")
+            plan.due > 0 && now >= plan.due -> tr("ถึงเวลาตรวจ", "due for inspection")
+            else -> tr("ตรวจซ้ำ", "recheck")
+        }
+        book.log(tr("เลือกแปลง ", "Selected plot ") + point.number + " • " + reason)
+        unseen.remove(point.slot)
+        request.plotNumber = point.number
+        dragCompletedAt = 0
+        visit = PlantingVisit(template, point, plan, scan = { frame, mask, delta ->
+            screenScanner.observe(frame, mask, expectedDrag = delta)
+        })
+        FloatingOverlayService.wheatProgress(request, tr("หาแปลง", "Find"))
+        return true
+    }
+
+    private fun receivePlanting(bitmap: Bitmap, dw: Int, dh: Int, taken: Long) {
+        val active = visit
+        if (active == null) { bitmap.recycle(); next(100); return }
+        val book = requireNotNull(request.planting)
+        val fw = bitmap.width
+        val fh = bitmap.height
+        val bounds = FloatingOverlayService.bubbleBounds()
+        if (bounds == null) { bitmap.recycle(); end(changed); return }
+        val mask = ScanBox(bounds.left * fw / dw, bounds.top * fh / dh,
+            bounds.width() * fw / dw + 2, bounds.height() * fh / dh + 2)
+        val completed = dragCompletedAt
+        request.scanFrames++
+        worker.execute {
+            val result = runCatching {
+                val pixels = IntArray(fw * fh)
+                bitmap.getPixels(pixels, 0, fw, 0, 0, fw, fh)
+                active.inspect(HarvestFrame(fw, fh, pixels), mask, System.currentTimeMillis(), taken, completed)
+            }
+            bitmap.recycle()
+            main.post {
+                if (!valid() || !HarvestAccess.foreground()) { end(lost); return@post }
+                if (visit !== active) { next(100); return@post }
+                val step = result.getOrNull()
+                val name = tr("แปลง ", "Plot ") + active.point.number + " • "
+                fun finish(outcome: PlantingVisit.Step.End) {
+                    val plan = outcome.plan
+                    visit = null
+                    location = active.point.takeIf { outcome.reached }
+                    val message = name + plan.phase.title(request.thai)
+                    if (plan.phase.blocked && plan.phase != PlotPhase.FINISHED)
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    book.save(plan, message) {
+                        if (!valid()) return@save
+                        if (outcome.halt) end(message + tr(" • ตรวจหน้าจอเกม", " • Check game screen"))
+                        else next(150)
+                    }
+                    FloatingOverlayService.hideScanAnnotations(request)
+                    FloatingOverlayService.wheatProgress(request, tr("จัดคิว", "Queue"))
+                }
+                fun stale() {
+                    val p = book.plan(active.point)
+                    val reason = if (p.phase in setOf(PlotPhase.SOWING, PlotPhase.HARVESTING))
+                        PlotPhase.CONFIRM else PlotPhase.UNCLEAR
+                    finish(PlantingVisit.Step.End(p.failed(reason, System.currentTimeMillis()), false))
+                }
+                if (step == null || SystemClock.elapsedRealtime() - taken > 1800L) {
+                    stale()
+                    return@post
+                }
+                when (step) {
+                    is PlantingVisit.Step.Navigate -> {
+                        val nav = step.reading.step
+                        val path = (nav as? WheatMapNavigator.Step.Pan)?.points.orEmpty()
+                        guide(describe(step.reading), fw, fh, dw, dh, step.reading.takeIf { path.isEmpty() }, path)
+                        if (!valid() || visit !== active) return@post
+                        when (nav) {
+                            is WheatMapNavigator.Step.Pan -> dispatchPan(path, fw, fh, dw, dh)
+                            is WheatMapNavigator.Step.Dismiss -> dispatchPan(listOf(nav.point), fw, fh, dw, dh, true)
+                            else -> next(200)
+                        }
+                    }
+                    PlantingVisit.Step.Again -> next(230)
+                    is PlantingVisit.Step.End -> finish(step)
+                    is PlantingVisit.Step.Open, is PlantingVisit.Step.Drag -> {
+                        val drag = step as? PlantingVisit.Step.Drag
+                        val open = step as? PlantingVisit.Step.Open
+                        val state = drag?.checkpoint ?: requireNotNull(open).plan
+                        val path = drag?.route ?: listOf(requireNotNull(open).point)
+                        val sow = drag?.sow ?: requireNotNull(open).sow
+                        book.save(state, name + state.phase.title(request.thai)) {
+                            if (!valid() || !HarvestAccess.foreground()) { end(lost); return@save }
+                            if (visit !== active) { next(100); return@save }
+                            if (SystemClock.elapsedRealtime() - taken > 1100L ||
+                                FloatingOverlayService.bubbleBounds() != bounds) stale()
+                            else dispatchVisible(path, sow, fw, fh, dw, dh)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int) {
@@ -393,6 +570,7 @@ internal class HarvestRunner(
         width=displayWidth;height=displayHeight
         val taken=SystemClock.elapsedRealtime()
         if(request.mode==HarvestMode.SCAN)receiveScan(bitmap,displayWidth,displayHeight,taken)
+        else if (request.mode == HarvestMode.PLANTING) receivePlanting(bitmap, displayWidth, displayHeight, taken)
         else receiveVisibleWheat(bitmap,displayWidth,displayHeight,taken)
     }
 }

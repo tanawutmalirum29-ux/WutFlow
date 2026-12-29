@@ -1,0 +1,104 @@
+package com.wutflow.app
+
+import java.io.File
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class PlantingVisionTest {
+    private fun ripe(crop: Crop, score: Double = .96) = Candidate(Identity(crop.fieldId, crop.th, crop.en,
+        "crop", Place.PLOT, listOf("ripe"), "ripe"), score)
+    private fun seed(crop: Crop) = Candidate(Identity(crop.pickerId, crop.th, crop.en, "picker", Place.MENU), .97)
+
+    @Test fun signedSnapshotSeparatesAllFiveSeedsRipeCropsAndSilo() {
+        val folder = File("../wutflow-vision/releases/1.7.1")
+        val key = ModelKey.parse(JSONObject(File(folder, "manifest.json").readText()).getJSONObject("model"))
+        val samples = Knowledge.read(File(folder, "reviewed.wfai").inputStream(), key)
+        val thresholds = Thresholds(.90, .74, .07)
+        // Exclude each query from the index. These are correlated samples from the
+        // same release, a regression check rather than independent farm accuracy.
+        fun accepted(queries: List<VectorSample>): Int {
+            var count = 0
+            for (sample in queries) {
+                val index = VectorIndex(key, samples.filterNot { it === sample }, thresholds)
+                val label = index.search(key, sample.vector).best ?: continue
+                assertEquals(sample.label.id, label.id)
+                count++
+            }
+            return count
+        }
+        for (crop in Crop.entries) {
+            val field = samples.filter { it.label.id == crop.fieldId && it.label.state == "ripe" }
+            assertTrue(field.isNotEmpty())
+            val seeds = samples.filter { it.label.id == crop.pickerId }
+            assertTrue(seeds.isNotEmpty())
+            val inventory = samples.first { it.label.id == "review.inventory_" + crop.key }
+            assertFalse(SeedPickerKnowledge.isLabel(inventory.label))
+            val fieldsFound = accepted(field)
+            val seedsFound = accepted(seeds)
+            println("$crop ripe $fieldsFound/${field.size}, seed $seedsFound/${seeds.size}")
+            assertTrue(fieldsFound * 100 >= 95 * field.size)
+            assertEquals(seeds.size, seedsFound)
+            assertTrue(seeds.all { SeedPickerKnowledge.isLabel(it.label) })
+        }
+    }
+
+    @Test fun oneContextCannotAuthorizeAnother() {
+        assertNull(PlantingVision.fieldLabel(Crop.entries.map(::seed)))
+        assertNull(PlantingVision.fieldLabel(listOf(ripe(Crop.CARROT, .899))))
+        assertNull(PlantingVision.fieldLabel(listOf(ripe(Crop.WHEAT), ripe(Crop.CORN))))
+        val a = ScanBox(100, 40, 48, 48)
+        val b = ScanBox(200, 60, 48, 48)
+        val badges = mapOf(a to SeedBadge(124, 64, 24), b to SeedBadge(224, 84, 2))
+        val hits = listOf(a to seed(Crop.CORN), b to seed(Crop.CARROT))
+        val corn = PlantingVision.uniqueSeed(Crop.CORN, hits, badges)
+        assertEquals(OverlayPoint(124, 64), corn?.point)
+        assertEquals(24, corn?.stock)
+        assertEquals(2, PlantingVision.uniqueSeed(Crop.CARROT, hits, badges)?.stock)
+        assertNull(PlantingVision.uniqueSeed(Crop.WHEAT, hits, badges))
+        assertNull(PlantingVision.uniqueSeed(Crop.CORN, hits + (b to seed(Crop.CORN)), badges))
+        assertNull(PlantingVision.uniqueSeed(Crop.CORN, listOf(a to ripe(Crop.CORN)), badges))
+        assertNull(PlantingVision.uniqueSeed(Crop.CORN, hits, emptyMap()))
+    }
+
+    private fun synthetic(tile: (Int, Int) -> Int) = HarvestFrame(640, 360, IntArray(640 * 360) { i ->
+        val x = i % 640
+        val y = i / 640
+        if (x + 2 * y in 520..840 && x - 2 * y in -120..120) tile(x, y) else 0x6CAA39
+    })
+    private fun soil(x: Int) = if ((x / 4) % 2 == 0) 0xB55124 else 0x8A5124
+
+    @Test fun allCellsAreCheckedBeforeSpeciesAndSeedlingNamesAreNeverGuessed() {
+        val earth = synthetic { x, _ -> soil(x) }
+        val field = VisibleWheatVision.fields(earth).single()
+        assertEquals(PlantingVision.State.EMPTY, PlantingVision.inspect(earth, field, null, Crop.WHEAT) { _, _ ->
+            error("Do not run model for bare soil")
+        }.state)
+        val sprouts = synthetic { x, y -> if ((x / 3 + y / 3) % 2 == 0) 0x79B22E else soil(x) }
+        assertEquals(PlantingVision.State.PLANTED, PlantingVision.inspect(sprouts, field, null, Crop.CORN) { _, _ ->
+            error("No species guess for sprouts")
+        }.state)
+        val leaves = synthetic { x, _ -> if ((x / 3) % 2 == 0) 0x95BC26 else 0x4B8914 }
+        for (crop in Crop.entries) {
+            val result = PlantingVision.inspect(leaves, field, null, crop) { _, boxes -> listOf(boxes[0] to ripe(crop)) }
+            assertEquals(PlantingVision.State.MATURE, result.state)
+            assertNull(PlantingVision.sickle(leaves, field, 0, null))
+            val masked = PlantingVision.inspect(leaves, field, field.bounds(), crop) { _, _ -> error("Hidden") }
+            assertEquals(PlantingVision.State.UNCLEAR, masked.state)
+        }
+        assertEquals(PlantingVision.State.OTHER, PlantingVision.inspect(leaves, field, null, Crop.CORN) { _, boxes ->
+            listOf(boxes[0] to ripe(Crop.CARROT))
+        }.state)
+        assertEquals(PlantingVision.State.GROWING, PlantingVision.inspect(leaves, field, null, Crop.CORN) { _, _ ->
+            emptyList()
+        }.state)
+        val partial = synthetic { x, _ -> if (x < 320) soil(x) else 0x999999 }
+        assertEquals(PlantingVision.State.UNCLEAR, PlantingVision.inspect(partial, field, null, Crop.WHEAT).state)
+    }
+
+    @Test fun alertOrDarkSceneBlocksCommands() {
+        assertTrue(PlantingVision.covered(HarvestFrame(320, 180, IntArray(320 * 180) { 0xffecd3 })))
+        assertTrue(PlantingVision.covered(HarvestFrame(320, 180, IntArray(320 * 180))))
+        assertFalse(PlantingVision.covered(synthetic { x, _ -> soil(x) }))
+    }
+}

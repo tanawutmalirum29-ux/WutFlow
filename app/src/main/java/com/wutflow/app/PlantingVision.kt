@@ -1,0 +1,160 @@
+package com.wutflow.app
+
+import kotlin.math.abs
+
+/** Separate field, inventory and picker contexts, including for the same crop.
+ * An incomplete/ambiguous bed must never be promoted by a timer. */
+internal object PlantingVision {
+    enum class State { EMPTY, PLANTED, GROWING, MATURE, OTHER, UNCLEAR }
+    data class Observation(val state: State, val score: Double? = null)
+    data class Tool(val point: OverlayPoint, val stock: Int? = null)
+
+    fun fieldLabel(hints: List<Candidate>): Candidate? {
+        val crops = hints.filter { it.label.category == "crop" && it.label.kind == Place.PLOT &&
+            it.label.state == "ripe" && it.cosine >= .90 }
+        if (crops.map { it.label.id }.distinct().size != 1) return null
+        return crops.maxByOrNull { it.cosine }
+    }
+
+    /** Positive vegetation + texture at each diamond. This only establishes
+     * occupancy, never the species, maturity or presence of a tool. */
+    fun foliage(frame: HarvestFrame, p: OverlayPoint, w: Int, h: Int): Boolean {
+        var plants = 0
+        var textured = 0
+        for (row in -3..3) {
+            var low = 255
+            var high = 0
+            for (col in -7..7) {
+                val x = p.x + col * w / 32
+                val y = p.y + row * h / 18 - h / 8
+                if (x !in 0 until frame.w || y !in 0 until frame.h) return false
+                val c = frame.rgb[y * frame.w + x]
+                val r = c shr 16 and 255
+                val g = c shr 8 and 255
+                val b = c and 255
+                if (g >= 72 && g > b + 35 && (g > r - 21 || r > 170 && g > 106)) plants++
+                low = minOf(low, r)
+                high = maxOf(high, r)
+            }
+            if (high - low >= 36) textured++
+        }
+        return plants >= 42 && textured >= 5
+    }
+
+    /** Green canopies sometimes hide the two lower soil edges. Segment textured
+     * vegetation from uniform lawn locally, then run the existing physical edge
+     * and missing-cell checks on the mask. Classification uses the original RGB. */
+    fun measure(f: HarvestFrame, mask: ScanBox?, region: ScanBox, shape: WheatFieldShape,
+                reference: VisibleWheatField? = null): VisibleWheatField? {
+        MappedWheatVision.locate(f, mask, region, shape, reference)?.let { return it }
+        if (!region.fits(f.w, f.h) || mask?.overlaps(region) == true) return null
+        val radius = (region.w / 90).coerceIn(1, 4)
+        val pad = region.w / 4
+        val segmented = IntArray(f.rgb.size)
+        val offsets = intArrayOf(-radius, radius, -radius * f.w, radius * f.w)
+        for (y in maxOf(radius, region.y - pad) until minOf(f.h - radius, region.bottom + pad)) {
+            for (x in maxOf(radius, region.x - pad) until minOf(f.w - radius, region.right + pad)) {
+                val i = y * f.w + x
+                val c = f.rgb[i]
+                val r = c shr 16 and 255
+                val g = c shr 8 and 255
+                val b = c and 255
+                if (VisibleWheatVision.earth(c) || HarvestVision.wheat(c)) {
+                    segmented[i] = c
+                } else if (g > b + 25 && g > 68 && g >= r - 28) {
+                    val texture = offsets.count { delta ->
+                        val n = f.rgb[i + delta]
+                        abs(r - (n shr 16 and 255)) + abs(g - (n shr 8 and 255)) >= 40
+                    }
+                    segmented[i] = if (texture >= 1) 0xb55124 else c
+                }
+            }
+        }
+        return MappedWheatVision.locate(HarvestFrame(f.w, f.h, segmented), mask, region, shape, reference)
+    }
+
+    fun inspect(frame: HarvestFrame, field: VisibleWheatField, mask: ScanBox?, crop: Crop,
+                classify: (HarvestFrame, List<ScanBox>) -> List<Pair<ScanBox, Candidate>> = VisionBrain::plantingHints): Observation {
+        val w = field.tileW
+        val h = field.tileH
+        val unclear = Observation(State.UNCLEAR)
+        if (!field.points.all { VisibleWheatVision.inside(frame, it, w, h, mask) }) return unclear
+        val empty = VisibleWheatVision.empty(frame, field, mask)
+        if (empty == field.tileCount) return Observation(State.EMPTY)
+        if (empty != 0) return unclear
+        val sprouts = field.points.count { WheatSurvey.shoots(frame, it, w, h) }
+        if (sprouts == field.tileCount) return Observation(State.PLANTED)
+        if (!field.points.all { WheatSurvey.occupied(frame, it, w, h) || foliage(frame, it, w, h) }) return unclear
+        val bed = field.bounds()
+        val probes = listOf(bed, bed.copy(y = bed.y - h, h = bed.h + h),
+            bed.copy(x = bed.x + bed.w / 8, w = bed.w * 3 / 4, y = bed.y - h / 2))
+            .filter { it.fits(frame.w, frame.h) && mask?.overlaps(it) != true }
+        val hints = classify(frame, probes).map { it.second }
+        if (hints.any { it.label.category == "crop" && it.label.id != crop.fieldId }) return Observation(State.OTHER)
+        val match = fieldLabel(hints)
+        if (match?.label?.id == crop.fieldId && sprouts == 0) return Observation(State.MATURE, match.cosine)
+        return Observation(State.GROWING)
+    }
+
+    fun sickle(f: HarvestFrame, field: VisibleWheatField, selected: Int, mask: ScanBox?): Tool? {
+        val s = WheatSickleFingerprint.find(f, field) ?: return null
+        val p = field.points[selected]
+        fun distance(q: OverlayPoint) = abs(q.x - s.target.x).toDouble() / field.tileW +
+            abs(q.y - s.target.y).toDouble() / field.tileH
+        if (distance(p) > .85 || field.points.minByOrNull(::distance) != p ||
+            mask?.overlaps(ScanBox(s.handle.x - 6, s.handle.y - 6, 13, 13)) == true) return null
+        return Tool(s.handle)
+    }
+
+    fun seed(f: HarvestFrame, field: VisibleWheatField, selected: Int, mask: ScanBox?, crop: Crop): Tool? {
+        // Require the highlighted soil and the native ear/arrow/count pattern on page one,
+        // even when the requested seed is a different one.
+        val picker = VisibleWheatVision.inspect(f, mask, field, openedBed = true).selection ?: return null
+        if (picker.selected != selected) return null
+        val p = field.points[selected]
+        val wheat = picker.seed
+        val unit = (p.y - wheat.y) / 4
+        if (unit < 6) return null
+        val badges = SeedBadge.find(f, p, unit, mask)
+        if (crop == Crop.WHEAT) {
+            val badge = badges.minByOrNull { abs(it.cx - wheat.x) + abs(it.cy - wheat.y) }
+                ?.takeIf { abs(it.cx - wheat.x) + abs(it.cy - wheat.y) < unit * 1.5 }
+            return Tool(wheat, badge?.stock)
+        }
+        val boxes = badges.flatMap { badge -> badge.icons(unit).map { it to badge } }
+            .filter { (box, _) -> box.fits(f.w, f.h) && mask?.overlaps(box) != true &&
+                abs(box.x + box.w / 2 - wheat.x) + abs(box.y + box.h / 2 - wheat.y) > unit }
+            .sortedBy { (box, _) -> abs(box.w - 2 * unit) }
+        val related = boxes.toMap()
+        val matches = VisionBrain.plantingHints(f, boxes.map { it.first }.distinct())
+        return uniqueSeed(crop, matches, related)
+    }
+
+    internal fun uniqueSeed(crop: Crop, results: List<Pair<ScanBox, Candidate>>,
+                            badges: Map<ScanBox, SeedBadge>): Tool? {
+        val icons = results.filter { (box, hit) -> box in badges && hit.cosine >= .90 &&
+            SeedPickerKnowledge.isLabel(hit.label) }
+        val target = icons.filter { it.second.label.id == crop.pickerId }.maxByOrNull { it.second.cosine } ?: return null
+        val badge = badges.getValue(target.first)
+        if (icons.any { (box, hit) -> (badges[box] == badge) != (hit.label.id == crop.pickerId) }) return null
+        return Tool(OverlayPoint(target.first.x + target.first.w / 2, target.first.y + target.first.h / 2), badge.stock)
+    }
+
+    /** Block a central paper dialog or a dimmed scene. Never tap an alert, even
+     * when its text is unfamiliar. No action for purchase/sale/speed-up exists. */
+    fun covered(f: HarvestFrame): Boolean {
+        var light = 0
+        var dim = 0
+        var total = 0
+        for (y in f.h / 3 until 2 * f.h / 3 step 4) for (x in f.w / 3 until 2 * f.w / 3 step 4) {
+            val c = f.rgb[y * f.w + x]
+            val r = c shr 16 and 255
+            val g = c shr 8 and 255
+            val b = c and 255
+            if (r > 222 && g > 187 && b > 125 && r >= g - 12) light++
+            if (maxOf(r, g, b) < 90) dim++
+            total++
+        }
+        return total == 0 || light * 100 > total * 48 || dim * 100 > total * 78
+    }
+}

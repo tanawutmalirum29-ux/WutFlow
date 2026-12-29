@@ -6,6 +6,9 @@ import java.util.concurrent.Executors
 
 internal data class VisionState(val release: VisionRelease, val personal: List<Personal>,
                                val bundledReview: List<VectorSample> = emptyList()) {
+    // Review evidence for a bounded picker/bed region. Keep all signed negatives
+    // (including inventory) in the ranking. Never include personal or imported samples.
+    val plantingReview by lazy { VectorIndex(release.key, release.reviewed.orEmpty(), release.thresholds) }
     val index = VectorIndex(release.key, personal.filterNot { it.reviewedPhoto }.map { it.sample } + release.global.samples,release.thresholds)
     // APK-bundled training is supplemental evidence for read-only review only.
     // It must not authorize automatic farm actions or change personal memory.
@@ -71,6 +74,25 @@ internal object VisionBrain {
         } catch (e: Exception) {
             if (active !== old) active.close()
             throw e
+        }
+    }
+
+    /** A label alone has no input authority. The visit also checks the same
+     * measured plot, tile evidence and actual selected tool on fresh frames. */
+    fun plantingHints(frame: HarvestFrame, boxes: List<ScanBox>): List<Pair<ScanBox, Candidate>> = synchronized(lock) {
+        val active = state ?: return emptyList()
+        val index = active.plantingReview
+        if (index.samples.isEmpty()) return emptyList()
+        val deadline = SystemClock.elapsedRealtime() + 450L
+        buildList {
+            for (box in boxes.take(24)) {
+                if (SystemClock.elapsedRealtime() > deadline) break
+                if (!box.fits(frame.w, frame.h)) continue
+                val result = index.search(index.key, active.release.engine.extract(frame, box.crop()))
+                val candidate = result.choices.firstOrNull() ?: continue
+                if (candidate.label == result.best && candidate.cosine >= .90 &&
+                    candidate.cosine - (result.choices.getOrNull(1)?.cosine ?: 1.0) >= .07) add(box to candidate)
+            }
         }
     }
 
