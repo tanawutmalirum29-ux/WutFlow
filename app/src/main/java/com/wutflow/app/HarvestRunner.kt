@@ -455,13 +455,15 @@ internal class HarvestRunner(
         FloatingOverlayService.suspendPerformanceGesture(request,gesture.first+gesture.second)
         screenScanner.resetCamera()
         if (!valid() || !HarvestAccess.pinch(gesture) { ok ->
-            if(request.record)request.trace.event("gesture_result",request.plotNumber,JSONObject().put("action","zoom").put("ok",ok))
-                FloatingOverlayService.restorePerformance(request)
-                if (valid()) {
-                    if (!ok) end(tr("การซูมถูกยกเลิก","Zoom cancelled"))
-                    else next(540)
-                }
-            }) end(lost)
+            if (request.record) {
+                request.trace.event("gesture_result",request.plotNumber,JSONObject().put("action","zoom").put("ok",ok))
+            }
+            FloatingOverlayService.restorePerformance(request)
+            if (valid()) {
+                if (!ok) end(tr("การซูมถูกยกเลิก","Zoom cancelled"))
+                else next(540)
+            }
+        }) end(lost)
     }
 
     private fun dispatchPan(points:List<OverlayPoint>,fw:Int,fh:Int,dw:Int,dh:Int,dismiss:Boolean=false){
