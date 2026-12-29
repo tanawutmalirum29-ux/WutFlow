@@ -1,8 +1,7 @@
 import {largeVideoRoute,VIDEO_CHUNK as LARGE_CHUNK} from "./video-large.mjs";
 import {videoRoute,VIDEO_MAX,VIDEO_CHUNK} from "./video.mjs";
-// Public intake is write-only, bounded and curated, never a model update or authorization service.
+// Public intake is write-only and curated; schema bounds are not submission quotas.
 export const MAX_PAYLOAD = 1_500_000;
-export const MAX_PER_DAY = 60, MAX_PER_SOURCE = 30, MAX_PENDING = 120;
 const HASH = /^[a-f0-9]{64}$/;
 const VERSION = /^(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}$/;
 const MODEL = {model_id:'mobilenetv3-small',model_version:'1.0.0',model_checksum:'f136606991d6b69cba4b2977bbe690296576d77ca268ae515553a150b3dec8b6',preprocessing_version:'rgb-nearest-v1',embedding_dimension:576};
@@ -30,28 +29,24 @@ export async function validate(raw){
 async function bounded(req){const size=Number(req.headers.get('Content-Length')||0);if(size>MAX_PAYLOAD)throw Error('size');const r=req.body?.getReader();if(!r)throw Error('body');let count=0,parts=[];try{while(true){const {done,value}=await r.read();if(done)break;count+=value.length;if(count>MAX_PAYLOAD){await r.cancel();throw Error('size');}parts.push(value);}}finally{r.releaseLock();}const result=new Uint8Array(count);let offset=0;for(const p of parts){result.set(p,offset);offset+=p.length;}return result;}
 function response(status,body){return Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})}
 async function equal(a,b){if(typeof a!=='string'||typeof b!=='string'||!a||!b||a.length>200||b.length>200)return false;const aa=new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(a))),bb=new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(b)));let n=0;for(let i=0;i<aa.length;i++)n|=aa[i]^bb[i];return n===0;}
-async function pseudonym(secret,day,ip){const key=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);return hex(await crypto.subtle.sign('HMAC',key,enc.encode(day+'|'+ip)));}
 export const INSERT = `INSERT OR IGNORE INTO samples(id,day,device_day,arrived,payload)
-SELECT ?,?,?,?,? WHERE (SELECT count(*) FROM samples WHERE day=?)<?
-AND (SELECT count(*) FROM samples WHERE day=? AND device_day=?)<?
-AND (SELECT count(*) FROM samples WHERE delivered IS NULL)<?`;
+VALUES(?,?,?,?,?)`;
 export default {async fetch(req,env){
   const path=new URL(req.url).pathname;
-  if(path==='/health' && req.method==='GET')return response(200,{service:'wutflow-learning',schema:1,mode:'private-inbox',ready:!!env.DB&&typeof env.ADMIN_TOKEN==='string'&&env.ADMIN_TOKEN.length>=32,max_bytes:MAX_PAYLOAD,video_max_bytes:VIDEO_MAX,video_chunk_bytes:VIDEO_CHUNK,large_video_ready:!!env.VIDEO_BUCKET,large_video_chunk_bytes:LARGE_CHUNK});
+  if(path==='/health' && req.method==='GET')return response(200,{service:'wutflow-learning',schema:1,mode:'private-inbox',ready:!!env.DB&&typeof env.ADMIN_TOKEN==='string'&&env.ADMIN_TOKEN.length>=32,max_bytes:MAX_PAYLOAD,video_max_bytes:VIDEO_MAX,video_chunk_bytes:VIDEO_CHUNK,large_video_ready:!!env.VIDEO_BUCKET,large_video_chunk_bytes:LARGE_CHUNK,submission_count_limited:false,large_video_app_size_limited:false});
   if(!env.DB || typeof env.ADMIN_TOKEN!=='string'||env.ADMIN_TOKEN.length<32)return response(503,{error:'not_ready'});
-  if(path.startsWith('/v2/video/')||path.startsWith('/admin/v2/video/'))return largeVideoRoute(req,env,{response,sha256,equal,pseudonym});
-  if(path.startsWith('/v1/video/')||path.startsWith('/admin/v1/video/'))return videoRoute(req,env,{response,sha256,equal,pseudonym});
+  if(path.startsWith('/v2/video/')||path.startsWith('/admin/v2/video/'))return largeVideoRoute(req,env,{response,sha256,equal});
+  if(path.startsWith('/v1/video/')||path.startsWith('/admin/v1/video/'))return videoRoute(req,env,{response,sha256,equal});
   if(path==='/v1/submit' && req.method==='POST'){
     if(!(req.headers.get('content-type')||'').toLowerCase().startsWith('application/json'))return response(415,{error:'content_type'});
     let item;try{item=await validate(await bounded(req));if(req.headers.get('Idempotency-Key')!==item.id)throw Error('id');}catch{return response(400,{error:'invalid_confirmed_crop'});}
-    const day=new Date().toISOString().slice(0,10),ip=req.headers.get('CF-Connecting-IP')||'unknown';
-    const source=await pseudonym(env.ADMIN_TOKEN,day,ip);
+    const day=new Date().toISOString().slice(0,10),source='untracked';
     try{
-      const result=await env.DB.prepare(INSERT).bind(item.id,day,source,Date.now(),item.text,day,MAX_PER_DAY,day,source,MAX_PER_SOURCE,MAX_PENDING).run();
+      const result=await env.DB.prepare(INSERT).bind(item.id,day,source,Date.now(),item.text).run();
       if(result.meta.changes===1)return response(201,{accepted:true,sha256:item.id,status:'queued'});
       const prior=await env.DB.prepare('SELECT delivered FROM samples WHERE id=?').bind(item.id).first();
       if(prior)return response(200,{accepted:true,sha256:item.id,status:prior.delivered===null?'queued':'stored'});
-      return response(429,{error:'inbox_limit'});
+      return response(503,{error:'temporary_inbox_error'});
     }catch{return response(503,{error:'temporary_inbox_error'});}
   }
   if(path.startsWith('/admin/v1/') && await equal(req.headers.get('Authorization')||'',`Bearer ${env.ADMIN_TOKEN}`)){

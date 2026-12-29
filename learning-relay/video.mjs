@@ -3,7 +3,7 @@
 export const VIDEO_CHUNK=1048576, VIDEO_MAX=64*VIDEO_CHUNK;
 const ID=/^[a-f0-9]{32}$/, HASH=/^[a-f0-9]{64}$/;
 export const TRACE_MAX=220*1024;
-const DAY_LIMIT=4, SOURCE_LIMIT=2, PENDING_LIMIT=2, EXPIRES=60*60*1000;
+const EXPIRES=60*60*1000; // idle, not daily quota
 const text=new TextEncoder();
 const SCHEMA=["-- Video staging is bounded, private and separate from the confirmed-crop queue.\nCREATE TABLE IF NOT EXISTS videos (\n  id TEXT PRIMARY KEY CHECK(length(id)=32),\n  token_hash TEXT NOT NULL CHECK(length(token_hash)=64),\n  sha256 TEXT NOT NULL CHECK(length(sha256)=64),\n  bytes INTEGER NOT NULL CHECK(bytes BETWEEN 32 AND 67108864),\n  duration_ms INTEGER NOT NULL CHECK(duration_ms>0),\n  trace TEXT,\n  trace_sha256 TEXT NOT NULL CHECK(length(trace_sha256)=64),\n  trace_bytes INTEGER NOT NULL CHECK(trace_bytes BETWEEN 1 AND 225280),\n  chunk_count INTEGER NOT NULL CHECK(chunk_count BETWEEN 1 AND 64),\n  day TEXT NOT NULL,\n  source_day TEXT NOT NULL,\n  arrived INTEGER NOT NULL,\n  expires INTEGER NOT NULL,\n  state TEXT NOT NULL CHECK(state IN ('uploading','queued','stored','aborted')),\n  delivered INTEGER\n)", "CREATE INDEX IF NOT EXISTS videos_state ON videos(state,arrived)", "CREATE INDEX IF NOT EXISTS videos_day ON videos(day,source_day)", "CREATE TABLE IF NOT EXISTS video_chunks (\n  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,\n  idx INTEGER NOT NULL CHECK(idx BETWEEN 0 AND 63),\n  bytes INTEGER NOT NULL CHECK(bytes BETWEEN 1 AND 1048576),\n  sha256 TEXT NOT NULL CHECK(length(sha256)=64),\n  payload BLOB NOT NULL,\n  PRIMARY KEY(video_id,idx)\n)"];
 async function bounded(req,max,exact=null){
@@ -19,7 +19,7 @@ async function bounded(req,max,exact=null){
 }
 const info=r=>({id:r.id,sha256:r.sha256,bytes:r.bytes,duration_ms:r.duration_ms,chunk_count:r.chunk_count,trace_sha256:r.trace_sha256,trace_bytes:r.trace_bytes,state:r.state});
 export async function videoRoute(req,env,helpers){
-  const {response,sha256,equal,pseudonym}=helpers, path=new URL(req.url).pathname;
+  const {response,sha256,equal}=helpers, path=new URL(req.url).pathname;
   const db=env.DB;
   const now=Date.now();
   const auth=req.headers.get('Authorization')||'';
@@ -56,21 +56,21 @@ export async function videoRoute(req,env,helpers){
         if(!prior||prior.sha256!==m.sha256||prior.bytes!==m.bytes||prior.duration_ms!==m.duration_ms||prior.trace_sha256!==m.trace_sha256||prior.state==='aborted')return response(409,{error:'session_conflict'});
         return response(200,{accepted:true,...info(prior)});
       }
-      // Expired partial uploads can never become queued. Retain the small
-      // header to keep daily abuse quotas counted.
+      // Expired partial uploads cannot become queued; retain retry receipts.
       await db.batch([
         db.prepare("DELETE FROM video_chunks WHERE video_id IN (SELECT id FROM videos WHERE state='uploading' AND expires<?)").bind(now),
         db.prepare("UPDATE videos SET state='aborted',trace=NULL WHERE state='uploading' AND expires<?").bind(now)
       ]);
-      const day=new Date(now).toISOString().slice(0,10), source=await pseudonym(env.ADMIN_TOKEN,day,req.headers.get('CF-Connecting-IP')||'unknown');
+      const day=new Date(now).toISOString().slice(0,10), source='untracked';
       const n=Math.ceil(m.bytes/VIDEO_CHUNK), token=await sha256(text.encode(auth.slice(7)));
       const added=await db.prepare(`INSERT OR IGNORE INTO videos(id,token_hash,sha256,bytes,duration_ms,trace,trace_sha256,trace_bytes,chunk_count,day,source_day,arrived,expires,state)
-        SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,'uploading' WHERE
-        (SELECT count(*) FROM videos WHERE day=?)<? AND
-        (SELECT count(*) FROM videos WHERE day=? AND source_day=?)<? AND
-        (SELECT count(*) FROM videos WHERE state IN ('uploading','queued'))<?`)
-        .bind(m.id,token,m.sha256,m.bytes,m.duration_ms,m.trace,m.trace_sha256,text.encode(m.trace).length,n,day,source,now,now+EXPIRES,day,DAY_LIMIT,day,source,SOURCE_LIMIT,PENDING_LIMIT).run();
-      if(added.meta.changes!==1)return response(429,{error:'video_inbox_limit'});
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'uploading')`)
+        .bind(m.id,token,m.sha256,m.bytes,m.duration_ms,m.trace,m.trace_sha256,text.encode(m.trace).length,n,day,source,now,now+EXPIRES).run();
+      if(added.meta.changes!==1){
+        const prior=await session(m.id);
+        if(!prior||prior.sha256!==m.sha256||prior.bytes!==m.bytes||prior.duration_ms!==m.duration_ms||prior.trace_sha256!==m.trace_sha256||prior.state==='aborted')return response(409,{error:'session_conflict'});
+        return response(200,{accepted:true,...info(prior)});
+      }
       return response(201,{accepted:true,id:m.id,sha256:m.sha256,bytes:m.bytes,duration_ms:m.duration_ms,chunk_count:n,trace_sha256:m.trace_sha256,trace_bytes:text.encode(m.trace).length,state:'uploading'});
     }
     const chunk=path.match(/^\/v1\/video\/([a-f0-9]{32})\/chunk\/(\d{1,2})$/);
@@ -90,6 +90,7 @@ export async function videoRoute(req,env,helpers){
         .bind(row.id,i,size,expected,bytes.buffer,row.id,now).run();
       const prior=await db.prepare('SELECT bytes,sha256 FROM video_chunks WHERE video_id=? AND idx=?').bind(row.id,i).first();
       if(!prior||prior.bytes!==size||prior.sha256!==expected)return response(409,{error:'chunk_conflict'});
+      await db.prepare("UPDATE videos SET expires=? WHERE id=? AND state='uploading'").bind(now+EXPIRES,row.id).run();
       return response(saved.meta.changes?201:200,{accepted:true,index:i,sha256:expected});
     }
     const finish=path.match(/^\/v1\/video\/([a-f0-9]{32})\/finish$/);
