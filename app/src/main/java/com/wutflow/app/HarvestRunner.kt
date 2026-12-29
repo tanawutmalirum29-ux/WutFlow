@@ -205,7 +205,7 @@ internal class HarvestRunner(
                 val pixels=IntArray(fw*fh);bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
                 val f=HarvestFrame(fw,fh,pixels)
                 if(navigating){
-                    val matches=screenScanner.observe(f,mask)
+                    val matches=screenScanner.observe(f,mask,expectedDrag=search?.expectedDrag)
                     val beds=WheatSurvey.read(f,mask)
                     val choices=production.choices(f,mask,beds).filter{!selectedBed||!it.sowing}
                     Analysis(f,requireNotNull(search).observe(f,mask,matches,beds,choices),null)

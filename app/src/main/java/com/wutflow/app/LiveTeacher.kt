@@ -405,7 +405,9 @@ internal class LiveTeacher(
         } else {
             VisionBrain.task(context,{ _,state ->
                 val crop = ReviewImageScan.forStorage(frame)
-                Triple(crop,ReviewImageScan.guess(crop,state),WheatSurvey.mixedCrop(crop))
+                val prediction=ReviewImageScan.guess(crop,state)
+                val mixed=(prediction.best==null || prediction.best.category=="crop") && WheatSurvey.mixedCrop(crop)
+                Triple(crop,prediction,mixed)
             }) { result -> handler.post {
                 if (closed || generation != token) return@post
                 busy = false

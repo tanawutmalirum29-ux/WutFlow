@@ -78,7 +78,8 @@ internal object WheatSurvey {
             val tiles=field.points.map{tile(f,it,field.tileW,field.tileH)}
             val choice=when {
                 sowing==true && tiles.all{it==WheatTile.EMPTY} -> WheatBedChoice(field,true)
-                sowing==false && tiles.none{it==WheatTile.GREEN || it==WheatTile.SHOOT} -> WheatBedChoice(field,false)
+                sowing==false && WheatTile.RIPE in tiles && tiles.all{it==WheatTile.EMPTY || it==WheatTile.RIPE} ->
+                    WheatBedChoice(field,false)
                 else -> null
             }
             if(choice==null && (tiles.count{it==WheatTile.UNKNOWN}>3 ||

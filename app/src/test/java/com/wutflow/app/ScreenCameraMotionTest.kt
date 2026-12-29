@@ -58,4 +58,22 @@ class ScreenCameraMotionTest {
         assertEquals(1,result.size)
         assertEquals(whole,result.single().box)
     }
+    @Test fun repeatedFurrowsUseMeasuredDisplacementEvenWhenDragDistanceIsScaled(){
+        val w=1024;val h=576
+        fun furrows(dx:Int,dy:Int)=HarvestFrame(w,h,IntArray(w*h){i->
+            val x=i%w-dx;val y=i/w-dy
+            val row=Math.floorDiv(x+2*y,87)+21*Math.floorDiv(x-2*y,87)
+            val color=((row*1103515245+12345) ushr 8) and 0xBFBFBF
+            if((x-2*y+10000)%14<7)color else color+0x303030
+        })
+        val original=furrows(0,0)
+        val drag=OverlayPoint(-58,91)
+        val forward=ScreenCameraMotion.estimate(original,furrows(-49,76),null,drag)
+        assertNotNull(forward)
+        assertTrue(abs(forward!!.dx+49)<=2 && abs(forward.dy-76)<=2)
+        val reverse=ScreenCameraMotion.estimate(original,furrows(49,-76),null,drag)
+        assertNotNull(reverse)
+        assertFalse(WheatSearch.aligned(drag,reverse!!))
+        assertNull(ScreenCameraMotion.estimate(original,original,null,drag))
+    }
 }

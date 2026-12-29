@@ -170,17 +170,20 @@ class PrototypeDeviceTest {
                 overlay.showWheat(WheatGuide("แปลง 1  ·  #4  ·  พบแปลง • รอช่องพร้อม",reading),640,360,dw,dh)
             }
             try {
-                assertTrue(eventually { overlay.isShown && overlay.width>0 })
-                val shown=changed("00-wheat-mixed")
-                assertTrue("The bed and tile markers must reach the display",shown>1.0)
+                // isShown() can already be true before SurfaceFlinger composites
+                // the first frame. Wait for the actual pixels in the bed area.
+                var shown=0.0
+                assertTrue("The bed and tile markers must reach the display",eventually {
+                    shown=changed("00-wheat-mixed")
+                    shown>1.0
+                })
                 instrumentation.runOnMainSync {
                     val params=overlay.layoutParams as WindowManager.LayoutParams
                     assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE!=0)
                     assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE!=0)
                     assertTrue(overlay.beforeWheatCapture())
                 }
-                SystemClock.sleep(150)
-                assertTrue("No visible markers during capture",changed("00-wheat-clean")<shown*.5)
+                assertTrue("No visible markers during capture",eventually { changed("00-wheat-clean")<shown*.5 })
                 instrumentation.runOnMainSync {
                     overlay.showWheat(WheatGuide("แปลง 2  ·  #5  ·  ลากไปหาแปลง",path=listOf(
                         OverlayPoint(255,210),OverlayPoint(381,142))),640,360,dw,dh)

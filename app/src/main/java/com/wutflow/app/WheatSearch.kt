@@ -18,6 +18,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
 
     private data class Pending(val frame:HarvestFrame,val delta:OverlayPoint,val fit:LayoutFit?)
     private var pending:Pending?=null
+    val expectedDrag get()=pending?.delta
     private var stationary=0
     private var probes=0
     private var pans=0
@@ -29,7 +30,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         val previous=pending
         var motion:ScreenPan?=null
         if(previous!=null){
-            motion=ScreenCameraMotion.estimate(previous.frame,f,mask)
+            motion=ScreenCameraMotion.estimate(previous.frame,f,mask,previous.delta)
             if(motion==null){
                 val status=if(++stationary>=5)Status.NO_MOTION else Status.CHECK_PAN
                 return Reading(WheatMapNavigator.Step.Inspect,status)
@@ -75,7 +76,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             val expected=hypot(delta.x.toDouble(),delta.y.toDouble())
             val actual=hypot(motion.dx.toDouble(),motion.dy.toDouble())
             val dot=delta.x*motion.dx+delta.y*motion.dy
-            return expected>0 && actual in expected*.18..expected*1.8 && dot>=.75*expected*actual
+            return expected>0 && actual in expected*.18..expected*1.8 && dot>=.90*expected*actual
         }
     }
 }
