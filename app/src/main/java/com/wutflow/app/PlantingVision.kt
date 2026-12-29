@@ -181,13 +181,7 @@ internal object PlantingVision {
         // than guessing a fixed wheat position at every zoom. Locate icons
         // by adjacent badge geometry without reading any stock amount.
         if(page?.page==1) {
-            val unit=(page.diameter/2).coerceAtLeast(6)
-            val badges=SeedBadge.find(f,p,unit,mask,readStock=false)
-                .sortedBy{abs(it.cx-p.x)+abs(it.cy-p.y)}
-            val related=badges.flatMap{b->listOf(1.4,1.6,1.18).map{factor->
-                val radius=(unit*factor).toInt().coerceAtLeast(10)
-                ScanBox(b.cx-radius,b.cy-radius,radius*2,radius*2,ScanHint.PRODUCT) to b
-            }}.filter{(box,_)->box.fits(f.w,f.h)&&mask?.overlaps(box)!=true}.toMap()
+            val related=pageIconProbes(f,page.anchor?:p,page,mask)
             val match=uniqueSeed(crop,classify(f,related.keys.toList()),related)
             if(match!=null)return match.copy(stock=null)
         }
@@ -205,6 +199,31 @@ internal object PlantingVision {
                 abs(box.x+box.w/2-wheat.x)+abs(box.y+box.h/2-wheat.y)>unit}
             .sortedBy{(box,_)->abs(box.w-2*unit)}.toMap()
         return uniqueSeed(crop,classify(f,related.keys.toList()),related)?.copy(stock=null)
+    }
+
+    /** Page controls fix the native UI scale independently of the farm zoom.
+     * Group the same pale badge across nearby scales and scan every icon at
+     * the preferred scale before secondary crops. A badge is localization,
+     * not a stock check or a crop prediction. */
+    internal fun pageIconProbes(f: HarvestFrame, p: OverlayPoint, page: SeedMenuPager.Page,
+                                mask: ScanBox?): Map<ScanBox,SeedBadge> {
+        if(page.page!=1)return emptyMap()
+        val unit=(page.diameter/2).coerceAtLeast(6)
+        val badges=mutableListOf<SeedBadge>()
+        for(factor in listOf(1.0,.82,1.20)){
+            val u=(unit*factor).toInt().coerceAtLeast(6)
+            for(b in SeedBadge.find(f,p,u,mask,readStock=false,verifiedMenu=true)){
+                if(b.cx !in page.area.x until page.area.right ||
+                    b.cy !in page.area.y until minOf(page.area.bottom,page.back.y-unit/2) ||
+                    badges.any{abs(it.cx-b.cx)+abs(it.cy-b.cy)<=unit})continue
+                badges+=b
+            }
+        }
+        val ordered=badges.sortedBy{abs(it.cx-p.x)+abs(it.cy-p.y)}
+        return listOf(1.4,1.18,1.6,.95).flatMap{factor->
+            val radius=(unit*factor).toInt().coerceAtLeast(10)
+            ordered.map{b->ScanBox(b.cx-radius,b.cy-radius,radius*2,radius*2,ScanHint.PRODUCT) to b}
+        }.filter{(box,_)->box.fits(f.w,f.h)&&mask?.overlaps(box)!=true}.toMap()
     }
 
     internal fun uniqueSeed(crop: Crop, results: List<Pair<ScanBox, Candidate>>,

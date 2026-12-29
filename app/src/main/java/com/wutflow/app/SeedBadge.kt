@@ -37,7 +37,7 @@ internal data class SeedBadge(val cx: Int, val cy: Int, val stock: Int?) {
             return scores.indices.singleOrNull { scores[it] == best && best <= 3 }
         }
 
-        fun find(f: HarvestFrame, selected: OverlayPoint, unit: Int, mask: ScanBox?, readStock:Boolean=true): List<SeedBadge> {
+        fun find(f: HarvestFrame, selected: OverlayPoint, unit: Int, mask: ScanBox?, readStock:Boolean=true, verifiedMenu:Boolean=false): List<SeedBadge> {
             val l = maxOf(1, selected.x - 13 * unit)
             val t = maxOf(1, selected.y - 10 * unit)
             val w = minOf(f.w - 1, selected.x + 6 * unit) - l
@@ -87,10 +87,12 @@ internal data class SeedBadge(val cx: Int, val cy: Int, val stock: Int?) {
                 if(!readStock) {
                     // Use the pill-shaped badge solely to localize its adjacent
                     // icon. Never OCR or interpret the number for planting.
+                    // On a positively identified native page the badge can be
+                    // pale/blurred: the signed icon still must match uniquely.
                     var ink=0
                     for(y in badge.y+1 until badge.bottom-1)for(x in badge.x+1 until badge.right-1)
                         if(dark(x,y))ink++
-                    if(ink>=maxOf(5,bw*bh/90))
+                    if(verifiedMenu || ink>=maxOf(5,bw*bh/90))
                         result+=SeedBadge(badge.right+unit*4/5,badge.y+bh,null)
                     continue
                 }

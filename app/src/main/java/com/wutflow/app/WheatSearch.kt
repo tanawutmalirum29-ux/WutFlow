@@ -52,6 +52,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
     private var dismissals=0
     private var menuWait=0
     private var menuClearFrames=0
+    private var unreadableFrames=0
 
     fun observe(f:HarvestFrame,mask:ScanBox?,matches:List<ScanMatch>,beds:List<WheatObservation>,
                 picker:ScanBox?=CameraPanSafety.picker(f,mask),
@@ -267,6 +268,19 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             avoid,CameraPanSafety.mappedObstacles(template,fit,f))
         if(boardPan==null && fit==null && missed>=4 && bearingFrames>=2 && seen.isNotEmpty()){
             step=WheatMapNavigator.explore(f,controls,template,target,matches,beds,probes,avoid)
+        }
+        // Map projection/partial raster detections do not imply a visible
+        // footprint. After two consecutive unreadable observations, center
+        // more tightly, requiring the usual safe drag and measured motion.
+        val unreadable=step==WheatMapNavigator.Step.WaitForCrop &&
+            (selected==null || WheatTile.UNKNOWN in selected.tiles)
+        unreadableFrames=if(unreadable)unreadableFrames+1 else 0
+        if(unreadableFrames>=2 && fit!=null){
+            WheatMapNavigator.recenterUnreadable(f,controls,target,fit,matches,visible,avoid,
+                CameraPanSafety.mappedObstacles(template,fit,f))?.let{
+                step=it
+                unreadableFrames=0
+            }
         }
         val status=when(step){
             WheatMapNavigator.Step.Inspect->when {

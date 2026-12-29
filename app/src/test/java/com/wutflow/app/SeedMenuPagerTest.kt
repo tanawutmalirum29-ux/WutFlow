@@ -49,6 +49,9 @@ class SeedMenuPagerTest {
         val f=frame();SeedPageFixture.draw(f,100,205,42,page=2)
         val p=SeedMenuPager.controls(f,OverlayPoint(285,180),52,null)
         assertNotNull(p);assertEquals(2,p!!.page)
+        // Native controls remain the same size while the farm zoom changes.
+        assertEquals(2,SeedMenuPager.controls(f,OverlayPoint(285,180),26,null)?.page)
+        assertEquals(2,SeedMenuPager.controls(f,OverlayPoint(285,180),82,null)?.page)
         assertTrue(abs(p.back.x-100)<5)
         val noDots=frame();SeedPageFixture.draw(noDots,100,205,42,missingDots=true)
         assertNull(SeedMenuPager.controls(noDots,OverlayPoint(285,180),52,null))

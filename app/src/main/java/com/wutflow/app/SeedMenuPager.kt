@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
 /** Native seed-menu navigation, not a generic orange-button clicker. A pair of
  * opposed chevrons and a row of page rings with one filled dot are required. */
 internal object SeedMenuPager {
-    data class Page(val back:OverlayPoint,val page:Int,val area:ScanBox,val diameter:Int) {
+    data class Page(val back:OverlayPoint,val page:Int,val area:ScanBox,val diameter:Int,val anchor:OverlayPoint?=null) {
         fun stable(other:Page)=page==other.page &&
             abs(back.x-other.back.x)+abs(back.y-other.back.y)<=maxOf(5,diameter/8)
     }
@@ -46,8 +46,12 @@ internal object SeedMenuPager {
     }
     private data class Dot(val x:Int,val y:Int,val filled:Boolean,val score:Int)
     private fun buttons(f:HarvestFrame,p:OverlayPoint,tile:Int,mask:ScanBox?):List<Button> {
-        val l=maxOf(0,p.x-tile*8);val r=minOf(f.w,p.x+tile*8)
-        val t=maxOf(0,p.y-tile*4);val bottom=minOf(f.h,p.y+tile*4)
+        // Menu buttons have native UI scale, not the camera's tile scale.
+        // A zoomed-out field can have a small tile beside a full-size picker.
+        val rx=maxOf(tile*8,(f.h*.70).roundToInt())
+        val ry=maxOf(tile*4,(f.h*.39).roundToInt())
+        val l=maxOf(0,p.x-rx);val r=minOf(f.w,p.x+rx)
+        val t=maxOf(0,p.y-ry);val bottom=minOf(f.h,p.y+ry)
         val w=r-l;val h=bottom-t
         if(w<=0 || h<=0)return emptyList()
         val marks=BooleanArray(w*h){i->orange(f.rgb[(t+i/w)*f.w+l+i%w])}
@@ -63,7 +67,9 @@ internal object SeedMenuPager {
                 if(x>0)push(j-1);if(x<w-1)push(j+1);if(y>0)push(j-w);if(y<h-1)push(j+w)
             }
             val bw=x1-x0+1;val bh=y1-y0+1
-            if(bw !in maxOf(20,(tile*.46).roundToInt())..(tile*1.18).roundToInt() ||
+            val minWidth=maxOf(20,minOf((tile*.46).roundToInt(),(f.h*.05).roundToInt()))
+            val maxWidth=maxOf((tile*1.18).roundToInt(),(f.h*.13).roundToInt())
+            if(bw !in minWidth..maxWidth ||
                 bh.toDouble()/bw !in .60..1.15 || tail<bw*bh*.27)continue
             val b=ScanBox(l+x0,t+y0,bw,bh)
             val guarded=ScanBox(b.x-bw/5,b.y-bw/4,bw+bw*2/5,bh+bw/2)
@@ -121,10 +127,11 @@ internal object SeedMenuPager {
             if(dots.isEmpty())continue
             // Use the visible active indicator, never assume a fixed coordinate.
             val page=dots.indexOfFirst{it.filled}+1
-            val l=(minOf(a.box.x,p.x)-tile).coerceAtLeast(0)
-            val r=(maxOf(b.box.right,p.x)+tile).coerceAtMost(f.w)
-            val t=(minOf(a.box.y,p.y)-tile*5).coerceAtLeast(0)
-            val bot=(maxOf(b.box.bottom,p.y)+tile).coerceAtMost(f.h)
+            val extent=maxOf(tile,w)
+            val l=(minOf(a.box.x,p.x)-extent).coerceAtLeast(0)
+            val r=(maxOf(b.box.right,p.x)+extent).coerceAtMost(f.w)
+            val t=(minOf(a.box.y,p.y)-extent*5).coerceAtLeast(0)
+            val bot=(maxOf(b.box.bottom,p.y)+extent).coerceAtMost(f.h)
             valid+=Page(OverlayPoint(a.cx,a.cy),page,ScanBox(l,t,r-l,bot-t),w)
         }
         return valid.singleOrNull()
@@ -143,6 +150,6 @@ internal object SeedMenuPager {
         val ys=listOf(0,-field.tileH/5,field.tileH/5)
         val p=offsets.flatMap{dx->ys.map{dy->OverlayPoint(target.x+dx,target.y+dy)}}.firstOrNull(::outlined)
             ?:return null
-        return controls(f,p,field.tileW,mask)
+        return controls(f,p,field.tileW,mask)?.copy(anchor=p)
     }
 }

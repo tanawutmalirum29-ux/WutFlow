@@ -39,6 +39,7 @@ internal class PlantingVisit(
     private var pendingPage:Int?=null
     private var pageWait=0
     private var pageArea:ScanBox?=null
+    private var recognizedSeedMenu=false
     private var bareBeforeSow:WheatBedLock?=null
     private var lastSowCells=emptySet<Int>()
     private var lastSowFrame:HarvestFrame?=null
@@ -116,10 +117,13 @@ internal class PlantingVisit(
             SeedMenuPager.onBed(f,requireNotNull(measured),selected,mask) else null
         val pickerField=if(measuredPage!=null)requireNotNull(measured) else field
         val pager=measuredPage ?: if(clear && sow && !dragged)SeedMenuPager.onBed(f,field,selected,mask) else null
-        if(sow && pager!=null)pageArea=pager.area
+        if(sow && pager!=null){pageArea=pager.area;recognizedSeedMenu=true}
         val toolArea = pager?.area ?: if(sow && !dragged)pageArea else sickle?.let { ScanBox(it.point.x-field.tileW,it.point.y-field.tileH*2,
             field.tileW*3,field.tileH*5) }
-        val same = clear && (sameGeometry || measured==null && ScreenCameraMotion.stationary(bed.frame,f,mask) ||
+        val translatedPicker=sow && !dragged && pager!=null && shift!=null &&
+            ScreenCameraMotion.translatedOutsideTool(bed.frame,f,mask,pager.area,shift,
+                (field.tileW/12).coerceIn(2,8))
+        val same = clear && (translatedPicker || sameGeometry || measured==null && ScreenCameraMotion.stationary(bed.frame,f,mask) ||
             toolArea!=null && (sow || measured==null) && ScreenCameraMotion.stationaryOutsideTool(bed.frame,f,mask,toolArea,
                 if(sow)(field.tileW/7).coerceIn(3,12) else (field.tileW/12).coerceIn(2,8),
                 minimumQuadrants=if(sow)2 else 3))
@@ -132,7 +136,12 @@ internal class PlantingVisit(
                 val next = if (sow) plan.growing(now, completedAt) else plan.empty(now)
                 return Step.End(next.timed(sow, elapsed - actionStarted), true)
             }
-            if (++attempts >= 10) return fail(if (sow) PlotPhase.SEEDS else PlotPhase.STORAGE, now)
+            // A reward animation can cover the bed until the last allowed
+            // observation. If real bare soil becomes positive at that point,
+            // reserve at least one more fresh frame. Do not advance on one
+            // reading or ever issue an extra harvest gesture here.
+            if (++attempts >= 10 && (confirmed==0 || attempts>=12))
+                return fail(if (sow) PlotPhase.SEEDS else PlotPhase.STORAGE, now)
             return Step.Again
         }
 
@@ -179,21 +188,27 @@ internal class PlantingVisit(
         }
         val prior = lastTool
         lastTool = tool
-        val steady = previous?.stable(field) == true
-        previous = field
-        traceCheck?.invoke(if(sow)"seed_check" else "sickle_check",tool!=null&&steady,null,attempts)
+        val actionField=if(sow && pager!=null)pickerField else field
+        val steady = previous?.stable(actionField) == true
+        previous = actionField
+        if(sow) {
+            traceCheck?.invoke("seed_geometry",same,pager?.page,attempts)
+            traceCheck?.invoke("seed_icon",tool!=null,pager?.page,attempts)
+        }
+        traceCheck?.invoke(if(sow)"seed_check" else "sickle_check",tool!=null&&steady,pager?.page,attempts)
         if (tool == null || prior == null || !steady ||
             abs(tool.point.x - prior.point.x) + abs(tool.point.y - prior.point.y) > maxOf(5, f.h / 72)) {
-            if (++attempts >= 8) return fail(if (sow) PlotPhase.SEEDS else PlotPhase.CONFIRM, now)
+            if (++attempts >= 8) return fail(if (sow && recognizedSeedMenu) PlotPhase.UNCLEAR
+                else if(sow) PlotPhase.SEEDS else PlotPhase.CONFIRM, now)
             return Step.Again
         }
-        val path = field.route(selected)
-        if (path.size != field.tileCount || path.distinct().size != path.size) return fail(PlotPhase.CONFIRM, now)
+        val path = actionField.route(selected)
+        if (path.size != actionField.tileCount || path.distinct().size != path.size) return fail(PlotPhase.CONFIRM, now)
         plan = plan.copy(phase = if (sow) PlotPhase.SOWING else PlotPhase.HARVESTING, checkedAt = now)
         dragged = true
         attempts = 0
         previous = null
-        lock = WheatBedLock(field, f)
+        lock = WheatBedLock(actionField, f)
         return Step.Drag(listOf(tool.point) + path, sow, plan)
     }
 
@@ -211,6 +226,7 @@ internal class PlantingVisit(
             else -> Unit
         }
         if (reading.step != WheatMapNavigator.Step.WaitForCrop) {
+            if(reading.step is WheatMapNavigator.Step.Pan || reading.step is WheatMapNavigator.Step.Zoom) attempts=0
             previous = null
             lastState = null
             return Step.Navigate(reading)
