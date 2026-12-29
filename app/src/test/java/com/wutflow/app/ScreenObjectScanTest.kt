@@ -20,6 +20,17 @@ class ScreenObjectScanTest {
         return HarvestFrame(width,height,px)
     }
 
+    @Test fun plotLabelsNeverGuessTheSpeciesOfGrowingPlants(){
+        val slot=FarmLayoutTemplate.starter.points.single{it.number==1}
+        val crop=Identity("crop.wheat","ข้าวสาลี","Wheat","crop",Place.PLOT,listOf("soil","planted","growing","ripe"),"planted")
+        fun title(state:String)=ScanMatch(start,crop.copy(state=state),.95,layoutPoint=slot).title(true)
+        assertEquals("แปลง 1 • ปลูกแล้ว",title("planted"))
+        assertEquals("แปลง 1 • ปลูกแล้ว",title("growing"))
+        assertEquals("แปลง 1 • ปลูกแล้ว",title(""))
+        assertEquals("แปลง 1 • ว่าง",title("soil"))
+        assertEquals("แปลง 1 • ข้าวสาลี",title("ripe"))
+    }
+
     @Test fun coverageIncludesAllFourEdgesAndMultipleSizes() {
         val boxes=ScreenObjectScan.windows(width,height)
         assertTrue(boxes.isNotEmpty())

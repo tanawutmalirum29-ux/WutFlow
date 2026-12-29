@@ -6,7 +6,7 @@ import kotlin.math.roundToInt
 /** Observation and eligibility are separate. A partially growing bed is useful for
  * localization and feedback, but cannot open a tool or supply a drag route. */
 internal enum class WheatTile(val th:String,val en:String) {
-    EMPTY("ว่าง","empty"), SHOOT("ต้นอ่อน","shoots"), GREEN("กำลังโต","growing"),
+    EMPTY("ว่าง","empty"), SHOOT("ปลูกแล้ว","planted"), GREEN("ปลูกแล้ว","planted"),
     RIPE("สุก","ripe"), UNKNOWN("ไม่ชัด","unclear")
 }
 
@@ -14,7 +14,8 @@ internal data class WheatObservation(
     val field:VisibleWheatField, val tiles:List<WheatTile>, val choice:WheatBedChoice? = null
 ) {
     val box = field.bounds()
-    fun summary(thai:Boolean) = tiles.groupingBy{it}.eachCount().entries.sortedBy{it.key.ordinal}
+    fun summary(thai:Boolean) = tiles.map{if(it==WheatTile.SHOOT)WheatTile.GREEN else it}
+        .groupingBy{it}.eachCount().entries.sortedBy{it.key.ordinal}
         .joinToString(" · "){(tile,n)->(if(thai)tile.th else tile.en)+" "+n}
 }
 
@@ -62,6 +63,9 @@ internal object WheatSurvey {
         return PlantVision.isSoil(f,OverlayPoint(p.x,p.y-h*28/100),w*3/5,h*2/5)
     }
 
+    fun occupied(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int):Boolean =
+        shoots(f,p,w,h) || green(f,p,w,h) || VisibleRipeWheatVision.ripeTile(f,p,w,h)
+
     private fun tile(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int,reviewOnly:Boolean):WheatTile = when {
         VisibleRipeWheatVision.ripeTile(f,p,w,h) -> WheatTile.RIPE
         shoots(f,p,w,h) -> WheatTile.SHOOT
@@ -79,6 +83,10 @@ internal object WheatSurvey {
             sowing==true && tiles.all{it==WheatTile.EMPTY} -> WheatBedChoice(field,true)
             sowing==false && WheatTile.RIPE in tiles && tiles.all{it==WheatTile.EMPTY || it==WheatTile.RIPE} ->
                 WheatBedChoice(field,false)
+            // Only positive bare furrows authorize planting. A neighbouring
+            // seedling need not be classified by crop or growth stage.
+            VisibleWheatVision.vacancies(f,field,null).isNotEmpty() ->
+                WheatBedChoice(field,true,local=true)
             else -> null
         }
         if(choice==null && (tiles.count{it==WheatTile.UNKNOWN}>field.tileCount/4 ||

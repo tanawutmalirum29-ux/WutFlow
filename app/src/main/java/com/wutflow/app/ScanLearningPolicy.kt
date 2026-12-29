@@ -9,6 +9,7 @@ internal object ScanLearningPolicy {
             hit.vector!=null && hit.score>=.93 &&
             hit.label.category in setOf("machine","building","animal","crop") &&
             hit.label.id!="building.truck" && hit.label.state!="preview" &&
+            (hit.label.category!="crop" || hit.label.id=="crop.field_empty" || hit.label.state in setOf("ripe","soil")) &&
             b.x>=3 && b.y>=3 && b.right<=w-3 && b.bottom<=h-3 &&
             b.fits(w,h) && b.w.toLong()*b.h<=w.toLong()*h*.28 && mask?.overlaps(b)!=true
     }

@@ -56,6 +56,13 @@ class IrregularWheatVisionTest {
             })
         }
         assertTrue(field.route(0).isEmpty());assertTrue(field.route(2).isEmpty())
+        for(i in 0..3){
+            val route=field.sowRoute(i)
+            assertEquals(field.points.toSet(),route.toSet())
+            assertEquals(field.points[i],route.first())
+            assertTrue(route.zipWithNext().all{(a,b)->val j=field.points.indexOf(a);val k=field.points.indexOf(b)
+                abs(cells[j].row-cells[k].row)+abs(cells[j].col-cells[k].col)==1})
+        }
         val shifted=locate(f)
         assertTrue(field.stable(requireNotNull(shifted)))
         assertFalse(field.stable(field.translated(50,0)))

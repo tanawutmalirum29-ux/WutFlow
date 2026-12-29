@@ -40,10 +40,13 @@ internal data class ScanMatch(val box: ScanBox,val label: Identity,val score: Do
     fun title(thai:Boolean):String {
         val point=layoutPoint
         val number=point?.number
-        val name=label.name(thai)
+        val name=when {
+            label.id=="crop.field_empty" || label.category=="crop" && label.state=="soil" -> if(thai)"ว่าง" else "empty"
+            label.category=="crop" && label.state!="ripe" -> if(thai)"ปลูกแล้ว" else "planted"
+            else -> label.name(thai)
+        }
         return when {
-            number!=null -> (if(thai) "แปลง $number" else "Plot $number") + " • " +
-                if(label.id=="crop.field_empty") (if(thai) "ว่าง" else "empty") else name
+            number!=null -> (if(thai) "แปลง $number" else "Plot $number") + " • " + name
             point!=null && point.slot.startsWith("coop-") -> if(thai) point.name else "Coop "+point.slot.substringAfterLast('-')
             label.id==BakeryEvidence.ID -> name
             point!=null && thai -> point.name

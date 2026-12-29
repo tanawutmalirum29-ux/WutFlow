@@ -217,7 +217,7 @@ internal class HarvestRunner(
                     runCatching{ReviewSyncScheduler.request(context)}
                     val beds=WheatSurvey.read(f,mask)
                     val reading=requireNotNull(search).observe(f,mask,matches,beds){ visible ->
-                        production.choices(f,mask,visible).filter{!selectedBed||!it.sowing}
+                        production.choices(f,mask,visible)
                     }
                     Analysis(f,reading,null)
                 }else Analysis(f,null,production.inspect(f,mask,SystemClock.elapsedRealtime()))
@@ -245,11 +245,16 @@ internal class HarvestRunner(
                         WheatMapNavigator.Step.WaitForCrop->{
                             lastFound=null
                             if(report.status==WheatSearch.Status.UNREADABLE){
-                                if(++navigationFrames>=40)end(tr("ยังอ่านแปลงไม่ครบ • ตรวจขนาดและสิ่งบัง","Check zoom and obstructions. Plot unclear."))
+                                if(selectedBed && request.autoHarvest){
+                                    // The crop may be covered or still growing. Retain
+                                    // the selected plot and recheck; no blind gesture.
+                                    FloatingOverlayService.wheatProgress(request,tr("รอตรวจแปลงเดิม","Waiting for same bed"))
+                                    next(5000)
+                                }else if(++navigationFrames>=40)end(tr("ยังอ่านแปลงไม่ครบ • ตรวจขนาดและสิ่งบัง","Check zoom and obstructions. Plot unclear."))
                                 else next(220)
                             }else{
                                 if(cropWaitStarted==0L)cropWaitStarted=SystemClock.elapsedRealtime()
-                                if(SystemClock.elapsedRealtime()-cropWaitStarted>180_000L)end(tr("แปลงที่เลือกยังไม่พร้อม • ไม่ลงมือผิดพืช","Selected bed not ready. No crop gesture."))
+                                if(!request.autoHarvest && SystemClock.elapsedRealtime()-cropWaitStarted>180_000L)end(tr("แปลงที่เลือกยังไม่พร้อม","Selected bed not ready."))
                                 else{FloatingOverlayService.wheatProgress(request,tr("รอแปลง","Waiting"));next(5000)}
                             }
                         }
@@ -288,11 +293,11 @@ internal class HarvestRunner(
                         "tool"->tr("ยังยืนยันเคียวไม่ได้ • ไม่ลากผิดจุด","Sickle not verified. No drag.")
                         "ripe_field"->tr("แปลงเดิมยังไม่สุกครบหรือพ้นจอ • หยุดแล้ว","Locked bed not ripe or not visible. Stopped.")
                         "harvest_unverified"->tr("ลากเกี่ยวแล้ว • ยืนยันดินว่าง ${step.verified}/${production.tileCount ?: target?.wheatShape?.tileCount ?: 12} ช่อง ไม่ปลูกทับ","Harvest drag • ${step.verified}/${production.tileCount ?: target?.wheatShape?.tileCount ?: 12} verified; no sowing.")
-                        "planted"->tr("ปลูกข้าวสำเร็จ • ต้นอ่อน ${step.verified}/${production.tileCount ?: step.verified} ช่อง","Wheat planted • ${step.verified}/${production.tileCount ?: step.verified} shoots verified")
+                        "planted"->tr("ปลูกข้าวสำเร็จ • ไม่พบช่องว่าง ${step.verified}/${production.tileCount ?: step.verified} ช่อง","Wheat planted • ${step.verified}/${production.tileCount ?: step.verified} tiles without visible vacancies")
                         "seed"->tr("ยังยืนยันเมล็ดข้าวหน้าแรกไม่ได้ • ไม่ลากผิดเมล็ด","Wheat seed not verified. No drag.")
                         "field","no_bed"->tr("ไม่พบแปลงเดิมที่ว่างครบ • หยุดแล้ว","Locked bed is not completely empty. Stopped.")
                         "unchanged"->tr("แปลงไม่เปลี่ยน • ไม่ลากซ้ำ","Bed unchanged. No repeat drag.")
-                        "unverified"->tr("ลากแล้ว • ยืนยันต้นอ่อน ${step.verified}/${production.tileCount ?: target?.wheatShape?.tileCount ?: 12} ช่อง ไม่ลากซ้ำ","Dragged • ${step.verified}/${production.tileCount ?: target?.wheatShape?.tileCount ?: 12} shoots verified; no repeat.")
+                        "unverified"->tr("ลากแล้ว • ยืนยันไม่พบช่องว่าง ${step.verified}/${production.tileCount ?: target?.wheatShape?.tileCount ?: 12} ช่อง ไม่ลากซ้ำ","Dragged • ${step.verified}/${production.tileCount ?: target?.wheatShape?.tileCount ?: 12} tiles without visible vacancies; no repeat.")
                         else->changed
                     })
                 }
@@ -338,7 +343,8 @@ internal class HarvestRunner(
         val tap=points.size==1
         val path=points.map{p->OverlayPoint((p.x.toDouble()*dw/fw).roundToInt(),(p.y.toDouble()*dh/fh).roundToInt())}
         val controls=FloatingOverlayService.bubbleBounds()
-        if((!tap && path.size!=(production.tileCount?.plus(1) ?: -1)) || controls==null || path.any{p->p.x !in 1 until dw || p.y !in 1 until dh || controls.contains(p.x,p.y)} ||
+        val validRoute=tap || if(sowing)path.drop(1).distinct().size==production.tileCount else path.size==(production.tileCount?.plus(1) ?: -1)
+        if(!validRoute || controls==null || path.any{p->p.x !in 1 until dw || p.y !in 1 until dh || controls.contains(p.x,p.y)} ||
             path.zipWithNext().any{(a,b)->Rect.intersects(controls,Rect(minOf(a.x,b.x),minOf(a.y,b.y),maxOf(a.x,b.x)+1,maxOf(a.y,b.y)+1))}){
             end(tr("ย้าย W ให้พ้นเครื่องมือและแปลงแล้วลองใหม่","Move W away from the tool and plot."));return
         }
@@ -353,7 +359,11 @@ internal class HarvestRunner(
                 FloatingOverlayService.wheatProgress(request,check)
                 guide(check,fw,fh,dw,dh)
                 next(if(tap)360 else 720)}
-                else end(tr("การแตะหรือลากถูกยกเลิก","Gesture cancelled"))}
+                else {
+                    val waiting=if(sowing && HarvestAccess.foreground())production.sowingFailed(SystemClock.elapsedRealtime()) else null
+                    if(waiting!=null)waitForGrowth(waiting.remainingMs)
+                    else end(tr("การแตะหรือลากถูกยกเลิก","Gesture cancelled"))
+                }}
         })end(lost)
     }
 

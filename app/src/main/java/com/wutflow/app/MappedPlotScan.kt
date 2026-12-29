@@ -26,6 +26,8 @@ internal class MappedPlotScan {
     companion object {
         private val mixed = Identity("plot.field","ข้าวสาลีสุกบางส่วน","Partly ripe wheat","plot",Place.PLOT)
         private val soil = Identity("plot.field","เห็นร่องดินบางส่วน","Visible furrows","plot",Place.PLOT)
+        private val occupied=Identity("plot.field","ปลูกแล้ว","Planted","plot",Place.PLOT)
+        private val vacant=Identity("plot.field","ว่าง","Empty","plot",Place.PLOT)
         private val ripe=Identity("plot.field","ข้าวสาลี • โตเต็มที่","Fully ripe wheat","plot",Place.PLOT)
 
         fun fragments(f: HarvestFrame, mask: ScanBox?, template: FarmLayoutTemplate, fit: LayoutFit?,
@@ -59,6 +61,18 @@ internal class MappedPlotScan {
                     // The small L is a real four-cell bed, not a rectangular
                     // field with hidden tiles. Read-only labels still need two
                     // distinct frame votes from annotate().
+                    if(local!=null && existing?.label?.state!="ripe" &&
+                        local.tiles.all{it==WheatTile.SHOOT || it==WheatTile.GREEN || it==WheatTile.EMPTY} &&
+                        hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(local.box)}) {
+                        val empty=local.tiles.count{it==WheatTile.EMPTY}
+                        val tag=when(empty){
+                            local.field.tileCount -> if(target.wheatShape==WheatFieldShape.L4)
+                                Identity("plot.field","ว่าง $empty ช่อง","$empty empty","plot",Place.PLOT) else vacant
+                            0 -> occupied
+                            else -> Identity("plot.field","ปลูกแล้ว • ว่าง $empty ช่อง","Planted • $empty empty","plot",Place.PLOT)
+                        }
+                        return@mapNotNull ScanMatch(local.box.copy(hint=ScanHint.LAYOUT),tag,1.0,layoutPoint=target)
+                    }
                     if(target.wheatShape==WheatFieldShape.L4 && local!=null &&
                         local.tiles.none{it==WheatTile.UNKNOWN} && hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(local.box)}) {
                         val b=local.box.copy(hint=ScanHint.LAYOUT)
