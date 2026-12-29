@@ -1,0 +1,9 @@
+{
+  "source": "Owner correction 2026-12-30 03:43 Bangkok: earlier black bean images were all not mature. Remove exactly crop.black_bean, not relabel to mature; no new class or images.",
+  "removed_review_vectors": 132,
+  "base_review_vectors": 2016,
+  "expected_review_vectors": 1884,
+  "expected_classes": 53,
+  "preserve_corn_fix": 32,
+  "app_code_unchanged": 34
+}

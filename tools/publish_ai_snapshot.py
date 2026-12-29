@@ -20,17 +20,21 @@ def verify(path, public):
 
 def request(root):
     data=json.loads((root/"tools/ai-release-request.json").read_text())
-    check(set(data)=={"version","base_version","min_app_version_code","database_version","reviewed"},
-          "invalid release request")
+    required={"version","base_version","min_app_version_code","database_version","reviewed"}
+    check(required<=set(data)<=required|{"remove_reviewed_ids"},"invalid release request")
     target=version(data["version"]); base=version(data["base_version"])
     version(data["database_version"])
     check(tuple(map(int,target.split(".")))>tuple(map(int,base.split("."))), "release must advance")
     check(isinstance(data["min_app_version_code"],int) and data["min_app_version_code"]>=31,
           "invalid minimum app code")
     names=data["reviewed"]
-    check(isinstance(names,list) and len(names)==len(set(names)) and 1<=len(names)<=30
-          and all(isinstance(n,str) and re.fullmatch(r"[a-z0-9_-]+\.wfai",n) for n in names),
-          "invalid reviewed pack list")
+    removed=data.get("remove_reviewed_ids",[])
+    check(isinstance(removed,list) and len(removed)==len(set(removed)) and
+          all(isinstance(n,str) and re.fullmatch(r"crop\.[a-z0-9_-]{1,48}",n) for n in removed),
+          "invalid reviewed removal list")
+    check(isinstance(names,list) and len(names)==len(set(names)) and 0<=len(names)<=30
+          and all(isinstance(n,str) and re.fullmatch(r"[a-z0-9_-]+\.wfai",n) for n in names)
+          and (names or removed),"invalid reviewed pack list")
     return data
 
 def prepare(root, key=None):
@@ -62,10 +66,25 @@ def prepare(root, key=None):
     validate_layout(l);check(l["version"]==target,"layout version mismatch")
     proposals=(old/"proposals.json").read_bytes();validate_proposals(json.loads(proposals))
     rs,rl,records,rv=merge([old/"reviewed.wfai",*reviewed])
+    removed=set(req.get("remove_reviewed_ids",[]))
+    if removed:
+        # Corrections must remove exactly named read-only recognized entries,
+        # never the action index, signed historical files, or a mapped item.
+        _,_,old_records,_=load(old/"reviewed.wfai")
+        targets=[r for r in old_records if r["id"] in removed]
+        check({r["id"] for r in targets}==removed and all(r["state"]=="recognized" for r in targets),
+              "removal requires existing read-only recognized id")
+        check(not any(r["id"] in removed for r in samples),"cannot remove action sample")
+        check(not any(p["id"] in removed for p in l["points"]),"cannot remove mapped identity")
+        check(not any(r["id"] in removed for path in reviewed for r in load(path)[2]),"cannot re-add removed identity")
+        keep=[i for i,r in enumerate(records) if r["id"] not in removed]
+        records=[records[i] for i in keep];rv=rv[keep]
+        rl=[label for label in rl if label["id"] not in removed]
+        print("Removed read-only records:",len(targets),sorted(removed))
     check(rs==spec and records and all(x["state"]!="preview" for x in records),"invalid reviewed data")
     # Preserve original action-authorizing samples exactly; add only catalog
     # metadata from approved read-only review files, never their vectors.
-    catalog={x["id"]:canonical_label(x) for x in labels}
+    catalog={x["id"]:canonical_label(x) for x in labels if x["id"] not in removed}
     for path in reviewed:
         _, names, _, _=load(path)
         for name in names:add_label(catalog,name)

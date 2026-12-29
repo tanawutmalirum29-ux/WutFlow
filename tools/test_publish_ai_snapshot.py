@@ -30,6 +30,13 @@ class ReleaseTests(unittest.TestCase):
             base_min=json.loads((old/"manifest.json").read_text())["min_app_version_code"]
             pointer.write_bytes(encode({"schema":base_schema,"version":base,"min_app_version_code":base_min}))
             self.assertFalse(prepare(root))
+            if data.get("remove_reviewed_ids"):
+                correction=root/"tools/ai-release-request.json"
+                original=correction.read_bytes()
+                correction.write_bytes(encode(dict(data,remove_reviewed_ids=["crop.corn"])))
+                with self.assertRaisesRegex(ValueError,"read-only recognized"):
+                    prepare(root)
+                correction.write_bytes(original)
             key=root/"ephemeral-test-only.pem"
             subprocess.run(["openssl","ecparam","-genkey","-name","prime256v1","-noout","-out",str(key)],check=True)
             baseline=pointer.read_bytes()
@@ -51,4 +58,16 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual({p.name:p.read_bytes() for p in old.iterdir()},old_files)
             self.assertEqual((dest/"embeddings.bin").read_bytes(),(old/"embeddings.bin").read_bytes())
             self.assertEqual(load(dest/"reviewed.wfai")[0],load(old/"reviewed.wfai")[0])
+            removed=set(data.get("remove_reviewed_ids",[]))
+            if removed:
+                import collections,hashlib
+                _,old_labels,old_records,old_vectors=load(old/"reviewed.wfai")
+                _,new_labels,new_records,new_vectors=load(dest/"reviewed.wfai")
+                def identities(records,vectors):
+                    return collections.Counter((json.dumps(r,sort_keys=True),hashlib.sha256(v.tobytes()).hexdigest())
+                        for r,v in zip(records,vectors) if r["id"] not in removed)
+                self.assertFalse(any(r["id"] in removed for r in new_records))
+                self.assertFalse(any(x["id"] in removed for x in new_labels))
+                self.assertFalse(any(x["id"] in removed for x in load(dest)[1]))
+                self.assertFalse(identities(old_records,old_vectors)-identities(new_records,new_vectors))
             self.assertFalse(prepare(root,key))
