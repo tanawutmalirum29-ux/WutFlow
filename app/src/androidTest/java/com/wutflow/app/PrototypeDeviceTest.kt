@@ -813,8 +813,9 @@ class PrototypeDeviceTest {
         lateinit var scene: ScreenScanOverlay
         try {
             main(debug = false)
-            movie.start { failed.set(true) }
-            val display = requireNotNull(dm.createVirtualDisplay("WutFlow recorder QA",width,height,160,movie.surface,flags))
+            // Match ScreenCaptureService: start with a reader, not the encoder.
+            // API 28 may show an empty display for a second before Presentation draws.
+            val display = requireNotNull(dm.createVirtualDisplay("WutFlow recorder QA",width,height,160,monitor.surface,flags))
             vd = display
             instrumentation.runOnMainSync {
                 val window = android.app.Presentation(context, display.display)
@@ -823,21 +824,40 @@ class PrototypeDeviceTest {
                 window.setContentView(scene)
                 window.show()
             }
+            fun draw(stage: Int, i: Int) {
+                instrumentation.runOnMainSync {
+                    scene.setBackgroundColor(if (stage == 0) 0xff1b509a.toInt() else 0xff228042.toInt())
+                    val route = listOf(OverlayPoint(146,210), OverlayPoint(364+8*i,152))
+                    scene.showWheat(WheatGuide("แปลง 1  •  สแกน $stage/$i",path=route),width,height,width,height)
+                }
+            }
+            var stamp = Long.MIN_VALUE
+            fun readVisibleFrame() = eventually(5000) {
+                monitor.acquireLatestImage()?.use { image ->
+                    val plane = image.planes[0]
+                    val visible = FrameSample.visibleRgba(plane.buffer, width, height, plane.rowStride, plane.pixelStride)
+                    if (!visible || image.timestamp > 0 && image.timestamp <= stamp) false else {
+                        stamp = image.timestamp
+                        true
+                    }
+                } == true
+            }
+            draw(0,0)
+            assertTrue("The source must already be visible before recording", readVisibleFrame())
+            display.surface = null
+            movie.start { failed.set(true) }
+            display.surface = movie.surface
             for (stage in 0..2) {
                 if (stage > 0) {
+                    monitor.acquireLatestImage()?.close()
                     display.surface = monitor.surface
-                    assertTrue("Read an intervening frame", eventually(3000) {
-                        monitor.acquireLatestImage()?.let { it.close(); true } == true
-                    })
+                    draw(stage,0)
+                    assertTrue("Read an intervening frame", readVisibleFrame())
                     display.surface = null
                     display.surface = movie.surface
                 }
                 for (i in 0..9) {
-                    instrumentation.runOnMainSync {
-                        scene.setBackgroundColor(if (stage == 0) 0xff1b509a.toInt() else 0xff228042.toInt())
-                        val route = listOf(OverlayPoint(146,210), OverlayPoint(364+8*i,152))
-                        scene.showWheat(WheatGuide("แปลง 1  •  สแกน $stage/$i",path=route),width,height,width,height)
-                    }
+                    draw(stage,i)
                     SystemClock.sleep(105)
                 }
             }
