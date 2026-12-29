@@ -47,6 +47,10 @@ internal class ShopVisit(
     private var adBacktracked=false
     private var lastAction:Step.Act?=null
     private var adDone=false
+    @Volatile private var yieldRequested=false
+    private var yielded=false
+    fun requestYield(){yieldRequested=true}
+    private fun finish(message:String=returnMessage?:summary,halt:Boolean=false)=Step.End(message,if(yielded&&!halt)0L else 60_000L,halt)
     private var candidateTarget:ScanMatch?=null
     private var matched=0
     private val target=template.points.singleOrNull{it.id=="building.shop"&&!it.field}
@@ -131,7 +135,7 @@ internal class ShopVisit(
             Kind.CREATE_AD->{adDone=true;phase=if(r.screen==ShopVision.Screen.BOARD)Phase.CLOSING else Phase.AD_DIALOG}
             Kind.CLOSE_NEW->phase=if(returnMessage!=null)Phase.CLOSING else Phase.SWEEP
             Kind.CLOSE_EDIT->{phase=if(retryOtherAd)Phase.AD else Phase.CLOSING;retryOtherAd=false}
-            Kind.CLOSE_BOARD->{phase=Phase.CLOSING;return Step.End(returnMessage?:summary)}
+            Kind.CLOSE_BOARD->{phase=Phase.CLOSING;return finish()}
             else->Unit
         }
         return retry("ตรวจภาพใหม่")
@@ -144,12 +148,15 @@ internal class ShopVisit(
         if(!v.supported)return Step.End("ขนาดภาพร้านไม่รองรับ",120_000L,true)
         if(!stable(r))return retry("ยืนยันหน้าจอ")
         pending?.let{ if(it.kind==Kind.CLOSE_BOARD&&r.screen==ShopVision.Screen.UNKNOWN&&PlantingVision.covered(f)) {if(now-it.at>3500)return Step.End("หน้าต่างยังบังเกม • หยุด",120_000L,true);return retry("รอปิดหน้าร้าน")};return resolve(r,it,now)?:retry("ตรวจผล")}
+        if(yieldRequested&&phase !in setOf(Phase.CLOSING,Phase.ABORT)){
+            yielded=true;phase=Phase.CLOSING;returnMessage="ถึงเวลาตรวจแปลง • พักงานร้าน"
+        }
         if(now-begun>180_000L&&phase !in setOf(Phase.CLOSING,Phase.ABORT)){phase=Phase.ABORT;returnMessage="ร้านยังตรวจไม่ครบ • กลับเข้าคิว"}
         if(phase==Phase.ABORT||phase==Phase.CLOSING){return when(r.screen){
             ShopVision.Screen.NEW->tap(v,870,60,Kind.CLOSE_NEW)
             ShopVision.Screen.EDIT->tap(v,657,68,Kind.CLOSE_EDIT)
             ShopVision.Screen.BOARD->tap(v,863,56,Kind.CLOSE_BOARD)
-            ShopVision.Screen.UNKNOWN->Step.End(returnMessage?:summary,60_000L,phase==Phase.ABORT&&PlantingVision.covered(f))
+            ShopVision.Screen.UNKNOWN->finish(halt=PlantingVision.covered(f))
         }}
         if(phase==Phase.FIND){
             // A shop already open when this visit starts has no trusted owner

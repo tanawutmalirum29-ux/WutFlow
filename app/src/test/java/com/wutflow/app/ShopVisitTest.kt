@@ -87,4 +87,15 @@ class ShopVisitTest {
         val h=VisitHarness();val b=h.board(ShopVision.SlotState.LISTED,ShopVision.SlotState.EMPTY)
         val a=h.act(b,ShopVisit.Kind.DISMISS_PICKER);assertEquals(OverlayPoint(863,56),a.path.single())
     }
+    @Test fun cropDueInterruptsShopOnlyAfterConfirmedActionThenClosesBothMenus(){
+        val h=VisitHarness();val empty=h.board(ShopVision.SlotState.EMPTY,ShopVision.SlotState.EMPTY)
+        h.open(empty);h.act(empty,ShopVisit.Kind.OPEN_EMPTY)
+        h.v.requestYield()
+        // OPEN_EMPTY is in flight: its native result must be verified before
+        // yielding, and not a single item/price/ad click may be emitted.
+        h.act(h.new(175),ShopVisit.Kind.CLOSE_NEW)
+        h.act(empty,ShopVisit.Kind.CLOSE_BOARD)
+        val end=h.step(h.world) as ShopVisit.Step.End
+        assertFalse(end.halt);assertEquals(0L,end.recheckMs);assertTrue(end.message.contains("ตรวจแปลง"))
+    }
 }

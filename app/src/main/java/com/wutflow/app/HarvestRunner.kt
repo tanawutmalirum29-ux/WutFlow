@@ -589,19 +589,34 @@ internal class HarvestRunner(
     /** Only one visit owns the game. Shop returns after a short interval while
      * the crop scheduler continues through its existing queue and growth timers. */
     private fun selectWork():Boolean {
-        if(shopVisit!=null || visit!=null)return true
+        if(visit!=null)return true
         val now=System.currentTimeMillis()
-        if(request.paused){sleeping=true;FloatingOverlayService.wheatProgress(request,tr("พัก","Paused"));return false}
-        if(VisionBrain.farmTemplate()!=template){end(tr("ตรวจผังใหม่ก่อนทำงาน","Layout changed"));return false}
-        if(shopEnabled&&now>=shopDue){
-            request.plotNumber=null;request.wakeAt=null;screenScanner.resetCamera()
-            shopVisit=ShopVisit(template,::adReadyAt){ frame,mask,delta->screenScanner.observe(frame,mask,expectedDrag=delta) }
-            FloatingOverlayService.wheatProgress(request,tr("หาร้านริมทาง","Find roadside shop"))
-            if(request.record)request.trace.event("shop_visit",null,JSONObject().put("reserve",ShopVision.RESERVE).put("price","regular"))
+        shopVisit?.let{active->
+            // Crops have priority. Finish any already-dispatched shop action,
+            // close the verified modal and board, then return to the plot queue.
+            if(request.mode==HarvestMode.PLANTING){
+                val book=requireNotNull(request.planting)
+                if(book.ready&&!book.failed&&PlantingQueue.choose(now,slots.values.map(book::plan),slots,location,unseen,beganAt).choice!=null)
+                    active.requestYield()
+            }
             return true
         }
-        if(request.mode==HarvestMode.SELLING){sleepUntil(shopDue,now);return false}
+        if(request.paused){sleeping=true;FloatingOverlayService.wheatProgress(request,tr("พัก","Paused"));return false}
+        if(VisionBrain.farmTemplate()!=template){end(tr("ตรวจผังใหม่ก่อนทำงาน","Layout changed"));return false}
+        if(request.mode==HarvestMode.SELLING){
+            if(now>=shopDue)return startShopVisit()
+            sleepUntil(shopDue,now);return false
+        }
+        // Combined mode first asks the existing planting scheduler. Only when
+        // it has no eligible plot may the shop take over the single screen.
         return selectVisit()
+    }
+    private fun startShopVisit():Boolean {
+        request.plotNumber=null;request.wakeAt=null;screenScanner.resetCamera()
+        shopVisit=ShopVisit(template,::adReadyAt){ frame,mask,delta->screenScanner.observe(frame,mask,expectedDrag=delta) }
+        FloatingOverlayService.wheatProgress(request,tr("หาร้านริมทาง","Find roadside shop"))
+        if(request.record)request.trace.event("shop_visit",null,JSONObject().put("reserve",ShopVision.RESERVE).put("price","regular"))
+        return true
     }
     private fun sleepUntil(until:Long,now:Long){
         request.wakeAt=until;sleeping=true
@@ -629,6 +644,7 @@ internal class HarvestRunner(
         val decision = PlantingQueue.choose(now, slots.values.map(book::plan), slots, location, unseen, beganAt)
         val choice = decision.choice
         if (choice == null) {
+            if(shopEnabled&&now>=shopDue)return startShopVisit()
             val until = listOfNotNull(decision.wakeAt,shopDue.takeIf{shopEnabled}).minOrNull()
             FloatingOverlayService.hideScanAnnotations(request)
             if (until == null) {
