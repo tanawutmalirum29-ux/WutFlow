@@ -326,6 +326,26 @@ internal object VisibleRipeWheatVision {
     }
 }
 
+/** Positive, per-cell post-sowing evidence can survive a temporary cloud.
+ * Each of the same bed's twelve cells needs two fresh observations. Clear
+ * bare soil contradicts earlier evidence; a changed camera geometry resets
+ * the partial votes. No input or tool selection is performed here. */
+internal class PostPlantEvidence {
+    private val votes=IntArray(12)
+    private var previous:VisibleWheatField?=null
+    fun observe(field:VisibleWheatField,sprouts:Set<Int>,bare:Set<Int>):Int {
+        if(previous?.stable(field)==false)votes.fill(0)
+        previous=field
+        for(i in votes.indices){
+            when {
+                i in bare -> votes[i]=0
+                i in sprouts -> votes[i]=minOf(2,votes[i]+1)
+            }
+        }
+        return votes.count{it>=2}
+    }
+}
+
 /** One deliberate sow or harvest command. Locate one visible bed, open its menu
  * with a verified tap when necessary, then confirm the actual tool on that same bed.
  * Never guess a hidden icon, tap another bed after selecting, or retry a drag. */
@@ -348,6 +368,7 @@ internal class VisibleWheatCycle(private val harvesting:Boolean=false,private va
     private var reference:HarvestFrame?=null
     private var confirmed=0
     private var postFrames=0
+    private val postPlant=PostPlantEvidence()
     private var terminal:Step.Stop?=null
     private fun stop(reason:String,count:Int=0)=Step.Stop(reason,count).also{terminal=it}
     private fun sameBed(old:VisibleWheatField,new:VisibleWheatField,ref:HarvestFrame,now:HarvestFrame,mask:ScanBox?):Boolean {
@@ -365,11 +386,30 @@ internal class VisibleWheatCycle(private val harvesting:Boolean=false,private va
             if(ref.w!=f.w || ref.h!=f.h)return stop("changed")
             val pan=ScreenCameraMotion.estimate(ref,f,mask)
             val current=if(pan==null)before else before.translated(pan.dx,pan.dy)
-            val planted=if(harvesting)VisibleWheatVision.empty(f,current,mask) else VisibleWheatVision.sprouts(f,current,mask)
-            if(planted==12){if(++confirmed>=2){verifiedBed=WheatBedLock(current,f,lock?.local==true);return stop(if(harvesting)"harvested" else "planted",12)}}else confirmed=0
-            if(++postFrames>=12){
+            var observed=0
+            val planted=if(harvesting)VisibleWheatVision.empty(f,current,mask) else {
+                val sprouts=mutableSetOf<Int>();val bare=mutableSetOf<Int>()
+                for((i,p) in current.points.withIndex()){
+                    if(!VisibleWheatVision.inside(f,p,current.tileW,current.tileH,mask))continue
+                    if(PlantVision.isSprouting(f,p,current.tileW,current.tileH))sprouts+=i
+                    else if(PlantVision.isSoil(f,p,current.tileW,current.tileH))bare+=i
+                }
+                observed=sprouts.size
+                postPlant.observe(current,sprouts,bare)
+            }
+            // Harvest retains its original simultaneous two-frame test.
+            // Sowing can confirm a temporarily covered cell on another frame,
+            // but needs most cells visible now and every cell verified twice.
+            if(harvesting){
+                if(planted==12){if(++confirmed>=2){verifiedBed=WheatBedLock(current,f,lock?.local==true);return stop("harvested",12)}}else confirmed=0
+            }else if(planted==12 && observed>=9){
+                verifiedBed=WheatBedLock(current,f,lock?.local==true);return stop("planted",12)
+            }
+            val limit=if(!harvesting && planted>=6)24 else 12
+            if(++postFrames>=limit){
                 val unchanged=if(harvesting)VisibleRipeWheatVision.ripe(f,current,mask)==12 else VisibleWheatVision.empty(f,current,mask)==12
-                return stop(if(planted==0 && unchanged)"unchanged" else if(harvesting)"harvest_unverified" else "unverified",planted)
+                val verified=if(harvesting)planted else maxOf(observed,planted)
+                return stop(if(verified==0 && unchanged)"unchanged" else if(harvesting)"harvest_unverified" else "unverified",verified)
             }
             return Step.Wait
         }

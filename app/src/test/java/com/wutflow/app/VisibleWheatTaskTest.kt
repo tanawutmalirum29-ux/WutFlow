@@ -121,6 +121,22 @@ class VisibleWheatTaskTest {
         assertNull(WheatSickleFingerprint.find(noTool,field))
     }
 
+    @Test fun postSowVotesConfirmAlternatingCloudCoverButClearSoilAndMovementReset(){
+        val field=VisibleWheatVision.fields(farm(),null).single()
+        val evidence=PostPlantEvidence()
+        val first=(0..8).toSet()
+        val second=(3..11).toSet()
+        assertEquals(0,evidence.observe(field,first,emptySet()))
+        assertEquals(9,evidence.observe(field,first,emptySet()))
+        assertEquals(9,evidence.observe(field,second,emptySet()))
+        assertEquals(12,evidence.observe(field,second,emptySet()))
+        assertEquals(11,evidence.observe(field,second-11,setOf(11)))
+        assertEquals(0,evidence.observe(field.translated(60,0),second,emptySet()))
+        val unknown=PostPlantEvidence()
+        repeat(30){unknown.observe(field,first,emptySet())}
+        assertEquals(9,unknown.observe(field,first,emptySet()))
+    }
+
     @Test fun unknownPickerAndAlreadyPlantedFieldNeverDispatchGesture(){
         val cycle=VisibleWheatCycle()
         val frame=farm(true);repeat(5){assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(frame))}
