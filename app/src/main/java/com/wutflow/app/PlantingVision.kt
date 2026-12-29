@@ -157,10 +157,9 @@ internal object PlantingVision {
             upper.fits(frame.w, frame.h) && mask?.overlaps(upper) != true &&
                 matureCornTile(frame, p, w, h)
         }
-        // A natural passing cloud can obscure one or two canopy bands.
-        // Require a complete occupied bed plus two independent signed
-        // ripe-corn probes; never infer ripeness from yellow alone.
-        val tallCorn = cornTiles >= (field.tileCount*5+5)/6
+        // Incomplete canopy stays uncertain, not visually ripe. The native
+        // sickle probe can resolve this without weakening the visual gate.
+        val tallCorn = cornTiles == field.tileCount
         if (sprouts == field.tileCount && !tallCorn) {
             // A largely tall canopy with one missing/obscured tile is not a
             // proven seedling bed either. Recheck, don't harvest or sow.
