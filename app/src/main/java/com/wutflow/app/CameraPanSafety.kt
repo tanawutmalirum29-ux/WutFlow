@@ -19,7 +19,10 @@ internal object CameraPanSafety {
             if(r>l && b>t)ScanBox(l,t,r-l,b-t) else null
         }
     }
-    private fun white(c:Int)=(c shr 16 and 255)>225 && (c shr 8 and 255)>218 && (c and 255)>187
+    private fun white(c:Int):Boolean {
+        val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+        return r>225 && g>218 && b>187 || minOf(r,g,b)>=198 && maxOf(r,g,b)-minOf(r,g,b)<=38
+    }
     /** The white outline can consist of two disconnected halves, and the picker
      * may obscure enough of the bed that no complete 12-cell footprint exists.
      * Require actual outline, soil (with cloud-tolerant shoulders) and verified
@@ -68,8 +71,13 @@ internal object CameraPanSafety {
         for(b in candidates){
             if(b.w.toDouble()/b.h !in 1.50..2.45 || b.h !in maxOf(12,f.h/45)..f.h/6)continue
             val p=OverlayPoint(b.x+b.w/2,b.y+b.h/2)
-            if(!VisibleWheatVision.inside(f,p,b.w,b.h,mask) || !PlantVision.selected(f,p,b.w,b.h))continue
+            if(!VisibleWheatVision.inside(f,p,b.w,b.h,mask))continue
             if(!VisibleWheatVision.pickerSoil(f,p,b.w,b.h))continue
+            if(!PlantVision.selected(f,p,b.w,b.h)){
+                if(SeedMenuPager.compressedOutline(f,p,b.w,b.h))
+                    SeedMenuPager.controls(f,p,b.w,mask)?.let{return it.area}
+                continue
+            }
             // Pages after the first have no wheat icon. An independently
             // verified highlighted tile plus the real page controls still
             // means camera gestures would be consumed by the seed menu.

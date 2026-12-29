@@ -86,7 +86,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PICKER)
             if(dismissals>=2)return Reading(WheatMapNavigator.Step.Inspect,Status.PICKER_BLOCKED)
             val obstacles=matches.map{it.box}+beds.map{it.box}+avoid+dismissAvoid+
-                CameraPanSafety.mappedObstacles(template,registration,f)
+                CameraPanSafety.mappedObstacles(template,registration,f)+listOfNotNull(SowResultEvidence.growthPanel(f))
             val point=CameraPanSafety.dismissPoint(f,controls,obstacles,picker)
                 ?:return Reading(WheatMapNavigator.Step.Inspect,Status.PICKER_BLOCKED)
             dismissals++;menuWait=0
@@ -297,6 +297,21 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 CameraPanSafety.mappedObstacles(template,fit,f))?.let{
                 step=it
                 unreadableFrames=0
+            }
+            // Use the common active-vision policy's safe short-pan path for
+            // a last-resort unreadable, partially covered target. The normal
+            // registration/motion proof below still gates every input.
+            if(step==WheatMapNavigator.Step.WaitForCrop){
+                val box=selected?.box?:projected
+                val panel=SowResultEvidence.growthPanel(f)
+                if(box!=null && panel?.overlaps(box)==true){
+                    val blocked=matches.map{it.box}+visible.map{it.box}+avoid+
+                        CameraPanSafety.mappedObstacles(template,fit,f)+listOf(panel)
+                    ActiveVision.shortPan(f,controls,box,blocked,panel)?.let{
+                        step=WheatMapNavigator.Step.Pan(it,false)
+                        unreadableFrames=0
+                    }
+                }
             }
         }
         val status=when(step){

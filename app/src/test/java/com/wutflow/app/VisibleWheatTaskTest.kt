@@ -345,7 +345,7 @@ class VisibleWheatTaskTest {
         fun check(frame:HarvestFrame)=work.inspect(frame,null,100_000,9000,0)
         check(farm());assertTrue(check(farm()) is PlantingVisit.Step.Open)
         repeat(7){assertEquals(PlantingVisit.Step.Again,check(farm()))}
-        assertEquals(PlotPhase.SEEDS,(check(farm()) as PlantingVisit.Step.End).plan.phase)
+        assertEquals(PlotPhase.UNCLEAR,(check(farm()) as PlantingVisit.Step.End).plan.phase)
     }
 
     @Test fun ambiguousFirstPageCannotFallBackToARecognizableWheatFingerprint() {
@@ -461,6 +461,37 @@ class VisibleWheatTaskTest {
         assertEquals(PlotPhase.EMPTY,end.plan.phase)
         assertEquals(1L,end.plan.completed)
         assertEquals(Crop.CORN,end.plan.crop)
+    }
+
+    @Test fun growthPanelDoesNotCompleteSowFromOnlySomeVisibleCells(){
+        // Realistic fixed grass texture makes independent camera registration
+        // possible without exposing any saved user pixels.
+        fun textured(f:HarvestFrame):HarvestFrame{
+            for(i in f.rgb.indices) if(f.rgb[i]==0x6CAA39){
+                val x=i%f.w;val y=i/f.w
+                if((x/4+y/5)%2==0)f.rgb[i]=0x427f23
+            }
+            return f
+        }
+        val work=visit()
+        fun check(f:HarvestFrame,elapsed:Long=9000,completed:Long=0)=
+            work.inspect(f,null,100_000,elapsed,completed)
+        check(textured(farm()))
+        assertTrue(check(textured(farm())) is PlantingVisit.Step.Open)
+        check(textured(countedPicker()))
+        assertTrue(check(textured(countedPicker())) is PlantingVisit.Step.Drag)
+        val grown=textured(farm(true))
+        // Cover the bottom portion of the field with a native-style time
+        // panel, including its right-side premium control area.
+        for(y in 225..270)for(x in 180..480)grown.rgb[y*grown.w+x]=0xffffff
+        for(y in 237..252)for(x in 195..385)grown.rgb[y*grown.w+x]=0x146acd
+        assertNotNull(SowResultEvidence.growthPanel(grown))
+        val a=check(grown,9300,99_000)
+        assertFalse(a is PlantingVisit.Step.End)
+        val b=check(grown,9700,99_000)
+        assertFalse(b is PlantingVisit.Step.Drag)
+        assertFalse(b is PlantingVisit.Step.End && b.plan.phase==PlotPhase.GROWING)
+        assertTrue("Expected adaptive recovery, got $b",b is PlantingVisit.Step.Recover)
     }
 
     @Test fun lateSowingEvidenceGetsOneMoreCaptureWithoutRepeatingTheDrag() {

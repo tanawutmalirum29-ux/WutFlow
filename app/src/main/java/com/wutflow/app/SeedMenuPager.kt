@@ -137,6 +137,23 @@ internal object SeedMenuPager {
         }
         return valid.singleOrNull()
     }
+    /** Compressed native captures can reduce the white outline to neutral
+     * grey pixels. Only after proving the real paired page controls, require
+     * all four diamond edges, not a relaxed generic white-pixel detector. */
+    internal fun compressedOutline(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int):Boolean {
+        if(!VisibleWheatVision.inside(f,p,w+8,h+8,null))return false
+        val radius=maxOf(2,h/10)
+        return listOf(-1,1).all{sx->listOf(-1,1).all{sy->
+            (1..7).count{i->
+                val x=p.x+sx*i*w/16
+                val y=p.y+sy*(8-i)*h/16
+                (-radius..radius).any{dy->(-radius..radius).any{dx->
+                    val c=f.rgb[(y+dy)*f.w+x+dx];val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+                    minOf(r,g,b)>=198 && maxOf(r,g,b)-minOf(r,g,b)<=38
+                }}
+            }>=5
+        }}
+    }
     fun onBed(f:HarvestFrame,field:VisibleWheatField,selected:Int,mask:ScanBox?):Page? {
         if(selected !in field.points.indices)return null
         val w=(field.tileW*1.08).roundToInt();val h=(field.tileH*1.12).roundToInt()
@@ -149,8 +166,14 @@ internal object SeedMenuPager {
         val target=field.points[selected]
         val offsets=listOf(0,-field.tileW/12,field.tileW/12)
         val ys=listOf(0,-field.tileH/5,field.tileH/5)
-        val p=offsets.flatMap{dx->ys.map{dy->OverlayPoint(target.x+dx,target.y+dy)}}.firstOrNull(::outlined)
-            ?:return null
-        return controls(f,p,field.tileW,mask)?.copy(anchor=p)
+        val probes=offsets.flatMap{dx->ys.map{dy->OverlayPoint(target.x+dx,target.y+dy)}}
+        val p=probes.firstOrNull(::outlined)
+        if(p!=null)return controls(f,p,field.tileW,mask)?.copy(anchor=p)
+        val page=controls(f,target,field.tileW,mask)?:return null
+        fun compressed(q:OverlayPoint)=VisibleWheatVision.inside(f,q,w+8,h+8,mask) &&
+            VisibleWheatVision.pickerSoil(f,q,field.tileW,field.tileH) && compressedOutline(f,q,w,h)
+        if(field.points.indices.any{it!=selected && compressed(field.points[it])})return null
+        val q=probes.firstOrNull(::compressed)?:return null
+        return page.copy(anchor=q)
     }
 }

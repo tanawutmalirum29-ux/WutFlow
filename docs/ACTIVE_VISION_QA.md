@@ -1,0 +1,13 @@
+# Active Vision 0.12.0 — verification
+
+## Real recording replay (49.072 seconds, app 0.11.9, signed AI 1.7.6)
+- The recorded wheat action succeeded in-game; the old trace accepted a result with 11 positive changed cells. On six frames (19.5–23.5 seconds), 11 color-change votes would pass the old >=2 rule. With the stricter full panel exclusion, only 9/12 cells are independently visible; the new policy proposes a short PAN, not another sow or a timer-button tap.
+- The recording did not contain a recovery pan of that same panel. A synthetic translated scene tests the disappearance of the progress bar and two independent 12/12 observations after it, so no actual Redfinger performance/result is claimed.
+- Recorded corn picker: native page 1 and all five badges were visible. Previous rigid outline rule failed four of five sampled frames, including every frame in the logged retry window; the selected diamond's compressed edge pixels are neutral grey rather than pure white. New proof requires four edges plus the actual paired native controls and observed soil. It found page 1 in four of five frames (33.0, 34.0, 35.0, 38.0 s). Exact generated crops scored .921–.944 with signed MobileNetV3 and the existing reviewed vectors; threshold .90 and margin .07 unchanged. Two consecutive verified crop/geometry observations passed at 34.0, 35.0 and 38.0; no real gesture replayed. Original trace had no sow on plot 2.
+- Original trace: 2 seed-menu checks (geometry and identity) were not enough; confirmation failed over 6 attempts, then the original scheduler waited 1:45 for plot 1. Unconfirmed seed now re-enters the queue with backoff. Counts on the badges are never interpreted as stock requirements.
+
+## Automated cases
+Positive full-field evidence on two fresh frames; selected/progress panel is not all-field confirmation; simulated short camera shift with panel removed; small vs incomplete/edge view chooses different zoom; conflict and motion select alternate strategies; failed recovery bounded; independent outcome stats only; connected vacancy route and no duplicate drag; partially planted tiles cannot be promoted to full completion; unknown seed requeues. Native control guard excludes the entire growth panel and premium button area for navigation/zoom. Host/JVM tests use drawn fixtures and real replay is analysis-only. No user screenshots or raw recordings committed.
+
+## Limits
+The upgraded app was not run in a real Hay Day/Redfinger session by this test. In-game camera gesture success, elapsed latency, and end-to-end sow success must be validated on the user's device. The replay is not a live prediction of those metrics.

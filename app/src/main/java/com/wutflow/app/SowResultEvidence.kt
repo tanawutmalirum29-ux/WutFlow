@@ -65,6 +65,53 @@ internal object SowResultEvidence {
         if(n<64 || n<total*.65)return null
         return Tile(plants.toDouble()/n,earth.toDouble()/n,mixed)
     }
+    data class Cells(val planted:Set<Int>,val bare:Set<Int>,val total:Int) {
+        val complete get()=(planted+bare).size==total
+        val confidence get()=(planted.size+bare.size).toDouble()/total
+        val full get()=planted.size==total
+    }
+    /** A selected outline is not planting proof. Mask the entire outlined
+     * diamond when its appearance is uncertain; do not count merely green
+     * grass or a growth timer as a crop. */
+    fun cells(before:WheatBedLock?,now:HarvestFrame,field:VisibleWheatField,
+              mask:ScanBox?,panel:ScanBox?):Cells {
+        val changes=before?.let{changed(it,now,field,mask,panel)}?:emptySet()
+        val bare=mutableSetOf<Int>();val planted=mutableSetOf<Int>()
+        for(i in field.points.indices){
+            val p=field.points[i];val w=field.tileW;val h=field.tileH
+            val box=ScanBox(p.x-w/2,p.y-h/2,w,h)
+            if(!VisibleWheatVision.inside(now,p,w,h,mask) || panel?.overlaps(box)==true)continue
+            if(i in changes){planted+=i;continue}
+            if(PlantVision.isSoil(now,p,w,h)){bare+=i;continue}
+            if(WheatSurvey.shoots(now,p,w,h) ||
+                before==null && (WheatSurvey.occupied(now,p,w,h) || PlantingVision.foliage(now,p,w,h)))planted+=i
+        }
+        return Cells(planted,bare,field.tileCount)
+    }
+    fun selectedObstruction(f:HarvestFrame,field:VisibleWheatField,mask:ScanBox?,cells:Cells):ScanBox? {
+        val unknown=field.points.indices.filter{it !in cells.planted && it !in cells.bare}
+        for(i in unknown){
+            val p=field.points[i];val w=field.tileW;val h=field.tileH
+            if(VisibleWheatVision.inside(f,p,w+8,h+8,mask) && SeedMenuPager.compressedOutline(f,p,w,h))
+                return ScanBox(p.x-w/2,p.y-h/2,w,h)
+        }
+        return null
+    }
+    /** Strict two independent observations of every cell. No stale vote
+     * survives a camera change or a new drag. */
+    class Consensus {
+        private var last:Cells?=null
+        private var field:VisibleWheatField?=null
+        fun clear(){last=null;field=null}
+        fun observe(current:Cells,f:VisibleWheatField):Cells? {
+            val prior=last
+            val stable=field?.stable(f)==true
+            last=current;field=f
+            if(!stable || prior==null)return null
+            return Cells(prior.planted intersect current.planted,prior.bare intersect current.bare,current.total)
+        }
+    }
+
     fun changed(before:WheatBedLock,now:HarvestFrame,field:VisibleWheatField,
                 mask:ScanBox?,panel:ScanBox?):Set<Int> {
         if(!before.field.sameFootprint(field))return emptySet()

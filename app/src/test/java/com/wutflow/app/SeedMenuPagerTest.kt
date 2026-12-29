@@ -45,6 +45,19 @@ internal object SeedPageFixture {
 }
 class SeedMenuPagerTest {
     private fun frame()=HarvestFrame(640,360,IntArray(640*360){0x6CAA39})
+    @Test fun compressedOutlineNeedsAllFourEdgesAndRejectsGreenOrOneLine(){
+        val f=frame()
+        val p=OverlayPoint(360,200);val w=74;val h=40
+        for(dx in -w/2..w/2)for(dy in -h/2..h/2){
+            val d=abs(dx)/(w/2.0)+abs(dy)/(h/2.0)
+            if(d in .94..1.06)f.rgb[(p.y+dy)*f.w+p.x+dx]=0xdcd9d6
+        }
+        assertFalse(PlantVision.selected(f,p,w,h))
+        assertTrue(SeedMenuPager.compressedOutline(f,p,w,h))
+        assertFalse(SeedMenuPager.compressedOutline(frame(),p,w,h))
+        for(y in p.y..p.y+h/2)for(x in p.x..p.x+w/2) f.rgb[y*f.w+x]=0x6caa39
+        assertFalse(SeedMenuPager.compressedOutline(f,p,w,h))
+    }
     @Test fun pairedPageControlsRequireOpposedArrowsAndOneActiveDot(){
         val f=frame();SeedPageFixture.draw(f,100,205,42,page=2)
         val p=SeedMenuPager.controls(f,OverlayPoint(285,180),52,null)
