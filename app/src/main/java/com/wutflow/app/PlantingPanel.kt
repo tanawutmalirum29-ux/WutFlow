@@ -34,7 +34,11 @@ internal class PlantingPanel(
     private val live = mutableListOf<Pair<TextView, () -> String>>()
     private val clock = DateFormat.getTimeInstance(DateFormat.MEDIUM)
 
-    fun detach() = live.clear()
+    private var screen = 0L
+    fun detach() {
+        screen++
+        live.clear()
+    }
     fun tick() {
         for ((view, value) in live) {
             val next = value()
@@ -113,7 +117,11 @@ internal class PlantingPanel(
     }
 
     private fun save(point: LayoutPoint, plan: PlotPlan) {
-        book.save(plan, name(point) + tr(" • บันทึกแผน", " • Plan saved"), edit = true)
+        val origin = screen
+        // Do not acknowledge Save or leave the editor until the SQLite commit.
+        book.save(plan, name(point) + tr(" • บันทึกแผน", " • Plan saved"), edit = true) {
+            if (screen == origin) navigate(OverlayEditor.PLANS)
+        }
     }
 
     fun plans(body: LinearLayout) = with(body) {
@@ -138,7 +146,6 @@ internal class PlantingPanel(
             row(pick to 0, toggle("", plan.enabled) {
                 val updated = if (it) plan.retry() else plan
                 save(p, updated.copy(enabled = it))
-                navigate(OverlayEditor.PLANS)
             }.apply {
                 contentDescription = tr("เปิดใช้งาน ", "Enable ") + name(p)
                 isEnabled = plan.phase != PlotPhase.MAP
@@ -153,6 +160,10 @@ internal class PlantingPanel(
 
     fun editor(body: LinearLayout) = with(body) {
         val p = target ?: return@with
+        if (book.failed) {
+            add(ui.note(tr("บันทึกแผนไม่ได้ ตรวจพื้นที่จัดเก็บแล้วเปิด W ใหม่", "Save failed. Check storage and reopen W."), true))
+            return@with
+        }
         val plan = book.plan(p)
         fun redraw() = navigate(OverlayEditor.ROTATION)
         fun set(items: List<Crop>) { draft = draft.copy(crops = items); redraw() }
@@ -166,7 +177,6 @@ internal class PlantingPanel(
             val edited = plan.edit(draft).copy(priority = priority, enabled = enabled)
             val retry = if (enabled && (!plan.enabled || plan.phase.blocked)) edited.retry() else edited
             save(p, retry)
-            navigate(OverlayEditor.PLANS)
         }
         row(button("‹ " + name(p)) { navigate(OverlayEditor.PLANS) } to 0,
             button(tr("บันทึก", "Save"), OverlayPanelViews.ACCENT, ::commit).apply {
@@ -176,7 +186,6 @@ internal class PlantingPanel(
             add(ui.note(plan.phase.title(thai), true))
             add(button(tr("ยืนยันแปลงตามผังใหม่", "Confirm new layout")) {
                 save(p, plan.copy(geometry = PlotPlan.key(p), enabled = false).retry())
-                navigate(OverlayEditor.PLANS)
             })
             return@with
         }
@@ -184,7 +193,8 @@ internal class PlantingPanel(
         add(toggle(tr("เปิดใช้งาน · $tiles ช่อง", "Enabled · $tiles tiles"), enabled) { enabled = it })
         val level = listOf(tr("ต่ำ", "Low"), tr("ปกติ", "Normal"), tr("สูง", "High"))[priority]
         add(button(tr("ความสำคัญ  ", "Priority  ") + level + "  ›") { priority = (priority + 1) % 3; redraw() })
-        if (plan.occupied) add(ui.note(tr("แผนใหม่เริ่มหลังยืนยันการเก็บ ", "New plan starts after harvesting ") + plan.crop.title(thai)))
+        if (plan.occupied) add(ui.note(tr("แผนใหม่เริ่มหลังยืนยันการเก็บ", "New plan starts after harvesting") +
+            (plan.current?.let { " " + it.title(thai) } ?: "")))
         if (plan.phase.blocked) add(ui.note(plan.phase.title(thai) +
             tr(" • เปิดใช้งานแล้วบันทึกเพื่อตรวจอีกครั้ง", " • Enable and save to inspect again"), true))
         if (plan.phase == PlotPhase.CONFIRM && plan.current != null) {
@@ -192,7 +202,6 @@ internal class PlantingPanel(
             add(button(manual) {
                 save(p, PlotPlan.from(p).copy(rotation = draft, enabled = enabled, priority = priority,
                     completed = plan.completed, sowMs = plan.sowMs, reapMs = plan.reapMs))
-                navigate(OverlayEditor.PLANS)
             })
         }
         add(label(tr("ลำดับการปลูก", "Rotation")))
@@ -259,7 +268,7 @@ internal class PlantingPanel(
                 val score = a.similarity?.let { tr(" · คล้าย ", " · similarity ") + "%.2f".format(it) } ?: ""
                 val time = if (a.checkedAt > 0) tr(" · ตรวจ ", " · seen ") + clock.format(Date(a.checkedAt)) else ""
                 val label = if (a.current == null && a.phase == PlotPhase.GROWING)
-                    tr("ยังไม่ทราบชนิด", "Unknown crop") else a.crop.title(thai)
+                    tr("ยังไม่ทราบชนิด", "Unknown crop") else a.current?.title(thai) ?: a.crop.title(thai)
                 name(p) + "  " + label + "  ${a.index + 1}/${a.rotation.crops.size}" +
                     " → " + (a.nextCrop?.title(thai) ?: tr("จบ", "End")) + "\n" + a.status() + score +
                     tr(" · สำเร็จ ${a.completed}", " · ${a.completed} harvested") + time

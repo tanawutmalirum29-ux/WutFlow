@@ -290,6 +290,14 @@ class FloatingOverlayService : Service() {
         if (!stopping && !captureHidden) showOverlay()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Swiping the main task may leave a foreground service alive. Never
+        // confuse this with our isolated, self-closing screen consent task.
+        if (!debugMode && rootIntent?.component?.className != CaptureConsentActivity::class.java.name)
+            emergencyStop()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         stopping = true
         if (active === this) {

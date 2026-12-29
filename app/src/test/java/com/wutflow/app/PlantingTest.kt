@@ -44,7 +44,7 @@ class PlantingTest {
         assertEquals(interrupted, reloaded)
         val bad = reloaded.failed(PlotPhase.STORAGE, 1_204_000)
         assertFalse(bad.active)
-        assertEquals(Crop.SOYBEAN, bad.current)
+        assertEquals(Crop.SOYBEAN.inField, bad.current)
         assertEquals(0L, bad.completed)
         val recovered = bad.retry().empty(1_220_000)
         assertEquals(1L, recovered.completed)
@@ -69,6 +69,28 @@ class PlantingTest {
         val unknown = plan(1).growing(100)
         assertNull(unknown.current)
         assertEquals(0L, unknown.empty(30_500).completed)
+    }
+
+    @Test fun matureCropOffPlanIsHarvestedWithoutConsumingTheNextSeed() {
+        val tomato = FieldCrop("crop.tomato", "มะเขือเทศ", "Tomato")
+        for (wanted in Crop.entries) for (observed in Crop.entries.map { it.inField } + tomato) {
+            if (observed.id == wanted.fieldId) continue
+            val p = plan(4).edit(Rotation(listOf(Crop.CORN, wanted), repeat = false)).copy(index = 1)
+                .growing(5000, 4500).mature(6000, .98, observed)
+            assertEquals(0L, p.due)
+            assertEquals(wanted, p.nextCrop)
+            val checkpoint = PlotCodec.decode(PlotCodec.encode(p.copy(phase = PlotPhase.HARVESTING)))
+            assertEquals(observed, checkpoint.current)
+            val done = checkpoint.empty(7000)
+            assertEquals(wanted, done.crop)
+            assertEquals(1, done.index)
+            assertTrue(done.active)
+            assertEquals(1L, done.empty(8000).completed)
+            assertEquals(PlotPhase.FINISHED, done.mature(9000, .97).empty(10_000).phase)
+            val edit = checkpoint.edit(rotation).empty(9000)
+            assertEquals(rotation, edit.rotation)
+            assertEquals(0, edit.index)
+        }
     }
 
     @Test fun timeOnlySchedulesObservationAndDoesNotHarvest() {

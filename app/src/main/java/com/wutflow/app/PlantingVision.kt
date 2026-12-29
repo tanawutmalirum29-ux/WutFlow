@@ -5,8 +5,8 @@ import kotlin.math.abs
 /** Separate field, inventory and picker contexts, including for the same crop.
  * An incomplete/ambiguous bed must never be promoted by a timer. */
 internal object PlantingVision {
-    enum class State { EMPTY, PLANTED, GROWING, MATURE, OTHER, UNCLEAR }
-    data class Observation(val state: State, val score: Double? = null)
+    enum class State { EMPTY, PLANTED, GROWING, MATURE, UNCLEAR }
+    data class Observation(val state: State, val score: Double? = null, val crop: FieldCrop? = null)
     data class Tool(val point: OverlayPoint, val stock: Int? = null)
 
     fun fieldLabel(hints: List<Candidate>): Candidate? {
@@ -73,7 +73,7 @@ internal object PlantingVision {
         return MappedWheatVision.locate(HarvestFrame(f.w, f.h, segmented), mask, region, shape, reference)
     }
 
-    fun inspect(frame: HarvestFrame, field: VisibleWheatField, mask: ScanBox?, crop: Crop,
+    fun inspect(frame: HarvestFrame, field: VisibleWheatField, mask: ScanBox?,
                 classify: (HarvestFrame, List<ScanBox>) -> List<Pair<ScanBox, Candidate>> = VisionBrain::plantingHints): Observation {
         val w = field.tileW
         val h = field.tileH
@@ -90,9 +90,12 @@ internal object PlantingVision {
             bed.copy(x = bed.x + bed.w / 8, w = bed.w * 3 / 4, y = bed.y - h / 2))
             .filter { it.fits(frame.w, frame.h) && mask?.overlaps(it) != true }
         val hints = classify(frame, probes).map { it.second }
-        if (hints.any { it.label.category == "crop" && it.label.id != crop.fieldId }) return Observation(State.OTHER)
         val match = fieldLabel(hints)
-        if (match?.label?.id == crop.fieldId && sprouts == 0) return Observation(State.MATURE, match.cosine)
+        if (match != null && sprouts == 0) {
+            val crop = match.label.let { FieldCrop(it.id, it.th, it.en) }
+            return Observation(State.MATURE, match.cosine, crop)
+        }
+        if (hints.any { it.label.category == "crop" && it.label.state == "ripe" }) return unclear
         return Observation(State.GROWING)
     }
 

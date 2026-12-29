@@ -3,6 +3,11 @@ package com.wutflow.app
 import kotlin.math.hypot
 import kotlin.math.roundToLong
 
+/** A crop identified in the field need not be available in the first seed menu. */
+internal data class FieldCrop(val id: String, val th: String, val en: String) {
+    fun title(thai: Boolean) = if (thai) th else en
+}
+
 internal enum class Crop(val key: String, val th: String, val en: String, val minutes: Int) {
     WHEAT("wheat", "ข้าวสาลี", "Wheat", 2),
     CORN("corn", "ข้าวโพด", "Corn", 5),
@@ -11,6 +16,7 @@ internal enum class Crop(val key: String, val th: String, val en: String, val mi
     SUGARCANE("sugarcane", "อ้อย", "Sugarcane", 30);
 
     val fieldId get() = "crop.$key"
+    val inField get() = FieldCrop(fieldId, th, en)
     val pickerId get() = "review.seed_$key"
     val growthMs get() = minutes * 60_000L
     fun title(thai: Boolean) = if (thai) th else en
@@ -55,7 +61,7 @@ internal data class PlotPlan(
     val index: Int = 0,
     val pending: Rotation? = null,
     val phase: PlotPhase = PlotPhase.CHECK,
-    val current: Crop? = null,
+    val current: FieldCrop? = null,
     val plantedAt: Long = 0,
     val due: Long = 0,
     val checkedAt: Long = 0,
@@ -69,11 +75,14 @@ internal data class PlotPlan(
     init {
         require(slot.isNotBlank() && index in rotation.crops.indices && priority in 0..2)
         require(similarity == null || similarity in 0.0..1.0)
-        require(current == null || current == rotation.crops[index])
     }
 
     val crop get() = rotation.crops[index]
-    val nextCrop get() = pending?.crops?.first() ?: rotation.next(index)?.let { rotation.crops[it] }
+    // The player may have planted something else while automation was off.
+    // Keep the observed crop separate from the user's planned position.
+    val unplanned get() = current != null && current.id != crop.fieldId
+    val nextCrop get() = pending?.crops?.first() ?: if (unplanned) crop
+        else rotation.next(index)?.let { rotation.crops[it] }
     val occupied get() = current != null || phase == PlotPhase.SOWING || phase == PlotPhase.GROWING
     val active get() = enabled && !phase.blocked
 
@@ -94,14 +103,16 @@ internal data class PlotPlan(
         val start = gestureAt ?: plantedAt
         val eta = if (gestureAt != null) gestureAt + crop.growthMs else due
         return copy(
-            phase = PlotPhase.GROWING, current = if (gestureAt != null) crop else current,
+            phase = PlotPhase.GROWING, current = if (gestureAt != null) crop.inField else current,
             plantedAt = start, due = eta, checkedAt = now, failures = 0,
             similarity = null, wake = if (eta > now) eta else now + if (eta == 0L) 30_000 else 10_000
         )
     }
 
-    fun mature(now: Long, score: Double) = copy(
-        phase = PlotPhase.MATURE, current = crop, checkedAt = now,
+    fun mature(now: Long, score: Double, observed: FieldCrop = crop.inField) = copy(
+        phase = PlotPhase.MATURE, current = observed, checkedAt = now,
+        plantedAt = if (observed.id == current?.id) plantedAt else 0,
+        due = if (observed.id == current?.id) due else 0,
         similarity = score, failures = 0, wake = now
     )
 
@@ -114,6 +125,7 @@ internal data class PlotPlan(
             else bare.copy(rotation = pending, index = 0, pending = null)
         val done = bare.copy(completed = completed + 1)
         if (pending != null) return done.copy(rotation = pending, index = 0, pending = null)
+        if (unplanned) return done
         val next = rotation.next(index) ?: return done.copy(enabled = false, phase = PlotPhase.FINISHED)
         return done.copy(index = next)
     }

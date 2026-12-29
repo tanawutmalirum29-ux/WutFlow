@@ -71,29 +71,30 @@ class PlantingVisionTest {
     @Test fun allCellsAreCheckedBeforeSpeciesAndSeedlingNamesAreNeverGuessed() {
         val earth = synthetic { x, _ -> soil(x) }
         val field = VisibleWheatVision.fields(earth).single()
-        assertEquals(PlantingVision.State.EMPTY, PlantingVision.inspect(earth, field, null, Crop.WHEAT) { _, _ ->
+        assertEquals(PlantingVision.State.EMPTY, PlantingVision.inspect(earth, field, null) { _, _ ->
             error("Do not run model for bare soil")
         }.state)
         val sprouts = synthetic { x, y -> if ((x / 3 + y / 3) % 2 == 0) 0x79B22E else soil(x) }
-        assertEquals(PlantingVision.State.PLANTED, PlantingVision.inspect(sprouts, field, null, Crop.CORN) { _, _ ->
+        assertEquals(PlantingVision.State.PLANTED, PlantingVision.inspect(sprouts, field, null) { _, _ ->
             error("No species guess for sprouts")
         }.state)
         val leaves = synthetic { x, _ -> if ((x / 3) % 2 == 0) 0x95BC26 else 0x4B8914 }
         for (crop in Crop.entries) {
-            val result = PlantingVision.inspect(leaves, field, null, crop) { _, boxes -> listOf(boxes[0] to ripe(crop)) }
+            val result = PlantingVision.inspect(leaves, field, null) { _, boxes -> listOf(boxes[0] to ripe(crop)) }
             assertEquals(PlantingVision.State.MATURE, result.state)
+            assertEquals(crop.inField, result.crop)
             assertNull(PlantingVision.sickle(leaves, field, 0, null))
-            val masked = PlantingVision.inspect(leaves, field, field.bounds(), crop) { _, _ -> error("Hidden") }
+            val masked = PlantingVision.inspect(leaves, field, field.bounds()) { _, _ -> error("Hidden") }
             assertEquals(PlantingVision.State.UNCLEAR, masked.state)
         }
-        assertEquals(PlantingVision.State.OTHER, PlantingVision.inspect(leaves, field, null, Crop.CORN) { _, boxes ->
-            listOf(boxes[0] to ripe(Crop.CARROT))
+        assertEquals(PlantingVision.State.UNCLEAR, PlantingVision.inspect(leaves, field, null) { _, boxes ->
+            listOf(boxes[0] to ripe(Crop.CARROT), boxes[1] to ripe(Crop.CORN))
         }.state)
-        assertEquals(PlantingVision.State.GROWING, PlantingVision.inspect(leaves, field, null, Crop.CORN) { _, _ ->
+        assertEquals(PlantingVision.State.GROWING, PlantingVision.inspect(leaves, field, null) { _, _ ->
             emptyList()
         }.state)
         val partial = synthetic { x, _ -> if (x < 320) soil(x) else 0x999999 }
-        assertEquals(PlantingVision.State.UNCLEAR, PlantingVision.inspect(partial, field, null, Crop.WHEAT).state)
+        assertEquals(PlantingVision.State.UNCLEAR, PlantingVision.inspect(partial, field, null).state)
     }
 
     @Test fun alertOrDarkSceneBlocksCommands() {

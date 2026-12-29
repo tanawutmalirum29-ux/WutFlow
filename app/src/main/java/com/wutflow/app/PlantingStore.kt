@@ -29,7 +29,7 @@ internal object PlotCodec {
         put("index", p.index)
         put("pending", p.pending?.json())
         put("phase", p.phase.name)
-        put("current", p.current?.name)
+        put("current", p.current?.let { JSONObject().put("id", it.id).put("th", it.th).put("en", it.en) })
         put("planted", p.plantedAt)
         put("due", p.due)
         put("checked", p.checkedAt)
@@ -45,7 +45,9 @@ internal object PlotCodec {
         PlotPlan(getString("slot"), getString("geometry"), rotation(getJSONObject("rotation")),
             getBoolean("enabled"), getInt("priority"), getInt("index"),
             optJSONObject("pending")?.let(::rotation), PlotPhase.valueOf(getString("phase")),
-            if (isNull("current")) null else Crop.valueOf(getString("current")),
+            if (isNull("current")) null else getJSONObject("current").let {
+                FieldCrop(it.getString("id"), it.getString("th"), it.getString("en"))
+            },
             getLong("planted"), getLong("due"), getLong("checked"),
             if (isNull("similarity")) null else getDouble("similarity"),
             getLong("wake"), getInt("failures"), getLong("completed"), getLong("sowMs"), getLong("reapMs"))
@@ -95,7 +97,8 @@ internal class PlantingStore(context: Context, name: String = "planting.db") :
  * Continuations (especially a pre-drag checkpoint) only run after SQLite commit. */
 internal class PlantingBook(context: Context) {
     private val main = Handler(Looper.getMainLooper())
-    private val store = PlantingStore(context)
+    private val storeContext = context.applicationContext
+    private val store = PlantingStore(storeContext)
     private val saved = mutableMapOf<String, PlotPlan>()
     private val events = ArrayDeque<String>()
     val recent get() = events.toList()
@@ -134,14 +137,18 @@ internal class PlantingBook(context: Context) {
     fun save(plan: PlotPlan, message: String, edit: Boolean = false, committed: (() -> Unit)? = null) {
         if (!ready || failed) return
         saved[plan.slot] = plan
-        log(message)
         disk.execute {
             val success = runCatching { store.save(plan, message) }.isSuccess
             main.post {
                 if (!success) {
                     failed = true
-                    onError?.invoke()
-                } else if (!failed) committed?.invoke()
+                    if (onError == null) android.widget.Toast.makeText(storeContext,
+                        "บันทึกแผนไม่ได้ • Could not save plan", android.widget.Toast.LENGTH_LONG).show()
+                    else onError?.invoke()
+                } else if (!failed) {
+                    log(message)
+                    committed?.invoke()
+                }
             }
         }
         if (edit) onEdit?.invoke()

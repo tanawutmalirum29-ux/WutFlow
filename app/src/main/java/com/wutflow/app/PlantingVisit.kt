@@ -23,7 +23,7 @@ internal class PlantingVisit(
     private var plan = initial
     private var navigationFrames = 0
     private var previous: VisibleWheatField? = null
-    private var lastState: PlantingVision.State? = null
+    private var lastState: PlantingVision.Observation? = null
     private var lock: WheatBedLock? = null
     private var selected = -1
     private var sow = false
@@ -120,21 +120,20 @@ internal class PlantingVisit(
             previous = null
             return if (++attempts >= 6) fail(PlotPhase.LOST, now) else Step.Navigate(reading)
         }
-        val conflict = matches.any { m ->
-            m.label.category == "crop" && m.label.state == "ripe" && m.score >= .90 &&
-                m.label.id != plan.crop.fieldId &&
-                (m.layoutPoint?.slot == point.slot || m.box.sameObject(field.bounds()))
-        }
-        if (conflict) return fail(PlotPhase.CONFIRM, now)
-        val result = PlantingVision.inspect(f, field, mask, plan.crop, classify)
-        val stable = previous?.stable(field) == true && lastState == result.state
-        lastState = result.state
+        // The rotation decides what to sow, never which ripe crop to collect.
+        val result = PlantingVision.inspect(f, field, mask, classify)
+        val stable = previous?.stable(field) == true && lastState?.state == result.state &&
+            lastState?.crop == result.crop
+        lastState = result
         previous = field
         if (!stable || result.state == PlantingVision.State.UNCLEAR) {
             return if (++attempts >= 6) fail(PlotPhase.UNCLEAR, now) else Step.Navigate(reading)
         }
         when (result.state) {
             PlantingVision.State.EMPTY -> {
+                if (matches.any { m -> m.label.category == "crop" && m.label.state == "ripe" &&
+                        m.score >= .90 && (m.layoutPoint?.slot == point.slot || m.box.sameObject(field.bounds()))
+                    }) return fail(PlotPhase.UNCLEAR, now)
                 // Recover a manual harvest or a process death after the drag.
                 // A verified harvest yields the screen before any replant.
                 if (plan.current != null) return Step.End(plan.empty(now), true)
@@ -148,8 +147,9 @@ internal class PlantingVisit(
                 return Step.End(plan.growing(now), true)
             }
             PlantingVision.State.MATURE -> {
-                if (plan.phase == PlotPhase.HARVESTING) return fail(PlotPhase.STORAGE, now)
-                plan = plan.mature(now, requireNotNull(result.score))
+                // Fresh evidence supersedes an old timer or an interrupted harvest.
+                // A new sickle lock is still required. A failed live drag is never retried here.
+                plan = plan.mature(now, requireNotNull(result.score), requireNotNull(result.crop))
                 sow = false
             }
             else -> return fail(PlotPhase.CONFIRM, now)

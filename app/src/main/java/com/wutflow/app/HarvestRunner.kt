@@ -548,7 +548,8 @@ internal class HarvestRunner(
                         val state = drag?.checkpoint ?: requireNotNull(open).plan
                         val path = drag?.route ?: listOf(requireNotNull(open).point)
                         val sow = drag?.sow ?: requireNotNull(open).sow
-                        book.save(state, name + state.phase.title(request.thai)) {
+                        val crop = state.current?.let { it.title(request.thai) + " • " }.orEmpty()
+                        book.save(state, name + crop + state.phase.title(request.thai)) {
                             if (!valid() || !HarvestAccess.foreground()) { end(lost); return@save }
                             if (visit !== active) { next(100); return@save }
                             if (SystemClock.elapsedRealtime() - taken > 1100L ||
