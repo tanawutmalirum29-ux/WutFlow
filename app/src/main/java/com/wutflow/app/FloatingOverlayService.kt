@@ -1,6 +1,8 @@
 package com.wutflow.app
 
 import android.annotation.SuppressLint
+import com.wutflow.app.pool.PoolPanel
+import com.wutflow.app.pool.PoolObserver
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -47,7 +49,12 @@ import kotlin.math.min
  */
 class FloatingOverlayService : Service() {
     private val handler = Handler(Looper.getMainLooper())
-    private val preferences by lazy { getSharedPreferences("floating_overlay", MODE_PRIVATE) }
+    private val game by lazy { Game.selected(this) }
+    private val pool get() = game==Game.POOL
+    private var wp: PoolPanel?=null
+    private val preferences by lazy {
+        getSharedPreferences(if (pool) "pool-overlay" else "floating_overlay", MODE_PRIVATE)
+    }
     private val appPrefs by lazy { getSharedPreferences("MainActivity", MODE_PRIVATE) }
     private val overlayContext: Context by lazy {
         if (Build.VERSION.SDK_INT >= 30) {
@@ -96,8 +103,18 @@ class FloatingOverlayService : Service() {
             if (it.text.toString()!=value) it.text=value
             it.contentDescription=tr("สถานะ AI ", "AI status ")+value+tr(" • ลากเพื่อย้าย", " • drag to move")
         }
-        liveDetails?.text = dot + (if (scan) tr("กำลังสแกน", "Scanning") else tr("ข้าวสาลี", "Wheat")) +
+        liveDetails?.text = dot + (if (scan) tr("กำลังสแกน", "Scanning") else if(work.mode==HarvestMode.SELLING)tr("ขายของ","Selling")else tr("ข้าวสาลี", "Wheat")) +
             "\n" + second + "  ·  " + work.scanFrames + tr(" เฟรม", " frames")
+    }
+    private val plantingSelected get()=preferences.getBoolean("game_planting_enabled",false)
+    private val shopSelected get()=preferences.getBoolean("roadside_with_planting",false)
+    private fun startGameWork(){
+        if(harvest!=null)return
+        if(!plantingSelected&&!shopSelected){result=tr("เปิดฟังก์ชันอย่างน้อยหนึ่งอย่างก่อน","Enable at least one function");showOverlay();return}
+        if(shopSelected&&VisionBrain.farmTemplate().points.none{it.id=="building.shop"}){
+            result=tr("อัปเดต AI ที่มีร้านริมทางก่อน","Update AI with shop layout first");showOverlay();return
+        }
+        if(plantingSelected)plantingPower(true) else startHarvest(HarvestMode.SELLING)
     }
     private fun plantingPower(on: Boolean) {
         if (!on) {
@@ -114,6 +131,9 @@ class FloatingOverlayService : Service() {
             result = tr("รอ AI พร้อม หรือตรวจชุดอัปเดต AI", "Wait for AI or check for an update")
             showOverlay()
             return
+        }
+        if(preferences.getBoolean("roadside_with_planting",false)&&VisionBrain.farmTemplate().points.none{it.id=="building.shop"}){
+            result=tr("อัปเดต AI ที่มีร้านริมทางก่อน","Update AI with shop layout first");showOverlay();return
         }
         startHarvest(HarvestMode.PLANTING)
     }
@@ -264,7 +284,7 @@ class FloatingOverlayService : Service() {
         super.onCreate()
         captureHidden = captureGate.isSuspended()
         active = this
-        if (VisionBrain.state == null) VisionBrain.refresh(applicationContext)
+        if (!pool && VisionBrain.state == null) VisionBrain.refresh(applicationContext)
     }
 
     private fun registerGuards() {
@@ -308,7 +328,21 @@ class FloatingOverlayService : Service() {
                 return START_NOT_STICKY
             }
             debugMode = intent?.getBooleanExtra(DEBUG_MODE, false) == true
-            if (!debugMode) {
+            if (intent==null || GameSession.switching || intent.getStringExtra("game_id")!=game.id ||
+                game!=Game.selected(this) || if (pool) debugMode else debugMode!=appPrefs.getBoolean(DEBUG_MODE,false)) {
+                emergencyStop()
+                return START_NOT_STICKY
+            }
+            if (pool) {
+                wp=PoolPanel(overlayContext,ui,::showOverlay) {
+                    expanded=false
+                    openOwn(CaptureConsentActivity::class.java,observePool=true)
+                    if (!captureHidden) {
+                        expanded=true
+                        wp?.endObservation("เปิดหน้าขอสิทธิ์ไม่ได้")
+                    }
+                }
+            } else if (!debugMode) {
                 menu.select(OverlayTopic.GAME_FEATURES)
                 planting.load {
                     if (!stopping && expanded && menu.topic == OverlayTopic.GAME_FEATURES) {
@@ -324,10 +358,6 @@ class FloatingOverlayService : Service() {
                     }
                 }
             }
-            if (intent == null || debugMode != appPrefs.getBoolean(DEBUG_MODE, false)) {
-                emergencyStop()
-                return START_NOT_STICKY
-            }
 
         }
         if (!hasPermission(this) || !power.isInteractive || keyguard.isKeyguardLocked || tooHot()) {
@@ -342,7 +372,7 @@ class FloatingOverlayService : Service() {
         }
         // The app shortcut opens this same panel over the game. Start projection only
         // after the player confirms that the intended screen is in front of W.
-        if (intent?.action == ACTION_LIVE_MENU && teacher == null && harvest == null &&
+        if (!pool && intent?.action == ACTION_LIVE_MENU && teacher == null && harvest == null &&
             !captureHidden && !captureGate.isSuspended()) {
             menu.select(if (debugMode) OverlayTopic.AI else OverlayTopic.SCAN)
             expanded = true
@@ -363,6 +393,10 @@ class FloatingOverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (wp?.observer!=null) {
+            wp?.endObservation("ขนาดจอเปลี่ยน • หยุดสังเกต")
+            ScreenCaptureService.stopSession(this)
+        }
         if (teacher?.ready == true) {
             endTeaching()
             return
@@ -392,7 +426,7 @@ class FloatingOverlayService : Service() {
         handler.removeCallbacksAndMessages(null)
         detachWindow()
         performanceHud.close()
-        if (!debugMode) planting.close()
+        if (!debugMode && !pool) planting.close()
         stopCapture()
         if (registered) {
             displays.unregisterDisplayListener(displayListener)
@@ -424,6 +458,10 @@ class FloatingOverlayService : Service() {
 
     // Explicit component in this app. Capture service releases its MediaProjection on destruction.
     private fun stopCapture() {
+        if (stopping) {
+            wp?.close()
+            wp=null
+        }
         controlWindow?.restore()
         teacher?.release()
         teacher = null
@@ -455,6 +493,10 @@ class FloatingOverlayService : Service() {
         pendingLaunchToken = 0L
         captureHidden = false
         debugCaptureVisible = false
+        if (wp?.observer!=null && !ScreenCaptureService.active) {
+            expanded=true
+            wp?.endObservation("ยังไม่ได้อนุญาตอ่านหน้าจอ")
+        }
         if (teacher?.ready == false) {
             teacher?.release()
             teacher = null
@@ -508,8 +550,8 @@ class FloatingOverlayService : Service() {
     private fun position(key: String): OverlayPosition {
         val other = if (key == "portrait") "landscape" else "portrait"
         return OverlayPosition(
-            preferences.getFloat(key + "_x", preferences.getFloat(other + "_x", .92f)),
-            preferences.getFloat(key + "_y", preferences.getFloat(other + "_y", .42f))).safe()
+            preferences.getFloat(key + "_x", preferences.getFloat(other + "_x", if (pool) 1f else .92f)),
+            preferences.getFloat(key + "_y", preferences.getFloat(other + "_y", if (pool) 0f else .42f))).safe()
     }
     private fun savePosition(key: String, p: OverlayPosition) {
         preferences.edit().putFloat(key + "_x", p.x).putFloat(key + "_y", p.y).apply()
@@ -554,7 +596,8 @@ class FloatingOverlayService : Service() {
         liveDetails = null
         videoProgress=null
         handler.removeCallbacks(updatePlanting)
-        if (!debugMode) plantingUi.detach()
+        wp?.detach()
+        if (!debugMode && !pool) plantingUi.detach()
     }
 
     private fun clearAnnotations() {
@@ -600,7 +643,7 @@ class FloatingOverlayService : Service() {
         // A running task owns a movable circle; taps cannot reopen a panel
         // and accidentally obstruct the screen while a gesture is planned.
         if (harvest != null) expanded = false
-        val typing = expanded && menu.editor == OverlayEditor.TITLE
+        val typing = !pool && expanded && menu.editor == OverlayEditor.TITLE
         val pendingTitle = if (typing) titleField?.text?.toString() else null
         resetBindings()
         val (screenWidth, screenHeight) = safeScreen()
@@ -621,7 +664,7 @@ class FloatingOverlayService : Service() {
             return
         }
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
-        val bubble = if (harvest != null) listOf(72, 80, 88)[scale] else listOf(48, 56, 64)[scale]
+        val bubble = if (pool) 48 else if (harvest != null) listOf(72, 80, 88)[scale] else listOf(48, 56, 64)[scale]
         val width = min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
         val height = min(screenHeight, dp(if (expanded) listOf(382, 416, 456)[scale] else bubble))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
@@ -642,10 +685,20 @@ class FloatingOverlayService : Service() {
         }
         // W is one tightly bounded window. Switching topics replaces its child in place.
         // Only capture and teardown remove the window.
-        val view = if (expanded) buildPanel(pendingTitle) else buildBubble()
+        val panel=wp
+        val view = when {
+            !expanded -> buildBubble()
+            panel==null -> buildPanel(pendingTitle)
+            else -> ui.panel("WP • 8 Ball Pool",emptyList(),OverlayTopic.AI,
+                { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},panel.body(),
+                scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
+                    panelScroll=scroll
+                    scrollPage=panel.pageId
+                }
+        }
         mountWindow(view, layout, bounds)
         if (harvest != null) refreshLiveButton()
-        if (!debugMode && (harvest?.mode == HarvestMode.PLANTING ||
+        if (!pool && !debugMode && (harvest?.mode == HarvestMode.PLANTING ||
                 expanded && menu.topic == OverlayTopic.GAME_FEATURES)) handler.post(updatePlanting)
     }
 
@@ -693,15 +746,15 @@ class FloatingOverlayService : Service() {
             }
             addView(stop, FrameLayout.LayoutParams(dp(34), dp(23), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin=dp(4) })
         }
-        return button("W", ink) {
+        return button(if (pool) "WP" else "W", ink) {
             expanded = true
             menu.dismissEditor()
             showOverlay()
         }.apply {
-            textSize = 23f
+            textSize = if (pool) 15f else 23f
             background = ui.shape(ink, 40, OverlayPanelViews.ACCENT)
             setTextColor(OverlayPanelViews.ACCENT)
-            contentDescription = tr("WutFlow เปิดแผงควบคุม ลากเพื่อย้าย", "WutFlow open controls, drag to move")
+            contentDescription = if (pool) "WP เปิดแผงควบคุม ลากเพื่อย้าย" else tr("WutFlow เปิดแผงควบคุม ลากเพื่อย้าย", "WutFlow open controls, drag to move")
             dragHandle(this)
         }
     }
@@ -736,8 +789,9 @@ class FloatingOverlayService : Service() {
         if (result != null) { showOverlay(); return }
         harvest = HarvestRequest(HarvestArea.screen, thai, mode, preferences.getBoolean("wheat_harvest",true),preferences.getBoolean("wheat_plant",true),preferences.getString("wheat_plot",null),
             if (mode == HarvestMode.PLANTING) planting else null,
-            record = !debugMode && preferences.getBoolean("record_game",false)).apply {
-            if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin() else progress=tr("หาแปลง","Find bed")
+            record = !debugMode && preferences.getBoolean("record_game",false),
+            autoSell=mode==HarvestMode.SELLING || mode==HarvestMode.PLANTING && preferences.getBoolean("roadside_with_planting",false)).apply {
+            if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin() else progress=if(mode==HarvestMode.SELLING)tr("หาร้านริมทาง","Find shop")else tr("หาแปลง","Find bed")
         }
         videoOffer=null
         videoGate.start(harvest,harvest?.record==true)
@@ -850,11 +904,19 @@ class FloatingOverlayService : Service() {
     private fun buildGameFeatures(content:LinearLayout){
         result?.let{content.note(it,true)}
         when(menu.editor){
-            OverlayEditor.PLANS -> plantingUi.plans(content)
+            OverlayEditor.SHOP -> {
+                content.line(button(tr("‹ ฟังก์ชันหลักเกม","‹ Game functions"),muted){menu.dismissEditor();showOverlay()})
+                content.note(tr("ขายของชิ้นแรกในยุ้งฉาง • เก็บสำรอง 120 ชิ้น • ราคาปกติ • รับเงินเมื่อขายแล้ว • โฆษณาฟรีทุก 5 นาที","First silo item • keep 120 • regular price • collect sold goods • free ads every 5 minutes"))
+                content.note(tr("เปิดฟังก์ชันขายที่หน้าหลักเกม แล้วกดเริ่มทำงานเกมปุ่มเดียว; หากเปิดทั้งคู่ งานปลูกมาก่อนเสมอ","Enable selling on the game functions page. Start both using the single game button; planting has priority."))
+            }
+            OverlayEditor.PLANS -> {
+                if(harvest==null)content.line(button(tr("ทดสอบแปลงเดี่ยว","Single-bed test"),muted){menu.edit(OverlayEditor.HARVEST);showOverlay()})
+                plantingUi.plans(content)
+            }
             OverlayEditor.ROTATION -> plantingUi.editor(content)
             OverlayEditor.LIVE -> plantingUi.monitor(content)
             OverlayEditor.HARVEST->{
-                content.line(button(tr("‹ ฟังก์ชันหลักเกม","‹ Game functions"),muted){menu.dismissEditor();showOverlay()})
+                content.line(button(tr("‹ การปลูก","‹ Planting"),muted){menu.edit(OverlayEditor.PLANS);showOverlay()})
                 content.line(button(tr("ข้าวสาลี","Wheat"),OverlayPanelViews.ACCENT){menu.edit(OverlayEditor.WHEAT);showOverlay()})
             }
             OverlayEditor.PLOT->{
@@ -882,11 +944,16 @@ class FloatingOverlayService : Service() {
                 if(!HarvestAccess.connected)content.line(button(tr("ตั้งค่าสิทธิ์","Permissions"),muted){openMain()})
             }
             else -> {
-                plantingUi.home(content)
-                if (harvest == null) content.line(button(tr("เก็บเกี่ยวผลผลิต","Harvest crops"), muted) {
-                    menu.edit(OverlayEditor.HARVEST)
-                    showOverlay()
-                })
+                if(harvest==null){
+                    content.line(button(tr("เริ่มทำงานเกม","Start game work"),OverlayPanelViews.ACCENT,::startGameWork).withIcon(R.drawable.ic_play).apply{isEnabled=plantingSelected||shopSelected})
+                }
+                plantingUi.home(content,plantingSelected){on->
+                    if(harvest==null){preferences.edit().putBoolean("game_planting_enabled",on).apply();result=null;showOverlay()}
+                }
+                if(harvest==null){
+                    content.line(button(tr("ขายของอัตโนมัติ","Auto sell"),muted){menu.edit(OverlayEditor.SHOP);showOverlay()},
+                        toggle(tr("เปิด","Enable"),shopSelected){on->preferences.edit().putBoolean("roadside_with_planting",on).apply();result=null;showOverlay()}.apply{contentDescription=tr("เปิดฟังก์ชันขายของ","Enable selling function")})
+                }
                 recordingControls(content)
             }
         }
@@ -1131,7 +1198,7 @@ class FloatingOverlayService : Service() {
         showOverlay()
     }
     private fun syncPerformanceHud(){
-        if(!preferences.getBoolean("metrics",false) || harvest!=null || stopping || !foreground ||
+        if(pool || !preferences.getBoolean("metrics",false) || harvest!=null || stopping || !foreground ||
             captureHidden || debugCaptureVisible || teacher!=null){
             performanceHud.detach();return
         }
@@ -1151,7 +1218,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun openOwn(screen: Class<out android.app.Activity>, debug: Boolean = false, live: Boolean = false,
-                        teach: Boolean = false) {
+                        teach: Boolean = false, observePool: Boolean=false) {
         val intent = Intent(this,screen).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (screen == FlowStudioActivity::class.java || screen == HayDayProfileActivity::class.java ||
             screen == ProfileTransferActivity::class.java)
@@ -1164,7 +1231,7 @@ class FloatingOverlayService : Service() {
                 debug -> CaptureMode.DEBUG
                 else -> CaptureMode.NORMAL
             }
-            if (!live && ScreenCaptureService.requestShot(this,mode)) return
+            if (!live && !observePool && ScreenCaptureService.requestShot(this,mode)) return
             if (ScreenCaptureService.captureInProgress) {
                 Toast.makeText(this, tr("กำลังขอสิทธิ์หรือแคปภาพอยู่", "Consent or capture already in progress"), Toast.LENGTH_SHORT).show()
                 return
@@ -1175,6 +1242,7 @@ class FloatingOverlayService : Service() {
                 .putExtra(CaptureConsentActivity.EXTRA_FROM_OVERLAY, true)
                 .putExtra(CaptureConsentActivity.EXTRA_DEBUG_CAPTURE, debug)
                 .putExtra(CaptureConsentActivity.EXTRA_HARVEST, live)
+                .putExtra(CaptureConsentActivity.EXTRA_POOL, observePool)
                 .putExtra(CaptureConsentActivity.EXTRA_TEACH, teach)
                 .putExtra(EXTRA_CONSENT_TOKEN, token)
         }
@@ -1301,6 +1369,15 @@ class FloatingOverlayService : Service() {
         fun observe(listener: Listener) { listeners.add(listener) }
         fun unobserve(listener: Listener) { listeners.remove(listener) }
         private fun notifyState() { listeners.toList().forEach { it.onOverlayChanged() } }
+        internal fun poolObserver(): PoolObserver? = active?.takeUnless { it.stopping }?.wp?.observer
+        internal fun poolEnded(owner: PoolObserver, reason: String?) {
+            val service=active ?: return
+            if (!service.stopping && service.wp?.observer===owner) {
+                service.expanded=true
+                service.wp?.endObservation(reason ?: "หยุดสังเกตแล้ว")
+            }
+        }
+        internal fun poolPaused() = active?.let { it.expanded || it.controlWindow?.busy!=false } ?: true
         internal fun liveTeacher(): LiveTeacher? = active?.takeUnless { it.stopping }?.teacher
         internal fun teachingEnded(owner: LiveTeacher) {
             val service = active ?: return
@@ -1407,6 +1484,7 @@ class FloatingOverlayService : Service() {
                 context.startForegroundService(Intent(context, FloatingOverlayService::class.java).apply {
                     if (liveMenu) action = ACTION_LIVE_MENU
                     putExtra(DEBUG_MODE, debug)
+                    putExtra("game_id",Game.selected(context).id)
                 })
                 true
             } catch (_: RuntimeException) { false }

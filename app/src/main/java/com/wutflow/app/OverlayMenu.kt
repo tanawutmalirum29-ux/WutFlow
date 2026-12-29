@@ -12,7 +12,7 @@ internal enum class OverlayTopic(val th: String, val en: String, val icon: Int) 
     fun label(thai: Boolean) = if (thai) th else en
 }
 
-internal enum class OverlayEditor { HARVEST, WHEAT, PLOT, PLANS, ROTATION, LIVE, TARGET, TITLE }
+internal enum class OverlayEditor { HARVEST, WHEAT, PLOT, SHOP, PLANS, ROTATION, LIVE, TARGET, TITLE }
 
 internal class OverlayMenu(debug: Boolean) {
     val topics = if (debug) {
@@ -34,7 +34,7 @@ internal class OverlayMenu(debug: Boolean) {
     fun edit(next: OverlayEditor) {
         when (next) {
             OverlayEditor.PLANS, OverlayEditor.ROTATION, OverlayEditor.LIVE,
-            OverlayEditor.HARVEST, OverlayEditor.WHEAT, OverlayEditor.PLOT -> require(topic == OverlayTopic.GAME_FEATURES)
+            OverlayEditor.HARVEST, OverlayEditor.WHEAT, OverlayEditor.PLOT, OverlayEditor.SHOP -> require(topic == OverlayTopic.GAME_FEATURES)
             OverlayEditor.TARGET -> require(topic == OverlayTopic.TOOLS)
             OverlayEditor.TITLE -> require(topic == OverlayTopic.SETTINGS)
         }

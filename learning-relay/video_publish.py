@@ -43,6 +43,23 @@ def ensure_asset(tag,file,expected,tmp):
             downloaded=Path(td)/file.name
             if not downloaded.is_file() or sha(downloaded)!=expected:raise ValueError('asset readback')
     return item['id']
+def recording_route(trace, synthetic=False, now=None):
+    """Only accept the two known game namespaces; legacy WF lacked game_id."""
+    settings=trace.get('settings')
+    if not isinstance(settings,dict):raise ValueError('trace settings')
+    game=settings.get('game_id')
+    mode=settings.get('mode')
+    if synthetic:
+        if mode!='SYNTHETIC_TEST' or game not in (None,'hayday'):raise ValueError('wrong queue class')
+        return ('video-relay-large-integration-20261229','Synthetic integration proof (not training)')
+    if mode=='SYNTHETIC_TEST':raise ValueError('wrong queue class')
+    month=(now or datetime.datetime.now(datetime.timezone.utc)).strftime('%Y-%m')
+    if game=='pool':
+        if mode!='POOL_REPLAY':raise ValueError('wrong WP mode')
+        return ('wp-recordings-'+month,'Confirmed private WP learning recordings')
+    if game not in (None,'hayday') or mode=='POOL_REPLAY':raise ValueError('unknown game/mode')
+    return ('recordings-'+month,'Confirmed private WF recordings')
+
 def run(synthetic=False):
     private_repo()
     spool=HOME/'video-spool';spool.mkdir(mode=0o700,exist_ok=True)
@@ -58,13 +75,10 @@ def run(synthetic=False):
             private_repo();ack(m['id'],m['sha256'],m['trace_sha256'],m['version'])
             return {'empty':False,'stored':True,'cleanup_only':True,'sha256':m['sha256']}
         t=json.loads(trace.read_bytes())
-        is_test=t.get('settings',{}).get('mode')=='SYNTHETIC_TEST'
-        if is_test!=synthetic:raise ValueError('wrong queue class')
-        tag=('video-relay-large-integration-20261229' if synthetic else
-             'recordings-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m'))
+        tag,title=recording_route(t,synthetic)
         private_repo()
         if release(tag) is None:
-            args=['release','create',tag,'-R',REPO,'--title',('Synthetic integration proof (not training)' if synthetic else 'Confirmed private WutFlow recordings'),'--notes',('Synthetic video and trace only.' if synthetic else 'Explicitly shared clips and their session diagnostics; not AI training inputs.'),'--latest=false']
+            args=['release','create',tag,'-R',REPO,'--title',title,'--notes',('Synthetic video and trace only.' if synthetic else 'Explicitly shared clips and their session diagnostics; not AI training inputs.'),'--latest=false']
             if synthetic:args.append('--prerelease')
             gh(*args)
         private_repo()
@@ -105,7 +119,7 @@ def run(synthetic=False):
             two=ensure_asset(tag,report,m['trace_sha256'],tmp)
             private_repo()
             ack(m['id'],m['sha256'],m['trace_sha256'],m['version'])
-        return {'empty':False,'stored':True,'bytes':m['bytes'],'sha256':m['sha256'],'trace_sha256':m['trace_sha256'],'tag':tag,'video_assets':ids,'trace_asset':two,'synthetic':synthetic}
+        return {'empty':False,'stored':True,'bytes':m['bytes'],'sha256':m['sha256'],'trace_sha256':m['trace_sha256'],'tag':tag,'game_id':('pool' if tag.startswith('wp-recordings-') else 'hayday'),'video_assets':ids,'trace_asset':two,'synthetic':synthetic}
     finally:
         path.unlink(missing_ok=True);trace.unlink(missing_ok=True)
 if __name__=='__main__':

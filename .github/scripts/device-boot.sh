@@ -12,12 +12,18 @@ adb start-server
 echo no | avdmanager create avd -f -n wutflow -k "system-images;android-${API};google_apis;x86_64" --device pixel_2
 config="$ANDROID_AVD_HOME/wutflow.avd/config.ini"
 sed -i '/^disk.dataPartition.size[[:space:]]*=/d; /^vm.heapSize[[:space:]]*=/d' "$config"
-echo 'vm.heapSize=512' >> "$config"
+memory=4096
+heap=512
+if [[ "${DEVICE_SUITE:-}" == pool ]]; then
+  memory=1536
+  heap=192
+fi
+echo "vm.heapSize=$heap" >> "$config"
 echo 'disk.dataPartition.size=6144M' >> "$config"
 emulator -accel-check
 mkdir -p device-evidence
 log=device-evidence/emulator.log
-nohup emulator -avd wutflow -accel on -port 5554 -cores 2 -memory 4096 -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -no-audio -no-boot-anim -no-metrics -camera-back none > "$log" 2>&1 &
+nohup emulator -avd wutflow -accel on -port 5554 -cores 2 -memory "$memory" -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -no-audio -no-boot-anim -no-metrics -camera-back none > "$log" 2>&1 &
 pid=$!
 deadline=$((SECONDS+300))
 ready=0

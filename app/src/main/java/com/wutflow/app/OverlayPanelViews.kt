@@ -68,7 +68,7 @@ internal class OverlayPanelViews(private val context: Context, private val isTha
         if (emphasized) accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
 
-    private fun header(title: String, minimize: () -> Unit, stop: () -> Unit, drag: (View) -> Unit) =
+    private fun header(title: String, closeText: String, minimize: () -> Unit, stop: () -> Unit, drag: (View) -> Unit) =
         line().apply {
             val handle = button(title, INK, minimize).apply {
                 contentDescription = title + tr(" • ลากย้าย / แตะย่อ", " • drag / tap to minimize")
@@ -89,7 +89,7 @@ internal class OverlayPanelViews(private val context: Context, private val isTha
                 drag(this)
             }
             addView(handle, weighted())
-            val close = button(tr("ปิด W", "Close W"), INK, stop).apply {
+            val close = button(closeText, INK, stop).apply {
                 contentDescription = tr("หยุดฉุกเฉิน / ปิดลอย", "Emergency stop / close overlay")
                 val power = context.getDrawable(R.drawable.ic_power)?.apply {
                     setTint(CORAL)
@@ -130,10 +130,10 @@ internal class OverlayPanelViews(private val context: Context, private val isTha
     fun panel(title: String, topics: List<OverlayTopic>, selected: OverlayTopic,
               minimize: () -> Unit, stop: () -> Unit, drag: (View) -> Unit,
               choose: (OverlayTopic) -> Unit, body: LinearLayout,
-              initialScroll:Int = 0, bindScroll:(ScrollView)->Unit = {}): View = line(vertical = true).apply {
+              initialScroll:Int = 0, closeText:String=tr("ปิด W","Close W"), bindScroll:(ScrollView)->Unit = {}): View = line(vertical = true).apply {
         background = shape(INK, 20, LINE)
         setPadding(dp(10), dp(3), dp(10), dp(10))
-        addView(header(title, minimize, stop, drag), LinearLayout.LayoutParams(-1, dp(48)))
+        addView(header(title, closeText, minimize, stop, drag), LinearLayout.LayoutParams(-1, dp(48)))
         if (topics.isNotEmpty()) addView(tabs(topics, selected, choose), LinearLayout.LayoutParams(-1, -2))
         val scroll = object:ScrollView(context) {
             private var restore=true

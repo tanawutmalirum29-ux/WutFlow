@@ -15,3 +15,9 @@ After a real recorded session stops and Android publishes a playable clip, the a
 
 ## Retention after review
 New confirmed crop JSON is an asset in the private monthly `learning-crops-YYYY-MM` release, not a Git commit. Videos and JSON sidecars are grouped by exact full content digests in private `recordings-YYYY-MM` releases. For clips beyond the GitHub per-asset bound, preserve original bytes as numbered parts plus a checksum manifest. After the respective diagnosis and verified code fix, or confirmed curated training and signed official AI release, the owner records a non-media receipt with exact source hashes and the fix commit and deletes only the consumed assets. Never delete on intake or failed experiments. Previously committed crop files require separate history handling; do not rewrite repository history.
+
+## WP physics traces
+
+WP uses the existing V2 video queue, but the verified owner relay routes WP into private monthly `wp-recordings-YYYY-MM` releases. WF stays in `recordings-YYYY-MM`, crops in `learning-crops-YYYY-MM`. No additional Worker, database, or credentials. A confirmed batch contains a silent MP4 rendered from ball positions and its standard JSON sidecar. The device sends no captured screen frames in this mode. Session secrets stay on the device. A queued receipt means intake accepted the pair. The existing owner relay acknowledges storage only after checking both assets.
+
+WP traces carry `settings.game_id=pool` and `settings.mode=POOL_REPLAY`. Hay Day recordings use `hayday` or the original settings without an ID. The publisher rejects a mismatched game/mode; historical mixed releases remain readable by the WP curator. Only the WP curator accepts WP records. It validates the sidecar and trains on eligible simulator rows only. Neither the movie nor live observations are automatic training inputs. See [WP instructions](../docs/WP_TH.md). The existing Worker, bindings, crop schema and owner credentials are unchanged.

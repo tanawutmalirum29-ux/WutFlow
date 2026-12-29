@@ -96,13 +96,13 @@ internal class PlantingPanel(
         return phaseName + countdown
     }
 
-    fun home(body: LinearLayout) = with(body) {
+    fun home(body: LinearLayout, selected:Boolean, select:(Boolean)->Unit) = with(body) {
         val running = request() != null
         row(button(tr("การปลูก", "Planting"), OverlayPanelViews.ACCENT) {
             request()?.paused = true
             navigate(OverlayEditor.PLANS)
-        }.withIcon(R.drawable.ic_profiles) to 0, toggle("AI", running, power).apply {
-            contentDescription = tr("เปิดหรือหยุดการปลูก", "Start or stop planting")
+        }.withIcon(R.drawable.ic_profiles) to 0, toggle(tr("เปิด", "Enable"), selected, select).apply {
+            contentDescription = tr("เปิดฟังก์ชันการปลูก", "Enable planting function")
             isEnabled = book.ready && !book.failed
             homePower = this
         } to 92)
@@ -118,9 +118,8 @@ internal class PlantingPanel(
                     if (running) activity() else tr("ปิด AI", "AI off")
             }
         }
-        add(button(tr("สถานะการปลูก", "Planting status"), OverlayPanelViews.PRIMARY) {
-            navigate(OverlayEditor.LIVE)
-        })
+        // Status remains inside the planting settings; keep the two main
+        // function selectors and master Start visible on the compact page.
     }
 
     private fun save(point: LayoutPoint, plan: PlotPlan) {

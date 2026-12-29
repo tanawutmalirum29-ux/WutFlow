@@ -10,10 +10,10 @@ import kotlin.math.roundToInt
 import org.json.JSONObject
 import org.json.JSONArray
 
-internal enum class HarvestMode { SCAN, WHEAT_LOOP, PLANTING }
+internal enum class HarvestMode { SCAN, WHEAT_LOOP, PLANTING, SELLING }
 internal class HarvestRequest(val area: HarvestArea, val thai: Boolean,
                               val mode: HarvestMode, val autoHarvest:Boolean=true, val autoPlant:Boolean=true, val targetSlot:String?=null,
-                              val planting: PlantingBook? = null, val record: Boolean = false) {
+                              val planting: PlantingBook? = null, val record: Boolean = false, val autoSell:Boolean=false) {
     init {
         // Legacy calibrated and fixed-coordinate profiles must never reach a live session.
         require(area == HarvestArea.screen || area == HarvestArea.center)
@@ -89,6 +89,13 @@ internal class HarvestRunner(
     private var location: LayoutPoint? = null
     private var visit: PlantingVisit? = null
     private var dragCompletedAt = 0L
+    private var shopVisit: ShopVisit? = null
+    private var shopDue = beganAt
+    private val shopEnabled get()=request.mode==HarvestMode.SELLING || request.mode==HarvestMode.PLANTING && request.autoSell
+    private val shopPrefs=context.getSharedPreferences("roadside_sale_v1",Context.MODE_PRIVATE)
+    private fun adReadyAt()=shopPrefs.getLong("next_free_ad_ms",0L)
+    private fun reserveAd(until:Long) = shopPrefs.edit().putLong("next_free_ad_ms",maxOf(adReadyAt(),until)).commit()
+
     private val recoveryHistory by lazy { ActiveVisionStore.history(context) }
     private var sleeping = false
     private val wake = Runnable {
@@ -128,6 +135,7 @@ internal class HarvestRunner(
         closed = true
         request.planting?.let { it.onEdit = null; it.onError = null }
         visit = null
+        shopVisit = null
         FloatingOverlayService.hideScanAnnotations(request)
         FloatingOverlayService.restoreVisionFrame(request)
         FloatingOverlayService.restorePerformance(request)
@@ -148,7 +156,7 @@ internal class HarvestRunner(
             }
             started = true
             if (FloatingOverlayService.controlsBusy(request)) { next(140); return@Runnable }
-            if (request.mode == HarvestMode.PLANTING && !selectVisit()) return@Runnable
+            if (request.mode in setOf(HarvestMode.PLANTING,HarvestMode.SELLING) && !selectWork()) return@Runnable
             main.postDelayed(timeout, 4000)
             // Unlike a read-only scan, a frame used for a gesture must contain
             // no guide pixels. Recheck ownership after the compositor delay.
@@ -173,10 +181,10 @@ internal class HarvestRunner(
             FloatingOverlayService.restorePerformance(request)
             next(130)
         }
-        if (request.mode == HarvestMode.PLANTING && visit == null) return retry()
+        if (request.mode in setOf(HarvestMode.PLANTING,HarvestMode.SELLING) && visit == null && shopVisit == null) return retry()
         val accepted = FloatingOverlayService.prepareVisionFrame(request) {
             if (!valid() || !HarvestAccess.foreground()) end(lost)
-            else if (FloatingOverlayService.controlsBusy(request) || request.mode == HarvestMode.PLANTING && visit == null) {
+            else if (FloatingOverlayService.controlsBusy(request) || request.mode in setOf(HarvestMode.PLANTING,HarvestMode.SELLING) && visit == null && shopVisit == null) {
                 main.removeCallbacks(sampleExpiry)
                 retry()
             } else {
@@ -578,6 +586,44 @@ internal class HarvestRunner(
         })end(lost)
     }
 
+    /** Only one visit owns the game. Shop returns after a short interval while
+     * the crop scheduler continues through its existing queue and growth timers. */
+    private fun selectWork():Boolean {
+        if(visit!=null)return true
+        val now=System.currentTimeMillis()
+        shopVisit?.let{active->
+            // Crops have priority. Finish any already-dispatched shop action,
+            // close the verified modal and board, then return to the plot queue.
+            if(request.mode==HarvestMode.PLANTING){
+                val book=requireNotNull(request.planting)
+                if(book.ready&&!book.failed&&PlantingQueue.choose(now,slots.values.map(book::plan),slots,location,unseen,beganAt).choice!=null)
+                    active.requestYield()
+            }
+            return true
+        }
+        if(request.paused){sleeping=true;FloatingOverlayService.wheatProgress(request,tr("พัก","Paused"));return false}
+        if(VisionBrain.farmTemplate()!=template){end(tr("ตรวจผังใหม่ก่อนทำงาน","Layout changed"));return false}
+        if(request.mode==HarvestMode.SELLING){
+            if(now>=shopDue)return startShopVisit()
+            sleepUntil(shopDue,now);return false
+        }
+        // Combined mode first asks the existing planting scheduler. Only when
+        // it has no eligible plot may the shop take over the single screen.
+        return selectVisit()
+    }
+    private fun startShopVisit():Boolean {
+        request.plotNumber=null;request.wakeAt=null;screenScanner.resetCamera()
+        shopVisit=ShopVisit(template,::adReadyAt){ frame,mask,delta->screenScanner.observe(frame,mask,expectedDrag=delta) }
+        FloatingOverlayService.wheatProgress(request,tr("หาร้านริมทาง","Find roadside shop"))
+        if(request.record)request.trace.event("shop_visit",null,JSONObject().put("reserve",ShopVision.RESERVE).put("price","regular"))
+        return true
+    }
+    private fun sleepUntil(until:Long,now:Long){
+        request.wakeAt=until;sleeping=true
+        FloatingOverlayService.hideScanAnnotations(request)
+        FloatingOverlayService.wheatProgress(request,plantingTime(until-now))
+        main.removeCallbacks(wake);main.postDelayed(wake,(until-now).coerceIn(1L,1_800_000L))
+    }
     /** No camera frames, model calls or polling loop during a growth wait. */
     private fun selectVisit(): Boolean {
         val book = requireNotNull(request.planting)
@@ -598,16 +644,14 @@ internal class HarvestRunner(
         val decision = PlantingQueue.choose(now, slots.values.map(book::plan), slots, location, unseen, beganAt)
         val choice = decision.choice
         if (choice == null) {
-            val until = decision.wakeAt
+            if(shopEnabled&&now>=shopDue)return startShopVisit()
+            val until = listOfNotNull(decision.wakeAt,shopDue.takeIf{shopEnabled}).minOrNull()
             FloatingOverlayService.hideScanAnnotations(request)
             if (until == null) {
                 end(tr("ไม่มีงานที่พร้อม • ดูสถานะแต่ละแปลง", "No eligible work. Check plot status."))
                 return false
             }
-            request.wakeAt = until
-            sleeping = true
-            FloatingOverlayService.wheatProgress(request, plantingTime(until - now))
-            main.postDelayed(wake, (until - now).coerceIn(1L, 1_800_000L))
+            sleepUntil(until,now)
             return false
         }
         val point = choice.point
@@ -760,6 +804,69 @@ internal class HarvestRunner(
         }
     }
 
+    private fun receiveShop(bitmap:Bitmap,dw:Int,dh:Int,taken:Long){
+        val active=shopVisit ?: run{bitmap.recycle();next(100);return}
+        val fw=bitmap.width;val fh=bitmap.height;val mask=controlsInFrame(fw,fh,dw,dh)
+        request.scanFrames++
+        worker.execute{
+            val read=runCatching{val pixels=IntArray(fw*fh);bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
+                active.inspect(HarvestFrame(fw,fh,pixels),mask,System.currentTimeMillis())}
+            bitmap.recycle()
+            main.post{
+                if(!valid()||!HarvestAccess.foreground()){end(lost);return@post}
+                if(shopVisit!==active){next(100);return@post}
+                if(SystemClock.elapsedRealtime()-taken>1800L){next(200);return@post}
+                val step=read.getOrNull()?:run{end(tr("อ่านหน้าร้านไม่ได้ • หยุด","Shop image unreadable"));return@post}
+                when(step){
+                    is ShopVisit.Step.Again->{FloatingOverlayService.wheatProgress(request,step.status);next(230)}
+                    is ShopVisit.Step.End->{
+                        active.nextAdAt?.let{if(!reserveAd(it)){end(tr("บันทึกเวลาโฆษณาไม่ได้","Could not save ad time"));return@post}}
+                        if(request.record)request.trace.event("shop_result",null,JSONObject().put("status",step.message).put("recheck_ms",step.recheckMs).put("halt",step.halt))
+                        shopVisit=null;shopDue=System.currentTimeMillis()+step.recheckMs;location=null;screenScanner.resetCamera()
+                        FloatingOverlayService.wheatProgress(request,step.message)
+                        if(step.halt)end(step.message) else next(160)
+                    }
+                    is ShopVisit.Step.Act->{
+                        if(SystemClock.elapsedRealtime()-taken>1100L){next(140);return@post}
+                        val path=screenPath(step.path,fw,fh,dw,dh)
+                        val pinch=step.pinch?.let{Pinch(screenPath(it.first,fw,fh,dw,dh),screenPath(it.second,fw,fh,dw,dh),it.enlarge)}
+                        val routes=if(pinch!=null)listOf(pinch.first,pinch.second) else listOf(path)
+                        if(routes.flatten().any{it.x !in 1 until dw||it.y !in 1 until dh}){end(changed);return@post}
+                        if(waitForControls(routes))return@post
+                        if(step.markCooldown){
+                            val now=System.currentTimeMillis()
+                            if(now<adReadyAt()){next(200);return@post}
+                            // Persist before dispatch. A failed app/network response must
+                            // never turn a second tap into a premium advertisement.
+                            if(!reserveAd(now+ShopVision.FREE_AD_MS)){end(tr("บันทึกเวลาโฆษณาไม่ได้ • ไม่กด","Ad time not saved; no tap"));return@post}
+                        }
+                        main.removeCallbacks(timeout);main.postDelayed(timeout,4500)
+                        val shopStatus=when(step.kind){
+                            ShopVisit.Kind.COLLECT->tr("รับเงิน","Collect coins")
+                            ShopVisit.Kind.OPEN_EMPTY,ShopVisit.Kind.SILO,ShopVisit.Kind.INVENTORY_TOP,ShopVisit.Kind.FIRST_ITEM->tr("ตรวจสินค้าชิ้นแรก","Check first silo item")
+                            ShopVisit.Kind.DECREASE_QUANTITY,ShopVisit.Kind.SELL->tr("วางขาย","List goods")
+                            ShopVisit.Kind.OPEN_AD,ShopVisit.Kind.FREE_PAPER,ShopVisit.Kind.CREATE_AD->tr("โฆษณาฟรี","Free advertisement")
+                            ShopVisit.Kind.CLOSE_NEW,ShopVisit.Kind.CLOSE_EDIT,ShopVisit.Kind.CLOSE_BOARD->tr("ปิดหน้าร้าน","Close shop")
+                            ShopVisit.Kind.RESET_LEFT,ShopVisit.Kind.NEXT_PAGE->tr("เลื่อนหน้าร้าน","Shop page")
+                            else->tr("หาร้านริมทาง","Find roadside shop")
+                        };FloatingOverlayService.wheatProgress(request,shopStatus)
+                        if(request.record)request.trace.event("shop_action",null,pathTrace(routes.flatten(),dw,dh).put("action",step.kind.name))
+                        FloatingOverlayService.suspendPerformanceGesture(request,routes.flatten())
+                        val done:(Boolean)->Unit={ok->
+                            FloatingOverlayService.restorePerformance(request)
+                            if(valid()&&shopVisit===active){
+                                if(request.record)request.trace.event("shop_gesture_result",null,JSONObject().put("action",step.kind.name).put("ok",ok))
+                                if(!ok)end(tr("คำสั่งร้านถูกยกเลิก • ไม่กดซ้ำ","Shop gesture cancelled; no repeat"))
+                                else {active.completed(step,System.currentTimeMillis());if(pinch!=null||step.kind==ShopVisit.Kind.OPEN_SHOP)screenScanner.resetCamera();next(500)}
+                            }
+                        }
+                        val accepted=if(pinch!=null)HarvestAccess.pinch(pinch,done)else HarvestAccess.perform(path,durationMs=650L,finished=done)
+                        if(!accepted){FloatingOverlayService.restorePerformance(request);end(lost)}
+                    }
+                }
+            }
+        }
+    }
     fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int) {
         main.removeCallbacks(sampleExpiry)
         FloatingOverlayService.restoreVisionFrame(request)
@@ -778,6 +885,7 @@ internal class HarvestRunner(
         width=displayWidth;height=displayHeight
         val taken=SystemClock.elapsedRealtime()
         if(request.mode==HarvestMode.SCAN)receiveScan(bitmap,displayWidth,displayHeight,taken)
+        else if(shopVisit!=null || request.mode==HarvestMode.SELLING)receiveShop(bitmap,displayWidth,displayHeight,taken)
         else if (request.mode == HarvestMode.PLANTING) receivePlanting(bitmap, displayWidth, displayHeight, taken)
         else receiveVisibleWheat(bitmap,displayWidth,displayHeight,taken)
     }

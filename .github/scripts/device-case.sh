@@ -28,6 +28,8 @@ fi
 
 if [[ "$name" == profileTransfer ]]; then
   test_class=com.wutflow.app.CaptureTransferStoreTest
+elif [[ "$name" == poolRemoteStore ]]; then
+  test_class=com.wutflow.app.pool.PoolRemoteStoreTest
 else
   test_class="com.wutflow.app.PrototypeDeviceTest#$name"
 fi
@@ -36,6 +38,26 @@ timeout 150 adb shell am instrument -w -r -e class "$test_class" com.wutflow.app
 grep -Eq 'OK \(1 test\)' "$out/instrumentation.txt"
 
 # Verify the saved plot before the next pm clear. The database stays on the runner.
+if [[ "$name" == poolSwitchAndRecovery ]]; then
+  adb shell am force-stop com.wutflow.app
+  adb shell am start -W -n com.wutflow.app/.MainActivity
+  adb shell dumpsys activity services com.wutflow.app > "$RUNNER_TEMP/wp-after-restart.txt"
+  if grep -Eq 'ServiceRecord.*(ScreenCaptureService|FloatingOverlayService)' "$RUNNER_TEMP/wp-after-restart.txt"; then
+    echo "::error::WP restarted automation on cold start"
+    exit 1
+  fi
+  adb exec-out run-as com.wutflow.app cat databases/pool.db > "$RUNNER_TEMP/pool.db"
+  python3 - <<'PYWP'
+import json, os, sqlite3
+db = sqlite3.connect(os.path.join(os.environ['RUNNER_TEMP'], 'pool.db'))
+state = json.loads(db.execute("SELECT value FROM state WHERE name='progress'").fetchone()[0])
+assert state['total'] >= 2
+assert db.execute('SELECT COUNT(*) FROM records').fetchone()[0] == state['total']
+assert db.execute('SELECT COUNT(*) FROM outbox').fetchone()[0] == 0
+print('WP records and model checkpoint retained after process death')
+PYWP
+  exit 0
+fi
 [[ "$name" == generalProfiles ]] || exit 0
 adb shell am force-stop com.wutflow.app
 test -z "$(adb shell pidof com.wutflow.app | tr -d '\r' || true)"
