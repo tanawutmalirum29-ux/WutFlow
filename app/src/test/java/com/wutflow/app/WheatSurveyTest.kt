@@ -55,7 +55,9 @@ class WheatSurveyTest {
             val b=beds.single()
             assertEquals(message,pattern.count{it=='R'},b.tiles.count{it==WheatTile.RIPE})
             assertTrue(message,b.tiles.any{it==WheatTile.SHOOT || it==WheatTile.GREEN})
-            assertTrue(message,WheatProductionCycle().choices(f,null,beds).isEmpty())
+            val choices=WheatProductionCycle().choices(f,null,beds)
+            val vacancies=VisibleWheatVision.vacancies(f,b.field,null)
+            assertEquals(message,vacancies.isNotEmpty(),choices.any{it.sowing})
             assertTrue(message,WheatSurvey.read(f,b.box).isEmpty())
         }
     }
@@ -66,7 +68,7 @@ class WheatSurveyTest {
             val bed=WheatSurvey.read(f,null).single()
             assertEquals(pattern,pattern.count{it=='R'},bed.tiles.count{it==WheatTile.RIPE})
             assertEquals(pattern,false,bed.choice?.sowing)
-            assertTrue(WheatProductionCycle(false,true).choices(f,null).isEmpty())
+            assertTrue(WheatProductionCycle(false,true).choices(f,null).all{it.sowing})
             assertEquals(VisibleWheatCycle.Step.Wait,VisibleWheatCycle(true).inspect(f))
             val crop=ReviewImageScan.crop(f,bed.box.crop())
             assertTrue("$w $pattern",WheatSurvey.mixedCrop(crop))

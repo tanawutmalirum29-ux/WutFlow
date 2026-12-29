@@ -126,7 +126,7 @@ class MappedWheatVisionTest {
         assertEquals(WheatProductionCycle.Step.Stop("harvested",12),cycle.inspect(empty,null,3600))
     }
 
-    @Test fun mapAloneOrAnObstructedOrGrowingPlotCannotTriggerAnAction(){
+    @Test fun mapAloneCannotTriggerAndMixedPlotUsesPositiveVacancies(){
         val w=800
         val hits=anchors(w)
         fun search(f:HarvestFrame,mask:ScanBox?=null,anchors:List<ScanMatch> = hits) =
@@ -140,8 +140,13 @@ class MappedWheatVisionTest {
         assertNull(search(scene(w),anchors=hits.take(1)).selected)
         val sprouting=search(scene(w,"RREERRSEERER"))
         assertTrue(sprouting.selected?.tiles?.contains(WheatTile.SHOOT)==true)
-        assertNull(sprouting.selected?.choice)
-        assertNull(search(scene(w,"RREERR?EERER")).selected?.choice)
+        // Mixed beds may sow only where bare furrows are independently visible.
+        assertTrue(sprouting.selected?.choice?.sowing==true)
+        val uncertain=search(scene(w,"RREERR?EERER"))
+        uncertain.selected?.choice?.let{choice->
+            assertTrue(choice.sowing)
+            assertTrue(VisibleWheatVision.vacancies(scene(w,"RREERR?EERER"),choice.field,null).isNotEmpty())
+        }
         val rotated=scene(w,"RREERREEERER",columns=3)
         val roi=ScanBox(260,115,240,120)
         assertEquals(3,MappedWheatVision.locate(rotated,null,roi)?.columns)

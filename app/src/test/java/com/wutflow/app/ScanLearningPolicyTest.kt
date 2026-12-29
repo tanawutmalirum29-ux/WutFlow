@@ -18,6 +18,14 @@ class ScanLearningPolicyTest {
         val truck=valid.copy(label=board.copy(id="building.truck"),layoutPoint=point.copy(id="building.truck"))
         assertFalse(ScanLearningPolicy.eligible(truck,pose,640,360,null))
     }
+    @Test fun growingCropSpeciesIsNotSuggestedForCentralLearning(){
+        val plot=FarmLayoutTemplate.starter.points.single{it.number==1}
+        val label=Identity("crop.wheat","ข้าวสาลี","Wheat","crop",Place.PLOT,listOf("soil","planted","growing","ripe"),"growing")
+        val hit=valid.copy(label=label,layoutPoint=plot)
+        assertFalse(ScanLearningPolicy.eligible(hit,pose,640,360,null))
+        assertFalse(ScanLearningPolicy.eligible(hit.copy(label=label.copy(state="planted")),pose,640,360,null))
+        assertTrue(ScanLearningPolicy.eligible(hit.copy(label=label.copy(state="ripe")),pose,640,360,null))
+    }
     @Test fun panDoesNotCreateMoreLearningBuckets(){
         val moved=valid.copy(box=valid.box.copy(x=240,y=130))
         assertEquals(ScanLearningPolicy.bucket(valid,640,360),ScanLearningPolicy.bucket(moved,640,360))

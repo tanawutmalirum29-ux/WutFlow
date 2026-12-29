@@ -75,7 +75,7 @@ class VisibleWheatTaskTest {
                 clouded.rgb[y*clouded.w+x]=0xE9E1CB
         assertFalse(PlantVision.isSoil(clouded,p,field.tileW,field.tileH))
         assertTrue(VisibleWheatVision.pickerSoil(clouded,p,field.tileW,field.tileH))
-        assertNull(VisibleWheatVision.inspect(clouded,null,field).selection)
+        assertNotNull(VisibleWheatVision.inspect(clouded,null,field).selection)
         assertNotNull(VisibleWheatVision.inspect(clouded,null,field,openedBed=true).selection)
         val grown=farm(true)
         assertFalse(VisibleWheatVision.pickerSoil(grown,p,field.tileW,field.tileH))
@@ -187,6 +187,41 @@ class VisibleWheatTaskTest {
         assertEquals(WheatProductionCycle.Step.InspectAgain,cycle.inspect(ripe,null,last+120000))
         val again=cycle.inspect(ripe,null,last+120100) as WheatProductionCycle.Step.Action
         assertFalse(again.sowing);assertEquals(1,again.points.size)
+    }
+
+    @Test fun unsuccessfulSowingStillWaitsAndReturnsToSameBed(){
+        val empty=farm();val cycle=WheatProductionCycle()
+        cycle.select(cycle.choices(empty,null).single(),empty)
+        var now=1000L
+        fun run(frame:HarvestFrame)=cycle.inspect(frame,null,now.also{now+=100})
+        assertEquals(WheatProductionCycle.Step.InspectAgain,run(empty))
+        assertTrue(run(empty) is WheatProductionCycle.Step.Action)
+        var next:WheatProductionCycle.Step=WheatProductionCycle.Step.InspectAgain
+        repeat(10){next=run(empty)}
+        assertTrue(next is WheatProductionCycle.Step.Growing)
+        val due=now-100+120000
+        assertEquals(WheatProductionCycle.Step.Growing(1),cycle.inspect(empty,null,due-1))
+        val choice=cycle.choices(empty,null).single()
+        cycle.returnToBed(choice,empty,due)
+        assertEquals(WheatProductionCycle.Step.InspectAgain,cycle.inspect(empty,null,due))
+    }
+
+    @Test fun partialPlantingTriesOneTopUpThenKeepsHarvestClock(){
+        val empty=farm();val cycle=WheatProductionCycle()
+        cycle.select(cycle.choices(empty,null).single(),empty)
+        var now=1000L
+        fun run(frame:HarvestFrame)=cycle.inspect(frame,null,now.also{now+=100})
+        run(empty);assertTrue(run(empty) is WheatProductionCycle.Step.Action)
+        run(picker());assertEquals(13,(run(picker()) as WheatProductionCycle.Step.Action).points.size)
+        val last=2000L;cycle.gestureCompleted(13,true,last)
+        // The first sow failed: all bare furrows remain. Retry once.
+        repeat(6){run(empty)}
+        assertEquals(WheatProductionCycle.Step.InspectAgain,run(empty))
+        val tap=run(empty) as WheatProductionCycle.Step.Action;assertEquals(1,tap.points.size)
+        repeat(9){assertEquals(WheatProductionCycle.Step.InspectAgain,run(empty))}
+        val wait=run(empty) as WheatProductionCycle.Step.Growing
+        assertTrue(wait.remainingMs>0)
+        assertEquals(WheatProductionCycle.Step.Growing(1),cycle.inspect(empty,null,last+119999))
     }
 
     @Test fun harvestAndPlantSwitchesChooseOnlyEligibleBeds(){

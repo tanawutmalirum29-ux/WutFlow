@@ -14,7 +14,11 @@ internal data class ReviewHit(
     val aligned get()=farmX!=null && farmY!=null && farmW!=null && farmH!=null
     fun title(names:Map<String,String>,thai:Boolean=true):String {
         if(type==BakeryEvidence.ID)return if(thai)Place.BAKERY.th else Place.BAKERY.en
-        val name=names[type] ?: type
+        val name=when {
+            type=="crop.field_empty" || type.startsWith("crop.") && state=="soil" -> if(thai)"ว่าง" else "empty"
+            type.startsWith("crop.") && state!="ripe" -> if(thai)"ปลูกแล้ว" else "planted"
+            else -> names[type] ?: type
+        }
         val base=if(slotName!=null && type.startsWith("crop.")) "$slotName • $name" else slotName ?: name
         return if(type.startsWith("crop.") && state=="ripe") base+(if(thai)" • โตเต็มที่" else " • ripe") else base
     }
