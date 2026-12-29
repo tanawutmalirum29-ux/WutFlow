@@ -387,7 +387,7 @@ internal object ScreenProposalModel {
         val secondary=selected.mapNotNull { it.getOrNull(1) }
         val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
         val landmarks=buildList {
-            val lists=listOf(silos+clippedSilos,ovens,sugar,popcorn,dairies,
+            val lists=listOf(CowPenProposals.propose(frame),silos+clippedSilos,ovens,sugar,popcorn,dairies,
                 first.filter { it.hint!=ScanHint.PRODUCT },fieldFirst)
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))
                 for(list in lists)list.getOrNull(i)?.let{add(it)}

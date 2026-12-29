@@ -111,8 +111,11 @@ internal object StandardFarmLayout {
     private data class CandidateFit(val fit:LayoutFit,val cost:Double,val nonFields:Int)
     /** Visually observed groups jointly identify a layout. A lone identical bed cannot. */
     fun fit(template:FarmLayoutTemplate,matches:List<ScanMatch>,width:Int,height:Int,prior:LayoutFit?=null):LayoutFit? {
-        val candidates=matches.filter { it.score>=.85 && it.box.fits(width,height) &&
-            it.box.x>=2 && it.box.y>=2 && it.box.right<=width-2 && it.box.bottom<=height-2 }.take(24)
+        val exactPens=matches.filter{it.box.hint in setOf(ScanHint.COW,ScanHint.COOP)}
+        val candidates=matches.filter { m ->
+            !(m.box.hint in setOf(ScanHint.NONE,ScanHint.OBJECT) && exactPens.any{a->a.label.id==m.label.id && a.box.overlaps(m.box)}) &&
+            m.score>=.85 && m.box.fits(width,height) &&
+            m.box.x>=2 && m.box.y>=2 && m.box.right<=width-2 && m.box.bottom<=height-2 }.sortedByDescending{it.box.hint in setOf(ScanHint.COW,ScanHint.COOP)}.take(24)
         val points=template.points
         val pairs=candidates.indices.flatMap { i -> points.indices.filter { corresponds(candidates[i],points[it]) }.map { Pairing(i,it) } }
             .sortedBy { pair -> points.count { it.id==points[pair.p].id } }.take(192)
@@ -198,7 +201,10 @@ internal object StandardFarmLayout {
     /** One slot per visual hit; position cannot create a rectangle on its own. */
     fun assign(template:FarmLayoutTemplate,matches:List<ScanMatch>,width:Int,height:Int,fit:LayoutFit?):List<ScanMatch> {
         if(fit==null || !fit.stable)return rejectContradictions(template,matches,width,height).map{it.copy(layoutPoint=null)}
+        val exactPens=matches.filter{it.box.hint in setOf(ScanHint.COW,ScanHint.COOP)}
         val choices=matches.mapIndexed { i,m ->
+            if(m.box.hint in setOf(ScanHint.NONE,ScanHint.OBJECT) &&
+                exactPens.any{a->a.label.id==m.label.id && a.box.overlaps(m.box)})return@mapIndexed null
             template.points.mapIndexedNotNull { j,p ->
                 if(!corresponds(m,p))return@mapIndexedNotNull null
                 val expected=projected(p,fit,width,height)?:return@mapIndexedNotNull null
@@ -228,6 +234,10 @@ internal object StandardFarmLayout {
             // Once all slots of a repeated family have independent assignments,
             // any extra box is a duplicate/false match, not a fourth animal pen.
             val repeated=template.points.filter { it.id==m.label.id }
+            if(point==null && repeated.size>1 && m.label.category=="animal" &&
+                m.box.hint in setOf(ScanHint.NONE,ScanHint.OBJECT) &&
+                matches.any{a->a.label.id==m.label.id && a.box.hint in setOf(ScanHint.COW,ScanHint.COOP) &&
+                    a.box.overlaps(m.box)})return@mapIndexedNotNull null
             if(point==null && m.label.category=="animal" && repeated.size>1 && fit.stable &&
                 fit.anchors>=repeated.size && fit.residual<=.20 &&
                 byMatch.values.count { it.id==m.label.id }==repeated.size) return@mapIndexedNotNull null
@@ -264,7 +274,9 @@ internal object StandardFarmLayout {
         if(fit==null)return emptyList()
         return template.points.sortedByDescending{it.field}.flatMap { p ->
             val box=projected(p,fit,width,height)?:return@flatMap emptyList()
-            if(matches.any { m -> (m.label.id==p.id || p.field && m.label.category=="crop") && m.box.sameObject(box) })return@flatMap emptyList()
+            if(matches.any { m -> (m.label.id==p.id || p.field && m.label.category=="crop") &&
+                (m.layoutPoint?.slot==p.slot || (m.layoutPoint==null && m.box.sameObject(box) &&
+                    hypot(cx(m)-box.x-box.w*.5,cy(m)-box.y-box.h*.5)<=fit.scale*.22)) })return@flatMap emptyList()
             // A template-localized oven can sit behind the HUD/cloud. Search
             // its upper visible body as well, without accepting a name from
             // position alone or synthesizing a full object.
