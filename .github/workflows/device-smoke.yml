@@ -89,7 +89,10 @@ jobs:
           adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb shell appops set com.wutflow.app SYSTEM_ALERT_WINDOW allow
           if [ "$CASE" = recordingAndroid9 ]; then
+            adb shell pm grant com.wutflow.app android.permission.READ_EXTERNAL_STORAGE
             adb shell pm grant com.wutflow.app android.permission.WRITE_EXTERNAL_STORAGE
+            adb shell dumpsys package com.wutflow.app | grep EXTERNAL_STORAGE
+            adb shell sm list-volumes all
             CASE=recordingWithGuides
           else
             adb shell pm grant com.wutflow.app android.permission.POST_NOTIFICATIONS

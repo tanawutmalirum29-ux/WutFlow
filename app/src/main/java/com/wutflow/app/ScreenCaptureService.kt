@@ -108,9 +108,12 @@ class CaptureConsentActivity : Activity() {
             return
         }
         FloatingOverlayService.suspendForCapture(this)
-        if (live && FloatingOverlayService.harvestRequest()?.record == true && GameRecording.needsGalleryPermission(this)) {
-            requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), WRITE_MOVIE)
-            return
+        if (live && FloatingOverlayService.harvestRequest()?.record == true) {
+            val missing = GameRecording.missingGalleryPermissions(this)
+            if (missing.isNotEmpty()) {
+                requestPermissions(missing, WRITE_MOVIE)
+                return
+            }
         }
         requestProjection()
     }
@@ -124,7 +127,7 @@ class CaptureConsentActivity : Activity() {
             closeConsent()
             return
         }
-        if (GameRecording.needsGalleryPermission(this)) {
+        if (GameRecording.missingGalleryPermissions(this).isNotEmpty()) {
             val message = if (FloatingOverlayService.harvestRequest()?.thai != false)
                 "อนุญาตให้บันทึกในแกลเลอรี หรือเอาติ๊กอัดหน้าจอออก"
                 else "Allow gallery storage or turn off recording."

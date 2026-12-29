@@ -17,6 +17,7 @@ internal class LiveControlWindow(context: Context) : FrameLayout(context) {
     val busy: Boolean get() = fingerDown || SystemClock.uptimeMillis() < settledAt
     private var waiting: (() -> Unit)? = null
     private var sampling = false
+    private var restoring = false
     private var serial = 0L
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -31,7 +32,7 @@ internal class LiveControlWindow(context: Context) : FrameLayout(context) {
     }
 
     fun sample(ready: () -> Unit): Boolean {
-        if (!isAttachedToWindow || sampling || busy || width == 0 || height == 0) return false
+        if (!isAttachedToWindow || sampling || restoring || busy || width == 0 || height == 0) return false
         serial++
         sampling = true
         waiting = ready
@@ -42,6 +43,8 @@ internal class LiveControlWindow(context: Context) : FrameLayout(context) {
     override fun dispatchDraw(canvas: Canvas) {
         if (!sampling) {
             super.dispatchDraw(canvas)
+            // Always submit the real panel at least once between two samples.
+            restoring = false
             return
         }
         val afterDraw = waiting ?: return
@@ -59,13 +62,16 @@ internal class LiveControlWindow(context: Context) : FrameLayout(context) {
     fun restore() {
         if (!sampling) return
         sampling = false
+        restoring = true
         waiting = null
         serial++
         invalidate()
+        postInvalidateOnAnimation()
     }
 
     override fun onDetachedFromWindow() {
         restore()
+        restoring = false
         fingerDown = false
         super.onDetachedFromWindow()
     }

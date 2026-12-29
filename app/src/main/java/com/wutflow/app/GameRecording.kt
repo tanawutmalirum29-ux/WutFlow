@@ -48,9 +48,12 @@ internal class GameRecording(private val context: Context, private val width: In
             } else {
                 // API 26–28 has no IS_PENDING. Hide the incomplete file from
                 // gallery scanners until stop() and metadata validation succeed.
-                check(!needsGalleryPermission(context))
+                check(missingGalleryPermissions(context).isEmpty())
                 val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "WutFlow")
-                check(folder.isDirectory || folder.mkdirs())
+                if (!folder.isDirectory) {
+                    // Preserve the filesystem error on an unavailable or read-only volume.
+                    java.nio.file.Files.createDirectories(folder.toPath())
+                }
                 val file = File.createTempFile(".wutflow-", ".pending", folder)
                 legacy = file
                 ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE)
@@ -143,9 +146,14 @@ internal class GameRecording(private val context: Context, private val width: In
 
     companion object {
         private const val PREFS = "local-movies"
-        fun needsGalleryPermission(context: Context): Boolean =
-            Build.VERSION.SDK_INT < 29 && context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-                android.content.pm.PackageManager.PERMISSION_GRANTED
+        // The legacy emulated volume needs the read mount as well as write
+        // permission. No storage permission is requested on Android 10+.
+        fun missingGalleryPermissions(context: Context): Array<String> {
+            if (Build.VERSION.SDK_INT >= 29) return emptyArray()
+            return listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                .filter { context.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+                .toTypedArray()
+        }
         fun remember(context: Context, uri: Uri) {
             context.getSharedPreferences(PREFS,0).edit().putString("last",uri.toString()).apply()
         }

@@ -925,20 +925,25 @@ class PrototypeDeviceTest {
         } finally {
             instrumentation.runOnMainSync { panel.restore() }
         }
-        device.waitForIdle(1000)
-        val restored = shot("04-restored-w")
         val back = BitmapFactory.decodeFile(reference.path)
         val over = BitmapFactory.decodeFile(overlaid.path)
         val clean = BitmapFactory.decodeFile(sample.path)
-        val again = BitmapFactory.decodeFile(restored.path)
         try {
             val underlying = meanDifference(back, clean, bounds)
             val controls = meanDifference(over, clean, bounds)
-            val restoredDifference = meanDifference(over, again, bounds)
-            File(evidence, "under-w.txt").writeText("Background MAE $underlying, panel MAE $controls, restored MAE $restoredDifference")
             assertTrue("Background visible through W", underlying < controls && controls > 8)
-            assertTrue("Panel restored on the same page", restoredDifference < controls)
-        } finally { back.recycle(); over.recycle(); clean.recycle(); again.recycle() }
+            // Accessibility can already be idle while SurfaceFlinger is still
+            // showing the transparent frame. Check actual displayed pixels.
+            assertTrue("Panel restored on the same page", eventually(2000) {
+                val again = BitmapFactory.decodeFile(shot("04-restored-w").path)
+                try {
+                    val restoredDifference = meanDifference(over, again, bounds)
+                    File(evidence, "under-w.txt").writeText(
+                        "Background MAE $underlying, panel MAE $controls, restored MAE $restoredDifference")
+                    restoredDifference < controls * .2
+                } finally { again.recycle() }
+            })
+        } finally { back.recycle(); over.recycle(); clean.recycle() }
         assertEquals(token, controlWindow())
         assertEquals(bounds, panelHandle().visibleBounds)
         // A cancelled sample must never ask the reader for a late frame.
