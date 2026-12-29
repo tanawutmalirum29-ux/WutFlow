@@ -45,6 +45,39 @@ class ScreenCameraMotionTest {
         val flat=HarvestFrame(w,h,IntArray(w*h){0x34b025})
         assertTrue(scanner.observe(flat).isEmpty())
     }
+
+    @Test fun confirmationReducesDiscoveryOnlyWhileIndependentAnchorsRemainStable() {
+        val bakery = ScanBox(60, 50, 60, 60, ScanHint.BAKERY)
+        val silo = ScanBox(300, 110, 60, 60, ScanHint.SILO)
+        val template = FarmLayoutTemplate("1.7.6", listOf(
+            LayoutPoint("bakery", oven.id, "Bakery", 0.0, 0.0, 1.0, 1.0),
+            LayoutPoint("silo", "building.silo", "Silo", 4.0, 1.0, 1.0, 1.0)
+        ))
+        val marks = mapOf(bakery to oven, silo to Identity("building.silo","ยุ้งฉาง","Silo","building",Place.SILO))
+        val scan = ScreenObjectScan({ _, boxes ->
+            ScanBatch(boxes.size, boxes.mapNotNull { box -> marks[box]?.let { ScanMatch(box, it, .98) } })
+        }, propose = { marks.keys.toList() }, template = { template })
+        val frame = scene()
+        assertTrue(scan.observe(frame, confirming = true).isEmpty())
+        assertEquals(64, scan.lastChecked)
+        assertEquals(2, scan.observe(frame).size)
+        assertEquals(true, scan.registration?.stable)
+        val pending = scan.remaining
+        assertEquals(2, scan.observe(frame, confirming = true).size)
+        assertEquals(12, scan.lastChecked)
+        assertTrue(scan.remaining in 1 until pending)
+        val changed = scene()
+        for (y in 0 until h/6) for (x in 0 until w/10) changed.rgb[y*w+x] = 0x00ff00
+        scan.observe(changed, confirming = true)
+        assertEquals(64, scan.lastChecked)
+        scan.observe(changed, ScanBox(0,0,25,25), confirming = true)
+        assertEquals(64, scan.lastChecked)
+        scan.observe(changed)
+        assertEquals(64, scan.lastChecked)
+        scan.resetCamera()
+        assertTrue(scan.observe(changed, confirming = true).isEmpty())
+        assertEquals(64, scan.lastChecked)
+    }
     @Test fun fullOvenAndLearnedFragmentsDoNotBecomeThreeMachines() {
         val whole=ScanBox(180,75,110,100,ScanHint.BAKERY)
         val left=ScanBox(165,78,65,93)

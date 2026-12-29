@@ -173,7 +173,8 @@ class VisibleWheatTaskTest {
 
     /** Use the same rendered tools for both paths. Inject only landmark and
      * classifier outputs. Geometry, tool, route and result checks run for real. */
-    private fun visit(ripe: Boolean = false, setup: (PlotPlan) -> PlotPlan = { it }): PlantingVisit {
+    private fun visit(ripe: Boolean = false, screen: () -> List<ScanMatch> = { emptyList() },
+                      setup: (PlotPlan) -> PlotPlan = { it }): PlantingVisit {
         val bed = VisibleWheatVision.fields(farm()).single().bounds()
         val target = LayoutPoint("field-01", "plot.field", "Plot", 0.0, 0.0, bed.w / 140.0, bed.h / 140.0)
         val bakery = LayoutPoint("bakery", "machine.bakery", "Bakery", -1.6, -.65, .8, .8)
@@ -187,11 +188,64 @@ class VisibleWheatTaskTest {
         }
         val plan = PlotPlan.from(target).copy(enabled = true, rotation = Rotation(listOf(Crop.WHEAT, Crop.CORN)))
         return PlantingVisit(FarmLayoutTemplate("1.7.1", listOf(target, bakery, silo)), target, setup(plan),
-            scan = { _, _, _ -> anchors },
+            scan = { _, _, _, _ -> anchors + screen() },
             classify = { _, boxes ->
                 if (ripe) listOf(boxes.first() to Candidate(Identity("crop.wheat", "ข้าวสาลี", "Wheat", "crop",
                     Place.PLOT, listOf("ripe"), "ripe"), .97)) else emptyList()
             })
+    }
+
+    @Test fun conflictBreaksConsecutiveBedEvidenceAndCannotOpenEitherTool() {
+        val field = VisibleWheatVision.fields(farm()).single()
+        val corn = Identity("crop.corn", "ข้าวโพด", "Corn", "crop", Place.PLOT, listOf("ripe"), "ripe")
+        for (ripe in listOf(false, true)) {
+            var extra = emptyList<ScanMatch>()
+            val work = visit(ripe, screen = { extra })
+            val frame = if (ripe) ripeFarm() else farm()
+            fun check() = work.inspect(frame, null, 100_000, 9000, 0)
+            assertTrue(check() is PlantingVisit.Step.Navigate)
+            assertTrue(work.confirming)
+            extra = listOf(ScanMatch(field.bounds(), corn, .99))
+            assertTrue(check() is PlantingVisit.Step.Navigate)
+            assertFalse(work.confirming)
+            extra = emptyList()
+            assertTrue(check() is PlantingVisit.Step.Navigate)
+            assertEquals(!ripe, (check() as PlantingVisit.Step.Open).sow)
+        }
+    }
+
+    @Test fun temporaryFadeDiscardsToolAndResultVotesWithoutSendingAnotherGesture() {
+        val work = visit()
+        val dim = HarvestFrame(640,360,IntArray(640*360) { 0x323232 })
+        fun check(f: HarvestFrame, completed: Long = 0) = work.inspect(f, null, 100_000, 9000, completed)
+        check(farm())
+        assertTrue(check(farm()) is PlantingVisit.Step.Open)
+        assertEquals(PlantingVisit.Step.Again, check(countedPicker()))
+        assertTrue(work.confirming)
+        assertEquals(PlantingVisit.Step.Dim, check(dim))
+        assertFalse(work.confirming)
+        assertEquals(PlantingVisit.Step.Again, check(countedPicker()))
+        assertTrue(check(countedPicker()) is PlantingVisit.Step.Drag)
+        assertEquals(PlantingVisit.Step.Again, check(farm(true), 99_000))
+        assertTrue(work.confirming)
+        assertEquals(PlantingVisit.Step.Dim, check(dim, 99_000))
+        assertFalse(work.confirming)
+        assertEquals(PlantingVisit.Step.Again, check(farm(true), 99_000))
+        val done = check(farm(true), 99_000) as PlantingVisit.Step.End
+        assertEquals(PlotPhase.GROWING, done.plan.phase)
+        assertEquals(99_000L, done.plan.plantedAt)
+    }
+
+    @Test fun persistentDarknessAndPaperDialogsHaltWithoutActing() {
+        for (dark in listOf(false, true)) {
+            val work = visit()
+            val cover = HarvestFrame(640,360,IntArray(640*360) { if (dark) 0x222222 else 0xffecd3 })
+            fun check() = work.inspect(cover, null, 100_000, 9000, 0)
+            if (dark) repeat(2) { assertEquals(PlantingVisit.Step.Dim, check()) }
+            val result = check() as PlantingVisit.Step.End
+            assertTrue(result.halt)
+            assertEquals(0L, result.plan.completed)
+        }
     }
 
     @Test fun alreadyGrowingOnReturn() {
@@ -294,6 +348,37 @@ class VisibleWheatTaskTest {
         assertEquals(PlotPhase.SEEDS,(check(farm()) as PlantingVisit.Step.End).plan.phase)
     }
 
+    @Test fun ambiguousFirstPageCannotFallBackToARecognizableWheatFingerprint() {
+        val field = VisibleWheatVision.fields(farm()).single()
+        val frame = countedPicker()
+        val page = SeedMenuPager.Page(OverlayPoint(100,260), 1, ScanBox(0,0,480,310), 36)
+        val wheat = Candidate(Identity("review.seed_wheat", "ข้าวสาลี", "Wheat", "picker", Place.MENU), .98)
+        val corn = Candidate(Identity("review.seed_corn", "ข้าวโพด", "Corn", "picker", Place.MENU), .98)
+        val selected = field.points[8]
+        val sameBadge = PlantingVision.pageIconProbes(frame, selected, page, null).entries
+            .groupBy { it.value }.values.first { it.size >= 2 }
+        assertNotNull(PlantingVision.seed(frame,field,8,null,Crop.WHEAT,page) { _, _ -> emptyList() })
+        assertNull(PlantingVision.seed(frame,field,8,null,Crop.WHEAT,page) { _, _ ->
+            listOf(sameBadge[0].key to wheat, sameBadge[1].key to corn)
+        })
+    }
+
+    @Test fun alternatingPageNumbersCannotHoldTheScreenForever() {
+        val work = visit()
+        fun check(f: HarvestFrame) = work.inspect(f, null, 100_000, 9000, 0)
+        check(farm())
+        assertTrue(check(farm()) is PlantingVisit.Step.Open)
+        val pages = listOf(2,3).map { number ->
+            val f = picker()
+            SeedPageFixture.draw(f, 100, 260, 64, page = number)
+            f
+        }
+        repeat(7) { assertEquals(PlantingVisit.Step.Again, check(pages[it%2])) }
+        val result = check(pages[1]) as PlantingVisit.Step.End
+        assertEquals(PlotPhase.UNCLEAR, result.plan.phase)
+        assertEquals(0L, result.plan.completed)
+    }
+
     @Test fun plantingRewindsSecondPageAndWaitsForFreshSeedEvidence(){
         val work=visit()
         fun check(f:HarvestFrame)=work.inspect(f,null,100_000,9000,0)
@@ -376,6 +461,35 @@ class VisibleWheatTaskTest {
         assertEquals(PlotPhase.EMPTY,end.plan.phase)
         assertEquals(1L,end.plan.completed)
         assertEquals(Crop.CORN,end.plan.crop)
+    }
+
+    @Test fun lateSowingEvidenceGetsOneMoreCaptureWithoutRepeatingTheDrag() {
+        val work = visit()
+        fun check(f: HarvestFrame) = work.inspect(f, null, 100_000, 9000, 99_000)
+        check(farm())
+        assertTrue(check(farm()) is PlantingVisit.Step.Open)
+        check(countedPicker())
+        assertTrue(check(countedPicker()) is PlantingVisit.Step.Drag)
+        repeat(9) { assertEquals(PlantingVisit.Step.Again, check(farm())) }
+        assertEquals(PlantingVisit.Step.Again, check(farm(true)))
+        val done = check(farm(true)) as PlantingVisit.Step.End
+        assertEquals(PlotPhase.GROWING, done.plan.phase)
+        assertEquals(Crop.WHEAT.inField, done.plan.current)
+    }
+
+    @Test fun lastClearReadingStillNeedsAnIndependentConfirmation() {
+        val field = VisibleWheatVision.fields(farm()).single()
+        val corn = Identity("crop.corn", "ข้าวโพด", "Corn", "crop", Place.PLOT, listOf("ripe"), "ripe")
+        var extra = listOf(ScanMatch(field.bounds(), corn, .99))
+        val work = visit(screen = { extra })
+        fun check(f: HarvestFrame) = work.inspect(f, null, 100_000, 9000, 0)
+        repeat(5) { assertTrue(check(farm()) is PlantingVisit.Step.Navigate) }
+        extra = emptyList()
+        assertTrue(check(farm()) is PlantingVisit.Step.Navigate)
+        assertTrue(check(farm()) is PlantingVisit.Step.Open)
+        repeat(7) { assertEquals(PlantingVisit.Step.Again, check(farm())) }
+        assertEquals(PlantingVisit.Step.Again, check(countedPicker()))
+        assertTrue(check(countedPicker()) is PlantingVisit.Step.Drag)
     }
 
     @Test fun productionSelectsOneBedHarvestsSowsAndWaitsFromLastSeed(){

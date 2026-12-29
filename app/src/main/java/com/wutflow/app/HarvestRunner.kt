@@ -305,7 +305,8 @@ internal class HarvestRunner(
                 val f=HarvestFrame(fw,fh,pixels)
                 if(navigating){
                     val picker=CameraPanSafety.picker(f,controls)
-                    val matches=if(picker==null)screenScanner.observe(f,controls,expectedDrag=search?.expectedDrag) else emptyList()
+                    val matches=if(picker==null)screenScanner.observe(f,controls,expectedDrag=search?.expectedDrag,
+                        confirming=lastFound!=null) else emptyList()
                     // Never train from an opened picker while navigating.
                     if(picker==null){
                         runCatching{ScanLearningCollector.consider(context,screenScanner,matches,controls,fw,fh)}
@@ -365,7 +366,7 @@ internal class HarvestRunner(
                         is WheatMapNavigator.Step.Found->{
                             val prior=lastFound;lastFound=nav.choice
                             if(prior==null||prior.sowing!=nav.choice.sowing||!prior.field.stable(nav.choice.field)){
-                                if(++navigationFrames>=40)end(changed)else next(220)
+                                if(++navigationFrames>=40)end(changed)else next(110)
                             }else{
                                 if(!selectedBed){production.select(nav.choice,read.frame);selectedBed=true}
                                 else production.returnToBed(nav.choice,read.frame,SystemClock.elapsedRealtime())
@@ -610,8 +611,8 @@ internal class HarvestRunner(
         if(request.record)request.trace.event("select_plot",point.number,JSONObject().put("slot",point.slot).put("reason",reason)
             .put("phase",plan.phase.name).put("planned_crop",plan.crop.key))
         dragCompletedAt = 0
-        visit = PlantingVisit(template, point, plan, scan = { frame, mask, delta ->
-            screenScanner.observe(frame, mask, expectedDrag = delta)
+        visit = PlantingVisit(template, point, plan, scan = { frame, mask, delta, confirming ->
+            screenScanner.observe(frame, mask, expectedDrag = delta, confirming = confirming)
         }, trace={observation,field->
             if(request.record)request.trace.event("crop_observation",point.number,JSONObject()
                 .put("state",observation.state.name).put("crop",observation.crop?.id ?: JSONObject.NULL)
@@ -682,10 +683,16 @@ internal class HarvestRunner(
                             is WheatMapNavigator.Step.Zoom -> dispatchZoom(nav.pinch,fw,fh,dw,dh)
                             is WheatMapNavigator.Step.Pan -> dispatchPan(path, fw, fh, dw, dh)
                             is WheatMapNavigator.Step.Dismiss -> dispatchPan(listOf(nav.point), fw, fh, dw, dh, true)
-                            else -> next(200)
+                            else -> next(if (active.confirming) 110 else 200)
                         }
                     }
-                    PlantingVisit.Step.Again -> next(230)
+                    PlantingVisit.Step.Again -> next(if (active.confirming) 110 else 230)
+                    PlantingVisit.Step.Dim -> {
+                        screenScanner.resetCamera()
+                        FloatingOverlayService.hideScanAnnotations(request)
+                        FloatingOverlayService.wheatProgress(request, tr("รอภาพเกม", "Waiting for game"))
+                        next(300)
+                    }
                     is PlantingVisit.Step.ChangeSeedPage -> {
                         if(SystemClock.elapsedRealtime()-taken>1100L)stale()
                         else dispatchSeedPage(step,fw,fh,dw,dh)

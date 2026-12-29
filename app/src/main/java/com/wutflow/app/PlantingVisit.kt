@@ -8,7 +8,7 @@ internal class PlantingVisit(
     template: FarmLayoutTemplate,
     val point: LayoutPoint,
     initial: PlotPlan,
-    private val scan: (HarvestFrame, ScanBox?, OverlayPoint?) -> List<ScanMatch>,
+    private val scan: (HarvestFrame, ScanBox?, OverlayPoint?, Boolean) -> List<ScanMatch>,
     private val classify: (HarvestFrame, List<ScanBox>) -> List<Pair<ScanBox, Candidate>> = VisionBrain::plantingHints,
     private val trace:(PlantingVision.Observation,VisibleWheatField)->Unit={_,_->},
     private val traceCheck:((String,Boolean,Int?,Int)->Unit)?=null
@@ -16,6 +16,7 @@ internal class PlantingVisit(
     sealed interface Step {
         data class Navigate(val reading: WheatSearch.Reading) : Step
         data object Again : Step
+        data object Dim : Step
         data class Open(val point: OverlayPoint, val sow: Boolean, val plan: PlotPlan) : Step
         data class ChangeSeedPage(val point:OverlayPoint,val from:Int):Step
         data class Drag(val route: List<OverlayPoint>, val sow: Boolean, val checkpoint: PlotPlan) : Step
@@ -37,19 +38,45 @@ internal class PlantingVisit(
     private var actionStarted = 0L
     private var previousPage:SeedMenuPager.Page?=null
     private var pendingPage:Int?=null
+    private var pageCeiling = 6
     private var pageWait=0
     private var pageArea:ScanBox?=null
     private var recognizedSeedMenu=false
     private var bareBeforeSow:WheatBedLock?=null
     private var lastSowCells=emptySet<Int>()
     private var lastSowFrame:HarvestFrame?=null
+    private var dimFrames = 0
+
+    /** Shorten only the wait for a second positive reading. The runner still
+     * waits for animations after input and requests a fresh capture each time. */
+    val confirming: Boolean get() = when {
+        lock == null -> previous != null && lastState != null && lastState?.state != PlantingVision.State.UNCLEAR
+        dragged -> confirmed == 1
+        else -> lastTool != null || previousPage != null
+    }
 
     private fun fail(why: PlotPhase, now: Long, halt: Boolean = false) =
         Step.End(plan.failed(why, now), lock != null, halt)
 
     fun inspect(f: HarvestFrame, mask: ScanBox?, now: Long, elapsed: Long, completedAt: Long, controls: ScanBox? = mask): Step {
-        if (PlantingVision.covered(f)) {
-            return fail(if (lock == null) PlotPhase.UNCLEAR else if (sow) PlotPhase.SEEDS else PlotPhase.STORAGE, now, true)
+        when (PlantingVision.cover(f)) {
+            PlantingVision.Cover.DIALOG ->
+                return fail(if (lock == null) PlotPhase.UNCLEAR else if (sow) PlotPhase.SEEDS else PlotPhase.STORAGE, now, true)
+            PlantingVision.Cover.DIM -> {
+                // A fade may last one or two captures. Never carry a vote
+                // across it, reset a gesture, or wait indefinitely for light.
+                if (++dimFrames > 2) return fail(PlotPhase.UNCLEAR, now, true)
+                search.interruptView()
+                previous = null
+                lastState = null
+                lastTool = null
+                previousPage = null
+                confirmed = 0
+                lastSowCells = emptySet()
+                lastSowFrame = null
+                return Step.Dim
+            }
+            PlantingVision.Cover.CLEAR -> Unit
         }
         val bed = lock
         if (bed == null) return navigate(f, mask, now, elapsed, controls)
@@ -91,7 +118,8 @@ internal class PlantingVisit(
             // A completed gesture without sufficient result pixels is not
             // a wrong seed. Keep this slot active for a fresh later visit;
             // do not immediately try another gesture or claim all planted.
-            if(++attempts>=10)return Step.End(plan.awaitSowCheck(now,completedAt),true)
+            if (++attempts >= 10 && (confirmed == 0 || attempts >= 12))
+                return Step.End(plan.awaitSowCheck(now,completedAt),true)
             return Step.Again
         }
         val shift = ScreenCameraMotion.estimate(bed.frame, f, mask)
@@ -170,18 +198,22 @@ internal class PlantingVisit(
             }
             if(same && pager!=null && pager.page>1) {
                 val priorPage=previousPage
+                val steadyPage = priorPage?.stable(pager) == true && previous?.stable(pickerField) == true
                 previousPage=pager
                 lastTool=null
                 previous=pickerField
                 pageArea=pager.area
                 lock=WheatBedLock(pickerField,f)
-                traceCheck?.invoke("seed_page_check",priorPage?.stable(pager)==true,pager.page,0)
-                if(priorPage?.stable(pager)==true) {
+                traceCheck?.invoke("seed_page_check",steadyPage,pager.page,attempts)
+                if (pager.page > pageCeiling) return fail(PlotPhase.SEEDS, now)
+                if (steadyPage) {
+                    pageCeiling = pager.page - 1
                     pendingPage=pager.page;pageWait=0;previousPage=null
                     // Anchor the next observation to the current camera; the
                     // picker remains open, so no new plot selection is made.
                     return Step.ChangeSeedPage(pager.back,pager.page)
                 }
+                if (++attempts >= 8) return fail(PlotPhase.UNCLEAR, now)
                 return Step.Again
             }
             previousPage=null
@@ -198,7 +230,7 @@ internal class PlantingVisit(
         traceCheck?.invoke(if(sow)"seed_check" else "sickle_check",tool!=null&&steady,pager?.page,attempts)
         if (tool == null || prior == null || !steady ||
             abs(tool.point.x - prior.point.x) + abs(tool.point.y - prior.point.y) > maxOf(5, f.h / 72)) {
-            if (++attempts >= 8) return fail(if (sow && recognizedSeedMenu) PlotPhase.UNCLEAR
+            if (++attempts >= 8 && (tool == null || attempts > 8)) return fail(if (sow && recognizedSeedMenu) PlotPhase.UNCLEAR
                 else if(sow) PlotPhase.SEEDS else PlotPhase.CONFIRM, now)
             return Step.Again
         }
@@ -215,7 +247,7 @@ internal class PlantingVisit(
     private fun navigate(f: HarvestFrame, mask: ScanBox?, now: Long, elapsed: Long, controls: ScanBox?): Step {
         if (++navigationFrames > 40) return fail(PlotPhase.LOST, now)
         val picker = CameraPanSafety.picker(f, mask)
-        val matches = if (picker == null) scan(f, mask, search.expectedDrag) else emptyList()
+        val matches = if (picker == null) scan(f, mask, search.expectedDrag, confirming) else emptyList()
         val beds = if (picker == null) WheatSurvey.read(f, mask) else emptyList()
         // Use the existing landmark fit, pan verification and grass safety, but
         // never delegate an action to the wheat-only choice function.
@@ -239,20 +271,20 @@ internal class PlantingVisit(
             return if (++attempts >= 6) fail(PlotPhase.LOST, now) else Step.Navigate(reading)
         }
         // The rotation decides what to sow, never which ripe crop to collect.
-        val result = PlantingVision.inspect(f, field, mask, classify)
+        val local = PlantingVision.inspect(f, field, mask, classify)
+        val result = PlantingVision.reconcile(local, field, point.slot, matches)
+        if (result != local) traceCheck?.invoke("crop_conflict", false, null, attempts)
         trace(result,field)
-        val stable = previous?.stable(field) == true && lastState?.state == result.state &&
-            lastState?.crop == result.crop
+        val stable = previous?.stable(field) == true && lastState?.agrees(result) == true
         lastState = result
         previous = field
-        if (!stable || result.state == PlantingVision.State.UNCLEAR) {
-            return if (++attempts >= 6) fail(PlotPhase.UNCLEAR, now) else Step.Navigate(reading)
+        if (!stable) {
+            // One extra capture for a first clear observation right at the limit.
+            return if (++attempts >= 6 && (!confirming || attempts > 6)) fail(PlotPhase.UNCLEAR, now)
+                else Step.Navigate(reading)
         }
         when (result.state) {
             PlantingVision.State.EMPTY -> {
-                if (matches.any { m -> m.label.category == "crop" && m.label.state == "ripe" &&
-                        m.score >= .90 && (m.layoutPoint?.slot == point.slot || m.box.sameObject(field.bounds()))
-                    }) return fail(PlotPhase.UNCLEAR, now)
                 // Recover a manual harvest or a process death after the drag.
                 // A verified harvest yields the screen before any replant.
                 if (plan.current != null) return Step.End(plan.empty(now), true)

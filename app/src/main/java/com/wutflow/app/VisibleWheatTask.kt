@@ -110,12 +110,23 @@ internal object VisibleWheatVision {
         return r in 97..237 && g in 33..144 && r-g in 42..142 && g-b in 14..91
     }
     private fun blocked(p:OverlayPoint,m:ScanBox?)=m!=null && p.x in m.x..m.right && p.y in m.y..m.bottom
-    fun components(f:HarvestFrame,mask:ScanBox?,dense:Boolean=false,density:Int=18,predicate:(Int)->Boolean):List<WheatColorComponent> {
+    fun interface PixelTest { fun accepts(rgb: Int): Boolean }
+    fun components(f:HarvestFrame,mask:ScanBox?,dense:Boolean=false,density:Int=18,predicate:PixelTest):List<WheatColorComponent> {
         if(f.w<=f.h || f.w<320 || f.h<180)return emptyList()
         val step=maxOf(2,(f.h/192.0).roundToInt());val gw=(f.w+step-1)/step;val gh=(f.h+step-1)/step
         val x0=(gw*.08).roundToInt();val x1=(gw*.92).roundToInt();val y0=(gh*.09).roundToInt();val y1=(gh*.90).roundToInt()
         val raw=BooleanArray(gw*gh)
-        for(y in y0 until y1)for(x in x0 until x1){val p=OverlayPoint(x*step,y*step);if(p.x<f.w && p.y<f.h && !blocked(p,mask))raw[y*gw+x]=predicate(f.rgb[p.y*f.w+p.x])}
+        // Keep the hot loop on primitive integers. A survey runs several
+        // passes and only needs point objects for accepted components.
+        for (y in y0 until y1) {
+            val py = y * step
+            val maskedRow = mask != null && py in mask.y..mask.bottom
+            for (x in x0 until x1) {
+                val px = x * step
+                if (maskedRow && px in mask.x..mask.right) continue
+                raw[y*gw+x] = predicate.accepts(f.rgb[py*f.w+px])
+            }
+        }
         val input=if(dense){
             val d=BooleanArray(raw.size)
             for(y in maxOf(2,y0) until minOf(gh-2,y1))for(x in maxOf(2,x0) until minOf(gw-2,x1)){

@@ -42,6 +42,63 @@ class VectorMemoryTest {
         assertTrue(rank(a to .59).choices.isEmpty())
     }
 
+    @Test fun exactScoresStayIsolatedAcrossCollisionsFiltersAndIndexes() {
+        val q = unit.copyOf().apply { this[1] = .01f; this[2] = .01f }
+        val other = q.copyOf().apply {
+            this[1] = Float.fromBits(this[1].toBits() + 1)
+            this[2] = Float.fromBits(this[2].toBits() - 31)
+        }
+        assertEquals(q.contentHashCode(), other.contentHashCode())
+        val crop = Identity.local(Place.PLOT)
+        val vec = FloatArray(DIM).apply { this[0] = .8f; this[2] = .6f }
+        val rows = listOf(sample, VectorSample(crop, vec, 1.0))
+        val index = VectorIndex(model, rows, limits, reuseScores = true)
+        val first = index.search(model, q)
+        assertEquals(a, first.best)
+        assertNotEquals(first, index.search(model, other))
+        assertEquals(first, index.search(model, q.copyOf()))
+        assertEquals(crop, index.search(model, q, true).choices.single().label)
+        assertEquals(a, index.search(model, q, false).choices.single().label)
+        assertEquals(crop, VectorIndex(model, listOf(sample.copy(label = crop)), limits, true).search(model, q).best)
+        q.fill(0f)
+        assertThrows(IllegalArgumentException::class.java) { index.search(model, q) }
+        assertThrows(IllegalArgumentException::class.java) { index.search(model.copy(version="2.0.0"), other) }
+    }
+
+    @Test fun parallelAndColdResultsMatchFullRankingOnSignedSamples() {
+        val dir = File("../wutflow-vision/releases/1.7.6")
+        val key = ModelKey.parse(JSONObject(File(dir,"manifest.json").readText()).getJSONObject("model"))
+        val rows = Knowledge.read(File(dir, "reviewed.wfai").inputStream(), key)
+        val index = VectorIndex(key, rows, limits, reuseScores = true)
+        val queries = rows.shuffled(kotlin.random.Random(176)).take(110).map { it.vector }
+        val expected = queries.map { query ->
+            VectorIndex.rank(rows.groupBy { it.label.id }.values.map { group ->
+                group.map { Candidate(it.label, it.vector.dot(query).coerceIn(-1.0, 1.0)) }
+                    .maxBy { it.cosine }
+            }, limits)
+        }
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            repeat(2) { round ->
+                val jobs = queries.indices.map { i ->
+                    val j = if (round == 0) i else queries.lastIndex - i
+                    java.util.concurrent.Callable { assertEquals(expected[j], index.search(key, queries[j].copyOf())) }
+                }
+                workers.invokeAll(jobs).forEach { it.get() }
+            }
+        } finally { workers.shutdown() }
+    }
+
+    @Test fun topThreeKeepLabelOrderWhenScoresTie() {
+        val rows = listOf(b, a, c, b, d).map { sample.copy(label = it) }
+        val index = VectorIndex(model, rows, limits, reuseScores = true)
+        repeat(2) {
+            val result = index.search(model, unit)
+            assertEquals(listOf(b, a, c), result.choices.map { it.label })
+            assertNull(result.best)
+        }
+    }
+
     @Test fun obviousBlurAndSharpEdges() {
         assertEquals(0.0,HarvestFrame(64,64,IntArray(4096)).sharpness(),0.0)
         assertEquals(1.0,HarvestFrame(64,64,IntArray(4096) { if (it%2==0) 0 else 0xffffff }).sharpness(),.001)

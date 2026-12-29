@@ -60,30 +60,66 @@ internal fun ByteArray.vector(): FloatArray {
 internal data class Candidate(val label: Identity, val cosine: Double)
 internal data class Neighbors(val choices: List<Candidate>, val best: Identity?)
 
-internal class VectorIndex(val key: ModelKey, val samples: List<VectorSample>, val thresholds: Thresholds) {
+internal class VectorIndex(val key: ModelKey, val samples: List<VectorSample>, val thresholds: Thresholds,
+                           reuseScores: Boolean = false) {
     val labels = samples.map { it.label }.distinctBy { it.id }
-    private val groups=samples.groupBy { it.label.id }.values
+    private val groups = samples.indices.groupBy { samples[it].label.id }.values.map { it.toIntArray() }
+
+    // Per immutable index, never shared between screen, picker, user edits or releases.
+    // Only numeric evidence survives a lookup. Rerun thresholds and context checks on
+    // every frame. Copy the query so a reused interpreter buffer cannot change a key.
+    private data class Hit(val sample: Int, val cosine: Double)
+    private data class Scores(val query: FloatArray, val hits: List<Hit>)
+    private val recent = if (reuseScores) object : LinkedHashMap<Int, Scores>(16, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Scores>) = size > 96
+    } else null
+
     fun search(model: ModelKey, query: FloatArray, ground: Boolean? = null): Neighbors {
         require(model == key && query.size == DIM && abs(query.dot(query)-1) < .001)
-        val top = ArrayList<Candidate>(groups.size)
-        // One Candidate per label, rather than one allocation at every improving
-        // example. Keep the same order, winning sample identity and tie policy.
+        val hits = if (recent == null || ground != null) compare(query, ground) else {
+            val hash = query.contentHashCode()
+            val prior = synchronized(recent) { recent[hash] }
+            if (prior != null && prior.query.contentEquals(query)) prior.hits else {
+                // Do the expensive part outside the lock so independent workers run in parallel.
+                val snapshot = query.copyOf()
+                val fresh = Scores(snapshot, compare(snapshot, null))
+                synchronized(recent) { recent[hash] = fresh }
+                fresh.hits
+            }
+        }
+        return decide(hits.map { Candidate(samples[it.sample].label, it.cosine) }, thresholds)
+    }
+
+    private fun compare(query: FloatArray, ground: Boolean?): List<Hit> {
+        // A stable top three across distinct IDs. A tie keeps the first sample and
+        // the original label order, exactly as in rank().
+        val top = ArrayList<Hit>(4)
         for (group in groups) {
-            var best:VectorSample?=null
+            var best = -1
             var score=-2.0
-            for(sample in group) {
+            for (i in group) {
+                val sample = samples[i]
                 if(ground!=null && sample.label.ground!=ground)continue
                 val cosine=sample.vector.dot(query).coerceIn(-1.0,1.0)
-                if(cosine>score){score=cosine;best=sample}
+                if(cosine>score){score=cosine;best=i}
             }
-            best?.let { top+=Candidate(it.label,score) }
+            if (best < 0) continue
+            var pos = top.size
+            while (pos > 0 && score.compareTo(top[pos - 1].cosine) > 0) pos--
+            if (pos < 3) {
+                top.add(pos, Hit(best, score))
+                if (top.size > 3) top.removeAt(3)
+            }
         }
-        return rank(top,thresholds)
+        return top
     }
 
     companion object {
         fun rank(matches: Collection<Candidate>, t: Thresholds): Neighbors {
             val order = matches.sortedByDescending { it.cosine }.distinctBy { it.label.id }.take(3)
+            return decide(order, t)
+        }
+        private fun decide(order: List<Candidate>, t: Thresholds): Neighbors {
             val winner = order.firstOrNull()?.takeIf {
                 it.cosine >= t.high && it.cosine-(order.getOrNull(1)?.cosine ?: -1.0) >= t.margin
             }

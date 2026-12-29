@@ -26,15 +26,19 @@ internal object CameraPanSafety {
      * wheat picker icon; a white decoration or isolated seed icon is not enough. */
     fun picker(f:HarvestFrame,mask:ScanBox?):ScanBox? {
         if(f.w<240 || f.h<135)return null
-        val step=1
-        val w=f.w/step;val h=f.h/step
-        val marks=BooleanArray(w*h){i->
-            val x=i%w*step;val y=i/w*step
-            x in f.w/10..f.w*9/10 && y in f.h/9..f.h*8/9 &&
-                !(mask!=null && x in mask.x until mask.right && y in mask.y until mask.bottom) &&
-                white(f.rgb[y*f.w+x])
+        val w=f.w;val h=f.h
+        val marks = BooleanArray(w*h)
+        var count = 0
+        for (y in h/9..h*8/9) for (x in w/10..w*9/10) {
+            val i = y*w+x
+            if (!white(f.rgb[i]) || mask != null && x in mask.x until mask.right && y in mask.y until mask.bottom) continue
+            marks[i] = true
+            count++
         }
-        val queue=IntArray(marks.size);val pieces=ArrayList<ScanBox>()
+        // Each marked pixel is enqueued at most once. Most farm frames contain
+        // only a few white pixels, even at the largest capture size.
+        if (count == 0) return null
+        val queue=IntArray(count);val pieces=ArrayList<ScanBox>()
         for(i in marks.indices){
             if(!marks[i])continue
             marks[i]=false;queue[0]=i;var head=0;var tail=1
@@ -49,9 +53,9 @@ internal object CameraPanSafety {
                     if(marks[k]){marks[k]=false;queue[tail++]=k}
                 }
             }
-            val bw=(r-l+1)*step;val bh=(b-t+1)*step
-            if(tail>=maxOf(8,bw/step/2) && bw in maxOf(20,f.h/32)..f.h/3 && bh in 8..f.h/5)
-                pieces+=ScanBox(l*step,t*step,bw,bh)
+            val bw=r-l+1;val bh=b-t+1
+            if(tail>=maxOf(8,bw/2) && bw in maxOf(20,f.h/32)..f.h/3 && bh in 8..f.h/5)
+                pieces+=ScanBox(l,t,bw,bh)
         }
         val candidates=ArrayList<ScanBox>(pieces)
         for(i in pieces.indices)for(j in i+1 until pieces.size){

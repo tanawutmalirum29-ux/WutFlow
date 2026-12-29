@@ -46,8 +46,16 @@ internal object ScreenProposalModel {
 
     private data class Component(val x:Int,val y:Int,val w:Int,val h:Int,val area:Int,
                                  val diagonal:IntArray?=null)
-    private fun components(mask:BooleanArray,diagonal:Boolean=false): List<Component> {
-        val queue=IntArray(mask.size)
+    // One workspace per call, never shared by concurrent scans. Each detector
+    // consumes its mask before the next one starts. Components own their output.
+    private class Masks {
+        val queue = IntArray(W*H)
+        val horizontal = BooleanArray(W*H)
+        val output = BooleanArray(W*H)
+        val sums = IntArray((W+1)*(H+1))
+    }
+
+    private fun Masks.components(mask:BooleanArray,diagonal:Boolean=false): List<Component> {
         val result=mutableListOf<Component>()
         for(i in mask.indices) {
             if(!mask[i]) continue
@@ -98,9 +106,12 @@ internal object ScreenProposalModel {
     }
     private fun pale(r:Int,g:Int,b:Int)=r>225 && g>215 && b>172 && r-g<35 && g-b<65
     /** Square morphology in two linear passes, keeping large field masks cheap. */
-    private fun morph(mask:BooleanArray,radius:Int,erosion:Boolean):BooleanArray {
+    private fun Masks.morph(mask:BooleanArray,radius:Int,erosion:Boolean):BooleanArray {
         val span=2*radius+1
-        val horiz=BooleanArray(mask.size);val out=BooleanArray(mask.size)
+        // Finish all horizontal reads before overwriting the vertical result.
+        // This also permits a close operation to consume the preceding pass.
+        val horiz = horizontal
+        val out = output
         for(y in 0 until H){
             var count=0
             for(x in 0..minOf(W-1,radius))if(mask[y*W+x])count++
@@ -123,8 +134,8 @@ internal object ScreenProposalModel {
     }
     /** Density of green/yellow corn leaves, separate from dense golden wheat.
      * Integral image keeps a 13x13 neighborhood test linear in frame size. */
-    private fun dense(mask:BooleanArray,radius:Int=6,percent:Int=20):BooleanArray {
-        val stride=W+1;val sums=IntArray(stride*(H+1))
+    private fun Masks.dense(mask:BooleanArray,radius:Int=6,percent:Int=20):BooleanArray {
+        val stride=W+1
         for(y in 0 until H){
             var row=0
             for(x in 0 until W){
@@ -132,16 +143,17 @@ internal object ScreenProposalModel {
                 sums[(y+1)*stride+x+1]=sums[y*stride+x+1]+row
             }
         }
-        return BooleanArray(W*H){i->
+        for (i in output.indices) {
             val x=i%W;val y=i/W
             val l=maxOf(0,x-radius);val r=minOf(W,x+radius+1)
             val t=maxOf(0,y-radius);val b=minOf(H,y+radius+1)
             val total=sums[b*stride+r]-sums[b*stride+l]-sums[t*stride+r]+sums[t*stride+l]
-            total*100>=(r-l)*(b-t)*percent
+            output[i] = total*100>=(r-l)*(b-t)*percent
         }
+        return output
     }
-    private fun shrink(mask:BooleanArray,radius:Int)=morph(mask,radius,true)
-    private fun close(mask:BooleanArray,radius:Int)=shrink(morph(mask,radius,false),radius)
+    private fun Masks.shrink(mask:BooleanArray,radius:Int)=morph(mask,radius,true)
+    private fun Masks.close(mask:BooleanArray,radius:Int)=shrink(morph(mask,radius,false),radius)
     private fun workBox(x:Double,y:Double,w:Double,h:Double,hint:ScanHint,frame:HarvestFrame):ScanBox? {
         val l=(x*frame.w/W).roundToInt().coerceAtLeast(0)
         val t=(y*frame.h/H).roundToInt().coerceAtLeast(0)
@@ -160,6 +172,10 @@ internal object ScreenProposalModel {
     }
     fun propose(frame:HarvestFrame,weights:ProposalWeights=baseline):List<ScanBox> {
         if(frame.w<240 || frame.h<135 || frame.w.toDouble()/frame.h !in 1.4..2.4)return emptyList()
+        return Masks().collect(frame, weights)
+    }
+
+    private fun Masks.collect(frame: HarvestFrame, weights: ProposalWeights): List<ScanBox> {
         val pixels=IntArray(W*H) { i ->
             val x=(2*(i%W)+1)*frame.w/(2*W)
             val y=(2*(i/W)+1)*frame.h/(2*H)

@@ -54,6 +54,23 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
     private var menuClearFrames=0
     private var unreadableFrames=0
 
+    /** An interrupted view breaks consecutive votes. Keep pending gestures
+     * and attempt limits so a dark transition can never authorize a repeat. */
+    fun interruptView() {
+        heldBearing = null
+        bearingFrames = 0
+        boardSighted = false
+        previousScale = null
+        unlocatedFrame = null
+        unlocatedVotes = 0
+        recoveryZoom?.votes = 0
+        zoomVotes = 0
+        stationary = 0
+        menuClearFrames = 0
+        unreadableFrames = 0
+        registration = null
+    }
+
     fun observe(f:HarvestFrame,mask:ScanBox?,matches:List<ScanMatch>,beds:List<WheatObservation>,
                 picker:ScanBox?=CameraPanSafety.picker(f,mask),
                 controls:ScanBox?=mask,
