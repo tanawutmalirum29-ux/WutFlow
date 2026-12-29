@@ -67,6 +67,7 @@ jobs:
           CASES: ${{ matrix.cases }}
         run: |
           set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb install -r app/build/outputs/apk/debug/app-debug.apk
           adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           read -ra tests <<< "${CASES:?No tests configured}"
