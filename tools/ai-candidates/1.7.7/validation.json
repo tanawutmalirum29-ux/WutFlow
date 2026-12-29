@@ -1,0 +1,19 @@
+{
+  "action_scope": "read-only mature black bean, recognized state; no new planting/harvest behavior",
+  "added_review_vectors": 60,
+  "base_ai_version": "1.7.6",
+  "candidate_ai_version": "1.7.7",
+  "classes": 54,
+  "existing_margin_regressions": 0,
+  "existing_review_vectors_stolen": 0,
+  "held_out_pass": 24,
+  "held_out_regions": 24,
+  "independent_photos": 1,
+  "merged_review_vectors": 1912,
+  "minimum_margin": 0.1364,
+  "minimum_similarity": 0.9213,
+  "negative_false_accepts": 0,
+  "negative_regions": 15,
+  "source": "one user-confirmed real screenshot; crop and resample existing pixels only",
+  "validation_limitation": "held-out crop regions/scales from same photo, no independent farm view"
+}
