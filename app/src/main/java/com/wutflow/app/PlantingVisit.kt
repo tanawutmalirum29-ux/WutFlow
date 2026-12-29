@@ -39,6 +39,9 @@ internal class PlantingVisit(
     private var pendingPage:Int?=null
     private var pageWait=0
     private var pageArea:ScanBox?=null
+    private var bareBeforeSow:WheatBedLock?=null
+    private var lastSowCells=emptySet<Int>()
+    private var lastSowFrame:HarvestFrame?=null
 
     private fun fail(why: PlotPhase, now: Long, halt: Boolean = false) =
         Step.End(plan.failed(why, now), lock != null, halt)
@@ -49,6 +52,34 @@ internal class PlantingVisit(
         }
         val bed = lock
         if (bed == null) return navigate(f, mask, now, elapsed, controls)
+        // The game opens a growing-crop progress panel at the final tile.
+        // The seed menu has disappeared, and even a full successful sow can
+        // have an obscured tile. Verify real before/after changes instead of
+        // requiring every cell to match the older green-wheat-only pattern.
+        if(dragged && sow) {
+            val baseline=bareBeforeSow
+            val panel=SowResultEvidence.growthPanel(f)
+            val field=bed.field
+            val regions=listOfNotNull(mask,pageArea,field.bounds(),panel)
+            // Independent stable background outside both native overlays and
+            // the newly changed crop. If the camera really moved, do not
+            // transplant the locked geometry; defer to a fresh map visit.
+            val same=completedAt>0 && baseline!=null &&
+                (ScreenCameraMotion.stationaryOutsideRegions(bed.frame,f,regions,0,minimumQuadrants=2) ||
+                    lastSowFrame?.let{ScreenCameraMotion.stationaryOutsideRegions(it,f,regions,0,minimumQuadrants=2)}==true)
+            val changed=if(same)SowResultEvidence.changed(requireNotNull(baseline),f,field,mask,panel) else emptySet()
+            val positive=changed.size>=2
+            confirmed=if(positive && (changed intersect lastSowCells).size>=2 &&
+                previous?.stable(field)==true) confirmed+1 else if(positive)1 else 0
+            lastSowCells=changed;lastSowFrame=if(positive)f else null;previous=field
+            traceCheck?.invoke("verify_sow",positive,null,changed.size)
+            if(confirmed>=2)return Step.End(plan.growing(now,completedAt).timed(true,elapsed-actionStarted),true)
+            // A completed gesture without sufficient result pixels is not
+            // a wrong seed. Keep this slot active for a fresh later visit;
+            // do not immediately try another gesture or claim all planted.
+            if(++attempts>=10)return Step.End(plan.awaitSowCheck(now,completedAt),true)
+            return Step.Again
+        }
         val shift = ScreenCameraMotion.estimate(bed.frame, f, mask)
         val field = if (shift != null) bed.field.translated(shift.dx, shift.dy) else bed.field
         val clear = field.points.all { VisibleWheatVision.inside(f, it, field.tileW, field.tileH, mask) }
@@ -72,6 +103,7 @@ internal class PlantingVisit(
             SeedMenuPager.onBed(f,requireNotNull(measured),selected,mask) else null
         val pickerField=if(measuredPage!=null)requireNotNull(measured) else field
         val pager=measuredPage ?: if(clear && sow && !dragged)SeedMenuPager.onBed(f,field,selected,mask) else null
+        if(sow && pager!=null)pageArea=pager.area
         val toolArea = pager?.area ?: if(sow && !dragged)pageArea else sickle?.let { ScanBox(it.point.x-field.tileW,it.point.y-field.tileH*2,
             field.tileW*3,field.tileH*5) }
         val same = clear && (sameGeometry || measured==null && ScreenCameraMotion.stationary(bed.frame,f,mask) ||
@@ -79,9 +111,7 @@ internal class PlantingVisit(
                 if(sow)(field.tileW/7).coerceIn(3,12) else (field.tileW/12).coerceIn(2,8),
                 minimumQuadrants=if(sow)2 else 3))
         if (dragged) {
-            val verified = same && completedAt > 0 && if (sow)
-                field.points.all { WheatSurvey.shoots(f, it, field.tileW, field.tileH) }
-            else VisibleWheatVision.empty(f, field, mask) == field.tileCount
+            val verified = same && completedAt > 0 && VisibleWheatVision.empty(f, field, mask) == field.tileCount
             confirmed = if (verified && previous?.stable(field) != false) confirmed + 1 else if (verified) 1 else 0
             previous = field
             traceCheck?.invoke(if(sow)"verify_sow" else "verify_harvest",verified,null,confirmed)
@@ -197,9 +227,10 @@ internal class PlantingVisit(
                 // Recover a manual harvest or a process death after the drag.
                 // A verified harvest yields the screen before any replant.
                 if (plan.current != null) return Step.End(plan.empty(now), true)
-                if (plan.phase == PlotPhase.SOWING) return fail(PlotPhase.SEEDS, now)
+                if (plan.phase == PlotPhase.SOWING) return Step.End(plan.awaitSowCheck(now,0),true)
                 plan = plan.empty(now)
                 sow = true
+                bareBeforeSow=WheatBedLock(field,f)
             }
             PlantingVision.State.PLANTED, PlantingVision.State.GROWING -> {
                 if (plan.phase == PlotPhase.HARVESTING) return fail(PlotPhase.STORAGE, now)

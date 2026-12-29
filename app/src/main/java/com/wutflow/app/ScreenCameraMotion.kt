@@ -43,10 +43,15 @@ internal object ScreenCameraMotion {
      * compositor jitter. Do not accept a generic screen change as a lock. */
     fun stationaryOutsideTool(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,tool:ScanBox,maxShift:Int,
                               minimumQuadrants:Int=3):Boolean {
+        return stationaryOutsideRegions(old,now,listOfNotNull(mask,tool),maxShift,minimumQuadrants)
+    }
+    /** Separate native controls and the cultivated area; their bounding union
+     * would incorrectly discard all the independent surrounding landmarks. */
+    fun stationaryOutsideRegions(old:HarvestFrame,now:HarvestFrame,regions:List<ScanBox>,maxShift:Int,
+                                 minimumQuadrants:Int=3):Boolean {
         if(old.w!=now.w || old.h!=now.h || maxShift<0 || minimumQuadrants !in 2..3)return false
         val a=reduced(old)
-        fun blocked(x:Int,y:Int)=tool.let{x in it.x until it.right && y in it.y until it.bottom} ||
-            mask?.let{x in it.x until it.right && y in it.y until it.bottom}==true
+        fun blocked(x:Int,y:Int)=regions.any{x in it.x until it.right && y in it.y until it.bottom}
         val pts=ArrayList<Int>()
         for(y in 12 until 78 step 3)for(x in 18 until 142 step 3){
             val p=y*W+x
