@@ -6,8 +6,30 @@ import kotlin.math.abs
  * An incomplete/ambiguous bed must never be promoted by a timer. */
 internal object PlantingVision {
     enum class State { EMPTY, PLANTED, GROWING, MATURE, UNCLEAR }
-    data class Observation(val state: State, val score: Double? = null, val crop: FieldCrop? = null)
+    data class Observation(val state: State, val score: Double? = null, val crop: FieldCrop? = null) {
+        private val occupied get() = state == State.PLANTED || state == State.GROWING
+        fun agrees(other: Observation): Boolean {
+            // Both detectors establish occupancy only. A transition from
+            // sprouts to foliage can schedule a recheck, never a gesture.
+            if (occupied && other.occupied) return true
+            if (state == State.UNCLEAR || state != other.state) return false
+            return state == State.EMPTY || crop != null && crop == other.crop
+        }
+    }
     data class Tool(val point: OverlayPoint, val stock: Int? = null)
+
+    /** The screen scan can veto a contradictory local reading, never promote
+     * it. Retain the soil veto for either a matching slot or physical box. */
+    fun reconcile(local: Observation, field: VisibleWheatField, slot: String,
+                  matches: List<ScanMatch>): Observation {
+        if (local.state == State.UNCLEAR) return local
+        val bed = field.bounds()
+        val conflict = matches.any { m ->
+            m.score >= .90 && m.label.category == "crop" && m.label.state == "ripe" &&
+                m.label.id != local.crop?.id && (m.layoutPoint?.slot == slot || m.box.sameObject(bed))
+        }
+        return if (conflict) Observation(State.UNCLEAR) else local
+    }
 
     fun fieldLabel(hints: List<Candidate>): Candidate? {
         val crops = hints.filter { it.label.category == "crop" && it.label.kind == Place.PLOT &&
@@ -180,17 +202,27 @@ internal object PlantingVision {
         // A verified native page-one menu is a stronger independent context
         // than guessing a fixed wheat position at every zoom. Locate icons
         // by adjacent badge geometry without reading any stock amount.
-        if(page?.page==1) {
+        if(page!=null && page.page!=1)return null
+        val otherIcons = if (page != null) {
             val related=pageIconProbes(f,page.anchor?:p,page,mask)
-            val match=uniqueSeed(crop,classify(f,related.keys.toList()),related)
-            if(match!=null)return match.copy(stock=null)
+            val results = classify(f, related.keys.toList())
+            val match = uniqueSeed(crop, results, related)
+            if (match != null) return match.copy(stock = null)
+            // A detected target rejected by uniqueSeed is ambiguous. When
+            // the target is missing, only unrelated positions may fall back.
+            val recognized = results.filter { (box, hit) -> box in related && isMenuEvidence(hit) }
+            if (recognized.any { it.second.label.id == crop.pickerId }) return null
+            recognized
+        } else emptyList()
+        fun disputed(point: OverlayPoint, expected: Crop) = otherIcons.any { (box, hit) ->
+            hit.label.id != expected.pickerId && point.x in box.x until box.right && point.y in box.y until box.bottom
         }
         // Legacy/native small wheat fingerprint remains a second independent
         // path, never used on a known other page, with no count requirement.
-        if(page!=null && page.page!=1)return null
         val picker=VisibleWheatVision.inspect(f,mask,field,openedBed=true).selection ?: return null
         if(picker.selected!=selected)return null
         val wheat=picker.seed
+        if (disputed(wheat, Crop.WHEAT)) return null
         if(crop==Crop.WHEAT)return Tool(wheat)
         val unit=(p.y-wheat.y)/4
         if(unit<6)return null
@@ -198,7 +230,8 @@ internal object PlantingVision {
             .filter{(box,_)->box.fits(f.w,f.h)&&mask?.overlaps(box)!=true &&
                 abs(box.x+box.w/2-wheat.x)+abs(box.y+box.h/2-wheat.y)>unit}
             .sortedBy{(box,_)->abs(box.w-2*unit)}.toMap()
-        return uniqueSeed(crop,classify(f,related.keys.toList()),related)?.copy(stock=null)
+        return uniqueSeed(crop,classify(f,related.keys.toList()),related)
+            ?.takeUnless { disputed(it.point, crop) }?.copy(stock=null)
     }
 
     /** Page controls fix the native UI scale independently of the farm zoom.
@@ -226,10 +259,12 @@ internal object PlantingVision {
         }.filter{(box,_)->box.fits(f.w,f.h)&&mask?.overlaps(box)!=true}.toMap()
     }
 
+    private fun isMenuEvidence(hit: Candidate) = hit.cosine >= .90 &&
+        (SeedPickerKnowledge.isLabel(hit.label) || InventoryKnowledge.isLabel(hit.label))
+
     internal fun uniqueSeed(crop: Crop, results: List<Pair<ScanBox, Candidate>>,
                             badges: Map<ScanBox, SeedBadge>): Tool? {
-        val icons = results.filter { (box, hit) -> box in badges && hit.cosine >= .90 &&
-            SeedPickerKnowledge.isLabel(hit.label) }
+        val icons = results.filter { (box, hit) -> box in badges && isMenuEvidence(hit) }
         val target = icons.filter { it.second.label.id == crop.pickerId }.maxByOrNull { it.second.cosine } ?: return null
         val badge = badges.getValue(target.first)
         if (icons.any { (box, hit) -> (badges[box] == badge) != (hit.label.id == crop.pickerId) }) return null
@@ -238,7 +273,9 @@ internal object PlantingVision {
 
     /** Block a central paper dialog or a dimmed scene. Never tap an alert, even
      * when its text is unfamiliar. No action for purchase/sale/speed-up exists. */
-    fun covered(f: HarvestFrame): Boolean {
+    enum class Cover { CLEAR, DIM, DIALOG }
+    fun covered(f: HarvestFrame) = cover(f) != Cover.CLEAR
+    fun cover(f: HarvestFrame): Cover {
         var light = 0
         var dim = 0
         var total = 0
@@ -251,6 +288,10 @@ internal object PlantingVision {
             if (maxOf(r, g, b) < 90) dim++
             total++
         }
-        return total == 0 || light * 100 > total * 48 || dim * 100 > total * 78
+        return when {
+            total == 0 || light * 100 > total * 48 -> Cover.DIALOG
+            dim * 100 > total * 78 -> Cover.DIM
+            else -> Cover.CLEAR
+        }
     }
 }

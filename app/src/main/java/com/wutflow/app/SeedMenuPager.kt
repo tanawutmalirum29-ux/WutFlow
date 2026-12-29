@@ -10,6 +10,7 @@ import kotlin.math.roundToInt
 internal object SeedMenuPager {
     data class Page(val back:OverlayPoint,val page:Int,val area:ScanBox,val diameter:Int,val anchor:OverlayPoint?=null) {
         fun stable(other:Page)=page==other.page &&
+            abs(diameter - other.diameter) <= maxOf(2, diameter / 10) &&
             abs(back.x-other.back.x)+abs(back.y-other.back.y)<=maxOf(5,diameter/8)
     }
     private fun white(c:Int)=(c shr 16 and 255)>218 && (c shr 8 and 255)>211 && (c and 255)>165

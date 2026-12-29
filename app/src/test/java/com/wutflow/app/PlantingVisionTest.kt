@@ -59,6 +59,51 @@ class PlantingVisionTest {
         assertNull(PlantingVision.uniqueSeed(Crop.CORN, hits + (b to seed(Crop.CORN)), badges))
         assertNull(PlantingVision.uniqueSeed(Crop.CORN, listOf(a to ripe(Crop.CORN)), badges))
         assertNull(PlantingVision.uniqueSeed(Crop.CORN, hits, emptyMap()))
+        val inventory = Candidate(Identity("review.inventory_corn","ข้าวโพด","Corn","inventory",Place.MENU), .97)
+        val alternate = a.copy(w = 50)
+        assertNull(PlantingVision.uniqueSeed(Crop.CORN, hits + (alternate to inventory),
+            badges + (alternate to badges.getValue(a))))
+        assertEquals(corn, PlantingVision.uniqueSeed(Crop.CORN, listOf(a to seed(Crop.CORN), b to inventory), badges))
+    }
+
+    @Test fun screenEvidenceCanVetoButCannotTurnSoilOrFoliageIntoRipeCrops() {
+        val field = VisibleWheatVision.fields(synthetic { x, _ -> soil(x) }).single()
+        val point = FarmLayoutTemplate.starter.points.single { it.number == 1 }
+        val neighbor = FarmLayoutTemplate.starter.points.single { it.number == 2 }
+        val corn = ScanMatch(field.bounds(), ripe(Crop.CORN).label, .96)
+        val other = corn.copy(box = ScanBox(0,0,25,25), layoutPoint = neighbor)
+        val ripeWheat = PlantingVision.Observation(PlantingVision.State.MATURE, .96, Crop.WHEAT.inField)
+        val empty = PlantingVision.Observation(PlantingVision.State.EMPTY)
+        val foliage = PlantingVision.Observation(PlantingVision.State.GROWING)
+        val unclear = PlantingVision.Observation(PlantingVision.State.UNCLEAR)
+        for (local in listOf(ripeWheat, empty, foliage, unclear)) {
+            fun decide(hit: ScanMatch) = PlantingVision.reconcile(local, field, point.slot, listOf(hit))
+            assertEquals(unclear, decide(corn))
+            assertEquals(unclear, decide(other.copy(layoutPoint = point)))
+            assertEquals(local, decide(other))
+            assertEquals(local, decide(corn.copy(score = .899)))
+            assertEquals(local, decide(corn.copy(label = seed(Crop.CORN).label)))
+        }
+        assertEquals(ripeWheat, PlantingVision.reconcile(ripeWheat, field, point.slot,
+            listOf(corn.copy(label = ripe(Crop.WHEAT).label))))
+    }
+
+    @Test fun changingGrowthStageCanOnlyConfirmOccupancy() {
+        val seedling = PlantingVision.Observation(PlantingVision.State.PLANTED)
+        val leaves = PlantingVision.Observation(PlantingVision.State.GROWING)
+        val corn = PlantingVision.Observation(PlantingVision.State.MATURE, .98, Crop.CORN.inField)
+        val wheat = corn.copy(crop = Crop.WHEAT.inField)
+        val soil = PlantingVision.Observation(PlantingVision.State.EMPTY)
+        val unclear = PlantingVision.Observation(PlantingVision.State.UNCLEAR)
+        assertTrue(seedling.agrees(leaves))
+        assertTrue(leaves.agrees(seedling))
+        assertTrue(corn.agrees(corn.copy(score = .94)))
+        assertFalse(corn.agrees(wheat))
+        assertFalse(unclear.agrees(unclear))
+        for (other in listOf(soil, corn, wheat, unclear)) {
+            assertFalse(other.agrees(seedling))
+            assertFalse(leaves.agrees(other))
+        }
     }
 
     @Test fun confirmedFirstPageFindsAllPaleBadgesWithoutReadingNumbers() {

@@ -182,14 +182,18 @@ internal class ScreenObjectScan(
             }
         }
 
-        internal fun sample(frame: HarvestFrame,box: ScanBox): IntArray =
-            IntArray(SAMPLE*SAMPLE) { i ->
-                val padX=(box.w*.12).roundToInt().coerceAtMost((box.w-1)/2)
-                val padY=(box.h*.12).roundToInt().coerceAtMost((box.h-1)/2)
-                val x=box.x+padX+(2*(i%SAMPLE)+1)*(box.w-2*padX)/(2*SAMPLE)
-                val y=box.y+padY+(2*(i/SAMPLE)+1)*(box.h-2*padY)/(2*SAMPLE)
+        private fun pad(size: Int) = (size * .12).roundToInt().coerceAtMost((size - 1) / 2)
+        private fun offset(i: Int, size: Int, pad: Int) = pad + (2*i+1)*(size-2*pad)/(2*SAMPLE)
+
+        internal fun sample(frame: HarvestFrame,box: ScanBox): IntArray {
+            val px = pad(box.w)
+            val py = pad(box.h)
+            return IntArray(SAMPLE*SAMPLE) { i ->
+                val x = box.x + offset(i % SAMPLE, box.w, px)
+                val y = box.y + offset(i / SAMPLE, box.h, py)
                 frame.rgb[y*frame.w+x] and 0xffffff
             }
+        }
 
         private fun detail(pixels: IntArray): Int {
             var r0=255;var r1=0;var g0=255;var g1=0;var b0=255;var b1=0
@@ -200,13 +204,12 @@ internal class ScreenObjectScan(
             return maxOf(r1-r0,g1-g0,b1-b0)
         }
 
+        private fun difference(a: Int, b: Int) = abs((a shr 16 and 255)-(b shr 16 and 255)) +
+            abs((a shr 8 and 255)-(b shr 8 and 255)) + abs((a and 255)-(b and 255))
+
         private fun similarity(a: IntArray,b: IntArray): Double {
             var loss=0
-            for (i in a.indices) {
-                loss+=abs((a[i] shr 16 and 255)-(b[i] shr 16 and 255))+
-                    abs((a[i] shr 8 and 255)-(b[i] shr 8 and 255))+
-                    abs((a[i] and 255)-(b[i] and 255))
-            }
+            for (i in a.indices) loss += difference(a[i], b[i])
             return 1.0-loss.toDouble()/(a.size*765)
         }
 
@@ -216,19 +219,39 @@ internal class ScreenObjectScan(
             if (detail(patch)<35) return null
             val radius=(minOf(frame.w,frame.h)*.13).roundToInt().coerceAtLeast(8)
             val step=maxOf(2,minOf(old.w,old.h)/9)
-            var best: ScanBox?=null;var score=0.0
-            fun tryBox(b: ScanBox) {
-                if (!b.fits(frame.w,frame.h) || mask?.overlaps(b)==true) return
-                val s=similarity(patch,sample(frame,b))
-                if(s>score){ score=s;best=b }
+            // All candidates have the same sampling pattern. Compare in place
+            // and stop when a nonnegative RGB loss cannot beat the current best.
+            // Keep the best coarse position even below the acceptance threshold.
+            val px = pad(old.w)
+            val py = pad(old.h)
+            val offsets = IntArray(SAMPLE*SAMPLE) { i ->
+                offset(i / SAMPLE, old.h, py) * frame.w + offset(i % SAMPLE, old.w, px)
             }
-            tryBox(old)
+            val maximum = offsets.size * 765
+            var best: ScanBox? = null
+            var bestLoss = maximum
+            fun tryBox(x: Int, y: Int) {
+                if (x < 0 || y < 0 || x+old.w > frame.w || y+old.h > frame.h ||
+                    mask != null && x < mask.right && x+old.w > mask.x && y < mask.bottom && y+old.h > mask.y) return
+                val start = y * frame.w + x
+                var loss = 0
+                for (i in offsets.indices) {
+                    loss += difference(patch[i], frame.rgb[start + offsets[i]])
+                    if (loss >= bestLoss) return
+                }
+                bestLoss = loss
+                best = old.copy(x = x, y = y)
+            }
+            if (old.w < 20 || old.h < 20 || patch.size != offsets.size) return null
+            tryBox(old.x, old.y)
+            if (bestLoss == 0) return best
             for (dy in -radius..radius step step) for (dx in -radius..radius step step)
-                tryBox(old.copy(x=old.x+dx,y=old.y+dy))
+                tryBox(old.x+dx, old.y+dy)
             val coarse=best ?: return null
+            if (bestLoss == 0) return coarse
             for (dy in -step..step) for (dx in -step..step)
-                tryBox(coarse.copy(x=coarse.x+dx,y=coarse.y+dy))
-            return best.takeIf { score>=.92 }
+                tryBox(coarse.x+dx, coarse.y+dy)
+            return best.takeIf { 1.0 - bestLoss.toDouble()/maximum >= .92 }
         }
     }
 
@@ -284,14 +307,14 @@ internal class ScreenObjectScan(
      * Never stretch a partially clipped object into a new template. */
     private fun partialSimilarity(frame:HarvestFrame,box:ScanBox,patch:IntArray):Double {
         var loss=0;var count=0
-        val px=(box.w*.12).roundToInt().coerceAtMost((box.w-1)/2)
-        val py=(box.h*.12).roundToInt().coerceAtMost((box.h-1)/2)
+        val px = pad(box.w)
+        val py = pad(box.h)
         for(i in patch.indices) {
-            val x=box.x+px+(2*(i%SAMPLE)+1)*(box.w-2*px)/(2*SAMPLE)
-            val y=box.y+py+(2*(i/SAMPLE)+1)*(box.h-2*py)/(2*SAMPLE)
+            val x = box.x + offset(i % SAMPLE, box.w, px)
+            val y = box.y + offset(i / SAMPLE, box.h, py)
             if(x !in 0 until frame.w || y !in 0 until frame.h)continue
             val a=patch[i];val b=frame.rgb[y*frame.w+x]
-            loss+=abs((a shr 16 and 255)-(b shr 16 and 255))+abs((a shr 8 and 255)-(b shr 8 and 255))+abs((a and 255)-(b and 255))
+            loss += difference(a, b)
             count++
         }
         return if(count>=SAMPLE*SAMPLE/2) 1.0-loss.toDouble()/(count*765) else 0.0
@@ -359,7 +382,8 @@ internal class ScreenObjectScan(
     }
 
     fun observe(raw: HarvestFrame,mask: ScanBox? = null,annotationsVisible: Boolean = false,
-                expectedDrag:OverlayPoint? = null, onTracked:(List<ScanMatch>)->Unit = {}): List<ScanMatch> {
+                expectedDrag:OverlayPoint? = null, confirming: Boolean = false,
+                onTracked:(List<ScanMatch>)->Unit = {}): List<ScanMatch> {
         val wasMoving=lastMoving
         lastChecked=0;lastMoving=false
         tick++
@@ -420,7 +444,8 @@ internal class ScreenObjectScan(
             pending.clear();pending.addAll(prioritizeVisual(propose(frame).filter { b -> changed.any { it.overlaps(b) } }))
             pending.addAll(first);pending.addAll(rest);pending.addAll(affected)
         }
-        if(lastMask!=mask) lastMask?.let { old -> pending.addAll(queue.filter { old.overlaps(it) }) }
+        val maskChanged = lastMask != mask
+        if(maskChanged) lastMask?.let { old -> pending.addAll(queue.filter { old.overlaps(it) }) }
         lastMask=mask
         clean=frame
         val layoutKey=visual.joinToString(";") { "${it.label.id}:${it.box.x/8},${it.box.y/8},${it.box.w/8},${it.box.h/8}" }
@@ -444,7 +469,13 @@ internal class ScreenObjectScan(
             }
             pending.addAll(hints);pending.addAll(rest)
         }
-        val budget=if(lastMoving)minOf(12,maxChecks) else maxChecks
+        // On an unchanged farm with independent landmarks, spend the next
+        // capture confirming the bed. Leave excess discovery work queued.
+        // Moving W, a changed tile or a lost landmark restores normal search.
+        val verifyBed = confirming && !annotationsVisible && expectedDrag == null &&
+            !wasMoving && !maskChanged && dirty.isEmpty() && registration?.stable == true &&
+            visual.count { it.box.hint != ScanHint.LAYOUT && it.label.category != "crop" } >= 2
+        val budget=if(lastMoving || verifyBed)minOf(12,maxChecks) else maxChecks
         val priority=followed.filterNot { it.visible }.sortedBy { it.verified }
             .take(minOf(if(pan!=null || wasMoving) 4 else 12,budget))
         val boxes=priority.map { it.match.box }.toMutableList()

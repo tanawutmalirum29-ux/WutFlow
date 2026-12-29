@@ -8,7 +8,7 @@ internal data class VisionState(val release: VisionRelease, val personal: List<P
                                val bundledReview: List<VectorSample> = emptyList()) {
     // Review evidence for a bounded picker/bed region. Keep all signed negatives
     // (including inventory) in the ranking. Never include personal or imported samples.
-    val plantingReview by lazy { VectorIndex(release.key, release.reviewed.orEmpty(), release.thresholds) }
+    val plantingReview by lazy { VectorIndex(release.key, release.reviewed.orEmpty(), release.thresholds, reuseScores = true) }
     val index = VectorIndex(release.key, personal.filterNot { it.reviewedPhoto }.map { it.sample } + release.global.samples,release.thresholds)
     // APK-bundled training is supplemental evidence for read-only review only.
     // It must not authorize automatic farm actions or change personal memory.
@@ -21,8 +21,12 @@ internal data class VisionState(val release: VisionRelease, val personal: List<P
         .filterNot { legacyMixed(it.label) },release.thresholds)
     // Seed-picker examples are a separate read-only context, not farm
     // landmarks or action-authorizing samples. Explicit crop review can see them.
-    val reviewLive = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" || it.label.category in setOf("picker","inventory") },release.thresholds)
-    val reviewUnmapped by lazy { VectorIndex(release.key,reviewLive.samples.filterNot { it.label.id=="crop.field_planted" },release.thresholds) }
+    val reviewLive = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" || it.label.category in setOf("picker","inventory") },release.thresholds, reuseScores = true)
+    val reviewUnmapped by lazy {
+        val samples = reviewLive.samples.filterNot { it.label.id == "crop.field_planted" }
+        if (samples.size == reviewLive.samples.size) reviewLive
+        else VectorIndex(release.key, samples, release.thresholds, reuseScores = true)
+    }
     val explicitReview = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" },release.thresholds)
     // Empty layout previews can suggest a type. They must never authorize an action.
     val previews = VectorIndex(release.key,index.samples.filter { it.label.state == "preview" },release.thresholds)
