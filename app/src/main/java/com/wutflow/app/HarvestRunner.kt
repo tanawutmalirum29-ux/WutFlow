@@ -1,5 +1,6 @@
 package com.wutflow.app
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Handler
@@ -27,6 +28,7 @@ internal class HarvestRequest(val area: HarvestArea, val thai: Boolean,
 
 /** Exactly one capture or gesture at a time. Reject completions belonging to a stopped session. */
 internal class HarvestRunner(
+    private val context: Context,
     private val request: HarvestRequest,
     private val capture: () -> Unit,
     private val stop: (String) -> Unit
@@ -132,6 +134,8 @@ internal class HarvestRunner(
                     }
                 }.also { matches ->
                     val current=VisionBrain.state
+                    runCatching{ScanLearningCollector.consider(context,screenScanner,matches,mask,fw,fh)}
+                    runCatching{ReviewSyncScheduler.request(context,current)}
                     ScanLayoutJournal.record(matches,fw,fh,current?.release?.version,current?.release?.key,VisionBrain.farmTemplate(),journalToken,screenScanner.registration)
                 }
             }
@@ -182,7 +186,7 @@ internal class HarvestRunner(
             WheatSearch.Status.NOT_READY->tr("พบแปลง • รอช่องพร้อม","Plot found • waiting for tiles")
             WheatSearch.Status.UNREADABLE->if(read.selected==null)
                 tr("เจอตำแหน่งตามผัง • กำลังตรวจขอบแปลง","Layout matched • verifying plot edges")
-                else tr("พบแปลง • อ่านได้ ","Plot found • read ")+read.selected.tiles.count{it!=WheatTile.UNKNOWN}+"/12"
+                else tr("พบแปลง • อ่านได้ ","Plot found • read ")+read.selected.tiles.count{it!=WheatTile.UNKNOWN}+"/"+read.selected.field.tileCount
         }
         val moved=read.motion?.let{tr("จอขยับแล้ว","Pan verified")+" (${it.dx}, ${it.dy})"}
         val fit=if(read.anchors>0)tr("อ้างอิง ","Anchors ")+read.anchors else null
@@ -208,6 +212,9 @@ internal class HarvestRunner(
                 val f=HarvestFrame(fw,fh,pixels)
                 if(navigating){
                     val matches=screenScanner.observe(f,mask,expectedDrag=search?.expectedDrag)
+                    // Navigation captures are clean scans; no suggestions from picker/gesture frames.
+                    runCatching{ScanLearningCollector.consider(context,screenScanner,matches,mask,fw,fh)}
+                    runCatching{ReviewSyncScheduler.request(context)}
                     val beds=WheatSurvey.read(f,mask)
                     val reading=requireNotNull(search).observe(f,mask,matches,beds){ visible ->
                         production.choices(f,mask,visible).filter{!selectedBed||!it.sowing}
@@ -277,15 +284,15 @@ internal class HarvestRunner(
                     is WheatProductionCycle.Step.Growing->waitForGrowth(step.remainingMs)
                     is WheatProductionCycle.Step.Action->dispatchVisible(step.points,step.sowing,fw,fh,displayWidth,displayHeight)
                     is WheatProductionCycle.Step.Stop->end(when(step.reason){
-                        "harvested"->tr("เกี่ยวข้าวสำเร็จ • ดินว่าง 12/12 ช่อง","Wheat harvested • 12/12 empty tiles verified")
+                        "harvested"->tr("เกี่ยวข้าวสำเร็จ • ดินว่าง ${step.verified}/${production.tileCount ?: step.verified} ช่อง","Wheat harvested • ${step.verified}/${production.tileCount ?: step.verified} empty tiles verified")
                         "tool"->tr("ยังยืนยันเคียวไม่ได้ • ไม่ลากผิดจุด","Sickle not verified. No drag.")
                         "ripe_field"->tr("แปลงเดิมยังไม่สุกครบหรือพ้นจอ • หยุดแล้ว","Locked bed not ripe or not visible. Stopped.")
-                        "harvest_unverified"->tr("ลากเกี่ยวแล้ว • ยืนยันดินว่าง ${step.verified}/12 ช่อง ไม่ปลูกทับ","Harvest drag • ${step.verified}/12 verified; no sowing.")
-                        "planted"->tr("ปลูกข้าวสำเร็จ • ต้นอ่อน 12/12 ช่อง","Wheat planted • 12/12 shoots verified")
+                        "harvest_unverified"->tr("ลากเกี่ยวแล้ว • ยืนยันดินว่าง ${step.verified}/${production.tileCount ?: target?.wheatShape?.tileCount ?: 12} ช่อง ไม่ปลูกทับ","Harvest drag • ${step.verified}/${production.tileCount ?: target?.wheatShape?.tileCount ?: 12} verified; no sowing.")
+                        "planted"->tr("ปลูกข้าวสำเร็จ • ต้นอ่อน ${step.verified}/${production.tileCount ?: step.verified} ช่อง","Wheat planted • ${step.verified}/${production.tileCount ?: step.verified} shoots verified")
                         "seed"->tr("ยังยืนยันเมล็ดข้าวหน้าแรกไม่ได้ • ไม่ลากผิดเมล็ด","Wheat seed not verified. No drag.")
                         "field","no_bed"->tr("ไม่พบแปลงเดิมที่ว่างครบ • หยุดแล้ว","Locked bed is not completely empty. Stopped.")
                         "unchanged"->tr("แปลงไม่เปลี่ยน • ไม่ลากซ้ำ","Bed unchanged. No repeat drag.")
-                        "unverified"->tr("ลากแล้ว • ยืนยันต้นอ่อน ${step.verified}/12 ช่อง ไม่ลากซ้ำ","Dragged • ${step.verified}/12 shoots verified; no repeat.")
+                        "unverified"->tr("ลากแล้ว • ยืนยันต้นอ่อน ${step.verified}/${production.tileCount ?: target?.wheatShape?.tileCount ?: 12} ช่อง ไม่ลากซ้ำ","Dragged • ${step.verified}/${production.tileCount ?: target?.wheatShape?.tileCount ?: 12} shoots verified; no repeat.")
                         else->changed
                     })
                 }
@@ -331,7 +338,7 @@ internal class HarvestRunner(
         val tap=points.size==1
         val path=points.map{p->OverlayPoint((p.x.toDouble()*dw/fw).roundToInt(),(p.y.toDouble()*dh/fh).roundToInt())}
         val controls=FloatingOverlayService.bubbleBounds()
-        if((!tap && path.size!=13) || controls==null || path.any{p->p.x !in 1 until dw || p.y !in 1 until dh || controls.contains(p.x,p.y)} ||
+        if((!tap && path.size!=(production.tileCount?.plus(1) ?: -1)) || controls==null || path.any{p->p.x !in 1 until dw || p.y !in 1 until dh || controls.contains(p.x,p.y)} ||
             path.zipWithNext().any{(a,b)->Rect.intersects(controls,Rect(minOf(a.x,b.x),minOf(a.y,b.y),maxOf(a.x,b.x)+1,maxOf(a.y,b.y)+1))}){
             end(tr("ย้าย W ให้พ้นเครื่องมือและแปลงแล้วลองใหม่","Move W away from the tool and plot."));return
         }

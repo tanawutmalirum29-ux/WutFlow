@@ -294,6 +294,14 @@ internal class ScreenObjectScan(
                 abs(x.y+x.h/2-y.y-y.h/2)<maxOf(x.h,y.h)*.30)
     }
 
+    /** Copy only the object crop from the annotation-cleaned scan frame.
+     * Caller must still ask the user to confirm its label. */
+    fun reviewCrop(hit:ScanMatch):HarvestFrame? {
+        val f=clean?:return null
+        if(!hit.box.fits(f.w,f.h) || hit.box.w.toLong()*hit.box.h>f.w.toLong()*f.h*.28)return null
+        return runCatching{ReviewImageScan.forStorage(ReviewImageScan.crop(f,hit.box.crop()))}.getOrNull()
+    }
+
     private fun identify(matches:List<ScanMatch>):List<ScanMatch> {
         val t=template()?:return matches
         val consistent=StandardFarmLayout.rejectContradictions(t,matches,width,height)

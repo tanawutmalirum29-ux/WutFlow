@@ -27,7 +27,9 @@ internal object ReviewImageScan {
         val visible=unique()
         val fit=StandardFarmLayout.fit(map,visible,frame.w,frame.h)
         val hitsBySlot=StandardFarmLayout.assign(map,visible,frame.w,frame.h,fit)
-        return (hitsBySlot+MappedPlotScan.fragments(frame,null,map,fit,hitsBySlot))
+        val fragments=MappedPlotScan.fragments(frame,null,map,fit,hitsBySlot)
+        val expanded=fragments.mapNotNull{it.layoutPoint?.slot}.toSet()
+        return (hitsBySlot.filterNot{it.layoutPoint?.slot in expanded}+fragments)
             .sortedWith(compareBy({it.box.y},{it.box.x}))
     }
     fun crop(frame:HarvestFrame,b:CropRegion):HarvestFrame {

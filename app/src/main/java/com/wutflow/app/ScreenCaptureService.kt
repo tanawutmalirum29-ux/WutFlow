@@ -337,7 +337,7 @@ class ScreenCaptureService : Service() {
             if (mode == CaptureMode.TEACH) beginTeaching()
             else if (mode == CaptureMode.HARVEST) {
                 val request = requireNotNull(liveRequest)
-                val live = HarvestRunner(request, {
+                val live = HarvestRunner(applicationContext,request, {
                     received = false
                     blankFrames = 0
                     beginFrame()

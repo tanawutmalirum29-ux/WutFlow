@@ -81,21 +81,21 @@ internal object WheatSurvey {
                 WheatBedChoice(field,false)
             else -> null
         }
-        if(choice==null && (tiles.count{it==WheatTile.UNKNOWN}>3 ||
+        if(choice==null && (tiles.count{it==WheatTile.UNKNOWN}>field.tileCount/4 ||
                 tiles.none{it==WheatTile.SHOOT || it==WheatTile.GREEN || it==WheatTile.RIPE}))return null
         return WheatObservation(field,tiles,choice)
     }
 
     /** A local outline is never itself an action. Apply the same full-soil
      * or strict ripe/soil checks as the whole-frame detectors. */
-    fun local(f:HarvestFrame,mask:ScanBox?,region:ScanBox):WheatObservation? {
-        val field=MappedWheatVision.locate(f,mask,region) ?: return null
+    fun local(f:HarvestFrame,mask:ScanBox?,region:ScanBox,shape:WheatFieldShape=WheatFieldShape.RECTANGLE):WheatObservation? {
+        val field=MappedWheatVision.locate(f,mask,region,shape) ?: return null
         return verifyLocal(f,mask,field)
     }
 
     fun verifyLocal(f:HarvestFrame,mask:ScanBox?,field:VisibleWheatField):WheatObservation? {
         val sowing=when {
-            VisibleWheatVision.empty(f,field,mask)==12 -> true
+            VisibleWheatVision.empty(f,field,mask)==field.tileCount -> true
             VisibleRipeWheatVision.accepts(f,field,allowPartial=true) -> false
             else -> null
         }

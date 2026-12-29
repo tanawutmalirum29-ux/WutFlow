@@ -934,6 +934,28 @@ class PrototypeDeviceTest {
         } finally { prefs.edit().clear().commit();cache.deleteRecursively() }
     }
 
+    private fun checkLocalScanSuggestionTray(){
+        val tray=ScanSuggestionStore(context)
+        val sharing=ReviewInbox(context)
+        assertFalse(sharing.enabled())
+        tray.setEnabled(false);tray.clear()
+        val label=Identity("building.board","ป้ายคำสั่งซื้อ","Order board","building",Place.BOARD)
+        val key=java.util.UUID.randomUUID().toString().toByteArray().sha256()
+        val crop=HarvestFrame(24,24,IntArray(24*24){i->if((i/24+i%24)%2==0)0xFF552299.toInt() else 0xFFEEEE00.toInt()})
+        try{
+            assertFalse(tray.add(key,label,.97,crop))
+            assertTrue(tray.all().isEmpty())
+            tray.setEnabled(true)
+            assertTrue(tray.add(key,label,.97,crop))
+            assertEquals(label,tray.all().single().label)
+            assertFalse(tray.add(key,label,.98,crop))
+            assertFalse(sharing.enabled())
+            tray.remove(key)
+            assertTrue(tray.all().isEmpty())
+            assertFalse(tray.add(key,label,.98,crop))
+        } finally{tray.clear();tray.setEnabled(false)}
+    }
+
     @Test fun hayDayFeatureMenu() {
         try {
             device.setOrientationNatural()
@@ -957,6 +979,7 @@ class PrototypeDeviceTest {
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.corn" && it.state=="ripe" })
             checkAiUpdateTransaction()
             checkProductionAiRelease()
+            checkLocalScanSuggestionTray()
             // Seed only a disposable scan observation to verify the standard-layout/export UI.
             val scanToken=ScanLayoutJournal.begin()
             try {

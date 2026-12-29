@@ -57,7 +57,8 @@ class VisionMemoryActivity : Activity() {
             .setPositiveButton(android.R.string.ok) { _,_ -> action() }.show()
     }
     private data class Page(val state: VisionState,val used: Long,val images: Map<Long,Bitmap?>,
-                            val previous: String,val original: String,val message: String)
+                            val previous: String,val original: String,val message: String,
+                            val suggestions:List<ScanSuggestion>,val suggestionImage:Bitmap?)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         body = column().apply {
@@ -98,7 +99,9 @@ class VisionMemoryActivity : Activity() {
                 }
             }
             val repo = VisionReleases(app)
-            Page(current,used,images,repo.previous,repo.original,result)
+            val suggestions=ScanSuggestionStore(app).all()
+            val suggestionImage=suggestions.firstOrNull()?.image?.let{BitmapFactory.decodeFile(it.path)}
+            Page(current,used,images,repo.previous,repo.original,result,suggestions,suggestionImage)
         }) { result ->
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -144,6 +147,49 @@ class VisionMemoryActivity : Activity() {
             tr("ส่วนตัว","Personal")+" ${rows.size} · ~${data.used/1024} KiB")
         if (state.reviewIndex.samples.isEmpty()) label(tr("ยังไม่มีตัวอย่าง เลือกรูปภาพแล้วตรวจชื่อวัตถุก่อนบันทึก",
             "Choose a photo, then review the object name before saving."))
+        val tray=ScanSuggestionStore(this)
+        label(tr("ความจำจากการสแกน","Learning from scans"),18f)
+        label(tr("เก็บเฉพาะภาพตัดที่ AI พบซ้ำและเทียบผังได้ในเครื่อง เพื่อให้ตรวจชื่อก่อนนำเข้า • ไม่ส่งคำทายขึ้นคลัง",
+            "Keep small repeated, mapped crop suggestions locally for review. Guesses are never uploaded."),13f)
+        button(if(tray.enabled())tr("หยุดเก็บตัวอย่างเสนอแนะ","Stop collecting suggestions")
+            else tr("เปิดเก็บตัวอย่างเสนอแนะ","Collect scan suggestions"),primary=tray.enabled()){
+            runTask { app,_ -> val store=ScanSuggestionStore(app);store.setEnabled(!store.enabled());tr("บันทึกการตั้งค่าแล้ว","Preference saved") }
+        }
+        label(tr("รอตรวจชื่อ","Awaiting label review")+" ${data.suggestions.size}/24")
+        data.suggestions.firstOrNull()?.let{suggestion->
+            body.addView(ImageView(this).apply {
+                setImageBitmap(data.suggestionImage);adjustViewBounds=true;maxHeight=dp(180)
+                contentDescription=tr("ภาพตัดที่ AI เสนอ","Suggested object crop")
+            })
+            label(tr("AI ทาย: ","AI guessed: ")+suggestion.label.name(thai)+" · %.2f".format(suggestion.score))
+            val sharing=ReviewInbox(this).enabled()
+            label(if(sharing)tr("เมื่อยืนยัน ชื่อนี้และภาพตัดจะเข้าคิวส่งคลังส่วนตัว","After confirmation, this cropped item enters the private sync queue")
+                else tr("เมื่อยืนยัน จะเก็บความรู้ในเครื่องเท่านั้น","On confirmation, saved locally only"),13f)
+            fun saveSuggestion(name:Identity){
+                runTask { app,current->
+                    val crop=suggestion.image.inputStream().use(::readObject)
+                    FarmStore(app).use{VisionStore(it).teachPhoto(app.filesDir,crop,name,current.release,reviewed=true)}
+                    ScanSuggestionStore(app).remove(suggestion.key)
+                    VisionBrain.load(app)
+                    tr("ยืนยันตัวอย่างแล้ว","Confirmed example saved")
+                }
+            }
+            button(tr("ใช่ • บันทึกความจำ","Correct • save learning"),primary=true){saveSuggestion(suggestion.label)}
+            button(tr("แก้ชื่อก่อนบันทึก","Correct label before saving")){
+                val known=state.reviewLive.labels.filter{it.state!="preview"}.distinctBy{it.id to it.state}.sortedBy{it.name(thai)}
+                AlertDialog.Builder(this).setTitle(tr("เลือกชื่อที่ถูกต้อง","Choose correct label"))
+                    .setItems(known.map{it.name(thai)}.toTypedArray()){_,index->saveSuggestion(known[index])}
+                    .setNegativeButton(android.R.string.cancel,null).show()
+            }
+            button(tr("ทิ้งตัวอย่างนี้","Discard suggestion"),danger=true){
+                runTask {app,_->ScanSuggestionStore(app).remove(suggestion.key);tr("ทิ้งแล้ว • ไม่ส่งคลัง","Discarded; not sent")}
+            }
+            button(tr("ล้างข้อเสนอทั้งหมด","Clear all suggestions"),danger=true){
+                confirm(tr("ลบเฉพาะข้อเสนอที่ยังไม่ยืนยัน?","Delete only unconfirmed suggestions?")){
+                    runTask{app,_->ScanSuggestionStore(app).clear();tr("ล้างแล้ว","Cleared")}
+                }
+            }
+        }
         button(tr("สอน AI • ให้ทายก่อน","Teach AI • review guesses"),primary=true) { startActivity(Intent(this,AIReviewActivity::class.java)) }
         button(tr("ทดสอบจากภาพในเครื่อง","Test local image"),primary=true) { picker(1) }
         button(tr("สอนจากภาพพรีวิวคอกสัตว์","Teach from a pen layout preview")) { picker(5) }

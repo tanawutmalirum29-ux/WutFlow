@@ -57,6 +57,7 @@ internal object VisionBrain {
                 state = snapshot
                 if (old !== active) old?.close()
             }
+            runCatching{ReviewSyncScheduler.request(app,snapshot,forceCheck=true)}
             return snapshot
         } catch (e: Exception) {
             if (active !== old) active.close()

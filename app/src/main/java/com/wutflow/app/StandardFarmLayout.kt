@@ -11,6 +11,9 @@ internal data class LayoutPoint(val slot:String,val id:String,val name:String,va
                                 val w:Double,val h:Double) {
     val field get()=id=="plot.field"
     val number get()=if(field)slot.removePrefix("field-").toIntOrNull() else null
+    // The established signed schema-1 layout has a single documented irregular
+    // footprint: user-confirmed field-07. No schema/channel change is needed.
+    val wheatShape get()=if(field && slot=="field-07" && w/h in 2.15..2.90)WheatFieldShape.L4 else WheatFieldShape.RECTANGLE
 }
 internal data class FarmLayoutTemplate(val version:String,val points:List<LayoutPoint>) {
     init {

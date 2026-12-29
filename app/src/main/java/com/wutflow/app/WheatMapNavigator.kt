@@ -15,11 +15,11 @@ internal object WheatMapNavigator {
 
     private val plot=Identity("plot.field","แปลง","Plot","crop",Place.PLOT)
 
-    /** A measured 12-tile footprint is one observation even if the crop classifier
+    /** A measured footprint is one observation even if the crop classifier
      * also returned several windows for the soil and the plants on that bed. */
     fun landmarks(template:FarmLayoutTemplate,matches:List<ScanMatch>,beds:List<WheatObservation>):List<ScanMatch> {
         val measured=beds.mapNotNull { bed ->
-            val coverage=bed.tiles.count{it!=WheatTile.UNKNOWN}/12.0
+            val coverage=bed.tiles.count{it!=WheatTile.UNKNOWN}/bed.field.tileCount.toDouble()
             if(coverage>=.90)ScanMatch(bed.box,plot,coverage) else null
         }
         val seen=matches.filter { m ->
@@ -42,6 +42,7 @@ internal object WheatMapNavigator {
     }
 
     private fun distance(field:VisibleWheatField,target:LayoutPoint,fit:LayoutFit):Double? {
+        if(field.shape!=target.wheatShape)return null
         val b=field.bounds()
         val d=hypot(b.x+b.w*.5-fit.x(target),b.y+b.h*.5-fit.y(target))/fit.scale
         return d.takeIf{it<=.40 && b.w/(target.w*fit.scale) in .65..1.55 &&
