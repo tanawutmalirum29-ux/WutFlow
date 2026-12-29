@@ -1,0 +1,58 @@
+package com.wutflow.app
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class SowResultEvidenceTest {
+    private val width=640
+    private val height=360
+    private val field=VisibleWheatField(List(12){i->
+        val row=i/3;val col=i%3
+        OverlayPoint(300+(col-row)*32,180+(col+row)*16)
+    },3,4,64,32)
+    private fun scene(planted:Set<Int> = emptySet(),yellow:Boolean=false, timer:Boolean=false):HarvestFrame {
+        val rgb=IntArray(width*height){i->
+            val x=i%width;val y=i/width
+            if((x/7+y/9)%3==0)0x488c25 else 0x6baa3c
+        }
+        for((i,p) in field.points.withIndex())for(y in p.y-15..p.y+15)for(x in p.x-31..p.x+31){
+            if(kotlin.math.abs(x-p.x)*16+kotlin.math.abs(y-p.y)*32>32*16)continue
+            val bare=if((x+y)%9<4)0xb76120 else 0x9c4d1b
+            val leaf=if(yellow)0xb79831 else 0x78b232
+            rgb[y*width+x]=if(i in planted && (x/2+y)%4==0)leaf else bare
+        }
+        if(timer){
+            for(y in 275..317)for(x in 220..535)rgb[y*width+x]=0xffffff
+            for(y in 287..302)for(x in 235..434)rgb[y*width+x]=0x146acd
+        }
+        return HarvestFrame(width,height,rgb)
+    }
+    @Test fun realBeforeAfterWheatAndGoldCornNeedActualChanges(){
+        val empty=scene()
+        val baseline=WheatBedLock(field,empty)
+        assertTrue(SowResultEvidence.changed(baseline,empty,field,null,null).isEmpty())
+        val all=field.points.indices.toSet()
+        assertEquals(all,SowResultEvidence.changed(baseline,scene(all),field,null,null))
+        assertEquals(all,SowResultEvidence.changed(baseline,scene(all,yellow=true),field,null,null))
+        val partial=setOf(1,4,8)
+        assertEquals(partial,SowResultEvidence.changed(baseline,scene(partial,yellow=true),field,null,null))
+    }
+    @Test fun nativeProgressPanelIsOnlyAnOcclusionMask(){
+        assertNull(SowResultEvidence.growthPanel(scene()))
+        val raw=scene(timer=true)
+        val panel=SowResultEvidence.growthPanel(raw)
+        assertNotNull(panel)
+        assertTrue(SowResultEvidence.changed(WheatBedLock(field,scene()),raw,field,null,panel).isEmpty())
+        val mask=ScanBox(0,0,width,height)
+        assertTrue(SowResultEvidence.changed(WheatBedLock(field,scene()),scene(field.points.indices.toSet()),field,mask,null).isEmpty())
+    }
+    @Test fun completedButUnclearSowKeepsSlotActiveWithoutInventingCrop(){
+        val p=PlotPlan("field-01","geometry",Rotation(listOf(Crop.WHEAT)),true,phase=PlotPhase.SOWING)
+        val next=p.awaitSowCheck(10_000,9_000)
+        assertEquals(PlotPhase.CHECK,next.phase)
+        assertTrue(next.active);assertNull(next.current)
+        assertEquals(40_000L,next.wake)
+        assertEquals(9_000+Crop.WHEAT.growthMs,next.due)
+        assertEquals(0,next.failures)
+    }
+}

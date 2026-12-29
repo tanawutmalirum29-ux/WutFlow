@@ -112,6 +112,15 @@ internal data class PlotPlan(
         )
     }
 
+    /** A completed but visually obscured sow needs another inspection,
+     * not a permanent seed-identity error. The timer is only a tentative
+     * estimate until the actual bed is inspected; no crop is invented. */
+    fun awaitSowCheck(now:Long,completedAt:Long):PlotPlan {
+        val estimate=if(completedAt>0)completedAt+crop.growthMs else 0L
+        return copy(phase=PlotPhase.CHECK,current=null,plantedAt=completedAt,
+            due=estimate,checkedAt=now,wake=now+30_000,failures=0,similarity=null)
+    }
+
     fun mature(now: Long, score: Double, observed: FieldCrop = crop.inField) = copy(
         phase = PlotPhase.MATURE, current = observed, checkedAt = now,
         plantedAt = if (observed.id == current?.id) plantedAt else 0,

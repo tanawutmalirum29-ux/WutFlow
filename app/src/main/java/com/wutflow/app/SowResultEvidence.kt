@@ -1,0 +1,82 @@
+package com.wutflow.app
+
+/** Verify a change in the already measured, initially empty bed. This is
+ * occupancy evidence, not an OCR reader or seedling species classifier.
+ * The selected seed was independently verified before the drag. */
+internal object SowResultEvidence {
+    private data class Tile(val plant:Double,val earth:Double,val mixedRows:Int)
+    /** Native blue growth bar: used only as an occlusion mask; never as proof
+     * of planting, a count, a timer reading, or permission to tap the UI. */
+    fun growthPanel(f:HarvestFrame):ScanBox? {
+        fun blue(c:Int):Boolean {
+            val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+            return b>r+45 && b>g+15 && g>=45
+        }
+        fun white(c:Int):Boolean {
+            val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+            return minOf(r,g,b)>=205 && maxOf(r,g,b)-minOf(r,g,b)<45
+        }
+        var best:ScanBox?=null
+        for(y in (f.h*.62).toInt() until (f.h*.88).toInt() step 2){
+            var start=-1
+            for(x in (f.w*.18).toInt()..(f.w*.82).toInt()){
+                if(blue(f.rgb[y*f.w+x])){if(start<0)start=x}
+                else if(start>=0){
+                    val length=x-start;val side=(f.h*.021).toInt().coerceAtLeast(4)
+                    if(length>=f.w*.18 && length<=f.w*.48 && y-side>=0 &&
+                        y+side<f.h && listOf(-side,side).any{dy->
+                            (1..5).count{k->white(f.rgb[(y+dy)*f.w+start+length*k/6])}>=3
+                        } && (1..5).count{k->
+                            blue(f.rgb[(y+2).coerceAtMost(f.h-1)*f.w+start+length*k/6])
+                        }>=4) {
+                        val l=(start-f.w*.025).toInt().coerceAtLeast(0)
+                        val t=(y-f.h*.063).toInt().coerceAtLeast(0)
+                        val r=(x+f.w*.21).toInt().coerceAtMost(f.w)
+                        val b=(y+f.h*.069).toInt().coerceAtMost(f.h)
+                        val candidate=ScanBox(l,t,r-l,b-t)
+                        if(best==null || candidate.w>best.w)best=candidate
+                    }
+                    start=-1
+                }
+            }
+        }
+        return best
+    }
+    private fun read(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int,blocked:List<ScanBox>):Tile? {
+        var n=0;var plants=0;var earth=0;var mixed=0;var total=0
+        for(row in -4..4){
+            var gr=0;var br=0
+            for(col in -12..12){
+                if(kotlin.math.abs(col)+kotlin.math.abs(row)*2>12)continue
+                val x=p.x+col*w/36;val y=p.y+row*h/16
+                if(x !in 0 until f.w || y !in 0 until f.h)return null
+                total++
+                if(blocked.any{x in it.x until it.right && y in it.y until it.bottom})continue
+                val c=f.rgb[y*f.w+x];val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+                n++
+                // Young corn is yellow/olive rather than the bright green
+                // wheat seedling. Bare orange furrows must stay separate.
+                if(g>=r+6 && g>=b+12 && g>=95 ||
+                    r>=105 && g>=82 && r-g in -35..58 && g-b>=40 && b<=120){plants++;gr++}
+                if(r in 97..237 && g in 33..144 && r-g in 42..142 && g-b in 14..91){earth++;br++}
+            }
+            if(gr>=2 && br>=2)mixed++
+        }
+        if(n<64 || n<total*.65)return null
+        return Tile(plants.toDouble()/n,earth.toDouble()/n,mixed)
+    }
+    fun changed(before:WheatBedLock,now:HarvestFrame,field:VisibleWheatField,
+                mask:ScanBox?,panel:ScanBox?):Set<Int> {
+        if(!before.field.sameFootprint(field))return emptySet()
+        val old=before.field
+        val blocking=listOfNotNull(mask,panel)
+        return field.points.indices.filterTo(mutableSetOf()){i->
+            val prior=read(before.frame,old.points[i],old.tileW,old.tileH,emptyList())?:return@filterTo false
+            val fresh=read(now,field.points[i],field.tileW,field.tileH,blocking)?:return@filterTo false
+            // Actual positive change on an initially bare measured tile.
+            prior.earth>=.65 && prior.plant<=.18 &&
+                fresh.plant>=.16 && fresh.plant-prior.plant>=.12 &&
+                fresh.earth>=.12 && fresh.mixedRows>=5
+        }
+    }
+}
