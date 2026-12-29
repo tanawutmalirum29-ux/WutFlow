@@ -58,6 +58,13 @@ class VisibleWheatTaskTest {
         for(b in -4..4)for(a in -4..4)dot(a,b,when(pattern[(b+4)*9+a+4]){'2'->0xFFEE91;'1'->0xF6CB22;else->0x885522})
         return f
     }
+    @Test fun cameraPickerGuardRequiresActualSeedAndOutline(){
+        val f=picker()
+        assertNotNull(CameraPanSafety.picker(f,null))
+        assertNull(CameraPanSafety.picker(farm(),null))
+        assertNull(CameraPanSafety.picker(farm(true),null))
+        assertNull(CameraPanSafety.picker(f,ScanBox(0,0,f.w,f.h)))
+    }
     @Test fun positivePickerRequiresTwoFramesThenOneCompleteDragAndPositiveSprouts(){
         val f=picker();val r=VisibleWheatVision.inspect(f);assertNotNull("native picker and outline",r.selection)
         val cycle=VisibleWheatCycle();assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(f));val drag=cycle.inspect(f) as VisibleWheatCycle.Step.Drag

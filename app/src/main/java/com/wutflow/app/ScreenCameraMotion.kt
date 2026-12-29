@@ -21,6 +21,23 @@ internal object ScreenCameraMotion {
         for(s in 0..16 step 8) p=p or ((((a shr s and 255)+(b shr s and 255)+(c shr s and 255)+(d shr s and 255))/4) shl s)
         p
     }
+    /** Same-position texture from all four regions must corroborate a failed
+     * pan before choosing another starting point. Uncertain scene change is
+     * not permission to retry a gesture. */
+    fun stationary(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?):Boolean {
+        if(old.w!=now.w || old.h!=now.h)return false
+        val a=reduced(old);val b=reduced(now)
+        val n=IntArray(4);val equal=IntArray(4)
+        for(y in 12 until 78 step 4)for(x in 18 until 142 step 4){
+            val px=x*now.w/W;val py=y*now.h/H
+            if(mask!=null && px in mask.x until mask.right && py in mask.y until mask.bottom)continue
+            val i=y*W+x
+            if(difference(a[i],a[i+1])+difference(a[i],a[i+W])<35)continue
+            val q=(if(x>=W/2)1 else 0)+(if(y>=H/2)2 else 0)
+            n[q]++;if(difference(a[i],b[i])<=45)equal[q]++
+        }
+        return n.indices.count{n[it]>=15 && equal[it]>=n[it]*.72}>=3
+    }
     fun estimate(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,drag:OverlayPoint?=null):ScreenPan? {
         if(old.w!=now.w || old.h!=now.h || now.w<240 || now.h<135)return null
         val a=reduced(old);val b=reduced(now)

@@ -103,9 +103,53 @@ class WheatMapNavigatorTest {
         return HarvestFrame(w,h,IntArray(w*h){i->
             val x=i%w-dx;val y=i/w-dy
             val index=(y/3)*160+x/3
-            if(x in 150..246 && y in 100..173)0x6CAA39
+            if(x in 75..198 && y in 55..126)0x6CAA39
             else ((index*1103515245+12345) xor (index*7919)) ushr 8
         })
+    }
+
+    @Test fun stationaryPanRetriesOnlyFromDifferentVerifiedGrass(){
+        val fit=LayoutFit(285.0,90.0,69.0,3,0.0,true)
+        val p=t.points.single{it.number==2}
+        val hits=listOf("coop-1","coop-2","sugar-mill").map{hit(it,fit)}
+        val search=WheatSearch(t,p)
+        val frame=scene()
+        fun read()=search.observe(frame,null,hits,emptyList()){emptyList()}
+        val first=read().step as WheatMapNavigator.Step.Pan
+        repeat(4){assertEquals(WheatSearch.Status.CHECK_PAN,read().status)}
+        val retry=read().step as WheatMapNavigator.Step.Pan
+        val exclusion=CameraPanSafety.failedStart(frame,first.points.first())
+        val a=retry.points.first()
+        assertFalse(a.x in exclusion.x until exclusion.right && a.y in exclusion.y until exclusion.bottom)
+        assertTrue(CameraPanSafety.grass(frame,null,CameraPanSafety.mappedObstacles(t,WheatMapNavigator.readyFit(t,hits,frame),frame)+exclusion,a.x,a.y))
+        assertTrue(ScreenCameraMotion.stationary(frame,frame,null))
+        assertFalse(ScreenCameraMotion.stationary(frame,scene(60,40),null))
+    }
+
+    @Test fun confirmedPickerClosesOnGrassAndWaitsForFreshClearFrames(){
+        val fit=LayoutFit(285.0,90.0,69.0,3,0.0,true)
+        val p=t.points.single{it.number==2}
+        val hits=listOf("coop-1","coop-2","sugar-mill").map{hit(it,fit)}
+        val search=WheatSearch(t,p)
+        val frame=scene()
+        val picker=ScanBox(215,60,160,135)
+        val first=search.observe(frame,null,hits,emptyList(),picker){emptyList()}
+        assertEquals(WheatSearch.Status.DISMISS_PICKER,first.status)
+        val a=(first.step as WheatMapNavigator.Step.Dismiss).point
+        assertTrue(CameraPanSafety.grass(frame,null,listOf(picker),a.x,a.y))
+        assertEquals(WheatSearch.Status.CHECK_PICKER,search.observe(frame,null,hits,emptyList(),picker){emptyList()}.status)
+        assertEquals(WheatSearch.Status.CHECK_PICKER,search.observe(frame,null,hits,emptyList(),null){emptyList()}.status)
+        val clear=search.observe(frame,null,hits,emptyList(),null){emptyList()}
+        assertTrue(clear.step is WheatMapNavigator.Step.Pan)
+    }
+
+    @Test fun projectedUnrecognizedFieldIsNotAValidDragOrigin(){
+        val fit=LayoutFit(360.0,230.0,108.0,3,.0,true)
+        val p=t.points.single{it.number==1}
+        val x=fit.x(p).roundToInt();val y=fit.y(p).roundToInt()
+        val avoid=CameraPanSafety.mappedObstacles(t,fit,f)
+        assertFalse(CameraPanSafety.grass(f,null,avoid,x,y))
+        assertTrue(CameraPanSafety.grass(f,null,emptyList(),x,y))
     }
 
     @Test fun cameraPanMustMoveInTheRightDirectionAndReacquireTheRequestedBed(){
