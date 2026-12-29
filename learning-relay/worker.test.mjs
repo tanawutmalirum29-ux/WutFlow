@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {DatabaseSync} from 'node:sqlite';import {deflateSync,crc32} from 'node:zlib';import worker,{validate,sha256,MAX_PER_SOURCE,MAX_PER_DAY,MAX_PENDING} from './worker.mjs';
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {DatabaseSync} from 'node:sqlite';import {deflateSync,crc32} from 'node:zlib';import worker,{validate,sha256} from './worker.mjs';
 const token='unit-test-only-'+ 'a'.repeat(32), model={model_id:'mobilenetv3-small',model_version:'1.0.0',model_checksum:'f136606991d6b69cba4b2977bbe690296576d77ca268ae515553a150b3dec8b6',preprocessing_version:'rgb-nearest-v1',embedding_dimension:576};
 function chunk(tag,data){const name=Buffer.from(tag),block=Buffer.concat([name,data]),out=Buffer.alloc(data.length+12);out.writeUInt32BE(data.length);block.copy(out,4);out.writeUInt32BE(crc32(block),out.length-4);return out;}
 function fixture(n=1){const h=Buffer.alloc(13);h.writeUInt32BE(20);h.writeUInt32BE(20,4);h[8]=8;h[9]=2;const rows=Buffer.alloc(20*61);for(let y=0;y<20;y++)for(let x=0;x<20;x++){rows[y*61+x*3+1]=n%256;rows[y*61+x*3+2]=Math.floor(n/256)%256;rows[y*61+x*3+3]=y*x;}const png=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',h),chunk('IDAT',deflateSync(rows)),chunk('IEND',Buffer.alloc(0))]);const vector=Buffer.alloc(576*4);vector.writeFloatLE(1);return {png,vector};}
@@ -11,7 +11,15 @@ async function submit(e,v,ip='192.0.2.1'){const body=raw(e),id=await sha256(body
 const auth={Authorization:'Bearer '+token};
 test('exact crop hash, model, label and vector only', async()=>{const e=await sample(1);assert.equal((await validate(raw(e))).id,await sha256(raw(e)));for(const mutate of [x=>x.confirmed=false,x=>x.screenshot='private',x=>x.model={...x.model,model_checksum:'a'.repeat(64)},x=>x.crop_sha256='0'.repeat(64),x=>x.label={...x.label,state:'preview',states:['preview']},x=>x.embedding_le_f32=Buffer.alloc(576*4).toString('base64')]){const bad=structuredClone(e);mutate(bad);await assert.rejects(validate(raw(bad)));}});
 test('queue, retry, protected admin, exact bytes and idempotent acknowledgement',async()=>{const v=env(),e=await sample(2);const {r,id,body}=await submit(e,v);assert.equal(r.status,201);assert.equal((await submit(e,v)).r.status,200);assert.equal((await worker.fetch(req('/admin/v1/next'),v)).status,404);assert.equal((await worker.fetch(req('/admin/v1/next','GET',{Authorization:'Bearer wrong'}),v)).status,404);const next=await worker.fetch(req('/admin/v1/next','GET',auth),v);assert.equal(next.headers.get('X-WutFlow-SHA256'),id);assert.deepEqual(Buffer.from(await next.arrayBuffer()),body);for(let i=0;i<2;i++)assert.equal((await worker.fetch(req('/admin/v1/ack/'+id,'POST',auth),v)).status,200);assert.equal((await worker.fetch(req('/admin/v1/next','GET',auth),v)).status,204);assert.equal((await (await submit(e,v)).r.json()).status,'stored');});
-test('hard per-source and global daily bounds, duplicates survive quotas',async()=>{const v=env();for(let i=0;i<MAX_PER_DAY;i++){const {r}=await submit(await sample(i+10),v,'192.0.2.'+(Math.floor(i/MAX_PER_SOURCE)+1));assert.equal(r.status,201);}assert.equal((await submit(await sample(1000),v,'192.0.2.99')).r.status,429);assert.equal((await submit(await sample(10),v)).r.status,200);});
+test('confirmed crop queue accepts beyond former daily, source and pending quotas',async()=>{
+ const v=env();
+ for(let i=0;i<150;i++)assert.equal((await submit(await sample(i+10),v)).r.status,201);
+ const {r,id,body}=await submit(await sample(10),v);assert.equal(r.status,200);
+ const next=await worker.fetch(req('/admin/v1/next','GET',auth),v);
+ assert.equal(next.headers.get('X-WutFlow-SHA256'),id);assert.deepEqual(Buffer.from(await next.arrayBuffer()),body);
+ assert.equal((await worker.fetch(req('/admin/v1/ack/'+id,'POST',auth),v)).status,200);
+ assert.equal((await submit(await sample(900),v)).r.status,201);
+});
 test('bad idempotency key, body, methods and paths rejected',async()=>{const v=env();const body=raw(await sample(3));assert.equal((await worker.fetch(req('/v1/submit','POST',{'Content-Type':'application/json','Idempotency-Key':'0'.repeat(64)},body),v)).status,400);assert.equal((await worker.fetch(req('/v1/submit','GET'),v)).status,404);assert.equal((await worker.fetch(req('/v1/submit','POST',{},body),v)).status,415);assert.equal((await worker.fetch(req('/v1/submit','POST',{'Content-Type':'application/json'},Buffer.alloc(1_500_001)),v)).status,400);assert.equal((await worker.fetch(req('/admin/v1/next','GET',auth),v)).status,204);});
 import {VIDEO_CHUNK,VIDEO_MAX} from './video.mjs';
 const videoAuth={Authorization:'Bearer '+'c'.repeat(64)};
@@ -61,11 +69,10 @@ test('unconfirmed, oversize, conflicting chunk, expired or aborted session never
  assert.equal((await worker.fetch(req('/v1/video/'+id+'/finish','POST',videoAuth),v)).status,404);
  assert.equal((await worker.fetch(req('/admin/v1/video/next','GET',auth),v)).status,204);
 });
-test('video queue hard pending and source limit does not affect crop relay',async()=>{
+test('legacy video sessions no longer impose count limits without changing the old D1 protocol',async()=>{
  const v=env(),data=mp4();
- assert.equal((await beginVideo(v,data,'1'.repeat(32))).status,201);
- assert.equal((await beginVideo(v,data,'2'.repeat(32))).status,201);
- assert.equal((await beginVideo(v,data,'3'.repeat(32))).status,429);
+ for(let i=1;i<=6;i++)assert.equal((await beginVideo(v,data,String(i).repeat(32))).status,201);
+ assert.equal((await beginVideo(v,data,'1'.repeat(32))).status,200);
  assert.equal((await submit(await sample(444),v)).r.status,201);
 });
 test('schema migration is admin only and idempotent',async()=>{
@@ -125,13 +132,21 @@ test('large upload crosses old 64MiB ceiling, authenticated chunks and resumable
  assert.equal(bucket.objects.size,0);
  assert.equal((await worker.fetch(req('/admin/v2/video/next','GET',auth),v)).status,204);
 });
-test('private staging reserves account quota, not arbitrary video cap; no unconfirmed data',async()=>{
- const v={...env(),VIDEO_BUCKET:fakeBucket(),VIDEO_STAGING_BUDGET_BYTES:150*1024*1024},d='9'.repeat(64);
+test('current V2 has no per-source, day, active queue, duration or staging-byte cap',async()=>{
+ const bucket=fakeBucket(),v={...env(),VIDEO_BUCKET:bucket,VIDEO_STAGING_BUDGET_BYTES:150*1024*1024},d='9'.repeat(64);
  assert.equal((await beginLarge(v,'1'.repeat(32),80*1024*1024,d,{confirmed:false})).status,400);
- assert.equal((await beginLarge(v,'1'.repeat(32),80*1024*1024,d)).status,201);
- assert.equal((await beginLarge(v,'2'.repeat(32),80*1024*1024,d)).status,429);
- assert.equal((await worker.fetch(req('/v2/video/'+'1'.repeat(32)+'/abort','POST',videoAuth),v)).status,200);
- assert.equal((await beginLarge(v,'2'.repeat(32),80*1024*1024,d)).status,201);
+ // Simulate metadata beyond the old 8 GiB reservation; no giant object is allocated.
+ for(let i=1;i<=7;i++){
+   const id=String(i).repeat(32);const bytes=i===1?9*1024**3:80*1024**2;
+   const result=await beginLarge(v,id,bytes,d,{duration_ms:48*60*60*1000});
+   assert.equal(result.status,201);assert.equal((await result.json()).bytes,bytes);
+ }
+ assert.equal(bucket.objects.size,0);
+ assert.equal((await beginLarge(v,'1'.repeat(32),9*1024**3,d,{duration_ms:48*60*60*1000})).status,200);
+ assert.equal((await beginLarge(v,'1'.repeat(32),1234,d)).status,409);
+ for(let i=1;i<=7;i++)assert.equal((await worker.fetch(req('/v2/video/'+String(i).repeat(32)+'/abort','POST',videoAuth),v)).status,200);
+ assert.equal((await beginLarge(v,'8'.repeat(32),80*1024*1024,d)).status,201);
  assert.equal((await worker.fetch(req('/admin/v2/video/setup','POST'),v)).status,404);
  assert.equal((await worker.fetch(req('/admin/v2/video/setup','POST',auth),v)).status,200);
+ const health=await (await worker.fetch(req('/health'),v)).json();assert.equal(health.submission_count_limited,false);assert.equal(health.large_video_app_size_limited,false);
 });
