@@ -30,13 +30,24 @@ layout.json in build_ai_release.py with the same pinned key, min app code 21.
 Include the new salad class catalog metadata in the release. Validate and
 verify release signature and byte hashes before changing latest-v3.json.
 
-## Cow pasture follow-up
-Two additional user-confirmed frames show a single orange-fenced cow pasture.
-Added 8 cow vectors and 4 extra salad-bar vectors (total combined review:
-729 vectors, 28 classes). Leave-one-source-out cow cosine 0.960–0.964;
-additional independent salad frame 0.967. Grass and bench negatives remain below
-high confidence. Existing cow identity retained rather than creating a duplicate
-class. Added cow-1 at x=8.52, y=5.64, w=2.39, h=1.35, relative to the co-visible
-salad bar. This is a one-view estimate, not independently validated as a farm
-position yet. Merge cow-salad-reviewed.wfai as well when signing the complete
-snapshot. Reconfirm cow layout position with a wider view of adjacent landmarks.
+## Cow pasture follow-up — permanent group of three
+The single orange-fenced cow pasture and two images of the relocated group
+are appearance-only training; they are not permanent map coordinates.
+The three original-location views (near road, chicken coops, sugar mill,
+and fields 1–3) establish permanent IDs from left to right:
+- cow-1: x=-4.93, y=-0.48, w=2.44, h=1.45
+- cow-2: x=-3.75, y=0.13, w=2.52, h=1.43
+- cow-3: x=-2.58, y=-0.44, w=2.49, h=1.46
+The earlier isolated temporary position next to the salad bar has been removed.
+Original view fit with three coops, sugar mill and two beds: max residual 0.07
+pen-spacing units. Cross-view middle pen displacement error 5.52 pixels.
+Current main Kotlin StandardFarmLayout.fit/assign tested with manually annotated
+three individual pens: stable fit, three distinct IDs; independent cross-view
+fit using three coops + sugar + cow 3 also returns cow-3.
+
+The existing cow identity is retained: 8 isolated cow vectors, 4 extra salad
+bar vectors, and 48 group vectors. All 12 group crop holdouts top-1 cow:
+cosine 0.889–0.974 and min margin 0.091; isolated cow 0.960–0.964.
+Combined review index: **777 vectors, 28 classes**. Merge both
+cow-salad-reviewed.wfai and cow-group-reviewed.wfai in addition to the
+salad-popcorn pack when signing. No full screenshots included.
