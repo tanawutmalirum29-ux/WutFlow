@@ -46,4 +46,95 @@ class WheatMapNavigatorTest {
         val road=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){0xB55124})
         assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(road,null,p,fit,emptyList(),emptyList()))
     }
+
+    @Test fun twoCoopsAndARealMixedBedDisambiguateTheMapWithoutMakingItHarvestable(){
+        val fit=LayoutFit(610.0,192.0,145.0,3,0.0,true)
+        val p=t.points.single{it.number==1}
+        val coops=listOf("coop-1","coop-2").map{hit(it,fit)}
+        val field=choice(p,fit).field
+        val mixed=WheatObservation(field,List(12){if(it==11)WheatTile.RIPE else WheatTile.SHOOT})
+        val other=choice(t.points.single{it.number==2},fit)
+        assertNull(WheatMapNavigator.readyFit(t,coops,f))
+        val report=WheatSearch(t,p).observe(f,null,coops,listOf(mixed),listOf(other))
+        assertSame(mixed,report.selected)
+        assertEquals(3,report.anchors)
+        assertEquals(WheatSearch.Status.NOT_READY,report.status)
+        assertEquals(WheatMapNavigator.Step.WaitForCrop,report.step)
+        val crop=ScanMatch(mixed.box,Identity("crop.wheat","ข้าว","Wheat","crop",Place.PLOT),.97)
+        assertEquals(1,WheatMapNavigator.landmarks(t,listOf(crop),listOf(mixed)).size)
+    }
+
+    @Test fun oneAnchorCanOnlyStartACameraSearchAndStillNeedsClearGrass(){
+        val fit=LayoutFit(550.0,180.0,120.0,3,0.0,true)
+        val p=t.points.single{it.number==6}
+        val matches=listOf(hit("sugar-mill",fit))
+        val search=WheatSearch(t,p)
+        fun read()=search.observe(f,null,matches,emptyList(),emptyList())
+        repeat(3){assertEquals(WheatMapNavigator.Step.Inspect,read().step)}
+        val pan=read()
+        assertEquals(WheatSearch.Status.SEARCH_PAN,pan.status)
+        assertTrue((pan.step as WheatMapNavigator.Step.Pan).searching)
+        assertNull(pan.selected)
+        repeat(4){assertEquals(WheatSearch.Status.CHECK_PAN,read().status)}
+        assertEquals(WheatSearch.Status.NO_MOTION,read().status)
+        val all=ScanBox(0,0,f.w,f.h)
+        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.explore(f,all,t,p,matches,emptyList(),0))
+        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.explore(f,null,t,p,emptyList(),emptyList(),0))
+        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.explore(f,null,t,p,matches,emptyList(),4))
+    }
+
+    @Test fun denseSearchReachesSmallLawnBetweenOldFixedSamples(){
+        val frame=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){i->
+            if(i%f.w in 285..330 && i/f.w in 260..312)0x6CAA39 else 0xB55124
+        })
+        val p=t.points.single{it.number==6}
+        val fit=LayoutFit(610.0,192.0,145.0,3,0.0,true)
+        val pan=WheatMapNavigator.decide(frame,null,p,fit,emptyList(),emptyList()) as WheatMapNavigator.Step.Pan
+        assertTrue(pan.points.first().x in 285..330)
+        assertTrue(pan.points.last().x<pan.points.first().x && pan.points.last().y<pan.points.first().y)
+        val blocked=ScanBox(264,255,80,80)
+        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(frame,blocked,p,fit,emptyList(),emptyList()))
+    }
+
+    // Coherent background texture and a lawn, with the camera physically translated
+    // in the next frame. The model hits are supplied independently of the pan estimate.
+    private fun scene(dx:Int=0,dy:Int=0):HarvestFrame {
+        val w=480;val h=270
+        return HarvestFrame(w,h,IntArray(w*h){i->
+            val x=i%w-dx;val y=i/w-dy
+            val index=(y/3)*160+x/3
+            if(x in 150..246 && y in 100..173)0x6CAA39
+            else ((index*1103515245+12345) xor (index*7919)) ushr 8
+        })
+    }
+
+    @Test fun cameraPanMustMoveInTheRightDirectionAndReacquireTheRequestedBed(){
+        val fit=LayoutFit(285.0,90.0,69.0,3,0.0,true)
+        val p=t.points.single{it.number==2}
+        val hits=listOf("coop-1","coop-2","sugar-mill").map{hit(it,fit)}
+        fun start(search:WheatSearch):OverlayPoint {
+            val nav=search.observe(scene(),null,hits,emptyList(),emptyList())
+            assertEquals(WheatSearch.Status.TARGET_PAN,nav.status)
+            val (a,b)=(nav.step as WheatMapNavigator.Step.Pan).points
+            return OverlayPoint(b.x-a.x,b.y-a.y)
+        }
+        val search=WheatSearch(t,p)
+        val delta=start(search)
+        assertTrue(WheatSearch.aligned(delta,ScreenPan(90,-54,.92)))
+        assertFalse(WheatSearch.aligned(delta,ScreenPan(3,-3,.95)))
+        assertFalse(WheatSearch.aligned(delta,ScreenPan(0,-54,.95)))
+        val moved=fit.moved(90,-54)
+        val anchors=listOf("coop-1","sugar-mill").map{hit(it,moved)}
+        val exact=choice(p,moved)
+        val bed=WheatObservation(exact.field,List(12){WheatTile.RIPE},exact)
+        val next=search.observe(scene(90,-54),null,anchors,listOf(bed),listOf(exact))
+        assertNotNull(next.motion)
+        assertEquals(WheatMapNavigator.Step.Found(exact),next.step)
+        val wrong=WheatSearch(t,p)
+        start(wrong)
+        assertEquals(WheatSearch.Status.WRONG_WAY,wrong.observe(scene(-90,54),null,anchors,listOf(bed),listOf(exact)).status)
+        val lost=WheatSearch(t,p)
+        start(lost)
+        assertEquals(WheatMapNavigator.Step.Inspect,lost.observe(scene(90,-54),null,emptyList(),listOf(bed),listOf(exact)).step)
+    }
 }

@@ -143,6 +143,54 @@ class PrototypeDeviceTest {
         } finally { file.delete() }
     }
 
+    /** Exercise the production annotation window on our own activity. No game
+     * package, accessibility grant, MediaProjection, or game gesture is involved. */
+    private fun verifyWheatGuide() {
+        val dw=device.displayWidth;val dh=device.displayHeight
+        val target=VisibleWheatField(List(12){i->
+            OverlayPoint(307+(i%4-i/4)*28,116+(i%4+i/4)*14)
+        },4,3,56,28)
+        val bed=WheatObservation(target,List(12){if(it%4<2)WheatTile.SHOOT else WheatTile.RIPE})
+        val reading=WheatSearch.Reading(WheatMapNavigator.Step.WaitForCrop,WheatSearch.Status.NOT_READY,
+            beds=listOf(bed),selected=bed,anchors=3)
+        val baseline=BitmapFactory.decodeFile(shot("00-general-landscape").path)
+        lateinit var overlay:ScreenScanOverlay
+        val area=Rect(dw/3,dh/4,dw*2/3,dh*3/4)
+        fun changed(name:String):Double{
+            val bitmap=BitmapFactory.decodeFile(shot(name).path)
+            return try { meanDifference(baseline,bitmap,area) } finally { bitmap.recycle() }
+        }
+        try {
+            instrumentation.runOnMainSync {
+                val display=context.getSystemService(android.hardware.display.DisplayManager::class.java)!!
+                    .getDisplay(android.view.Display.DEFAULT_DISPLAY)!!
+                val ui=if(android.os.Build.VERSION.SDK_INT>=30)context.createDisplayContext(display)
+                    .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null) else context
+                overlay=ScreenScanOverlay(ui,ui.getSystemService(WindowManager::class.java)!!,true)
+                overlay.showWheat(WheatGuide("แปลง 1  ·  #4  ·  พบแปลง • รอช่องพร้อม",reading),640,360,dw,dh)
+            }
+            try {
+                assertTrue(eventually { overlay.isShown && overlay.width>0 })
+                val shown=changed("00-wheat-mixed")
+                assertTrue("The bed and tile markers must reach the display",shown>1.0)
+                instrumentation.runOnMainSync {
+                    val params=overlay.layoutParams as WindowManager.LayoutParams
+                    assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE!=0)
+                    assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE!=0)
+                    assertTrue(overlay.beforeWheatCapture())
+                }
+                SystemClock.sleep(150)
+                assertTrue("No visible markers during capture",changed("00-wheat-clean")<shown*.5)
+                instrumentation.runOnMainSync {
+                    overlay.showWheat(WheatGuide("แปลง 2  ·  #5  ·  ลากไปหาแปลง",path=listOf(
+                        OverlayPoint(255,210),OverlayPoint(381,142))),640,360,dw,dh)
+                }
+                assertTrue(eventually { changed("00-wheat-arrow")>.5 })
+            } finally { instrumentation.runOnMainSync { overlay.hide() } }
+            assertFalse(overlay.isAttachedToWindow)
+        } finally { baseline.recycle() }
+    }
+
     @Test fun generalProfiles() {
         try {
             verifyUpdateHandoff()
@@ -163,7 +211,7 @@ class PrototypeDeviceTest {
             assertTrue(eventually { device.displayWidth > device.displayHeight })
             device.waitForIdle(2_500)
             findText("เปิด W และเข้าเกม")
-            shot("00-general-landscape")
+            verifyWheatGuide()
             click("เปิด W และเข้าเกม")
             assertTrue(eventually { visibleOverlay() })
             // Pixel launchers may force portrait even after UiDevice locks rotation.
@@ -596,6 +644,19 @@ class PrototypeDeviceTest {
             assertTrue("Bubble moved", eventually { abs(bubble().visibleBounds.centerX() - first.centerX()) > 30 })
             device.setOrientationLeft()
             assertTrue("Rotated landscape", eventually { device.displayWidth > device.displayHeight && visibleOverlay() })
+            device.waitForIdle(1_000)
+            val landscapeWidth = device.displayWidth
+            fun dragBubble(fraction: Double) {
+                val start = bubble().visibleBounds
+                val x = (landscapeWidth*fraction).toInt()
+                device.swipe(start.centerX(),start.centerY(),x,device.displayHeight/2,35)
+                assertTrue("Bubble reaches $fraction across landscape", eventually {
+                    abs(bubble().visibleBounds.centerX()-x) < landscapeWidth*.07
+                })
+            }
+            dragBubble(.88)
+            shot("02-floating-landscape-right")
+            dragBubble(.16)
             shot("02-floating-landscape")
             device.setOrientationNatural()
             assertTrue("Returned to portrait", eventually { device.displayHeight > device.displayWidth && visibleOverlay() })

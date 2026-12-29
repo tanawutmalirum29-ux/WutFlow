@@ -71,6 +71,25 @@ class FloatingOverlayService : Service() {
     private var titleField: EditText? = null
     private var params: WindowManager.LayoutParams? = null
     private var geometry: OverlayBounds? = null
+    private val displays by lazy { getSystemService(DISPLAY_SERVICE) as DisplayManager }
+    // WindowContext can still report the old dimensions in the rotation callback.
+    // Reproject once the display has settled, without rebuilding on refresh-rate changes.
+    private val refreshBounds = Runnable {
+        val previous = geometry ?: return@Runnable
+        if (stopping || captureHidden || teacher != null || controlWindow == null) return@Runnable
+        val (w,h) = safeScreen()
+        if (w != previous.screenWidth || h != previous.screenHeight) showOverlay()
+    }
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                handler.removeCallbacks(refreshBounds)
+                handler.postDelayed(refreshBounds, 180L)
+            }
+        }
+    }
     private var metricsView: TextView? = null
     private var scanOverlay: ScreenScanOverlay? = null
     private val blue = OverlayPanelViews.PRIMARY
@@ -145,6 +164,7 @@ class FloatingOverlayService : Service() {
             registerReceiver(lockReceiver, filter)
         }
         registered = true
+        displays.registerDisplayListener(displayListener, handler)
         if (Build.VERSION.SDK_INT >= 29) {
             val listener = PowerManager.OnThermalStatusChangedListener { value ->
                 if (value >= PowerManager.THERMAL_STATUS_SEVERE) emergencyStop()
@@ -233,7 +253,10 @@ class FloatingOverlayService : Service() {
         handler.removeCallbacksAndMessages(null)
         detachWindow()
         stopCapture()
-        if (registered) runCatching { unregisterReceiver(lockReceiver) }
+        if (registered) {
+            displays.unregisterDisplayListener(displayListener)
+            runCatching { unregisterReceiver(lockReceiver) }
+        }
         if (Build.VERSION.SDK_INT >= 29) thermalListener?.let { listener ->
             runCatching { power.removeThermalStatusListener(listener) }
         }
@@ -336,32 +359,35 @@ class FloatingOverlayService : Service() {
 
     private fun tr(th: String, en: String) = if (appPrefs.getBoolean("thai", true)) th else en
     private fun dp(n: Int) = (overlayContext.resources.displayMetrics.density * n + .5f).toInt().coerceAtLeast(1)
-    private fun orientationKey() = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
-        "landscape" else "portrait"
-    private fun position(): OverlayPosition {
-        val key = orientationKey()
+    private fun position(key: String): OverlayPosition {
         val other = if (key == "portrait") "landscape" else "portrait"
         return OverlayPosition(
             preferences.getFloat(key + "_x", preferences.getFloat(other + "_x", .92f)),
             preferences.getFloat(key + "_y", preferences.getFloat(other + "_y", .42f))).safe()
     }
-    private fun savePosition(p: OverlayPosition) {
-        val key = orientationKey()
+    private fun savePosition(key: String, p: OverlayPosition) {
         preferences.edit().putFloat(key + "_x", p.x).putFloat(key + "_y", p.y).apply()
     }
 
+    /** Drag coordinates are in display pixels. A service's current window can
+     * be portrait-sized even while a full-screen game is already landscape. */
+    @Suppress("DEPRECATION")
     private fun safeScreen(): Pair<Int, Int> {
+        val display = displays.getDisplay(Display.DEFAULT_DISPLAY) ?: windowManager.defaultDisplay
+        val real = DisplayMetrics()
+        display.getRealMetrics(real)
         if (Build.VERSION.SDK_INT >= 30) {
-            val metrics = windowManager.currentWindowMetrics
-            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+            val metrics = windowManager.maximumWindowMetrics
+            val bars = metrics.windowInsets.getInsetsIgnoringVisibility(
                 WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            return (metrics.bounds.width() - insets.left - insets.right).coerceAtLeast(1) to
-                (metrics.bounds.height() - insets.top - insets.bottom).coerceAtLeast(1)
+            return (real.widthPixels - bars.left - bars.right).coerceAtLeast(1) to
+                (real.heightPixels - bars.top - bars.bottom).coerceAtLeast(1)
         }
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getMetrics(metrics)
-        return metrics.widthPixels.coerceAtLeast(1) to metrics.heightPixels.coerceAtLeast(1)
+        val usable = DisplayMetrics()
+        display.getMetrics(usable)
+        if ((usable.widthPixels > usable.heightPixels) != (real.widthPixels > real.heightPixels))
+            return real.widthPixels to real.heightPixels
+        return usable.widthPixels.coerceAtLeast(1) to usable.heightPixels.coerceAtLeast(1)
     }
 
     private fun detachWindow() {
@@ -441,7 +467,7 @@ class FloatingOverlayService : Service() {
         val width = min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
         val height = min(screenHeight, dp(if (expanded) listOf(382, 416, 456)[scale] else bubble))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
-        var p = position()
+        var p = position(bounds.orientationKey)
         if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
         val point = bounds.project(p)
         val layout = WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -628,7 +654,7 @@ class FloatingOverlayService : Service() {
                 content.line(button(tr("เริ่ม","Start"),OverlayPanelViews.ACCENT){
                     startHarvest(HarvestMode.WHEAT_LOOP)
                 }.withIcon(R.drawable.ic_play).apply{isEnabled=(reap||sow)&&selected!=null&&harvest==null})
-                content.note(tr("เทียบจุดอ้างอิงกับผัง เลื่อนหาแปลงที่เลือก เกี่ยว–ปลูก–รอ 2 นาทีเมื่อเปิดทั้งคู่","Match landmarks, move to the selected bed, harvest, sow and wait two minutes with both switches enabled."))
+                content.note(tr("กรอบฟ้า = จุดอ้างอิง • เหลือง = แปลงที่พบ • เขียว = แปลงที่เลือก • ลูกศร = ทิศลากจอ","Blue = landmark • Gold = detected bed • Green = selected bed • Arrow = drag direction"))
                 if(!HarvestAccess.connected)content.line(button(tr("ตั้งค่าสิทธิ์","Permissions"),muted){openMain()})
             }
             else-> content.line(button(tr("เก็บเกี่ยวผลผลิต","Harvest crops"),OverlayPanelViews.ACCENT){menu.edit(OverlayEditor.HARVEST);showOverlay()})
@@ -980,6 +1006,10 @@ class FloatingOverlayService : Service() {
         var dragged = false
         view.setOnTouchListener { v, event ->
             val current = params ?: return@setOnTouchListener false
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                val (w,h) = safeScreen()
+                geometry = OverlayBounds(w,h,current.width,current.height)
+            }
             val bounds = geometry ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -987,25 +1017,28 @@ class FloatingOverlayService : Service() {
                     originX = current.x; originY = current.y
                     dragged = false; true
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downX; val dy = event.rawY - downY
-                    if (abs(dx) > slop || abs(dy) > slop) dragged = true
-                    if (dragged) {
-                        val point = bounds.clamp(originX + dx.toInt(), originY + dy.toInt())
-                        current.x = point.x; current.y = point.y
-                        updateLayout(current)
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    // Some remote touch streams coalesce the last MOVE into UP.
+                    val released = event.actionMasked == MotionEvent.ACTION_UP
+                    if (event.actionMasked != MotionEvent.ACTION_CANCEL) {
+                        val dx = event.rawX - downX; val dy = event.rawY - downY
+                        if (abs(dx) > slop || abs(dy) > slop) dragged = true
+                        if (dragged) {
+                            val point = bounds.clamp(originX + dx.toInt(), originY + dy.toInt())
+                            current.x = point.x; current.y = point.y
+                        }
                     }
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (dragged) {
-                        var p = bounds.normalize(OverlayPoint(current.x, current.y), position())
-                        if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
-                        savePosition(p)
-                        val point = bounds.project(p)
-                        current.x = point.x; current.y = point.y
+                        if (event.actionMasked != MotionEvent.ACTION_MOVE) {
+                            val key = bounds.orientationKey
+                            var p = bounds.normalize(OverlayPoint(current.x, current.y), position(key))
+                            if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
+                            savePosition(key, p)
+                            val point = bounds.project(p)
+                            current.x = point.x; current.y = point.y
+                        }
                         updateLayout(current)
-                    } else if (event.actionMasked == MotionEvent.ACTION_UP) v.performClick()
+                    } else if (released) v.performClick()
                     true
                 }
                 else -> true
@@ -1052,6 +1085,17 @@ class FloatingOverlayService : Service() {
                 if(!expanded)(currentView as? android.widget.Button)?.text="■\n"+message
             }
         }
+        internal fun wheatFrame(request:HarvestRequest,guide:WheatGuide,fw:Int,fh:Int,dw:Int,dh:Int){
+            active?.takeIf{!it.stopping && it.harvest===request && request.mode==HarvestMode.WHEAT_LOOP}?.apply {
+                if(captureHidden || !HarvestAccess.foreground()){scanOverlay?.hide();return}
+                val view=scanOverlay ?: ScreenScanOverlay(overlayContext,windowManager,thai).also{scanOverlay=it}
+                try { view.showWheat(guide,fw,fh,dw,dh) } catch (_:RuntimeException){emergencyStop()}
+            }
+        }
+        internal fun prepareWheatCapture(request:HarvestRequest):Boolean =
+            active?.takeIf{!it.stopping && it.harvest===request && request.mode==HarvestMode.WHEAT_LOOP}
+                ?.scanOverlay?.beforeWheatCapture()==true
+
         internal fun hideScanAnnotations(request: HarvestRequest) {
             active?.takeIf { !it.stopping && it.harvest===request }?.scanOverlay?.hide()
         }

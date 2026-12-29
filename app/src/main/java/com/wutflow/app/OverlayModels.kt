@@ -11,7 +11,8 @@ data class OverlayPosition(val x: Float = .92f, val y: Float = .42f) {
 
 data class OverlayPoint(val x: Int, val y: Int)
 
-class OverlayBounds(screenWidth: Int, screenHeight: Int, windowWidth: Int, windowHeight: Int) {
+class OverlayBounds(val screenWidth: Int, val screenHeight: Int, windowWidth: Int, windowHeight: Int) {
+    val orientationKey get() = if (screenWidth > screenHeight) "landscape" else "portrait"
     private val maxX = (screenWidth - windowWidth).coerceAtLeast(0)
     private val maxY = (screenHeight - windowHeight).coerceAtLeast(0)
     fun clamp(x: Int, y: Int) = OverlayPoint(x.coerceIn(0, maxX), y.coerceIn(0, maxY))

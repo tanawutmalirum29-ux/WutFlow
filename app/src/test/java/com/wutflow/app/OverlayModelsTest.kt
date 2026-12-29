@@ -14,6 +14,20 @@ class OverlayModelsTest {
         assertEquals(original.x, reprojected.x, .001f)
         assertEquals(original.y, reprojected.y, .001f)
     }
+    @Test fun landscapeBubbleAndExpandedPanelReachRightEdgeAndKeepTheirOrientationKey() {
+        val portrait = OverlayBounds(720,1280,84,84)
+        val bubble = OverlayBounds(1280,720,84,84)
+        val panel = OverlayBounds(1280,720,474,624)
+        assertEquals("portrait",portrait.orientationKey)
+        assertEquals("landscape",bubble.orientationKey)
+        val right = bubble.clamp(1300,350)
+        assertEquals(1196,right.x)
+        val saved = bubble.normalize(right)
+        assertEquals(806,panel.project(saved).x)
+        assertEquals(right.x,bubble.project(panel.normalize(panel.project(saved))).x)
+        assertEquals(1196,bubble.project(bubble.dock(saved)).x)
+        assertEquals(0,bubble.clamp(-10,350).x)
+    }
     @Test fun oversizedPanelClampsAndPreservesStoredPosition() {
         val bounds = OverlayBounds(400, 200, 420, 300)
         val old = OverlayPosition(.1f, .9f)
