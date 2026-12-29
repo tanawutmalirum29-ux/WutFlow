@@ -47,6 +47,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
 
     fun observe(f:HarvestFrame,mask:ScanBox?,matches:List<ScanMatch>,beds:List<WheatObservation>,
                 picker:ScanBox?=CameraPanSafety.picker(f,mask),
+                controls:ScanBox?=mask,
                 choose:(List<WheatObservation>)->List<WheatBedChoice>):Reading {
         // A confirmed tool picker can consume the gesture and make landmarks
         // disappear. Close it only by tapping verified bare grass outside it.
@@ -59,7 +60,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             if(dismissals>=2)return Reading(WheatMapNavigator.Step.Inspect,Status.PICKER_BLOCKED)
             val obstacles=matches.map{it.box}+beds.map{it.box}+avoid+dismissAvoid+
                 CameraPanSafety.mappedObstacles(template,registration,f)
-            val point=CameraPanSafety.dismissPoint(f,mask,obstacles,picker)
+            val point=CameraPanSafety.dismissPoint(f,controls,obstacles,picker)
                 ?:return Reading(WheatMapNavigator.Step.Inspect,Status.PICKER_BLOCKED)
             dismissals++;menuWait=0
             dismissAvoid+=CameraPanSafety.failedStart(f,point)
@@ -170,7 +171,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 }
                 val blocked = matches.map { it.box } + beds.map { it.box } + avoid +
                     CameraPanSafety.mappedObstacles(template,fit,f)
-                val pinch = FarmCamera.pinch(f,mask,blocked,zoom)
+                val pinch = FarmCamera.pinch(f,controls,blocked,zoom)
                 if (pinch!=null) {
                     zooms++
                     zoomIn=zoom
@@ -209,10 +210,10 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                     m.box.sameObject(choice.field.bounds()))
             }
         }
-        var step=WheatMapNavigator.decide(f,mask,target,fit,choices,matches,visible,
+        var step=WheatMapNavigator.decide(f,controls,target,fit,choices,matches,visible,
             avoid+CameraPanSafety.mappedObstacles(template,fit,f))
         if(fit==null && missed>=4 && bearingFrames>=2 && seen.isNotEmpty()){
-            step=WheatMapNavigator.explore(f,mask,template,target,matches,beds,probes,avoid)
+            step=WheatMapNavigator.explore(f,controls,template,target,matches,beds,probes,avoid)
         }
         val status=when(step){
             WheatMapNavigator.Step.Inspect->when {

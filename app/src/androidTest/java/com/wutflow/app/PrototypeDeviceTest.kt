@@ -297,7 +297,9 @@ class PrototypeDeviceTest {
             assertFalse(device.hasObject(By.textContains("12 ช่อง")))
             shot("00-planting-plots")
             plotSwitch().click()
-            assertTrue(eventually { plotSwitch().isChecked })
+            assertTrue("The saved switch was re-rendered on",
+                device.wait(Until.hasObject(By.desc("เปิดใช้งาน แปลง 1").checked(true)), 8000))
+            device.waitForIdle(1000)
             click("แปลง 1")
             findText("ยังไม่มีพืช • AI จะข้ามแปลงนี้")
             assertFalse(device.hasObject(By.text("เปิดใช้งาน · 12 ช่อง")))
@@ -844,6 +846,28 @@ class PrototypeDeviceTest {
             val uri = requireNotNull(movie.finish())
             saved = uri
             assertNull(movie.finish())
+            assertEquals("media", uri.authority)
+            val videos = android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            val columns = mutableListOf("_display_name", "mime_type", "_size", "bucket_display_name")
+            val modern = android.os.Build.VERSION.SDK_INT >= 29
+            if (modern) columns.addAll(listOf("relative_path", "is_pending")) else columns.add("_data")
+            // Query the public collection, not a private file or just the returned URI.
+            val query = context.contentResolver.query(videos, columns.toTypedArray(), "_id = ?",
+                arrayOf(requireNotNull(uri.lastPathSegment)), null)
+            requireNotNull(query).use { row ->
+                assertTrue("Gallery contains a single video", row.count == 1 && row.moveToFirst())
+                assertTrue(row.getString(0).startsWith("WutFlow-") && row.getString(0).endsWith(".mp4"))
+                assertEquals("video/mp4", row.getString(1))
+                assertTrue(row.getLong(2) > 0)
+                assertEquals("WutFlow", row.getString(3))
+                if (modern) {
+                    assertEquals("Movies/WutFlow", row.getString(4).trimEnd('/'))
+                    assertEquals("Visible item, not pending", 0, row.getInt(5))
+                } else {
+                    assertTrue(row.getString(4).endsWith("/Movies/WutFlow/" + row.getString(0)))
+                }
+                File(evidence, "movie-gallery.txt").writeText("API ${android.os.Build.VERSION.SDK_INT} • Movies/WutFlow • ${row.getString(1)} • ${row.getLong(2)} bytes")
+            }
             val reader = android.media.MediaMetadataRetriever()
             try {
                 reader.setDataSource(context,uri)
@@ -879,6 +903,54 @@ class PrototypeDeviceTest {
         }
     }
 
+    /** The production panel remains attached while the layer behind it is
+     * sampled. Compare real compositor pixels, then use the same control. */
+    @androidx.annotation.RequiresApi(29)
+    private fun verifyThroughPanel(reference: File, overlaid: File, bounds: Rect) {
+        lateinit var panel: LiveControlWindow
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val token = controlWindow()
+        assertTrue(eventually {
+            var started = false
+            instrumentation.runOnMainSync {
+                panel = android.view.inspector.WindowInspector.getGlobalWindowViews()
+                    .filterIsInstance<LiveControlWindow>().single()
+                started = panel.sample { latch.countDown() }
+            }
+            started
+        })
+        val sample = try {
+            assertTrue("Received callback for transparent frame", latch.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            shot("04-vision-under-w")
+        } finally {
+            instrumentation.runOnMainSync { panel.restore() }
+        }
+        device.waitForIdle(1000)
+        val restored = shot("04-restored-w")
+        val back = BitmapFactory.decodeFile(reference.path)
+        val over = BitmapFactory.decodeFile(overlaid.path)
+        val clean = BitmapFactory.decodeFile(sample.path)
+        val again = BitmapFactory.decodeFile(restored.path)
+        try {
+            val underlying = meanDifference(back, clean, bounds)
+            val controls = meanDifference(over, clean, bounds)
+            val restoredDifference = meanDifference(over, again, bounds)
+            File(evidence, "under-w.txt").writeText("Background MAE $underlying, panel MAE $controls, restored MAE $restoredDifference")
+            assertTrue("Background visible through W", underlying < controls && controls > 8)
+            assertTrue("Panel restored on the same page", restoredDifference < controls)
+        } finally { back.recycle(); over.recycle(); clean.recycle(); again.recycle() }
+        assertEquals(token, controlWindow())
+        assertEquals(bounds, panelHandle().visibleBounds)
+        // A cancelled sample must never ask the reader for a late frame.
+        val late = java.util.concurrent.atomic.AtomicBoolean()
+        instrumentation.runOnMainSync {
+            assertTrue(panel.sample { late.set(true) })
+            panel.restore()
+        }
+        SystemClock.sleep(140)
+        assertFalse("No capture after cancelling", late.get())
+    }
+
     @Test fun captureWithoutOverlay() {
         try {
             device.setOrientationNatural()
@@ -908,6 +980,7 @@ class PrototypeDeviceTest {
             val header = panelHandle()
             val headerRect = Rect(header.visibleBounds)
             val overlaid = shot("04-overlay-on-target")
+            if (android.os.Build.VERSION.SDK_INT >= 29) verifyThroughPanel(reference, overlaid, headerRect)
             val store = CaptureStore(context)
             val before = store.captureFiles().size
             capture.click()

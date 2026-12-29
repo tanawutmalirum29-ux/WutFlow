@@ -36,6 +36,7 @@ import kotlin.math.roundToInt
 class CaptureConsentActivity : Activity() {
     companion object {
         private const val REQUEST = 418
+        private const val WRITE_MOVIE = 419
         const val EXTRA_FROM_OVERLAY = "wutflow.capture.fromOverlay"
         const val EXTRA_TEACH = "wutflow.capture.teach"
         const val EXTRA_HARVEST = "wutflow.capture.harvest"
@@ -107,6 +108,35 @@ class CaptureConsentActivity : Activity() {
             return
         }
         FloatingOverlayService.suspendForCapture(this)
+        if (live && FloatingOverlayService.harvestRequest()?.record == true && GameRecording.needsGalleryPermission(this)) {
+            requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), WRITE_MOVIE)
+            return
+        }
+        requestProjection()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != WRITE_MOVIE) return
+        if (!overlayConsentValid() || !ScreenCaptureService.isConsentPending(leaseToken) ||
+            FloatingOverlayService.harvestRequest()?.record != true) {
+            releaseConsent()
+            closeConsent()
+            return
+        }
+        if (GameRecording.needsGalleryPermission(this)) {
+            val message = if (FloatingOverlayService.harvestRequest()?.thai != false)
+                "อนุญาตให้บันทึกในแกลเลอรี หรือเอาติ๊กอัดหน้าจอออก"
+                else "Allow gallery storage or turn off recording."
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            releaseConsent()
+            closeConsent()
+            return
+        }
+        requestProjection()
+    }
+
+    private fun requestProjection() {
         try {
             val manager = requireNotNull(getSystemService(MediaProjectionManager::class.java))
             val request = if (Build.VERSION.SDK_INT >= 34) {
@@ -594,9 +624,8 @@ class ScreenCaptureService : Service() {
         writer.execute {
             val uri = movie.finish()
             if (uri != null) GameRecording.remember(app,uri)
-            val where = if (Build.VERSION.SDK_INT >= 29) "Movies/WutFlow" else "WutFlow"
             val msg = if (uri != null) {
-                if (thai) "บันทึกวิดีโอใน $where แล้ว • แชร์ได้จาก W" else "Video saved in $where • share from W"
+                if (thai) "บันทึกลงแกลเลอรี • อัลบั้ม WutFlow แล้ว" else "Saved to gallery • WutFlow album"
             } else if (thai) "บันทึกวิดีโอไม่ได้หรือคลิปสั้นเกินไป" else "Video unavailable or too short"
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(app,msg,Toast.LENGTH_LONG).show()

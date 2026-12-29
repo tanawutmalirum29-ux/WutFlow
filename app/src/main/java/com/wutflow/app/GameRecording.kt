@@ -12,7 +12,6 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.view.Surface
-import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -25,6 +24,7 @@ internal class GameRecording(private val context: Context, private val width: In
     private var output: ParcelFileDescriptor? = null
     private var destination: Uri? = null
     private var legacy: File? = null
+    private var name = ""
     private var started = false
     private var done = false
     private var input: Surface? = null
@@ -34,25 +34,27 @@ internal class GameRecording(private val context: Context, private val width: In
     fun start(onError: () -> Unit) {
         check(!started && !done)
         try {
-            val name = "WutFlow-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()) + ".mp4"
-            val uri = if (Build.VERSION.SDK_INT >= 29) {
+            name = "WutFlow-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()) + ".mp4"
+            val descriptor = if (Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply {
                     put(MediaStore.Video.Media.DISPLAY_NAME, name)
                     put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                     put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/WutFlow")
                     put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
-                requireNotNull(context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values))
+                val uri = requireNotNull(context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values))
+                destination = uri
+                requireNotNull(context.contentResolver.openFileDescriptor(uri, "rw"))
             } else {
-                val folder = File(requireNotNull(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)), "WutFlow")
+                // API 26–28 has no IS_PENDING. Hide the incomplete file from
+                // gallery scanners until stop() and metadata validation succeed.
+                check(!needsGalleryPermission(context))
+                val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "WutFlow")
                 check(folder.isDirectory || folder.mkdirs())
-                val file = File(folder, name)
+                val file = File.createTempFile(".wutflow-", ".pending", folder)
                 legacy = file
-                check(file.createNewFile())
-                FileProvider.getUriForFile(context, context.packageName + ".movies", file)
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE)
             }
-            destination = uri
-            val descriptor = requireNotNull(context.contentResolver.openFileDescriptor(uri, "rw"))
             output = descriptor
             val recorder = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else MediaRecorder()
             encoder = recorder
@@ -95,36 +97,60 @@ internal class GameRecording(private val context: Context, private val width: In
         runCatching { recorder?.release() }
         runCatching { output?.close() }
         output = null
-        val uri = destination
-        val published = ok && uri != null && runCatching {
-            val checkVideo = MediaMetadataRetriever()
-            try {
-                checkVideo.setDataSource(context, uri)
-                check(checkVideo.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes")
-            } finally { checkVideo.release() }
-            if (Build.VERSION.SDK_INT >= 29) {
-                val ready = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                check(context.contentResolver.update(uri, ready, null, null) == 1)
-            }
-        }.isSuccess
-        if (!published) {
+        val published = if (ok) runCatching { publishToGallery() }.getOrNull() else null
+        if (published == null) {
             runCatching {
-                if (legacy != null) legacy?.delete()
-                else if (uri != null) context.contentResolver.delete(uri,null,null)
+                legacy?.delete()
+                destination?.let { context.contentResolver.delete(it,null,null) }
             }
-            return null
         }
-        return uri
+        return published
+    }
+
+    @Suppress("DEPRECATION")
+    private fun publishToGallery(): Uri {
+        val reader = MediaMetadataRetriever()
+        val duration = try {
+            if (Build.VERSION.SDK_INT >= 29) reader.setDataSource(context, requireNotNull(destination))
+            else reader.setDataSource(requireNotNull(legacy).absolutePath)
+            check(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes")
+            requireNotNull(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
+        } finally { reader.release() }
+        check(duration > 0)
+        if (Build.VERSION.SDK_INT >= 29) {
+            val uri = requireNotNull(destination)
+            val ready = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+            check(context.contentResolver.update(uri, ready, null, null) == 1)
+            return uri
+        }
+        val staged = requireNotNull(legacy)
+        val clip = File(staged.parentFile, name)
+        check(!clip.exists() && staged.renameTo(clip))
+        legacy = clip
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DATA, clip.absolutePath)
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.TITLE, name.removeSuffix(".mp4"))
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.SIZE, clip.length())
+            put(MediaStore.Video.Media.DATE_TAKEN, clip.lastModified())
+            put(MediaStore.Video.Media.DURATION, duration)
+            put(MediaStore.Video.Media.WIDTH, width)
+            put(MediaStore.Video.Media.HEIGHT, height)
+        }
+        return requireNotNull(context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values))
     }
 
     companion object {
         private const val PREFS = "local-movies"
+        fun needsGalleryPermission(context: Context): Boolean =
+            Build.VERSION.SDK_INT < 29 && context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
         fun remember(context: Context, uri: Uri) {
             context.getSharedPreferences(PREFS,0).edit().putString("last",uri.toString()).apply()
         }
         fun last(context: Context): Uri? = context.getSharedPreferences(PREFS,0).getString("last",null)
-            ?.let(Uri::parse)?.takeIf { it.scheme=="content" &&
-                (it.authority=="media" || it.authority==context.packageName+".movies") }
+            ?.let(Uri::parse)?.takeIf { it.scheme=="content" && it.authority=="media" }
 
         /** Only opens the Android chooser after a user taps Share. */
         fun chooser(uri: Uri, title: String): Intent {
@@ -138,6 +164,3 @@ internal class GameRecording(private val context: Context, private val width: In
         }
     }
 }
-
-/** Separate from the APK update provider. Only used on API 26–28. */
-class MovieFileProvider : FileProvider()
