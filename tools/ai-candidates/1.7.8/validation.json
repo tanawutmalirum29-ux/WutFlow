@@ -1,0 +1,19 @@
+{
+  "action_scope": "read-only; no crop actions",
+  "added_review_vectors": 72,
+  "base_ai_version": "1.7.7",
+  "candidate_ai_version": "1.7.8",
+  "classes": 54,
+  "existing_nonbean_margin_regressions": 0,
+  "held_out_before": 31,
+  "held_out_pass": 36,
+  "held_out_regions": 36,
+  "independent_held_out_photo": 1,
+  "merged_review_vectors": 1984,
+  "minimum_margin": 0.1169,
+  "minimum_similarity": 0.9463,
+  "negative_false_accepts": 0,
+  "negative_regions": 18,
+  "source": "three camera views of previously user-labelled black bean with natural clouds; only two used in training",
+  "training_photos": 2
+}
