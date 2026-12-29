@@ -1,0 +1,29 @@
+{
+  "action_scope": "read-only landmark, no new gameplay action",
+  "added_review_vectors": 28,
+  "base_ai_version": "1.7.4",
+  "candidate_ai_version": "1.7.5",
+  "existing_review_vectors_stolen": 0,
+  "farmhouse_slot": {
+    "h": 1.55,
+    "id": "building.farmhouse",
+    "name": "บ้านกลาง",
+    "slot": "farmhouse",
+    "w": 1.65,
+    "x": 0.93,
+    "y": -1.8
+  },
+  "geometry_source": "real medium-zoom image: order board and barn; close zoom cross-check",
+  "held_out_pass": 14,
+  "held_out_regions": 14,
+  "minimum_margin": 0.2094,
+  "minimum_similarity": 0.9597,
+  "negative_false_accepts": 0,
+  "negative_regions": 22,
+  "source": "three user-confirmed real game images; two trained, one held out; close and medium zoom",
+  "whole_screen_existing_proposals": 0,
+  "whole_screen_patched_proposals_images": 3,
+  "whole_screen_patched_min_best_similarity": 0.9655,
+  "whole_screen_patched_min_best_iou": 0.88,
+  "scope_note": "Two training images plus one independent user photo held out; app needs farmhouse-specific proposal for startup zoom. No raw images are committed."
+}
