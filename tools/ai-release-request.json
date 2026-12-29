@@ -1,7 +1,1 @@
-{
-  "version": "1.6.10",
-  "base_version": "1.6.9",
-  "min_app_version_code": 34,
-  "database_version": "1.6.10",
-  "reviewed": ["soybean-salad-cloud.wfai"]
-}
+{"version":"1.7.0","base_version":"1.6.10","min_app_version_code":34,"database_version":"1.7.0","reviewed":["barn-reviewed.wfai"]}
