@@ -1,0 +1,231 @@
+{
+  "points": [
+    {
+      "h": 1.27,
+      "id": "animal.chicken",
+      "name": "เล้าไก่ 1",
+      "slot": "coop-1",
+      "w": 1.48,
+      "x": 0.0,
+      "y": 0.0
+    },
+    {
+      "h": 1.27,
+      "id": "animal.chicken",
+      "name": "เล้าไก่ 2",
+      "slot": "coop-2",
+      "w": 1.48,
+      "x": 0.89,
+      "y": 0.47
+    },
+    {
+      "h": 1.27,
+      "id": "animal.chicken",
+      "name": "เล้าไก่ 3",
+      "slot": "coop-3",
+      "w": 1.48,
+      "x": 1.78,
+      "y": 0.94
+    },
+    {
+      "h": 1.1,
+      "id": "machine.bakery",
+      "name": "เตาอบ",
+      "slot": "bakery",
+      "w": 1.27,
+      "x": 2.15,
+      "y": -0.18
+    },
+    {
+      "h": 1.4,
+      "id": "building.silo",
+      "name": "ยุ้งฉาง",
+      "slot": "silo",
+      "w": 0.7,
+      "x": 3.76,
+      "y": -1.02
+    },
+    {
+      "h": 0.9,
+      "id": "machine.sugar_mill",
+      "name": "เครื่องคั้นอ้อย",
+      "slot": "sugar-mill",
+      "w": 0.73,
+      "x": 0.37,
+      "y": 1.45
+    },
+    {
+      "h": 0.93,
+      "id": "machine.popcorn_pot",
+      "name": "เตาป๊อปคอน",
+      "slot": "popcorn-pot",
+      "w": 1.13,
+      "x": 3.05,
+      "y": 2.7
+    },
+    {
+      "h": 1.55,
+      "id": "machine.dairy",
+      "name": "โรงผลิตนม",
+      "slot": "dairy",
+      "w": 2.02,
+      "x": 3.62,
+      "y": 1.56
+    },
+    {
+      "h": 1.01,
+      "id": "plot.field",
+      "name": "แปลง 1",
+      "slot": "field-01",
+      "w": 1.99,
+      "x": -0.94,
+      "y": 0.85
+    },
+    {
+      "h": 0.98,
+      "id": "plot.field",
+      "name": "แปลง 2",
+      "slot": "field-02",
+      "w": 1.96,
+      "x": -2.07,
+      "y": 1.42
+    },
+    {
+      "h": 1.0,
+      "id": "plot.field",
+      "name": "แปลง 3",
+      "slot": "field-03",
+      "w": 1.97,
+      "x": -0.67,
+      "y": 2.14
+    },
+    {
+      "h": 0.99,
+      "id": "plot.field",
+      "name": "แปลง 4",
+      "slot": "field-04",
+      "w": 1.96,
+      "x": 1.89,
+      "y": 2.28
+    },
+    {
+      "h": 1.0,
+      "id": "plot.field",
+      "name": "แปลง 5",
+      "slot": "field-05",
+      "w": 1.97,
+      "x": 0.76,
+      "y": 2.84
+    },
+    {
+      "h": 0.99,
+      "id": "plot.field",
+      "name": "แปลง 6",
+      "slot": "field-06",
+      "w": 1.97,
+      "x": 2.18,
+      "y": 3.57
+    },
+    {
+      "h": 0.56,
+      "id": "plot.field",
+      "name": "แปลง 7",
+      "slot": "field-07",
+      "w": 1.4,
+      "x": 4.45,
+      "y": 3.49
+    },
+    {
+      "h": 0.99,
+      "id": "plot.field",
+      "name": "แปลง 8",
+      "slot": "field-08",
+      "w": 1.98,
+      "x": 3.59,
+      "y": 4.27
+    },
+    {
+      "h": 0.84,
+      "id": "machine.salad_bar",
+      "name": "สลัดบาร์",
+      "slot": "salad-bar",
+      "w": 1.01,
+      "x": 5.9,
+      "y": 4.0
+    },
+    {
+      "h": 1.45,
+      "id": "animal.cow",
+      "name": "คอกวัว 1",
+      "slot": "cow-1",
+      "w": 2.44,
+      "x": -4.93,
+      "y": -0.48
+    },
+    {
+      "h": 1.43,
+      "id": "animal.cow",
+      "name": "คอกวัว 2",
+      "slot": "cow-2",
+      "w": 2.52,
+      "x": -3.75,
+      "y": 0.13
+    },
+    {
+      "h": 1.46,
+      "id": "animal.cow",
+      "name": "คอกวัว 3",
+      "slot": "cow-3",
+      "w": 2.49,
+      "x": -2.58,
+      "y": -0.44
+    },
+    {
+      "h": 0.86,
+      "id": "building.board",
+      "name": "ป้ายคำสั่งซื้อ",
+      "slot": "order-board",
+      "w": 0.69,
+      "x": -0.64,
+      "y": -1.16
+    },
+    {
+      "h": 1.62,
+      "id": "building.barn",
+      "name": "โรงนา",
+      "slot": "barn",
+      "w": 1.62,
+      "x": 2.34,
+      "y": -1.57
+    },
+    {
+      "h": 0.83,
+      "id": "building.workbench",
+      "name": "โต๊ะทำงานช่าง",
+      "slot": "workbench",
+      "w": 0.88,
+      "x": -2.27,
+      "y": 3.43
+    },
+    {
+      "h": 1.55,
+      "id": "building.farmhouse",
+      "name": "บ้านกลาง",
+      "slot": "farmhouse",
+      "w": 1.65,
+      "x": 0.93,
+      "y": -1.8
+    },
+    {
+      "h": 0.9,
+      "id": "machine.sushi_bar",
+      "name": "ซูชิบาร์",
+      "slot": "sushi-bar",
+      "w": 1.03,
+      "x": 4.56,
+      "y": 2.37
+    }
+  ],
+  "schema": 1,
+  "version": "1.7.9"
+}

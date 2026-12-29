@@ -1,0 +1,15 @@
+{
+  "added_review_vectors": 32,
+  "base": "1.7.8",
+  "classes": 54,
+  "existing_noncorn_margin_regressions": 0,
+  "heldout_after": 14,
+  "heldout_before": 5,
+  "heldout_total": 15,
+  "negative_false_accepts": 0,
+  "negative_total": 10,
+  "source": "two frames of mature corn in user-provided real 0.12.0 recording, other timestamps held out (same recording)",
+  "target": "1.7.9",
+  "threshold_unchanged": true,
+  "total_review_vectors": 2016
+}
