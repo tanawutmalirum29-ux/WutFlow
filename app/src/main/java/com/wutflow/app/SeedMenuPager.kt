@@ -1,0 +1,148 @@
+package com.wutflow.app
+
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.roundToInt
+
+/** Native seed-menu navigation, not a generic orange-button clicker. A pair of
+ * opposed chevrons and a row of page rings with one filled dot are required. */
+internal object SeedMenuPager {
+    data class Page(val back:OverlayPoint,val page:Int,val area:ScanBox,val diameter:Int) {
+        fun stable(other:Page)=page==other.page &&
+            abs(back.x-other.back.x)+abs(back.y-other.back.y)<=maxOf(5,diameter/8)
+    }
+    private fun white(c:Int)=(c shr 16 and 255)>218 && (c shr 8 and 255)>211 && (c and 255)>165
+    private fun orange(c:Int):Boolean {
+        val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+        return r>220 && g in 115..214 && b<100 && r-g>40 && g-b>65
+    }
+    // Normalized double-chevron face, sampled above its coloured circular rim.
+    // Both directions must independently pass and disagree with the other.
+    private val leftPattern=listOf("00011000110000","00111001100001","00110011100000",
+        "01110011100000","00110001100000","00011001110000")
+    private val rightPattern=listOf("00011001110010","10001100110010","00001110011000",
+        "00001110111000","00001100111000","00011001110000")
+    private fun arrow(f:HarvestFrame,b:ScanBox,pattern:List<String>):Double {
+        var best=0.0
+        for(dy in listOf(-.06,0.0,.06))for(dx in listOf(-.04,0.0,.04)) {
+            var hit=0;var positives=0;var yes=0;var no=0;var negatives=0
+            for(j in pattern.indices)for(i in 1..12) {
+                val x=(b.x+b.w*((i+.5)/14+dx)).roundToInt()
+                val y=(b.y+b.w*(-.16+(j+1.5)/12*.98+dy)).roundToInt()
+                if(x !in 0 until f.w || y !in 0 until f.h)continue
+                val target=pattern[j][i]=='1';val actual=white(f.rgb[y*f.w+x])
+                if(target){positives++;if(actual)yes++}else{negatives++;if(!actual)no++}
+                if(target==actual)hit++
+            }
+            if(positives>0 && negatives>0 && yes.toDouble()/positives>=.69 && no.toDouble()/negatives>=.67)
+                best=maxOf(best,hit.toDouble()/(positives+negatives))
+        }
+        return best
+    }
+    private data class Button(val box:ScanBox,val left:Boolean) {
+        val cx get()=box.x+box.w/2
+        val cy get()=box.y+(box.w*.30).roundToInt()
+    }
+    private data class Dot(val x:Int,val y:Int,val filled:Boolean,val score:Int)
+    private fun buttons(f:HarvestFrame,p:OverlayPoint,tile:Int,mask:ScanBox?):List<Button> {
+        val l=maxOf(0,p.x-tile*8);val r=minOf(f.w,p.x+tile*8)
+        val t=maxOf(0,p.y-tile*4);val bottom=minOf(f.h,p.y+tile*4)
+        val w=r-l;val h=bottom-t
+        if(w<=0 || h<=0)return emptyList()
+        val marks=BooleanArray(w*h){i->orange(f.rgb[(t+i/w)*f.w+l+i%w])}
+        val queue=IntArray(marks.size);val out=mutableListOf<Button>()
+        for(i in marks.indices){
+            if(!marks[i])continue
+            marks[i]=false;queue[0]=i;var head=0;var tail=1
+            var x0=i%w;var x1=x0;var y0=i/w;var y1=y0
+            while(head<tail){
+                val j=queue[head++];val x=j%w;val y=j/w
+                x0=minOf(x0,x);x1=maxOf(x1,x);y0=minOf(y0,y);y1=maxOf(y1,y)
+                fun push(k:Int){if(marks[k]){marks[k]=false;queue[tail++]=k}}
+                if(x>0)push(j-1);if(x<w-1)push(j+1);if(y>0)push(j-w);if(y<h-1)push(j+w)
+            }
+            val bw=x1-x0+1;val bh=y1-y0+1
+            if(bw !in maxOf(20,(tile*.46).roundToInt())..(tile*1.18).roundToInt() ||
+                bh.toDouble()/bw !in .60..1.15 || tail<bw*bh*.27)continue
+            val b=ScanBox(l+x0,t+y0,bw,bh)
+            val guarded=ScanBox(b.x-bw/5,b.y-bw/4,bw+bw*2/5,bh+bw/2)
+            if(!guarded.fits(f.w,f.h) || mask?.overlaps(guarded)==true)continue
+            val a=arrow(f,b,leftPattern);val z=arrow(f,b,rightPattern)
+            if(maxOf(a,z)<.75 || abs(a-z)<.08)continue
+            out+=Button(b,a>z)
+        }
+        return out
+    }
+    private fun dots(f:HarvestFrame,a:Button,b:Button,mask:ScanBox?):List<Dot> {
+        val w=(a.box.w+b.box.w)/2;val cy=(a.cy+b.cy)/2
+        val left=a.cx+(w*.70).roundToInt();val right=b.cx-(w*.70).roundToInt()
+        if(right<=left)return emptyList()
+        val region=ScanBox(left-w/4,cy-w/3,right-left+w/2,w*2/3)
+        if(mask?.overlaps(region)==true || !region.fits(f.w,f.h))return emptyList()
+        val raw=mutableListOf<Dot>()
+        for(x in left..right) for(y in cy-maxOf(2,w/12)..cy+maxOf(2,w/12)) {
+            var best=0
+            for(scale in listOf(.18,.20,.22)){
+                val radius=w*scale
+                val count=(0 until 12).count { i ->
+                    val px=(x+radius*cos(i*Math.PI/6)).roundToInt();val py=(y+radius*sin(i*Math.PI/6)).roundToInt()
+                    white(f.rgb[py*f.w+px])
+                }
+                best=maxOf(best,count)
+            }
+            if(best<10)continue
+            val d=maxOf(2,w/16)
+            val inner=listOf(0 to 0,d to 0,-d to 0,0 to d,0 to -d).count{(dx,dy)->white(f.rgb[(y+dy)*f.w+x+dx])}
+            if(inner in 2..3)continue
+            raw+=Dot(x,y,inner>=4,best)
+        }
+        val result=mutableListOf<Dot>()
+        for(d in raw.sortedWith(compareByDescending<Dot>{it.score}.thenBy{abs(it.y-cy)})) {
+            if(result.none{abs(it.x-d.x)<w*.30})result+=d
+        }
+        val ordered=result.sortedBy{it.x}
+        if(ordered.size !in 3..6 || ordered.count{it.filled}!=1 ||
+            (ordered.first().x-a.cx).toDouble()/w !in .70..1.35 ||
+            (b.cx-ordered.last().x).toDouble()/w !in .70..1.40 ||
+            ordered.zipWithNext().any{(x,y)->(y.x-x.x).toDouble()/w !in .35.. .77 ||
+                abs(y.y-x.y)>w*.13})return emptyList()
+        return ordered
+    }
+    /** Caller must independently prove the exact highlighted soil diamond. */
+    fun controls(f:HarvestFrame,p:OverlayPoint,tile:Int,mask:ScanBox?):Page? {
+        val buttons=buttons(f,p,tile,mask)
+        val valid=mutableListOf<Page>()
+        for(a in buttons.filter{it.left})for(b in buttons.filterNot{it.left}){
+            val w=(a.box.w+b.box.w)/2
+            if(a.cx>=b.cx || abs(a.cy-b.cy)>w*.16 ||
+                a.box.w.toDouble()/b.box.w !in .80..1.25 || (b.cx-a.cx).toDouble()/w !in 2.9..5.1)continue
+            val dots=dots(f,a,b,mask)
+            if(dots.isEmpty())continue
+            // Use the visible active indicator, never assume a fixed coordinate.
+            val page=dots.indexOfFirst{it.filled}+1
+            val l=(minOf(a.box.x,p.x)-tile).coerceAtLeast(0)
+            val r=(maxOf(b.box.right,p.x)+tile).coerceAtMost(f.w)
+            val t=(minOf(a.box.y,p.y)-tile*5).coerceAtLeast(0)
+            val bot=(maxOf(b.box.bottom,p.y)+tile).coerceAtMost(f.h)
+            valid+=Page(OverlayPoint(a.cx,a.cy),page,ScanBox(l,t,r-l,bot-t),w)
+        }
+        return valid.singleOrNull()
+    }
+    fun onBed(f:HarvestFrame,field:VisibleWheatField,selected:Int,mask:ScanBox?):Page? {
+        if(selected !in field.points.indices)return null
+        val w=(field.tileW*1.08).roundToInt();val h=(field.tileH*1.12).roundToInt()
+        fun outlined(p:OverlayPoint)=VisibleWheatVision.inside(f,p,w,h,mask) &&
+            VisibleWheatVision.pickerSoil(f,p,field.tileW,field.tileH) &&
+            PlantVision.selected(f,p,w,h)
+        if(field.points.indices.any{it!=selected && outlined(field.points[it])})return null
+        // Auto-recentering can finish with a few pixels of translation
+        // between captures. Check only a tiny neighborhood of the locked cell.
+        val target=field.points[selected]
+        val offsets=listOf(0,-field.tileW/12,field.tileW/12)
+        val ys=listOf(0,-field.tileH/5,field.tileH/5)
+        val p=offsets.flatMap{dx->ys.map{dy->OverlayPoint(target.x+dx,target.y+dy)}}.firstOrNull(::outlined)
+            ?:return null
+        return controls(f,p,field.tileW,mask)
+    }
+}

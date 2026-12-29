@@ -41,8 +41,9 @@ internal object ScreenCameraMotion {
     /** A verified native tool temporarily covers one part of the farm. Check
      * independent texture outside its fan and W, tolerating only sub-tile
      * compositor jitter. Do not accept a generic screen change as a lock. */
-    fun stationaryOutsideTool(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,tool:ScanBox,maxShift:Int):Boolean {
-        if(old.w!=now.w || old.h!=now.h || maxShift<0)return false
+    fun stationaryOutsideTool(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,tool:ScanBox,maxShift:Int,
+                              minimumQuadrants:Int=3):Boolean {
+        if(old.w!=now.w || old.h!=now.h || maxShift<0 || minimumQuadrants !in 2..3)return false
         val a=reduced(old)
         fun blocked(x:Int,y:Int)=tool.let{x in it.x until it.right && y in it.y until it.bottom} ||
             mask?.let{x in it.x until it.right && y in it.y until it.bottom}==true
@@ -63,7 +64,12 @@ internal object ScreenCameraMotion {
                 n[q]++
                 if(difference(old.rgb[py*old.w+px],now.rgb[y*now.w+x])<=65)good[q]++
             }
-            if(n.indices.count{n[it]>=20 && good[it]>=n[it]*.65}>=3)return true
+            // A seed fan may occupy the whole left side. The selected
+            // soil outline and paired pager are additional independent proof;
+            // require stronger pixel support in the two remaining quadrants.
+            val minSamples=if(minimumQuadrants==2)35 else 20
+            val ratio=if(minimumQuadrants==2).75 else .65
+            if(n.indices.count{n[it]>=minSamples && good[it]>=n[it]*ratio}>=minimumQuadrants)return true
         }
         return false
     }

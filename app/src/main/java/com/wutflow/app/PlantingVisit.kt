@@ -17,6 +17,7 @@ internal class PlantingVisit(
         data class Navigate(val reading: WheatSearch.Reading) : Step
         data object Again : Step
         data class Open(val point: OverlayPoint, val sow: Boolean, val plan: PlotPlan) : Step
+        data class ChangeSeedPage(val point:OverlayPoint,val from:Int):Step
         data class Drag(val route: List<OverlayPoint>, val sow: Boolean, val checkpoint: PlotPlan) : Step
         data class End(val plan: PlotPlan, val reached: Boolean, val halt: Boolean = false) : Step
     }
@@ -34,6 +35,10 @@ internal class PlantingVisit(
     private var attempts = 0
     private var confirmed = 0
     private var actionStarted = 0L
+    private var previousPage:SeedMenuPager.Page?=null
+    private var pendingPage:Int?=null
+    private var pageWait=0
+    private var pageArea:ScanBox?=null
 
     private fun fail(why: PlotPhase, now: Long, halt: Boolean = false) =
         Step.End(plan.failed(why, now), lock != null, halt)
@@ -58,15 +63,21 @@ internal class PlantingVisit(
         // prove the native tool belongs to the exact selected tile, then
         // compare independent texture with only that tool fan excluded.
         val sickle = if (clear && !sow && !dragged) PlantingVision.sickle(f,field,selected,mask) else null
-        val toolArea = sickle?.let { ScanBox(it.point.x-field.tileW,it.point.y-field.tileH*2,
+        val sameGeometry=measured!=null && field.sameFootprint(measured) &&
+            abs(measured.tileW-field.tileW)<=field.tileW/10 &&
+            field.points.zip(measured.points).all{(a,b)->
+                abs(a.x-b.x)+abs(a.y-b.y)<=field.tileW/4
+            }
+        val measuredPage=if(clear && sow && !dragged && sameGeometry)
+            SeedMenuPager.onBed(f,requireNotNull(measured),selected,mask) else null
+        val pickerField=if(measuredPage!=null)requireNotNull(measured) else field
+        val pager=measuredPage ?: if(clear && sow && !dragged)SeedMenuPager.onBed(f,field,selected,mask) else null
+        val toolArea = pager?.area ?: if(sow && !dragged)pageArea else sickle?.let { ScanBox(it.point.x-field.tileW,it.point.y-field.tileH*2,
             field.tileW*3,field.tileH*5) }
-        val same = clear && if (measured == null) ScreenCameraMotion.stationary(bed.frame, f, mask) ||
-            (toolArea!=null && ScreenCameraMotion.stationaryOutsideTool(bed.frame,f,mask,toolArea,
-                (field.tileW/12).coerceIn(2,8)))
-            else field.sameFootprint(measured) && abs(measured.tileW - field.tileW) <= field.tileW / 10 &&
-                field.points.zip(measured.points).all { (a, b) ->
-                    abs(a.x - b.x) + abs(a.y - b.y) <= field.tileW / 4
-                }
+        val same = clear && (sameGeometry || measured==null && ScreenCameraMotion.stationary(bed.frame,f,mask) ||
+            toolArea!=null && (sow || measured==null) && ScreenCameraMotion.stationaryOutsideTool(bed.frame,f,mask,toolArea,
+                if(sow)(field.tileW/7).coerceIn(3,12) else (field.tileW/12).coerceIn(2,8),
+                minimumQuadrants=if(sow)2 else 3))
         if (dragged) {
             val verified = same && completedAt > 0 && if (sow)
                 field.points.all { WheatSurvey.shoots(f, it, field.tileW, field.tileH) }
@@ -84,8 +95,44 @@ internal class PlantingVisit(
 
         val tool = when {
             !same -> null
-            sow -> PlantingVision.seed(f, field, selected, mask, plan.crop)
+            sow && (pager==null || pager.page==1) -> PlantingVision.seed(f, field, selected, mask, plan.crop)
+            sow -> null
             else -> sickle
+        }
+        // Every automatic crop is on the first native seed page. If another
+        // page is positively verified, tap the real back arrow only after two
+        // matching frames and re-observe the page before any further gesture.
+        if(sow) {
+            val waiting=pendingPage
+            if(waiting!=null) {
+                val changed=same && (pager!=null && pager.page==waiting-1 ||
+                    waiting==2 && tool!=null)
+                if(!changed) {
+                    lastTool=null;previousPage=null
+                    if(++pageWait>=7)return fail(PlotPhase.SEEDS,now)
+                    return Step.Again
+                }
+                pendingPage=null;pageWait=0;attempts=0
+                // A navigation result is not a fresh seed-tool confirmation.
+                lastTool=null;previousPage=null
+            }
+            if(same && pager!=null && pager.page>1) {
+                val priorPage=previousPage
+                previousPage=pager
+                lastTool=null
+                previous=pickerField
+                pageArea=pager.area
+                lock=WheatBedLock(pickerField,f)
+                traceCheck?.invoke("seed_page_check",priorPage?.stable(pager)==true,pager.page,0)
+                if(priorPage?.stable(pager)==true) {
+                    pendingPage=pager.page;pageWait=0;previousPage=null
+                    // Anchor the next observation to the current camera; the
+                    // picker remains open, so no new plot selection is made.
+                    return Step.ChangeSeedPage(pager.back,pager.page)
+                }
+                return Step.Again
+            }
+            previousPage=null
         }
         val prior = lastTool
         lastTool = tool

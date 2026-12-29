@@ -289,6 +289,32 @@ class VisibleWheatTaskTest {
         }
     }
 
+    @Test fun plantingRewindsSecondPageAndWaitsForFreshSeedEvidence(){
+        val work=visit()
+        fun check(f:HarvestFrame)=work.inspect(f,null,100_000,9000,0)
+        assertTrue(check(farm()) is PlantingVisit.Step.Navigate)
+        assertTrue(check(farm()) is PlantingVisit.Step.Open)
+        val otherPage=farm()
+        val original=picker()
+        val field=VisibleWheatVision.fields(otherPage).single()
+        val selected=field.points[8]
+        for(y in selected.y-field.tileH..selected.y+field.tileH)
+            for(x in selected.x-field.tileW/2-4..selected.x+field.tileW/2+4)
+                otherPage.rgb[y*otherPage.w+x]=original.rgb[y*otherPage.w+x]
+        SeedPageFixture.draw(otherPage,100,260,(field.tileW*.8).toInt(),page=2)
+        assertEquals(2,SeedMenuPager.onBed(otherPage,field,8,null)?.page)
+        assertEquals(PlantingVisit.Step.Again,check(otherPage))
+        val back=check(otherPage)
+        assertTrue(back.toString(),back is PlantingVisit.Step.ChangeSeedPage)
+        assertEquals(2,(back as PlantingVisit.Step.ChangeSeedPage).from)
+        // A successful tap callback is not evidence that the menu changed.
+        assertEquals(PlantingVisit.Step.Again,check(otherPage))
+        assertEquals(PlantingVisit.Step.Again,check(countedPicker()))
+        val drag=check(countedPicker())
+        assertTrue(drag.toString(),drag is PlantingVisit.Step.Drag)
+        assertEquals(13,(drag as PlantingVisit.Step.Drag).route.size)
+    }
+
     @Test fun newQueueOpensOnePickerAndReleasesScreenAfterVerifiedSowing() {
         val work = visit()
         fun check(f: HarvestFrame, completion: Long = 0) = work.inspect(f, null, 100_000, 9000, completion)
