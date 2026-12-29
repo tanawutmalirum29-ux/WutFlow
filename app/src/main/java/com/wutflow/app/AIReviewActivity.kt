@@ -201,7 +201,7 @@ class AIReviewActivity : Activity() {
     }
     private fun chooseLabel(){
         if(busy || image?.box()==null)return
-        val labels=VisionBrain.state?.reviewIndex?.samples.orEmpty().map{it.label}.filter{it.state!="preview"}
+        val labels=(VisionBrain.state?.reviewIndex?.samples.orEmpty().map{it.label}+ReviewImageScan.ovenCorrections).filter{it.state!="preview"}
             .distinctBy{it.id to it.state}.sortedBy{it.name(true)}
         val options=labels.map{it.name(true)+(if(it.state.isNotBlank())" • ${it.state}" else "")}.toMutableList().apply{add("+ ชื่อใหม่ (เฉพาะที่รู้จริง)")}
         AlertDialog.Builder(this).setTitle("เลือกชื่อที่ถูกต้อง").setItems(options.toTypedArray()){_,i->

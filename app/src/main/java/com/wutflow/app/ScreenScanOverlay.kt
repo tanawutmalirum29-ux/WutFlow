@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.view.Gravity
@@ -131,7 +132,14 @@ internal class ScreenScanOverlay(context: Context,private val manager: WindowMan
         if(search!=null){
             for(hit in search.landmarks.take(6)){
                 frame(hit.box,cyan)
-                label(hit.label.name(thai),hit.box.x*sx,hit.box.y*sy-2*d,cyan)
+                label(hit.title(thai),hit.box.x*sx,hit.box.y*sy-2*d,cyan)
+            }
+            search.projected?.let { b ->
+                val violet=Color.rgb(220,170,255)
+                pen.pathEffect=DashPathEffect(floatArrayOf(8*d,5*d),0f)
+                frame(b,violet)
+                pen.pathEffect=null
+                label(if(thai)"ตำแหน่งตามผัง • รอยืนยัน" else "Mapped location • unverified",b.x*sx,b.y*sy-2*d,violet)
             }
             for(bed in search.beds.sortedBy{it===search.selected}){
                 val focused=bed===search.selected

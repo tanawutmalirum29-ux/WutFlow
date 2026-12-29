@@ -184,6 +184,14 @@ class PrototypeDeviceTest {
                     assertTrue(overlay.beforeWheatCapture())
                 }
                 assertTrue("No visible markers during capture",eventually { changed("00-wheat-clean")<shown*.5 })
+                val pending=reading.copy(status=WheatSearch.Status.UNREADABLE,beds=emptyList(),selected=null,
+                    projected=bed.box.copy(hint=ScanHint.LAYOUT))
+                instrumentation.runOnMainSync {
+                    overlay.showWheat(WheatGuide("แปลง 1  ·  #4  ·  กำลังตรวจขอบแปลง",pending),640,360,dw,dh)
+                }
+                assertTrue(eventually { changed("00-wheat-projection")>.5 })
+                instrumentation.runOnMainSync { assertTrue(overlay.beforeWheatCapture()) }
+                assertTrue(eventually { changed("00-wheat-cleared")<.3 })
                 instrumentation.runOnMainSync {
                     overlay.showWheat(WheatGuide("แปลง 2  ·  #5  ·  ลากไปหาแปลง",path=listOf(
                         OverlayPoint(255,210),OverlayPoint(381,142))),640,360,dw,dh)
@@ -576,7 +584,7 @@ class PrototypeDeviceTest {
         shot("00-live-learned")
         click("ทิ้ง")
         click("เลื่อนจอ")
-        assertFalse(device.hasObject(canvas))
+        assertTrue("The teaching surface must leave the screen in pan mode",device.wait(Until.gone(canvas),5_000))
         assertEquals(window,controlWindow())
         shot("00-live-pan")
         // Only in PAN can the user interact with the app behind W.

@@ -314,7 +314,7 @@ class VisionMemoryActivity : Activity() {
                     message.text = tr("กำลังอ่านภาพ…","Reading crop…")
                     VisionBrain.task(this@VisionMemoryActivity,{ app,current ->
                         if (label == null) {
-                            val found = current.reviewIndex.search(current.release.key,current.release.engine.extract(crop))
+                            val found = BakeryEvidence.review(crop,current.reviewIndex.search(current.release.key,current.release.engine.extract(crop)))
                             (found.best?.name(thai) ?: tr("ยังไม่แน่ใจ","Uncertain"))+" · "+
                                 found.choices.joinToString { it.label.name(thai)+" "+String.format(Locale.US,"%.3f",it.cosine) }
                         } else {
@@ -391,7 +391,7 @@ class VisionMemoryActivity : Activity() {
                     val original = state.reviewIndex.search(key,engine.extract(frame))
                     val review = MuffinColorReview.review(frame,original,state.reviewIndex.labels.map { it.id }.toSet(),
                         state.reviewIndex.thresholds)
-                    val found = review.neighbors
+                    val found = BakeryEvidence.review(frame,review.neighbors)
                     val text = (found.best?.name(thai) ?: if (found.choices.isEmpty()) tr("ไม่รู้จัก","Unknown")
                         else tr("ไม่แน่ใจ","Uncertain")) +
                         if (review.colorReviewed) "\n"+tr("ตรวจสีผลไม้ประกอบ","Fruit color reviewed") else ""

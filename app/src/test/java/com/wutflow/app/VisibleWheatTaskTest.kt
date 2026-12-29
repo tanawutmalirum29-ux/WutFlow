@@ -88,19 +88,7 @@ class VisibleWheatTaskTest {
     }
     private fun sicklePicker():HarvestFrame {
         val f=ripeFarm();val field=VisibleRipeWheatVision.fields(f).single();val p=field.points.minBy{it.x}
-        val rad=18;val sx=p.x-(rad*2.7).toInt();val sy=p.y-(rad*1.7).toInt()
-        fun dots(points:IntArray,color:Int){
-            for(i in points.indices step 2){
-                val x=sx+kotlin.math.round(points[i]*rad/32.0).toInt()
-                val y=sy+kotlin.math.round(points[i+1]*rad/32.0).toInt()
-                for(dx in -1..1)for(dy in -1..1)f.rgb[(y+dy)*f.w+x+dx]=color
-            }
-        }
-        dots(intArrayOf(-13,-16,-17,-8,-16,0,-12,8,-4,16,-5,-20,4,-23,16,-23,27,-20),0xDFE4F1)
-        dots(intArrayOf(-20,44,-14,41,-8,36),0xAC8C32)
-        dots(intArrayOf(13,25,20,32,30,41,40,47,46,53,50,58,17,45),0xFFDA7A)
-        dots(intArrayOf(56,42,58,48,61,56,63,60,67,66),0xFFFDF5)
-        return f
+        return withTestSickle(f,p)
     }
     @Test fun sickleRouteIsOnePassAndRequiresConfirmedBareSoilAfterward(){
         val f=sicklePicker();val read=VisibleRipeWheatVision.inspect(f);assertNotNull("selected ripe field and sickle",read.selection)
@@ -150,4 +138,21 @@ class VisibleWheatTaskTest {
         assertTrue(WheatProductionCycle(autoHarvest=false,autoPlant=true).choices(ripeFarm(),null).isEmpty())
         assertTrue(WheatProductionCycle(false,false).choices(ripeFarm(),null).isEmpty())
     }
+}
+
+internal fun withTestSickle(frame:HarvestFrame,p:OverlayPoint):HarvestFrame {
+    val f=frame.copy(rgb=frame.rgb.copyOf())
+    val rad=18;val sx=p.x-(rad*2.7).toInt();val sy=p.y-(rad*1.7).toInt()
+    fun dots(points:IntArray,color:Int){
+        for(i in points.indices step 2){
+            val x=sx+kotlin.math.round(points[i]*rad/32.0).toInt()
+            val y=sy+kotlin.math.round(points[i+1]*rad/32.0).toInt()
+            for(dx in -1..1)for(dy in -1..1)f.rgb[(y+dy)*f.w+x+dx]=color
+        }
+    }
+    dots(intArrayOf(-13,-16,-17,-8,-16,0,-12,8,-4,16,-5,-20,4,-23,16,-23,27,-20),0xDFE4F1)
+    dots(intArrayOf(-20,44,-14,41,-8,36),0xAC8C32)
+    dots(intArrayOf(13,25,20,32,30,41,40,47,46,53,50,58,17,45),0xFFDA7A)
+    dots(intArrayOf(56,42,58,48,61,56,63,60,67,66),0xFFFDF5)
+    return f
 }

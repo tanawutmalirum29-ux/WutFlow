@@ -25,7 +25,9 @@ internal object ReviewImageScan {
         val first=unique()
         candidates(StandardFarmLayout.proposals(map,first,frame.w,frame.h),48)
         val visible=unique()
-        return StandardFarmLayout.assign(map,visible,frame.w,frame.h,StandardFarmLayout.fit(map,visible,frame.w,frame.h))
+        val fit=StandardFarmLayout.fit(map,visible,frame.w,frame.h)
+        val hitsBySlot=StandardFarmLayout.assign(map,visible,frame.w,frame.h,fit)
+        return (hitsBySlot+MappedPlotScan.fragments(frame,null,map,fit,hitsBySlot))
             .sortedWith(compareBy({it.box.y},{it.box.x}))
     }
     fun crop(frame:HarvestFrame,b:CropRegion):HarvestFrame {
@@ -42,8 +44,16 @@ internal object ReviewImageScan {
     }
     fun guess(frame:HarvestFrame,current:VisionState):Neighbors {
         val initial=current.reviewLive.search(current.release.key,current.release.engine.extract(frame))
-        return MuffinColorReview.review(frame,initial,current.reviewLive.labels.map { it.id }.toSet(),current.reviewLive.thresholds).neighbors
+        val result=MuffinColorReview.review(frame,initial,current.reviewLive.labels.map { it.id }.toSet(),current.reviewLive.thresholds)
+        return BakeryEvidence.review(frame,result.neighbors)
     }
+    // Explicit corrections only. They become review examples after confirmation
+    // and cannot alias the bakery's permanent machine ID.
+    val ovenCorrections by lazy { listOf(
+        custom("เตาอบพาย").copy(en="Pie oven"),
+        custom("เตาอบเค้ก").copy(en="Cake oven")
+    ) }
+
     fun custom(name:String):Identity {
         val value=name.trim(); require(value.length in 1..70 && value.none(Char::isISOControl))
         return Identity("review."+value.lowercase().toByteArray(Charsets.UTF_8).sha256().take(32),value,value,"review",Place.OTHER)

@@ -180,7 +180,9 @@ internal class HarvestRunner(
             WheatSearch.Status.LIMIT->tr("เลื่อนถึงขีดจำกัด • ยังยืนยันแปลงไม่ได้","Search limit reached. Plot unconfirmed.")
             WheatSearch.Status.VERIFY_BED->tr("กำลังยืนยันแปลง","Verifying plot")
             WheatSearch.Status.NOT_READY->tr("พบแปลง • รอช่องพร้อม","Plot found • waiting for tiles")
-            WheatSearch.Status.UNREADABLE->tr("เทียบผังได้ • ยังอ่านแปลงไม่ครบ","Layout matched • checking tiles")
+            WheatSearch.Status.UNREADABLE->if(read.selected==null)
+                tr("เจอตำแหน่งตามผัง • กำลังตรวจขอบแปลง","Layout matched • verifying plot edges")
+                else tr("พบแปลง • อ่านได้ ","Plot found • read ")+read.selected.tiles.count{it!=WheatTile.UNKNOWN}+"/12"
         }
         val moved=read.motion?.let{tr("จอขยับแล้ว","Pan verified")+" (${it.dx}, ${it.dy})"}
         val fit=if(read.anchors>0)tr("อ้างอิง ","Anchors ")+read.anchors else null
@@ -207,8 +209,10 @@ internal class HarvestRunner(
                 if(navigating){
                     val matches=screenScanner.observe(f,mask,expectedDrag=search?.expectedDrag)
                     val beds=WheatSurvey.read(f,mask)
-                    val choices=production.choices(f,mask,beds).filter{!selectedBed||!it.sowing}
-                    Analysis(f,requireNotNull(search).observe(f,mask,matches,beds,choices),null)
+                    val reading=requireNotNull(search).observe(f,mask,matches,beds){ visible ->
+                        production.choices(f,mask,visible).filter{!selectedBed||!it.sowing}
+                    }
+                    Analysis(f,reading,null)
                 }else Analysis(f,null,production.inspect(f,mask,SystemClock.elapsedRealtime()))
             }
             bitmap.recycle()
@@ -233,7 +237,7 @@ internal class HarvestRunner(
                     when(nav){
                         WheatMapNavigator.Step.WaitForCrop->{
                             lastFound=null
-                            if(report.selected==null){
+                            if(report.status==WheatSearch.Status.UNREADABLE){
                                 if(++navigationFrames>=40)end(tr("ยังอ่านแปลงไม่ครบ • ตรวจขนาดและสิ่งบัง","Check zoom and obstructions. Plot unclear."))
                                 else next(480)
                             }else{

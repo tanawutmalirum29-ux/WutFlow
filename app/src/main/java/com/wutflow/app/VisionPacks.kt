@@ -13,6 +13,15 @@ import java.security.MessageDigest
 private val PACK_ID = Regex("[a-z][a-z0-9_]{0,31}\\.[a-z0-9_-]{1,48}")
 private fun String.shortText() = apply { require(length in 1..70 && none(Char::isISOControl)) }
 
+// Signed packs and older personal samples keep their original names on disk.
+private fun displayName(id:String,th:String,en:String,thai:Boolean) = when {
+    id == BakeryEvidence.ID -> if(thai) Place.BAKERY.th else Place.BAKERY.en
+    !thai -> en
+    id == "machine.sugar_mill" -> "เครื่องคั้นอ้อย"
+    id == "machine.dairy" -> "โรงผลิตนม"
+    else -> th
+}
+
 internal data class Identity(val id: String,val th: String,val en: String,val category: String,
                              val kind: Place,val states: List<String> = emptyList(),val state: String = "") {
     init {
@@ -20,11 +29,7 @@ internal data class Identity(val id: String,val th: String,val en: String,val ca
         th.shortText(); en.shortText(); category.shortText()
         states.forEach { it.shortText() }
     }
-    fun name(thai: Boolean) = if (!thai) en else when(id) {
-        "machine.sugar_mill" -> "เครื่องคั้นอ้อย"
-        "machine.dairy" -> "โรงผลิตนม"
-        else -> th
-    }
+    fun name(thai: Boolean) = displayName(id,th,en,thai)
     fun json(): JSONObject = JSONObject().put("id",id).put("name_th",th).put("name_en",en)
         .put("category",category).put("kind",kind.name).put("states",JSONArray(states)).put("state",state)
     companion object {
@@ -42,11 +47,7 @@ internal data class AssetFile(val path: String,val role: String,val bytes: Int,v
 internal data class GamePack(val id: String,val th: String,val en: String,val category: String,val version: Int,
                              val files: List<AssetFile>,val source: String) {
     val bytes = files.sumOf { it.bytes }
-    fun name(thai: Boolean) = if (!thai) en else when(id) {
-        "machine.sugar_mill" -> "เครื่องคั้นอ้อย"
-        "machine.dairy" -> "โรงผลิตนม"
-        else -> th
-    }
+    fun name(thai: Boolean) = displayName(id,th,en,thai)
     companion object {
         fun parse(json: JSONObject): GamePack {
             val id = json.getString("id")

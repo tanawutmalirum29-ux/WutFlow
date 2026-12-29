@@ -1,10 +1,10 @@
 {
   "id": "machine.bakery",
-  "name_th": "เตาอบ",
-  "name_en": "Bakery",
+  "name_th": "เตาอบเบเกอรี่",
+  "name_en": "Bakery oven",
   "category": "machine",
   "kind": "BAKERY",
-  "version": 1,
+  "version": 2,
   "states": [
     "idle",
     "working",
