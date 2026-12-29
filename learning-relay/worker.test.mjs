@@ -150,3 +150,25 @@ test('current V2 has no per-source, day, active queue, duration or staging-byte 
  assert.equal((await worker.fetch(req('/admin/v2/video/setup','POST',auth),v)).status,200);
  const health=await (await worker.fetch(req('/health'),v)).json();assert.equal(health.submission_count_limited,false);assert.equal(health.large_video_app_size_limited,false);
 });
+
+test('confirmed WP replay reuses V2 without mixing with Hay Day crops or losing a receipt',async()=>{
+ const v={...env(),VIDEO_BUCKET:fakeBucket()},id='4'.repeat(32);
+ const data=mp4(),digest=await sha256(data);
+ const trace=JSON.stringify({schema:1,recording_offset_ms:0,settings:{game_id:'pool',mode:'POOL_REPLAY'},
+   dropped_events:0,events:[{t_ms:0,type:'pool_replay',plot:null,data:{source:'simulator'}}]});
+ const extra={trace,trace_sha256:await sha256(Buffer.from(trace)),duration_ms:1500};
+ const start=()=>beginLarge(v,id,data.length,digest,extra);
+ assert.equal((await beginLarge(v,id,data.length,digest,{...extra,confirmed:false})).status,400);
+ assert.equal((await start()).status,201);
+ assert.equal((await putLarge(v,id,0,data)).status,201);
+ assert.equal((await putLarge(v,id,0,data)).status,200);
+ assert.equal((await worker.fetch(req('/v2/video/'+id+'/finish','POST',videoAuth),v)).status,200);
+ assert.equal((await (await start()).json()).state,'queued');
+ assert.equal((await worker.fetch(req('/admin/v1/next','GET',auth),v)).status,204);
+ assert.equal((await worker.fetch(req('/admin/v2/video/'+id+'/trace','GET',auth),v)).status,200);
+ assert.equal(await (await worker.fetch(req('/admin/v2/video/'+id+'/trace','GET',auth),v)).text(),trace);
+ assert.equal((await beginLarge(v,id,data.length,digest)).status,409);
+ const receipt={...auth,'X-WutFlow-SHA256':digest,'X-Trace-SHA256':extra.trace_sha256};
+ assert.equal((await worker.fetch(req('/admin/v2/video/'+id+'/ack','POST',receipt),v)).status,200);
+ assert.equal((await (await start()).json()).state,'stored');
+});

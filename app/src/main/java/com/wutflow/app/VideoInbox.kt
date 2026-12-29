@@ -70,36 +70,68 @@ internal class VideoInbox(private val context:Context) {
     }
     internal class Rejected(val code:Int):IOException("upload rejected")
     fun submit(clip:RecordedClip,cancel:AtomicBoolean,progress:(Int)->Unit) {
-        require(clip.bytes>=32 && clip.duration>0)
-        val resolver=context.contentResolver
+        upload(clip.bytes,clip.duration,clip.trace,cancel,progress,null) {
+            requireNotNull(context.contentResolver.openInputStream(clip.uri))
+        }
+    }
+
+    /** A WP replay is rendered solely from opted-in numeric positions. Keep
+     * the session secret local across retries, including a lost finish receipt. */
+    fun submitReplay(movie:java.io.File,duration:Long,trace:String,cancel:AtomicBoolean) {
+        require(JSONObject(trace).getJSONObject("settings").getString("game_id")=="pool")
+        val key=trace.toByteArray().sha256()
+        upload(movie.length(),duration,trace,cancel,{},key) { movie.inputStream() }
+    }
+
+    fun forgetReplay(key:String) {
+        context.getSharedPreferences("pool-upload",Context.MODE_PRIVATE).edit().remove(key).apply()
+    }
+
+    private fun upload(size:Long,duration:Long,metadata:String,cancel:AtomicBoolean,progress:(Int)->Unit,
+                       sessionKey:String?,open:()->java.io.InputStream) {
+        require(size>=32 && duration>0)
         val digest=MessageDigest.getInstance("SHA-256")
         var length=0L
-        requireNotNull(resolver.openInputStream(clip.uri)).use { input ->
+        open().use { input ->
             val b=ByteArray(64*1024)
-            while(true){checkCancelled(cancel);val n=input.read(b);if(n<0)break;length+=n;require(length<=clip.bytes);digest.update(b,0,n)}
+            while(true){checkCancelled(cancel);val n=input.read(b);if(n<0)break;length+=n;require(length<=size);digest.update(b,0,n)}
         }
-        check(length==clip.bytes)
+        check(length==size)
         val sha=digest.hex()
-        val trace=clip.trace.toByteArray(Charsets.UTF_8)
+        val trace=metadata.toByteArray(Charsets.UTF_8)
         require(trace.isNotEmpty()&&trace.size<=RecordingTrace.MAX_BYTES)
         val traceSha=trace.sha256()
-        val id=random(16);val token=random(32)
-        val count=((clip.bytes-1)/CHUNK+1).also{require(it<=Int.MAX_VALUE)}.toInt()
+        val prefs=sessionKey?.let { context.getSharedPreferences("pool-upload",Context.MODE_PRIVATE) }
+        val session=prefs?.getString(sessionKey,null) ?: (random(16)+random(32)).also {
+            if(prefs!=null) check(prefs.edit().putString(sessionKey,it).commit())
+        }
+        val id=session.take(32)
+        val token=session.drop(32)
+        val count=((size-1)/CHUNK+1).also{require(it<=Int.MAX_VALUE)}.toInt()
         var accepted=false
         var started=false
         try {
             checkCancelled(cancel)
-            val start=JSONObject().put("id",id).put("sha256",sha).put("bytes",clip.bytes)
-                .put("duration_ms",clip.duration).put("confirmed",true).put("trace",clip.trace).put("trace_sha256",traceSha).toString().toByteArray(Charsets.UTF_8)
+            val start=JSONObject().put("id",id).put("sha256",sha).put("bytes",size)
+                .put("duration_ms",duration).put("confirmed",true).put("trace",metadata).put("trace_sha256",traceSha).toString().toByteArray(Charsets.UTF_8)
             started=true
-            val ticket=api("/start","POST",token,start)
+            val ticket=try { api("/start","POST",token,start) } catch (e:Rejected) {
+                // V2 keeps an expired, never-queued upload as an aborted receipt.
+                if (sessionKey!=null && e.code==409) forgetReplay(sessionKey)
+                throw e
+            }
             check(ticket.getBoolean("accepted")&&ticket.getString("id")==id&&ticket.getString("sha256")==sha&&
-                ticket.getLong("bytes")==clip.bytes&&ticket.getString("trace_sha256")==traceSha&&ticket.getInt("chunk_count")==count&&ticket.getString("state")=="uploading")
+                ticket.getLong("bytes")==size&&ticket.getString("trace_sha256")==traceSha&&ticket.getInt("chunk_count")==count)
+            if(sessionKey!=null && ticket.getString("state") in setOf("queued","stored","cleanup")) {
+                accepted=true
+                return
+            }
+            check(ticket.getString("state")=="uploading")
             val replay=MessageDigest.getInstance("SHA-256")
-            requireNotNull(resolver.openInputStream(clip.uri)).use{input->
+            open().use{input->
                 for(i in 0 until count){
                     checkCancelled(cancel)
-                    val n=minOf(CHUNK.toLong(),clip.bytes-i.toLong()*CHUNK).toInt()
+                    val n=minOf(CHUNK.toLong(),size-i.toLong()*CHUNK).toInt()
                     val bytes=ByteArray(n);var offset=0
                     while(offset<n){val r=input.read(bytes,offset,n-offset);if(r<=0)throw IOException("changed");offset+=r}
                     if(i==0)check(bytes.size>=12&&String(bytes,4,4,Charsets.US_ASCII)=="ftyp")
@@ -114,13 +146,13 @@ internal class VideoInbox(private val context:Context) {
             checkCancelled(cancel)
             val done=api("/$id/finish","POST",token)
             check(done.getBoolean("accepted")&&done.getString("id")==id&&done.getString("sha256")==sha&&
-                done.getLong("bytes")==clip.bytes&&done.getString("trace_sha256")==traceSha&&done.getString("state") in setOf("queued","stored"))
+                done.getLong("bytes")==size&&done.getString("trace_sha256")==traceSha&&done.getString("state") in setOf("queued","stored"))
             accepted=true
             progress(100)
         }finally{
             // Only abort unqueued sessions. A lost final receipt may already
             // mean the confirmed file was queued; server never deletes queued.
-            if(started&&!accepted)runCatching{api("/$id/abort","POST",token)}
+            if(sessionKey==null&&started&&!accepted)runCatching{api("/$id/abort","POST",token)}
         }
     }
 }

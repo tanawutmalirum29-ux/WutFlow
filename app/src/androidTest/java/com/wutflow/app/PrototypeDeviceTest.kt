@@ -1,5 +1,6 @@
 package com.wutflow.app
 
+import com.wutflow.app.pool.*
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -256,6 +257,156 @@ class PrototypeDeviceTest {
             } finally { instrumentation.runOnMainSync { overlay.hide() } }
             assertFalse(overlay.isAttachedToWindow)
         } finally { baseline.recycle() }
+    }
+
+    private fun wpMemory(whenMeasured: String) {
+        val info=android.app.ActivityManager.MemoryInfo()
+        requireNotNull(context.getSystemService(android.app.ActivityManager::class.java)).getMemoryInfo(info)
+        val heap=Runtime.getRuntime().maxMemory()/1048576
+        val screen="${device.displayWidth}x${device.displayHeight}"
+        File(evidence,"wp-memory.txt").appendText(
+            "$whenMeasured • Android ${android.os.Build.VERSION.SDK_INT} • $screen • guest ${info.totalMem/1048576} MiB • max heap $heap MiB • app PSS ${android.os.Debug.getPss()} KiB\n")
+    }
+    private fun wpBubble()=requireNotNull(
+        device.wait(Until.findObject(By.descContains("WP เปิดแผงควบคุม")),12_000))
+
+    private fun hayDayReferences(): List<java.lang.ref.WeakReference<*>> {
+        val active=requireNotNull(VisionBrain.state)
+        return listOf(active,active.release,active.release.engine,active.release.screenPool)
+            .map { java.lang.ref.WeakReference(it) }
+    }
+
+    @Test fun poolObservation() {
+        try {
+            // Pixel Launcher is portrait-only on a freshly cleared guest.
+            main(debug=false)
+            device.setOrientationLeft()
+            assertTrue(eventually { device.displayWidth>device.displayHeight })
+            val activity=instrumentation.startActivitySync(Intent(context,MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
+            click("8 Ball Pool • WP")
+            click("เปิดหน้าต่าง WP")
+            wpBubble().click()
+            click("เปิด AI")
+            click("สังเกตและเรียนรู้")
+            consent()
+            assertTrue(eventually { ScreenCaptureService.active })
+            lateinit var image: android.widget.ImageView
+            instrumentation.runOnMainSync { image=android.widget.ImageView(activity) }
+            // Exercise the real projection/overlay pipeline against known positions.
+            // Only the test Activity's content changes. No external game is opened.
+            fun display(x:Double) {
+                val frame=PracticeTable.render(listOf(Ball(0,V(x,.4)),Ball(8,V(1.4,.61))))
+                val bitmap=Bitmap.createBitmap(frame.rgb,frame.w,frame.h,Bitmap.Config.ARGB_8888)
+                instrumentation.runOnMainSync { image.setImageBitmap(bitmap) }
+            }
+            instrumentation.runOnMainSync {
+                image.setBackgroundColor(0xff50535c.toInt())
+                activity.setContentView(image)
+            }
+            display(.53)
+            wpBubble()
+            SystemClock.sleep(2300)
+            wpMemory("WP observation")
+            shot("wp-observe-before")
+            display(.74)
+            SystemClock.sleep(450)
+            display(.97)
+            PoolStore(context).use { db ->
+                assertTrue("Motion did not reach SQLite",eventually(15_000) { db.count("local")>0 })
+                assertNull(db.nextBatch())
+                assertEquals(0,db.progress().total)
+                assertTrue(db.history().first().endsWith("หยุดแล้ว"))
+            }
+            val owner=java.lang.ref.WeakReference(FloatingOverlayService.poolObserver())
+            assertNotNull(owner.get())
+            wpBubble().click()
+            shot("wp-observe-after")
+            click("หยุดสังเกต")
+            assertTrue(eventually { !ScreenCaptureService.active })
+            assertNull(VisionBrain.state)
+            assertTrue("WP observation session retained",eventually {
+                Runtime.getRuntime().gc()
+                owner.get()==null
+            })
+            wpMemory("WP observation stopped")
+        } finally {
+            instrumentation.runOnMainSync { FloatingOverlayService.stop(context) }
+            device.unfreezeRotation()
+        }
+    }
+
+    @Test fun poolSwitchAndRecovery() {
+        try {
+            device.setOrientationNatural()
+            main(debug=false)
+            assertTrue(eventually(30_000) { VisionBrain.state!=null })
+            wpMemory("Hay Day loaded")
+            val old=hayDayReferences()
+            click("8 Ball Pool • WP")
+            findText("เปิดหน้าต่าง WP")
+            assertNull(VisionBrain.state)
+            assertTrue("A Hay Day runtime is retained",eventually {
+                // A test-only reachability probe, never called in the app.
+                Runtime.getRuntime().gc()
+                old.all { it.get()==null }
+            })
+            wpMemory("Hay Day released")
+            click("เปิดหน้าต่าง WP")
+            wpBubble().click()
+            click("เปิด AI")
+            click("ทดลองในสนามฝึก")
+            assertTrue(device.wait(Until.hasObject(By.textStartsWith("ฝึก #")),15_000))
+            wpMemory("WP training")
+            shot("wp-practice")
+            click("หยุดฝึก")
+            click("วิเคราะห์ฟิสิกส์")
+            findText("‹ เมนู WP")
+            shot("wp-physics")
+            click("‹ เมนู WP")
+            panelHandle().click()
+            assertFalse(ScreenCaptureService.active)
+            click("Hay Day • WF")
+            assertTrue(eventually(30_000) { VisionBrain.state!=null && !FloatingOverlayService.isRunning() })
+            findText("เปิด W และเข้าเกม")
+            click("8 Ball Pool • WP")
+            findText("เปิดหน้าต่าง WP")
+            assertNull(VisionBrain.state)
+            val bytes=com.wutflow.app.pool.PoolStore(context).use { db ->
+                val count=db.progress().total
+                assertTrue(count>0)
+                assertEquals(count,db.count("local"))
+                assertNull(db.nextBatch())
+                db.confirm(db.lastId())
+                requireNotNull(db.nextBatch())
+            }
+            val replay=File(context.cacheDir,"wp-qa.mp4")
+            try {
+                val duration=com.wutflow.app.pool.PoolReplay.prepare(replay,bytes.decodeToString())
+                assertTrue(duration>0)
+                assertEquals(duration,com.wutflow.app.pool.PoolReplay.prepare(replay,bytes.decodeToString()))
+            } finally { replay.delete() }
+            com.wutflow.app.pool.PoolStore(context).use { db ->
+                assertArrayEquals(bytes,db.nextBatch())
+                db.experiment(false)
+                assertArrayEquals(bytes,db.nextBatch())
+                db.received(bytes.sha256())
+                assertEquals(1,db.count("local"))
+                assertNull(db.nextBatch())
+                val baseline=db.model()
+                val good=Model("1.2.0",Coefficients(2.24,.64,.82,.95,.12))
+                assertTrue(db.install(good))
+                assertFalse(db.install(baseline))
+                assertEquals(good,db.model())
+                assertTrue(db.rollback())
+                assertEquals(baseline,db.model())
+                assertFalse(db.rollback())
+            }
+            shot("wp-home")
+        } finally {
+            instrumentation.runOnMainSync { FloatingOverlayService.stop(context) }
+            device.unfreezeRotation()
+        }
     }
 
     @Test fun generalProfiles() {
@@ -1106,6 +1257,19 @@ class PrototypeDeviceTest {
     }
 
     @Test fun captureWithoutOverlay() {
+        // boot_completed can precede the gallery's first volume scan on a
+        // clean guest. Require a mounted collection before testing two writes.
+        if (android.os.Build.VERSION.SDK_INT>=29) {
+            assertTrue("System gallery ready", eventually(20_000) {
+                val uri=android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY in
+                    android.provider.MediaStore.getExternalVolumeNames(context) &&
+                    runCatching {
+                        context.contentResolver.query(uri,arrayOf("_id"),null,null,null)
+                            ?.use { it.count>=0 }==true
+                    }.getOrDefault(false)
+            })
+        }
         try {
             device.setOrientationNatural()
             device.pressHome()

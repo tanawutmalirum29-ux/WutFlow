@@ -17,6 +17,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.wutflow.app.WutStyle.styleButton
+import com.wutflow.app.pool.PoolStore
+import com.wutflow.app.pool.parseModel
+import org.json.JSONObject
 
 class MainActivity : Activity() {
     // Activity.getPreferences() uses the fully-qualified class name in suffixed APKs.
@@ -32,6 +35,8 @@ class MainActivity : Activity() {
         }
         shared
     }
+    private val pool get() = Game.selected(this)==Game.POOL
+    private var importing=false
     private var page = 0
     private var thai = true
     private var debug = false
@@ -42,7 +47,7 @@ class MainActivity : Activity() {
         if (startingOverlay && !opened) overlayError()
         startingOverlay = false
         render()
-        if (opened && !debug) enterGame()
+        if (opened && !debug && !pool) enterGame()
     }
 
     private fun enterGame() {
@@ -63,7 +68,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         // Let the launcher paint before the first LiteRT and SQLite warm-up.
         val app = applicationContext
-        window.decorView.post { if (VisionBrain.state == null) VisionBrain.refresh(app) }
+        window.decorView.post { if (!pool && VisionBrain.state == null) VisionBrain.refresh(app) }
         thai = settings.getBoolean("thai", true)
         debug = settings.getBoolean(FloatingOverlayService.DEBUG_MODE, false)
         savedInstanceState?.let { b ->
@@ -91,6 +96,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         FloatingOverlayService.observe(overlayListener)
+        if (GameSession.switching) window.decorView.postDelayed(object : Runnable {
+            override fun run() {
+                if (isDestroyed) return
+                if (GameSession.switching) window.decorView.postDelayed(this,150) else render()
+            }
+        },150)
         startingOverlay = false
         if (resumeOverlay) {
             resumeOverlay = false
@@ -105,6 +116,10 @@ class MainActivity : Activity() {
     }
 
     private fun changeMode(useDebug: Boolean) {
+        if (pool) {
+            if (useDebug && !GameSession.switching) switchGame(Game.HAYDAY,true)
+            return
+        }
         if (debug == useDebug || startingOverlay) return
         resumeOverlay = false
         FloatingOverlayService.stop(this)
@@ -133,12 +148,12 @@ class MainActivity : Activity() {
     }
 
     private fun startOverlay() {
-        if (startingOverlay) return
+        if (startingOverlay || GameSession.switching || importing) return
         if (!FloatingOverlayService.hasPermission(this)) {
             requestPermission(true)
             return
         }
-        startingOverlay = FloatingOverlayService.start(this, debug)
+        startingOverlay = FloatingOverlayService.start(this, debug && !pool)
         if (!startingOverlay) overlayError()
         render()
     }
@@ -222,22 +237,104 @@ class MainActivity : Activity() {
         val frame = ScrollView(this)
         scroll = frame
         val body = column().apply { setPadding(margin, 0, margin, dp(18)) }
-        body.addBlock(ui.header(debug, wide, {
+        body.addBlock(ui.header(debug && !pool, wide, {
             thai = !thai
             settings.edit().putBoolean("thai", thai).apply()
             render()
         }, ::changeMode), 0)
         frame.addView(body, android.widget.FrameLayout.LayoutParams(-1, -2))
         root.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+        body.addBlock(row().apply {
+            for (game in Game.entries) {
+                val selected=Game.selected(this@MainActivity)==game
+                addCell(button(game.title,selected) { switchGame(game) }.apply {
+                    isSelected=selected
+                    isEnabled=!GameSession.switching && !startingOverlay && !importing
+                }, last=game==Game.entries.last())
+            }
+        },10)
         when {
+            GameSession.switching -> body.addBlock(label("กำลังคืนทรัพยากรของเกมเดิม…"))
+            pool -> poolHome(body,ui)
             debug && page == 1 -> profile(body)
             debug && page == 2 -> diagnostics(body)
             else -> home(body, ui, wide)
         }
-        if (debug) root.addBlock(ui.nav(page) { page = it; render(false) }, 0)
+        if (debug && !pool) root.addBlock(ui.nav(page) { page = it; render(false) }, 0)
         setContentView(root)
         root.requestApplyInsets()
         frame.post { frame.scrollTo(0, previousY) }
+    }
+
+    private fun switchGame(game: Game, showDebug: Boolean=false) {
+        if (GameSession.switching || startingOverlay || importing) return
+        resumeOverlay=false
+        page=0
+        if (showDebug) {
+            debug=true
+            settings.edit().putBoolean(FloatingOverlayService.DEBUG_MODE,true).apply()
+        }
+        GameSession.select(this,game) { if (!isDestroyed) render(false) }
+        render(false)
+    }
+
+    private fun poolHome(body: LinearLayout,ui: LauncherViews) {
+        val running=FloatingOverlayService.isRunning()
+        card(body,"WP • สนามฝึก 8 Ball Pool") {
+            addBlock(label("ฝึกกับโต๊ะจำลองในเครื่อง หรือเปิดเกมด้วยตนเองแล้วเลือกสังเกตจากปุ่ม WP ระบบอ่านภาพเมื่อคุณอนุญาตและไม่ส่งคำสั่งแตะเกม",14f,subtle))
+            addBlock(button(if (running) "ปิดหน้าต่าง WP" else "เปิดหน้าต่าง WP",true) {
+                if (running) FloatingOverlayService.stop(this@MainActivity) else startOverlay()
+            }.apply { isEnabled=!startingOverlay && !importing })
+            addBlock(label("ลาก WP ไปไว้ริมจอ แตะเพื่อเปิดแผง แล้วเลือกเปิด AI การฝึกที่บันทึกไว้จะอยู่ในเครื่องจนกว่าจะยืนยันส่ง",13f,subtle))
+        }
+        card(body,"โมเดลฟิสิกส์ WP") {
+            addBlock(label(if (running) "ปิด WP ก่อนนำเข้าโมเดลหรือย้อนรุ่น" else
+                "นำเข้าไฟล์ JSON จากการฝึก WP ระบบจะตรวจช่วงค่าและทดสอบกับชุดที่กันไว้ก่อนใช้",13f,subtle))
+            addBlock(button(if (importing) "กำลังประเมิน…" else "นำเข้าโมเดล WP") {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json")
+                    .addCategory(Intent.CATEGORY_OPENABLE),811)
+            }.apply { isEnabled=!running && !importing })
+            addBlock(button("ย้อนกลับรุ่นก่อนหน้า") { updatePool(null) }.apply { isEnabled=!running && !importing })
+        }
+        body.addBlock(ui.row("อัปเดตแอป WutFlow",R.drawable.ic_update,BuildConfig.VERSION_NAME) {
+            open(AppUpdateActivity::class.java)
+        })
+    }
+
+    @Deprecated("Android activity result callback")
+    override fun onActivityResult(requestCode: Int,resultCode: Int,data: Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode==811 && resultCode==RESULT_OK) data?.data?.let { updatePool(it) }
+    }
+
+    private fun updatePool(uri: android.net.Uri?) {
+        if (!pool || importing || GameSession.switching || FloatingOverlayService.isRunning()) return
+        importing=true
+        render()
+        val app=applicationContext
+        GameSession.poolWorker.execute {
+            val result=runCatching {
+                PoolStore(app).use { store ->
+                    if (uri==null) check(store.rollback()) else {
+                        require(uri.scheme=="content")
+                        val raw=requireNotNull(app.contentResolver.openInputStream(uri)).use { it.limited(4096) }
+                        check(store.install(parseModel(JSONObject(raw.decodeToString()))))
+                    }
+                    store.model().version
+                }
+            }
+            runOnUiThread {
+                importing=false
+                if (!isDestroyed) {
+                    val message=result.fold({ "ใช้งาน WP รุ่น $it" }, {
+                        if (uri==null) "ยังไม่มีรุ่นก่อนหน้า" else "คงรุ่นเดิมไว้ • ไฟล์ไม่ถูกต้องหรือผลทดสอบไม่ดีขึ้น"
+                    })
+                    Toast.makeText(app,message,Toast.LENGTH_LONG).show()
+                    render()
+                }
+            }
+        }
     }
 
     private fun home(body: LinearLayout, ui: LauncherViews, wide: Boolean) {

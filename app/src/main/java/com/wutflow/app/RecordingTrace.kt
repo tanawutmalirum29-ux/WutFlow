@@ -64,7 +64,7 @@ internal fun HarvestRequest.traceSettings():JSONObject {
                 .put("rotation",JSONArray(rotation.crops.take(64).map{it.key})).put("rotation_total",rotation.crops.size).put("repeat",rotation.repeat))
         }
     }
-    return JSONObject().put("app_version",BuildConfig.VERSION_NAME).put("ai_version",VisionBrain.activeVersion() ?: JSONObject.NULL)
+    return JSONObject().put("game_id",Game.HAYDAY.id).put("app_version",BuildConfig.VERSION_NAME).put("ai_version",VisionBrain.activeVersion() ?: JSONObject.NULL)
         .put("mode",mode.name).put("auto_harvest",autoHarvest).put("auto_plant",autoPlant)
         .put("target_slot",targetSlot ?: JSONObject.NULL).put("plots",plans).put("auto_sell",autoSell).put("sell_reserve",ShopVision.RESERVE).put("sell_price","regular")
 }
