@@ -79,6 +79,37 @@ internal object ScreenCameraMotion {
         return false
     }
 
+    /** Opening a native picker can recenter the farm by more than a tile.
+     * Verify the already measured translation AGAIN using raw texture outside
+     * the newly opened fan. The mask is fixed screen UI; the fan exists only
+     * in the destination frame, so do not mask its old world coordinates. */
+    fun translatedOutsideTool(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,tool:ScanBox,
+                              shift:ScreenPan,jitter:Int):Boolean {
+        if(old.w!=now.w || old.h!=now.h || jitter<0 || shift.score<.48)return false
+        val a=reduced(old)
+        fun contains(b:ScanBox?,x:Int,y:Int)=b!=null && x in b.x until b.right && y in b.y until b.bottom
+        val points=ArrayList<Int>()
+        for(y in 12 until 78 step 3)for(x in 18 until 142 step 3){
+            val p=y*W+x;val px=x*old.w/W;val py=y*old.h/H
+            if(!contains(mask,px,py) && difference(a[p],a[p+1])+difference(a[p],a[p+W])>=35)points+=p
+        }
+        val offsets=(listOf(0)+(-jitter..jitter step 2)).distinct()
+        for(oy in offsets)for(ox in offsets){
+            val n=IntArray(4);val good=IntArray(4)
+            for(p in points){
+                val px=(p%W)*old.w/W;val py=(p/W)*old.h/H
+                val x=px+shift.dx+ox;val y=py+shift.dy+oy
+                if(x !in now.w/12 until now.w*11/12 || y !in now.h/12 until now.h*11/12 ||
+                    contains(mask,x,y) || contains(tool,x,y))continue
+                val q=(if(x>=now.w/2)1 else 0)+(if(y>=now.h/2)2 else 0)
+                n[q]++
+                if(difference(old.rgb[py*old.w+px],now.rgb[y*now.w+x])<=65)good[q]++
+            }
+            if(n.indices.count{n[it]>=35 && good[it]>=n[it]*.75}>=2)return true
+        }
+        return false
+    }
+
     /** A recovery pinch can start without a recognized landmark. Verify a
      * coherent reduction in photographed texture, not a gesture callback or
      * generic change in pixels. The expected pinch center bounds the search. */

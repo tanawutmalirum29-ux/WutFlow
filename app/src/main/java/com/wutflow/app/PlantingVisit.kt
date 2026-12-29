@@ -120,7 +120,10 @@ internal class PlantingVisit(
         if(sow && pager!=null){pageArea=pager.area;recognizedSeedMenu=true}
         val toolArea = pager?.area ?: if(sow && !dragged)pageArea else sickle?.let { ScanBox(it.point.x-field.tileW,it.point.y-field.tileH*2,
             field.tileW*3,field.tileH*5) }
-        val same = clear && (sameGeometry || measured==null && ScreenCameraMotion.stationary(bed.frame,f,mask) ||
+        val translatedPicker=sow && !dragged && pager!=null && shift!=null &&
+            ScreenCameraMotion.translatedOutsideTool(bed.frame,f,mask,pager.area,shift,
+                (field.tileW/12).coerceIn(2,8))
+        val same = clear && (translatedPicker || sameGeometry || measured==null && ScreenCameraMotion.stationary(bed.frame,f,mask) ||
             toolArea!=null && (sow || measured==null) && ScreenCameraMotion.stationaryOutsideTool(bed.frame,f,mask,toolArea,
                 if(sow)(field.tileW/7).coerceIn(3,12) else (field.tileW/12).coerceIn(2,8),
                 minimumQuadrants=if(sow)2 else 3))
@@ -133,7 +136,12 @@ internal class PlantingVisit(
                 val next = if (sow) plan.growing(now, completedAt) else plan.empty(now)
                 return Step.End(next.timed(sow, elapsed - actionStarted), true)
             }
-            if (++attempts >= 10) return fail(if (sow) PlotPhase.SEEDS else PlotPhase.STORAGE, now)
+            // A reward animation can cover the bed until the last allowed
+            // observation. If real bare soil becomes positive at that point,
+            // reserve at least one more fresh frame. Do not advance on one
+            // reading or ever issue an extra harvest gesture here.
+            if (++attempts >= 10 && (confirmed==0 || attempts>=12))
+                return fail(if (sow) PlotPhase.SEEDS else PlotPhase.STORAGE, now)
             return Step.Again
         }
 

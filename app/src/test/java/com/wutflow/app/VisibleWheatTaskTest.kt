@@ -364,6 +364,20 @@ class VisibleWheatTaskTest {
         }
     }
 
+    @Test fun lateHarvestConfirmationGetsSecondFreshFrame() {
+        val work=visit(ripe=true)
+        fun check(f:HarvestFrame)=work.inspect(f,null,120_000,9000,119_000)
+        check(ripeFarm());assertTrue(check(ripeFarm()) is PlantingVisit.Step.Open)
+        check(sicklePicker());assertTrue(check(sicklePicker()) is PlantingVisit.Step.Drag)
+        // Nine obscured/unconfirmed readings, then the first clear soil frame.
+        repeat(9){assertEquals(PlantingVisit.Step.Again,check(ripeFarm()))}
+        assertEquals(PlantingVisit.Step.Again,check(farm()))
+        val end=check(farm()) as PlantingVisit.Step.End
+        assertEquals(PlotPhase.EMPTY,end.plan.phase)
+        assertEquals(1L,end.plan.completed)
+        assertEquals(Crop.CORN,end.plan.crop)
+    }
+
     @Test fun productionSelectsOneBedHarvestsSowsAndWaitsFromLastSeed(){
         val ripe=ripeFarm();val empty=farm();val cycle=WheatProductionCycle()
         val choice=cycle.choices(ripe,null).single();assertFalse(choice.sowing);cycle.select(choice,ripe)
