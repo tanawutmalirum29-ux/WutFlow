@@ -29,6 +29,11 @@ internal object WheatSeedFingerprint {
 
 internal data class VisibleWheatField(val points:List<OverlayPoint>,val columns:Int,val rows:Int,val tileW:Int,val tileH:Int) {
     init {require(columns*rows==12 && points.size==12 && columns in 3..4 && rows in 3..4)}
+    fun bounds():ScanBox {
+        val left=points.minOf{it.x};val top=points.minOf{it.y}
+        return ScanBox(left-tileW/2,top-tileH/2,points.maxOf{it.x}-left+tileW,
+            points.maxOf{it.y}-top+tileH,ScanHint.FIELD)
+    }
     fun translated(dx:Int,dy:Int)=copy(points=points.map{OverlayPoint(it.x+dx,it.y+dy)})
     fun stable(other:VisibleWheatField)=columns==other.columns && rows==other.rows &&
         abs(tileW-other.tileW)<=maxOf(3,tileW/20) && abs(tileH-other.tileH)<=maxOf(2,tileH/20) &&
@@ -210,12 +215,14 @@ internal object VisibleRipeWheatVision {
         return n>=64 && green*100<=n*10 && textured>=5 && (gold*100>=n*72 || highlighted && gold*100>=n*55 && highlight*100>=n*40)
     }
     private fun exposedSoil(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int):Boolean =
-        PlantVision.isSoil(f,p,w,h) || PlantVision.isSoil(f,OverlayPoint(p.x,p.y+(h*.24).roundToInt()),(w*.62).roundToInt(),(h*.55).roundToInt()) ||
+        PlantVision.isSoil(f,p,w,h) || WheatSurvey.upperSoil(f,p,w,h) ||
+            PlantVision.isSoil(f,OverlayPoint(p.x,p.y+(h*.24).roundToInt()),(w*.62).roundToInt(),(h*.55).roundToInt()) ||
             PlantVision.isSoil(f,OverlayPoint(p.x-(w*.16).roundToInt(),p.y+(h*.12).roundToInt()),(w*.62).roundToInt(),(h*.65).roundToInt())
-    fun fields(f:HarvestFrame,mask:ScanBox?=null,allowSelectedHighlight:Boolean=false,allowPartial:Boolean=false):List<VisibleWheatField>{
+    // The soil rim and the base of the canopy have the same two sloping edges.
+    // Recover the whole bed even if the crop above that rim has several heights.
+    internal fun footprints(f:HarvestFrame,mask:ScanBox?,components:List<WheatColorComponent>,
+                            canopy:Boolean):List<VisibleWheatField>{
         val out=ArrayList<VisibleWheatField>()
-        val components=VisibleWheatVision.components(f,mask,dense=true,density=if(allowSelectedHighlight)16 else 18,predicate=HarvestVision::wheat) +
-            if(allowPartial)VisibleWheatVision.components(f,mask,dense=false){c->VisibleWheatVision.earth(c)||HarvestVision.wheat(c)}else emptyList()
         for(c in components){
             val extrema=c.points.map{it.x}.sorted();val trim=(extrema.size*.002).toInt();val xmin=extrema[trim];val xmax=extrema[extrema.lastIndex-trim]
             val width=xmax-xmin;if(width<70)continue
@@ -237,13 +244,32 @@ internal object VisibleRipeWheatVision {
             if(tw !in 20..(f.h*.34).roundToInt() || th<12)continue
             // Dense mask ends just above the actual soil edge: compensate for the
             // local erosion/canopy at this scale, then use the field-plane centers.
-            val bx=bottom.x.toDouble();val by=bottom.y+tw*.10
+            val bx=bottom.x.toDouble();val by=bottom.y+(if(canopy)tw*.10 else c.step*.5)
             val tx=bx-left+right;val ty=by-(left+right)*.5
             val points=List(12){i->val u=(i%cols+.5)*xStep;val v=(i/cols+.5)*yStep
                 OverlayPoint((tx+u-v).roundToInt(),(ty+(u+v)*.5).roundToInt())}
             val field=VisibleWheatField(points,cols,rows,tw,th)
             if(!points.all{p->VisibleWheatVision.inside(f,p,tw,th,mask)})continue
+            out+=field
+        }
+        return out
+    }
+    fun fields(f:HarvestFrame,mask:ScanBox?=null,allowSelectedHighlight:Boolean=false,allowPartial:Boolean=false):List<VisibleWheatField>{
+        val dense=VisibleWheatVision.components(f,mask,dense=true,density=if(allowSelectedHighlight)16 else 18,predicate=HarvestVision::wheat)
+        val candidates=footprints(f,mask,dense,true).toMutableList()
+        if(allowPartial){
+            val mixed=VisibleWheatVision.components(f,mask){c->VisibleWheatVision.earth(c)||HarvestVision.wheat(c)}
+            val (exposed,covered)=mixed.partition{c->
+                c.points.count{p->VisibleWheatVision.earth(f.rgb[p.y*f.w+p.x])}>=c.points.size*.03
+            }
+            candidates+=footprints(f,mask,exposed,false)
+            candidates+=footprints(f,mask,covered,true)
+        }
+        val out=ArrayList<VisibleWheatField>()
+        for(field in candidates){
+            val points=field.points;val tw=field.tileW;val th=field.tileH
             val strict=points.indices.filter{ripeTile(f,points[it],tw,th)}
+            if(points.indices.any{it !in strict && WheatSurvey.shoots(f,points[it],tw,th)})continue
             val unclear=points.indices.filterNot{i->i in strict || allowPartial && exposedSoil(f,points[i],tw,th)}
             if(strict.isNotEmpty() && (unclear.isEmpty() || allowSelectedHighlight && unclear.size==1 && ripeTile(f,points[unclear.single()],tw,th,true)) &&
                 out.none{it.stable(field)})out+=field
@@ -374,10 +400,8 @@ internal class WheatProductionCycle(private val autoHarvest:Boolean=true,private
     private var terminal:Step.Stop?=null
     private fun stop(reason:String,verified:Int=0)=Step.Stop(reason,verified).also{terminal=it}
     private fun nextPhase(sow:Boolean) {sowing=sow;action=VisibleWheatCycle(harvesting=!sow,lock=bed)}
-    fun choices(f:HarvestFrame,mask:ScanBox?):List<WheatBedChoice> {
-        val ripe=VisibleRipeWheatVision.fields(f,mask,allowPartial=true)
-        val empty=VisibleWheatVision.fields(f,mask)
-        return (ripe.map{WheatBedChoice(it,false)}+empty.map{WheatBedChoice(it,true)})
+    fun choices(f:HarvestFrame,mask:ScanBox?,survey:List<WheatObservation> = WheatSurvey.read(f,mask)):List<WheatBedChoice> {
+        return survey.mapNotNull{it.choice}
             .filter{if(it.sowing)autoPlant else autoHarvest}
             .sortedWith(compareBy({it.field.points.sumOf{p->p.y}/maxOf(1,f.h/8)},{it.field.points.sumOf{p->p.x}}))
     }

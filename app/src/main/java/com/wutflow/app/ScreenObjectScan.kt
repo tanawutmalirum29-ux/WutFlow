@@ -291,7 +291,7 @@ internal class ScreenObjectScan(
     }
 
     fun observe(raw: HarvestFrame,mask: ScanBox? = null,annotationsVisible: Boolean = false,
-                onTracked:(List<ScanMatch>)->Unit = {}): List<ScanMatch> {
+                expectedDrag:OverlayPoint? = null, onTracked:(List<ScanMatch>)->Unit = {}): List<ScanMatch> {
         lastChecked=0;lastMoving=false
         tick++
         val version=aiVersion()
@@ -300,7 +300,7 @@ internal class ScreenObjectScan(
             tracks=emptyList();carry=emptyList();displayed=emptyList();scene=emptyList();clean=null;lastLayoutKey=null;registration=null;registrationKey=null
             queue=windows(width,height);pending.clear();pending.addAll(queue)
         }
-        val pan=clean?.let { ScreenCameraMotion.estimate(it,raw,mask) }
+        val pan=clean?.let { ScreenCameraMotion.estimate(it,raw,mask,expectedDrag) }
         lastMoving=pan!=null
         val frame=if(annotationsVisible) withoutAnnotations(raw,pan) else raw
         val tiles=tiles(frame)

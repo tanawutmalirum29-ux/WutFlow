@@ -1,0 +1,82 @@
+package com.wutflow.app
+
+import kotlin.math.hypot
+
+/** One search for the selected slot. A successful Android callback does not
+ * prove movement. Compare clean frames before planning another gesture. */
+internal class WheatSearch(private val template:FarmLayoutTemplate,private val target:LayoutPoint) {
+    enum class Status { SCANNING, LANDMARKS, NO_GRASS, SEARCH_PAN, TARGET_PAN, CHECK_PAN,
+        NO_MOTION, WRONG_WAY, LIMIT, VERIFY_BED, NOT_READY, UNREADABLE }
+
+    data class Reading(
+        val step:WheatMapNavigator.Step, val status:Status,
+        val landmarks:List<ScanMatch> = emptyList(),
+        val beds:List<WheatObservation> = emptyList(),
+        val selected:WheatObservation? = null,
+        val anchors:Int=0, val motion:ScreenPan?=null
+    )
+
+    private data class Pending(val frame:HarvestFrame,val delta:OverlayPoint,val fit:LayoutFit?)
+    private var pending:Pending?=null
+    val expectedDrag get()=pending?.delta
+    private var stationary=0
+    private var probes=0
+    private var pans=0
+    private var missed=0
+    private var registration:LayoutFit?=null
+
+    fun observe(f:HarvestFrame,mask:ScanBox?,matches:List<ScanMatch>,beds:List<WheatObservation>,
+                choices:List<WheatBedChoice>):Reading {
+        val previous=pending
+        var motion:ScreenPan?=null
+        if(previous!=null){
+            motion=ScreenCameraMotion.estimate(previous.frame,f,mask,previous.delta)
+            if(motion==null){
+                val status=if(++stationary>=5)Status.NO_MOTION else Status.CHECK_PAN
+                return Reading(WheatMapNavigator.Step.Inspect,status)
+            }
+            if(!aligned(previous.delta,motion))return Reading(WheatMapNavigator.Step.Inspect,Status.WRONG_WAY)
+            registration=previous.fit?.moved(motion.dx,motion.dy)
+            pending=null
+            stationary=0
+        }
+        val seen=WheatMapNavigator.landmarks(template,matches,beds)
+        val fit=WheatMapNavigator.readyFit(template,matches,f,beds,registration)
+        // Even after a measured translation the map needs fresh supporting hits.
+        registration=fit
+        val selected=WheatMapNavigator.targetBed(beds,target,fit)
+        var step=WheatMapNavigator.decide(f,mask,target,fit,choices,matches,beds)
+        if(fit!=null)missed=0 else if(++missed>=4 && seen.isNotEmpty()){
+            step=WheatMapNavigator.explore(f,mask,template,target,matches,beds,probes)
+        }
+        val status=when(step){
+            WheatMapNavigator.Step.Inspect->when {
+                fit!=null -> Status.NO_GRASS
+                seen.isEmpty() -> Status.SCANNING
+                missed<4 -> Status.LANDMARKS
+                probes>=4 -> Status.LIMIT
+                else -> Status.NO_GRASS
+            }
+            WheatMapNavigator.Step.WaitForCrop->if(selected==null)Status.UNREADABLE else Status.NOT_READY
+            is WheatMapNavigator.Step.Found->Status.VERIFY_BED
+            is WheatMapNavigator.Step.Pan->{
+                if(pans>=8)return Reading(WheatMapNavigator.Step.Inspect,Status.LIMIT)
+                pans++
+                missed=0
+                val a=step.points.first();val b=step.points.last()
+                pending=Pending(f,OverlayPoint(b.x-a.x,b.y-a.y),fit)
+                if(step.searching){probes++;Status.SEARCH_PAN}else Status.TARGET_PAN
+            }
+        }
+        return Reading(step,status,seen.filter{it.label.category!="crop"},beds,selected,fit?.anchors?:0,motion)
+    }
+
+    companion object {
+        fun aligned(delta:OverlayPoint,motion:ScreenPan):Boolean {
+            val expected=hypot(delta.x.toDouble(),delta.y.toDouble())
+            val actual=hypot(motion.dx.toDouble(),motion.dy.toDouble())
+            val dot=delta.x*motion.dx+delta.y*motion.dy
+            return expected>0 && actual in expected*.18..expected*1.8 && dot>=.90*expected*actual
+        }
+    }
+}

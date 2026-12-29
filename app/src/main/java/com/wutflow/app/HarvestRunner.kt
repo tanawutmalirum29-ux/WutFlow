@@ -41,12 +41,9 @@ internal class HarvestRunner(
     private val target=template.points.firstOrNull{it.field&&it.slot==request.targetSlot}
     private var navigationFrames=0
     private var cropWaitStarted=0L
-    private var pans=0
-    private var panReference:HarvestFrame?=null
-    private var panVector:OverlayPoint?=null
-    private var panWait=0
+    private var search=target?.let{WheatSearch(template,it)}
     private var lastFound:WheatBedChoice?=null
-    private data class Analysis(val frame:HarvestFrame,val nav:WheatMapNavigator.Step?,val step:WheatProductionCycle.Step?)
+    private data class Analysis(val frame:HarvestFrame,val nav:WheatSearch.Reading?,val step:WheatProductionCycle.Step?)
     private var closed = false
     private var started = false
     private var startupPolls = 0
@@ -81,6 +78,7 @@ internal class HarvestRunner(
     fun close() {
         if (closed) return
         closed = true
+        FloatingOverlayService.hideScanAnnotations(request)
         if(request.mode==HarvestMode.SCAN)ScanLayoutJournal.seal(journalToken)
         HarvestAccess.onLost = null
         HarvestAccess.onWindowChange = null
@@ -98,10 +96,13 @@ internal class HarvestRunner(
             }
             started = true
             main.postDelayed(timeout, 4000)
-            // Keep displayed scan annotations visible across captures. The
-            // read-only scanner masks its own thin outlines and rejects a moved
-            // camera before it can use a contaminated frame.
-            capture()
+            // Unlike a read-only scan, a frame used for a gesture must contain
+            // no guide pixels. Recheck ownership after the compositor delay.
+            if(request.mode==HarvestMode.WHEAT_LOOP && FloatingOverlayService.prepareWheatCapture(request)){
+                main.postDelayed({
+                    if(valid() && HarvestAccess.foreground())capture() else end(lost)
+                },100)
+            }else capture()
         }
         main.postDelayed(pending,delay)
     }
@@ -159,6 +160,33 @@ internal class HarvestRunner(
         }
     }
 
+    private fun guide(message:String,fw:Int,fh:Int,dw:Int,dh:Int,
+                      reading:WheatSearch.Reading?=null,path:List<OverlayPoint> = emptyList()){
+        val name=tr("แปลง","Plot")+" "+(target?.number?:"–")
+        val status="$name  ·  #${request.scanFrames}  ·  $message"
+        FloatingOverlayService.wheatFrame(request,WheatGuide(status,reading,path),fw,fh,dw,dh)
+    }
+
+    private fun describe(read:WheatSearch.Reading):String {
+        val action=when(read.status){
+            WheatSearch.Status.SCANNING->tr("กำลังสแกนหาจุดอ้างอิง","Scanning for landmarks")
+            WheatSearch.Status.LANDMARKS->tr("กำลังเทียบผัง","Matching layout")
+            WheatSearch.Status.NO_GRASS->tr("ยังไม่พบหญ้าว่างให้ลากจอ","No clear grass for a drag")
+            WheatSearch.Status.SEARCH_PAN->tr("ลากหาจุดอ้างอิง","Dragging to find landmarks")
+            WheatSearch.Status.TARGET_PAN->tr("ลากไปหาแปลง","Dragging toward plot")
+            WheatSearch.Status.CHECK_PAN->tr("กำลังตรวจว่าจอขยับ","Checking camera movement")
+            WheatSearch.Status.NO_MOTION->tr("ลากแล้วแต่ไม่พบการเลื่อนจอ • หยุดแล้ว","No camera movement detected. Stopped.")
+            WheatSearch.Status.WRONG_WAY->tr("จอขยับไม่ตรงกับที่ลาก • หยุดแล้ว","Unexpected camera movement. Stopped.")
+            WheatSearch.Status.LIMIT->tr("เลื่อนถึงขีดจำกัด • ยังยืนยันแปลงไม่ได้","Search limit reached. Plot unconfirmed.")
+            WheatSearch.Status.VERIFY_BED->tr("กำลังยืนยันแปลง","Verifying plot")
+            WheatSearch.Status.NOT_READY->tr("พบแปลง • รอช่องพร้อม","Plot found • waiting for tiles")
+            WheatSearch.Status.UNREADABLE->tr("เทียบผังได้ • ยังอ่านแปลงไม่ครบ","Layout matched • checking tiles")
+        }
+        val moved=read.motion?.let{tr("จอขยับแล้ว","Pan verified")+" (${it.dx}, ${it.dy})"}
+        val fit=if(read.anchors>0)tr("อ้างอิง ","Anchors ")+read.anchors else null
+        return listOfNotNull(moved,action,fit).joinToString("  ·  ")
+    }
+
     /** Dedicated selected-field action: no legacy grid or map writes. Read-only map registration guides camera navigation.
      * Every gesture is tied to a fresh, positively verified frame and the foreground game. */
     private fun receiveVisibleWheat(bitmap:Bitmap,displayWidth:Int,displayHeight:Int,taken:Long){
@@ -169,26 +197,18 @@ internal class HarvestRunner(
             val r=(b.right.toDouble()*fw/displayWidth).roundToInt();val bottom=(b.bottom.toDouble()*fh/displayHeight).roundToInt()
             ScanBox(x,y,r-x,bottom-y)
         }
+        request.scanFrames++
+        val scanning=if(navigating)tr("กำลังสแกน","Scanning") else request.progress ?: tr("ตรวจแปลง","Inspecting")
+        guide(scanning,fw,fh,displayWidth,displayHeight)
         worker.execute{
             val outcome=runCatching{
                 val pixels=IntArray(fw*fh);bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
                 val f=HarvestFrame(fw,fh,pixels)
                 if(navigating){
-                    val point=target ?: error("No map slot")
-                    val prior=panReference
-                    val vector=panVector
-                    if(prior!=null && vector!=null){
-                        val motion=ScreenCameraMotion.estimate(prior,f,mask)
-                        if(motion==null || motion.dx*vector.x+motion.dy*vector.y<=0){
-                            if(++panWait>=8)error("Camera did not move as expected")
-                            return@runCatching Analysis(f,WheatMapNavigator.Step.Inspect,null)
-                        }
-                        panReference=null;panVector=null;panWait=0
-                    }
-                    val matches=screenScanner.observe(f,mask)
-                    val fit=WheatMapNavigator.readyFit(template,matches,f)
-                    val choices=production.choices(f,mask).filter{!selectedBed||!it.sowing}
-                    Analysis(f,WheatMapNavigator.decide(f,mask,point,fit,choices,matches),null)
+                    val matches=screenScanner.observe(f,mask,expectedDrag=search?.expectedDrag)
+                    val beds=WheatSurvey.read(f,mask)
+                    val choices=production.choices(f,mask,beds).filter{!selectedBed||!it.sowing}
+                    Analysis(f,requireNotNull(search).observe(f,mask,matches,beds,choices),null)
                 }else Analysis(f,null,production.inspect(f,mask,SystemClock.elapsedRealtime()))
             }
             bitmap.recycle()
@@ -196,34 +216,53 @@ internal class HarvestRunner(
                 if(!valid() || request.mode!=HarvestMode.WHEAT_LOOP || !HarvestAccess.foreground()){end(lost);return@post}
                 if(outcome.isFailure || SystemClock.elapsedRealtime()-taken>(if(navigating)1800L else 1100L)){end(tr("ภาพไม่ชัดหรือไม่ทัน • ไม่ส่งคำสั่งซ้ำ","Frame incomplete or stale. No repeated gesture."));return@post}
                 val read=outcome.getOrThrow()
-                if(read.nav!=null){
-                    when(val nav=requireNotNull(read.nav)){
+                val report=read.nav
+                if(report!=null){
+                    val status=describe(report)
+                    val nav=report.step
+                    val path=(nav as? WheatMapNavigator.Step.Pan)?.points.orEmpty()
+                    // Never leave stationary boxes behind once the map starts moving.
+                    guide(status,fw,fh,displayWidth,displayHeight,report.takeIf{path.isEmpty()},path)
+                    if(!valid())return@post
+                    when(report.status){
+                        WheatSearch.Status.NO_MOTION,WheatSearch.Status.WRONG_WAY,WheatSearch.Status.LIMIT->{
+                            end(status);return@post
+                        }
+                        else->Unit
+                    }
+                    when(nav){
                         WheatMapNavigator.Step.WaitForCrop->{
                             lastFound=null
-                            if(cropWaitStarted==0L)cropWaitStarted=SystemClock.elapsedRealtime()
-                            if(SystemClock.elapsedRealtime()-cropWaitStarted>180_000L)end(tr("แปลงที่เลือกยังไม่พร้อม • ไม่ลงมือผิดพืช","Selected bed not ready. No crop gesture."))
-                            else{FloatingOverlayService.wheatProgress(request,tr("รอข้าวสุก","Wait for crop"));next(5000)}
+                            if(report.selected==null){
+                                if(++navigationFrames>=40)end(tr("ยังอ่านแปลงไม่ครบ • ตรวจขนาดและสิ่งบัง","Check zoom and obstructions. Plot unclear."))
+                                else next(480)
+                            }else{
+                                if(cropWaitStarted==0L)cropWaitStarted=SystemClock.elapsedRealtime()
+                                if(SystemClock.elapsedRealtime()-cropWaitStarted>180_000L)end(tr("แปลงที่เลือกยังไม่พร้อม • ไม่ลงมือผิดพืช","Selected bed not ready. No crop gesture."))
+                                else{FloatingOverlayService.wheatProgress(request,tr("รอแปลง","Waiting"));next(5000)}
+                            }
                         }
                         WheatMapNavigator.Step.Inspect->{
                             lastFound=null
-                            if(++navigationFrames>=72)end(tr("หาตำแหน่งแปลงจากผังไม่ได้ • ตรวจจุดอ้างอิงและสภาพแปลง","Could not verify the mapped bed and landmarks"))
-                            else next(260)
+                            FloatingOverlayService.wheatProgress(request,tr("สแกน","Scan"))
+                            if(++navigationFrames>=32){
+                                if(report.status==WheatSearch.Status.NO_GRASS)end(status)
+                                else end(tr("จุดอ้างอิงไม่พอ • ให้เห็นแปลงและเล้าไก่หรือเครื่องผลิตในจอ","Show plots and coops or machines together."))
+                            }else next(400)
                         }
                         is WheatMapNavigator.Step.Found->{
                             val prior=lastFound;lastFound=nav.choice
                             if(prior==null||prior.sowing!=nav.choice.sowing||!prior.field.stable(nav.choice.field)){
-                                if(++navigationFrames>=72)end(changed)else next(260)
+                                if(++navigationFrames>=40)end(changed)else next(480)
                             }else{
                                 if(!selectedBed){production.select(nav.choice,read.frame);selectedBed=true}
                                 else production.returnToBed(nav.choice,read.frame,SystemClock.elapsedRealtime())
-                                navigating=false;navigationFrames=0;pans=0;lastFound=null;cropWaitStarted=0L
-                                FloatingOverlayService.wheatProgress(request,tr("พบแปลง","Found bed"));next(240)
+                                navigating=false;navigationFrames=0;lastFound=null;cropWaitStarted=0L
+                                FloatingOverlayService.wheatProgress(request,tr("พบแปลง","Found bed"));next(480)
                             }
                         }
                         is WheatMapNavigator.Step.Pan->{
                             lastFound=null
-                            if(++pans>8){end(tr("เลื่อนไม่ถึงแปลงตามผัง • หยุดแล้ว","Map navigation limit reached"));return@post}
-                            panReference=read.frame;panVector=OverlayPoint(nav.points.last().x-nav.points.first().x,nav.points.last().y-nav.points.first().y)
                             dispatchPan(nav.points,fw,fh,displayWidth,displayHeight)
                         }
                     }
@@ -258,19 +297,25 @@ internal class HarvestRunner(
             end(tr("W บังเส้นทางเลื่อนกล้อง","Move W clear of camera path"));return
         }
         main.removeCallbacks(timeout);main.postDelayed(timeout,4500)
-        FloatingOverlayService.wheatProgress(request,tr("เลื่อนหาแปลง","Find plot"))
+        FloatingOverlayService.wheatProgress(request,tr("เลื่อน","Pan"))
         if(!valid()||!HarvestAccess.perform(path,durationMs=650L){ok->
-            if(valid()){if(ok)next(650)else end(tr("เลื่อนกล้องถูกยกเลิก","Camera drag cancelled"))}
+            if(valid()){
+                if(ok){
+                    guide(tr("ตรวจภาพหลังลาก","Checking after drag"),fw,fh,dw,dh)
+                    next(500)
+                }else end(tr("เลื่อนกล้องถูกยกเลิก","Camera drag cancelled"))
+            }
         })end(lost)
     }
 
     private fun waitForGrowth(remaining:Long){
+        FloatingOverlayService.hideScanAnnotations(request)
         main.removeCallbacks(timeout)
         val until=SystemClock.elapsedRealtime()+remaining
         fun tick(){
             if(!valid() || !HarvestAccess.foreground()){end(lost);return}
             val left=until-SystemClock.elapsedRealtime()
-            if(left<=0){navigating=true;navigationFrames=0;pans=0;lastFound=null;cropWaitStarted=0L;FloatingOverlayService.wheatProgress(request,tr("หาแปลงเดิม","Find same bed"));next(0);return}
+            if(left<=0){navigating=true;navigationFrames=0;search=target?.let{WheatSearch(template,it)};lastFound=null;cropWaitStarted=0L;FloatingOverlayService.wheatProgress(request,tr("หาแปลงเดิม","Find same bed"));next(0);return}
             val sec=(left+999)/1000
             FloatingOverlayService.wheatProgress(request,"%d:%02d".format(sec/60,sec%60))
             main.postDelayed({tick()},minOf(1000L,left))
@@ -287,9 +332,16 @@ internal class HarvestRunner(
             end(tr("ย้าย W ให้พ้นเครื่องมือและแปลงแล้วลองใหม่","Move W away from the tool and plot."));return
         }
         main.removeCallbacks(timeout);main.postDelayed(timeout,4500)
-        FloatingOverlayService.wheatProgress(request,if(tap)tr("เปิดเครื่องมือ","Open tool")else tr("กำลังลาก","Dragging"))
+        val message=if(tap)tr("เปิดเครื่องมือ","Open tool") else if(sowing)tr("ลากปลูก","Sowing") else tr("ลากเกี่ยว","Harvesting")
+        FloatingOverlayService.wheatProgress(request,message)
+        guide(message,fw,fh,dw,dh,path=points)
         if(!valid() || !HarvestAccess.perform(path,durationMs=2000L){ok->
-            if(valid()){if(ok){production.gestureCompleted(points.size,sowing,SystemClock.elapsedRealtime());FloatingOverlayService.wheatProgress(request,if(tap)tr("ตรวจเครื่องมือ","Check tool")else tr("ตรวจผล","Verify"));next(if(tap)360 else 720)}
+            if(valid()){if(ok){
+                production.gestureCompleted(points.size,sowing,SystemClock.elapsedRealtime())
+                val check=if(tap)tr("ตรวจเครื่องมือ","Check tool")else tr("ตรวจผล","Verify")
+                FloatingOverlayService.wheatProgress(request,check)
+                guide(check,fw,fh,dw,dh)
+                next(if(tap)360 else 720)}
                 else end(tr("การแตะหรือลากถูกยกเลิก","Gesture cancelled"))}
         })end(lost)
     }

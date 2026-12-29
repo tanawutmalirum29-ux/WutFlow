@@ -21,7 +21,7 @@ internal object ScreenCameraMotion {
         for(s in 0..16 step 8) p=p or ((((a shr s and 255)+(b shr s and 255)+(c shr s and 255)+(d shr s and 255))/4) shl s)
         p
     }
-    fun estimate(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?):ScreenPan? {
+    fun estimate(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,drag:OverlayPoint?=null):ScreenPan? {
         if(old.w!=now.w || old.h!=now.h || now.w<240 || now.h<135)return null
         val a=reduced(old);val b=reduced(now)
         val points=ArrayList<Int>(600)
@@ -48,6 +48,10 @@ internal object ScreenCameraMotion {
         for(dy in -30..30 step 3)for(dx in -51..51 step 3)attempt(dx,dy)
         val cx=bx;val cy=by
         for(dy in cy-3..cy+3)for(dx in cx-3..cx+3)attempt(dx,dy)
+        if(drag!=null){
+            val coarse=OverlayPoint((bx.toDouble()*now.w/W).roundToInt(),(by.toDouble()*now.h/H).roundToInt())
+            return refineDrag(old,now,mask,points,coarse,drag)
+        }
         if(best<.48 || best-zero<.12 || (bx==0 && by==0))return null
         // Require support spread over the image, not just one matching machine.
         val totals=IntArray(4);val matches=IntArray(4)
@@ -61,5 +65,56 @@ internal object ScreenCameraMotion {
         if(totals.indices.count { totals[it]>=15 && matches[it]>=totals[it]*.45 }<3)return null
         val dx=(bx.toDouble()*now.w/W).roundToInt();val dy=(by.toDouble()*now.h/H).roundToInt()
         return ScreenPan(dx,dy,best)
+    }
+
+    /** Downsampling can align a different row of identical furrows. Test raw
+     * pixels around the unconstrained peak and along both directions of the
+     * stroke. The requested direction never counts as visual evidence. */
+    private fun refineDrag(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,points:List<Int>,
+                           coarse:OverlayPoint,drag:OverlayPoint):ScreenPan? {
+        val w=now.w;val h=now.h
+        val xs=IntArray(points.size){points[it]%W*w/W}
+        val ys=IntArray(points.size){points[it]/W*h/H}
+        val totals=IntArray(4);val matches=IntArray(4)
+        fun score(dx:Int,dy:Int):Double {
+            totals.fill(0);matches.fill(0)
+            var sum=0.0;var count=0
+            for(i in xs.indices){
+                val x=xs[i]+dx;val y=ys[i]+dy
+                if(x !in 6*w/W until 154*w/W || y !in 5*h/H until 85*h/H)continue
+                if(mask!=null && x in mask.x until mask.right && y in mask.y until mask.bottom)continue
+                val diff=difference(old.rgb[ys[i]*w+xs[i]],now.rgb[y*w+x])
+                val q=(if(xs[i]>=w/2)1 else 0)+(if(ys[i]>=h/2)2 else 0)
+                totals[q]++
+                if(diff<=95)matches[q]++
+                sum+=(1-diff/150.0).coerceAtLeast(0.0)
+                count++
+            }
+            if(count<points.size*.55 || totals.indices.count{totals[it]>=15 && matches[it]>=totals[it]*.45}<3)return 0.0
+            return sum/count
+        }
+        val zero=score(0,0)
+        var best=zero;var mx=0;var my=0
+        fun check(x:Int,y:Int){
+            val s=score(x,y)
+            if(s>best){best=s;mx=x;my=y}
+        }
+        val radius=maxOf(2,w/W,h/H)
+        for(y in -radius..radius)for(x in -radius..radius)check(coarse.x+x,coarse.y+y)
+        val length=maxOf(abs(drag.x),abs(drag.y))
+        if(length==0)return null
+        for(i in length/5..length*3/2){
+            val dx=(drag.x*i.toDouble()/length).roundToInt()
+            val dy=(drag.y*i.toDouble()/length).roundToInt()
+            // Rounding the two display axes independently can shift the
+            // shorter axis by a pixel when the game scales the gesture.
+            for(offset in -1..1){
+                val x=if(abs(drag.x)<length)dx+offset else dx
+                val y=if(abs(drag.x)<length)dy else dy+offset
+                check(x,y);check(-x,-y)
+            }
+        }
+        if(best<.48 || best-zero<.12 || mx==0 && my==0)return null
+        return ScreenPan(mx,my,best)
     }
 }

@@ -383,9 +383,15 @@ internal class LiveTeacher(
         redraw()
         val token = generation
         if (selected == null) {
-            VisionBrain.task(context,{ _,_ -> ReviewImageScan.scan(frame).take(30).map {
-                TeachingHit(viewport.fromScan(it.box),it.title(thai))
-            } }) { result -> handler.post {
+            VisionBrain.task(context,{ _,_ ->
+                val beds = WheatSurvey.read(frame,null).filter { it.tiles.contains(WheatTile.RIPE) &&
+                    it.tiles.any { t -> t != WheatTile.RIPE && t != WheatTile.UNKNOWN } }
+                val fields = beds.map { TeachingHit(viewport.fromScan(it.box),it.summary(thai)) }
+                val others = ReviewImageScan.scan(frame).filterNot { hit ->
+                    beds.any { it.box.sameObject(hit.box) }
+                }
+                (fields + others.map { TeachingHit(viewport.fromScan(it.box),it.title(thai)) }).take(30)
+            }) { result -> handler.post {
                 if (closed || generation != token) return@post
                 busy = false
                 hits = result.getOrDefault(emptyList())
@@ -399,16 +405,21 @@ internal class LiveTeacher(
         } else {
             VisionBrain.task(context,{ _,state ->
                 val crop = ReviewImageScan.forStorage(frame)
-                crop to ReviewImageScan.guess(crop,state)
+                val prediction=ReviewImageScan.guess(crop,state)
+                val mixed=(prediction.best==null || prediction.best.category=="crop") && WheatSurvey.mixedCrop(crop)
+                Triple(crop,prediction,mixed)
             }) { result -> handler.post {
                 if (closed || generation != token) return@post
                 busy = false
-                result.onSuccess { (crop,prediction) ->
+                result.onSuccess { (crop,prediction,mixed) ->
                     sample = crop
                     preview = Bitmap.createBitmap(crop.rgb,crop.w,crop.h,Bitmap.Config.ARGB_8888)
-                    suggestions = prediction.choices.map { it.label }
-                    chosen = prediction.best ?: suggestions.firstOrNull()
+                    // This is a review-only suggestion. Keep the original model scores intact.
+                    val plot = if (mixed) ReviewImageScan.custom("แปลงผสม").copy(en="Mixed plot") else null
+                    suggestions = listOfNotNull(plot) + prediction.choices.map { it.label }
+                    chosen = plot ?: prediction.best ?: suggestions.firstOrNull()
                     prompt = when {
+                        mixed -> tr("แปลงผสม • สุกบางช่อง","Mixed plot • partly ripe")
                         chosen == null -> tr("ยังไม่รู้จัก • เลือกแก้ชื่อ","Unknown • edit name")
                         prediction.best == null -> tr("ไม่แน่ใจ • ","Uncertain • ") + chosen?.name(thai)
                         else -> tr("AI ทายว่า ","AI suggests ") + prediction.best.name(thai)
