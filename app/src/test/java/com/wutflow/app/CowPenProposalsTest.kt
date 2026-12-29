@@ -44,6 +44,9 @@ class CowPenProposalsTest {
             assertTrue(fit?.stable==true)
             assertEquals(setOf("cow-1","cow-2","cow-3"),StandardFarmLayout.assign(t,hits+grouped,f.w,f.h,fit).mapNotNull{it.layoutPoint?.slot}.toSet())
             assertEquals(3,StandardFarmLayout.assign(t,hits+grouped,f.w,f.h,fit).count{it.label.id==cow.id})
+            val sugar=Identity("machine.sugar_mill","เครื่องคั้นอ้อย","Sugar mill","machine",Place.BAKERY)
+            val stray=ScanMatch(ScanBox(280,20,55,70,ScanHint.SUGAR),sugar,.95)
+            assertFalse(StandardFarmLayout.assign(t,hits+stray,f.w,f.h,fit).any{it.label.id==sugar.id})
         }
     }
     @Test fun uniformGrassAndGoldenSoilDoNotCreatePens(){

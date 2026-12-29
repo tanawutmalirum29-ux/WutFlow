@@ -1,11 +1,7 @@
 {
-  "version": "1.6.3",
-  "base_version": "1.6.2",
-  "min_app_version_code": 31,
-  "database_version": "1.6.3",
-  "reviewed": [
-    "salad-popcorn-reviewed.wfai",
-    "cow-salad-reviewed.wfai",
-    "cow-group-reviewed.wfai"
-  ]
+  "version": "1.6.4",
+  "base_version": "1.6.3",
+  "min_app_version_code": 32,
+  "database_version": "1.6.4",
+  "reviewed": ["order-board-reviewed.wfai"]
 }

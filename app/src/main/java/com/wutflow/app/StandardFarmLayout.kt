@@ -74,7 +74,7 @@ internal object StandardFarmLayout {
         val bounds=if(p.field) .63..1.50 else .52..1.75
         return wr in bounds && hr in bounds
     }
-    private val fixedMachines=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","machine.dairy","building.silo","machine.salad_bar")
+    private val fixedMachines=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","machine.dairy","building.silo","machine.salad_bar",OrderBoardEvidence.ID)
     /**
      * A fixed object at a clearly impossible relative angle/distance/scale
      * cannot become a second anchor. Use only a stronger, fully visible,
@@ -258,7 +258,12 @@ internal object StandardFarmLayout {
                 byMatch.count { (j,p) -> p.id!=m.label.id && matches[j].score>=.85 &&
                     matches[j].box.x>=2 && matches[j].box.y>=2 &&
                     matches[j].box.right<=width-2 && matches[j].box.bottom<=height-2 } else 0
-            if(known!=null && otherAnchors>=2 && byMatch.values.any{it.id!=m.label.id && !it.field && template.points.count{p->p.id==it.id}==1}) {
+            val precisePenAnchors=byMatch.count{(j,p)->p.id!=m.label.id &&
+                matches[j].box.hint in setOf(ScanHint.COW,ScanHint.COOP) && matches[j].score>=.85 &&
+                matches[j].box.x>=2 && matches[j].box.y>=2 &&
+                matches[j].box.right<=width-2 && matches[j].box.bottom<=height-2}
+            if(known!=null && otherAnchors>=2 && (byMatch.values.any{it.id!=m.label.id && !it.field && template.points.count{p->p.id==it.id}==1}
+                || otherAnchors>=3 && precisePenAnchors>=3)) {
                 val expected=projected(known,fit,width,height)
                 // Tolerate clipped objects/loose crops; reject only a clearly
                 // different location, never convert it into the expected label.

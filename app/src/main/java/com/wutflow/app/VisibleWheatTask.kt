@@ -166,8 +166,30 @@ internal object WheatSickleFingerprint {
         val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
         return b>171 && g>166 && r>156 && r-b<26 && abs(r-g)<42
     }
+    private fun white(c:Int)=(c shr 16 and 255)>=228 && (c shr 8 and 255)>=225 && (c and 255)>=205
+    /** At a different camera zoom the picker has a fixed UI size but its
+     * distance to the selected tile changes. The tile's real white edge is
+     * independent confirmation, rather than a fixed offset from the arrow. */
+    private fun selectedEdge(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int):Boolean {
+        val radius=maxOf(2,(h*.07).roundToInt())
+        for(shift in listOf(0.0,.08,.16)){
+            var points=0
+            for(i in 0..6){
+                val q=.05+.90*i/6
+                val x=(p.x-w*.5+q*w*.5).roundToInt()
+                val y=(p.y+q*h*.5+shift*h).roundToInt()
+                var hit=false
+                for(yy in maxOf(0,y-radius)..minOf(f.h-1,y+radius))
+                    for(xx in maxOf(0,x-radius)..minOf(f.w-1,x+radius))if(white(f.rgb[yy*f.w+xx]))hit=true
+                if(hit)points++
+            }
+            if(points>=5)return true
+        }
+        return false
+    }
     fun find(f:HarvestFrame,field:VisibleWheatField):HarvestVision.SickleEvidence? {
         val p=field.points;val w=field.tileW;val h=field.tileH
+        val highlighted=p.map{selectedEdge(f,it,w,h)}
         var best=0;var evidence:HarvestVision.SickleEvidence?=null
         for(rad in maxOf(9,f.h/32)..minOf(f.h/9,f.w/10)){
             val step=maxOf(1,rad/15)
@@ -185,11 +207,17 @@ internal object WheatSickleFingerprint {
                 val o=count(opening){!silver(it)};if(o<4)continue
                 val m=count(handle){c->val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255;r in 95..220 && g in 70..190 && b<g-18 && r-g<68};if(m<2)continue
                 val a=count(arrow){c->val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255;r>=220 && g>=172 && b in 67..179 && g-b>=37 && r-g<=74};if(a<5)continue
-                val t=count(outline){c->(c shr 16 and 255)>=228 && (c shr 8 and 255)>=225 && (c and 255)>=205};if(t<2)continue
+                val t=count(outline,::white)
                 val target=OverlayPoint(x+(rad*2.7).roundToInt(),y+(rad*1.7).roundToInt())
-                val distance=p.minOf{abs(it.x-target.x).toDouble()/w+abs(it.y-target.y).toDouble()/h}
+                val index=p.indices.minByOrNull{i->abs(p[i].x-target.x).toDouble()/w+abs(p[i].y-target.y).toDouble()/h} ?: continue
+                val distance=abs(p[index].x-target.x).toDouble()/w+abs(p[index].y-target.y).toDouble()/h
                 if(distance>.85)continue
-                val score=s+o+m+a+t
+                // Retain the original fingerprint. If the UI-to-field gap
+                // differs, demand an even stronger blade/arrow shape and the
+                // selected diamond's actual continuous white border.
+                val edge=t<2 && s>=8 && o>=5 && m>=2 && a>=6 && highlighted[index]
+                if(t<2 && !edge)continue
+                val score=s+o+m+a+if(edge)3 else t
                 if(score>best){best=score;evidence=HarvestVision.SickleEvidence(OverlayPoint(x-rad/6,y+rad/2),target)}
             }
         }

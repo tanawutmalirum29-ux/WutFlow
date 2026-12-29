@@ -4,7 +4,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Read-only bounding boxes in analysis pixels. No world coordinates or gesture API. */
-internal enum class ScanHint { NONE, COOP, COW, PRODUCT, BAKERY, SILO, SUGAR, POPCORN, DAIRY, FIELD, OBJECT, LAYOUT }
+internal enum class ScanHint { NONE, COOP, COW, BOARD, PRODUCT, BAKERY, SILO, SUGAR, POPCORN, DAIRY, FIELD, OBJECT, LAYOUT }
 internal data class ScanBox(val x: Int, val y: Int, val w: Int, val h: Int, val hint: ScanHint=ScanHint.NONE,val expectedId:String?=null,val strongLayout:Boolean=false) {
     val right get() = x+w
     val bottom get() = y+h
@@ -272,6 +272,8 @@ internal class ScreenObjectScan(
             }
         }
         val clipped=visiblePart(best)?:return null
+        // A moving truck must never carry the stationary order-board label.
+        if(t.match.label.id==OrderBoardEvidence.ID && !OrderBoardEvidence.visible(frame,clipped))return null
         if(mask?.overlaps(clipped)==true || score<(if(pan!=null) .85 else .92))return null
         val keep=t.visible && score>=(if(pan!=null) .85 else if(best==expected) .96 else .97)
         val patch=if(best.fits(width,height) && score>=.96)sample(frame,best) else t.patch
@@ -368,7 +370,7 @@ internal class ScreenObjectScan(
             pending.clear()
             // A fresh shape anchor is more useful than a guessed old projection
             // immediately after a pan/zoom. Reacquire pen geometry first.
-            if(pan!=null || wasMoving)pending.addAll(rest.filter{it.hint in setOf(ScanHint.COW,ScanHint.COOP)})
+            if(pan!=null || wasMoving)pending.addAll(rest.filter{it.hint in setOf(ScanHint.COW,ScanHint.COOP,ScanHint.BOARD)})
             pending.addAll(hints);pending.addAll(rest)
         }
         val budget=if(lastMoving)minOf(12,maxChecks) else maxChecks
@@ -376,15 +378,15 @@ internal class ScreenObjectScan(
             .take(minOf(if(pan!=null || wasMoving) 4 else 12,budget))
         val boxes=priority.map { it.match.box }.toMutableList()
         fun covered(b:ScanBox)=followed.any {
-            val expected=when(b.hint){ScanHint.COW->"animal.cow";ScanHint.COOP->"animal.chicken";ScanHint.BAKERY->"machine.bakery";ScanHint.SILO->"building.silo";
+            val expected=when(b.hint){ScanHint.BOARD->OrderBoardEvidence.ID;ScanHint.COW->"animal.cow";ScanHint.COOP->"animal.chicken";ScanHint.BAKERY->"machine.bakery";ScanHint.SILO->"building.silo";
                 ScanHint.SUGAR->"machine.sugar_mill";ScanHint.POPCORN->"machine.popcorn_pot";ScanHint.DAIRY->"machine.dairy";else->b.expectedId}
             val compatible=when(expected){null->true;"crop.*"->it.match.label.category=="crop";else->it.match.label.id==expected}
-            val freshPen=b.hint in setOf(ScanHint.COW,ScanHint.COOP) &&
+            val freshPen=b.hint in setOf(ScanHint.COW,ScanHint.COOP,ScanHint.BOARD) &&
                 (pan!=null || wasMoving || !it.visible)
             val closePen=abs(b.x+b.w*.5-it.match.box.x-it.match.box.w*.5)<b.w*.10 &&
                 abs(b.y+b.h*.5-it.match.box.y-it.match.box.h*.5)<b.h*.12
             !freshPen && it.match.box.sameObject(b) && compatible &&
-                (b.hint !in setOf(ScanHint.COW,ScanHint.COOP) || closePen) && !(b.hint in setOf(ScanHint.COW,ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) &&
+                (b.hint !in setOf(ScanHint.COW,ScanHint.COOP) || closePen) && !(b.hint in setOf(ScanHint.BOARD,ScanHint.COW,ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) &&
                 it.match.box.hint!=b.hint)
         }
         for (b in carry) {
@@ -411,7 +413,7 @@ internal class ScreenObjectScan(
         carry=boxes.drop(checkedCount).filter { b -> priority.none { it.match.box==b } }
         // Any track explicitly rechecked without the same label is removed.
         val next=followed.filter { it.match.box !in checked }.toMutableList()
-        for(m in batch.matches.sortedWith(compareByDescending<ScanMatch> { it.box.hint in setOf(ScanHint.COW,ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) }.thenByDescending { it.box.hint!=ScanHint.NONE }.thenByDescending { it.score })) {
+        for(m in batch.matches.sortedWith(compareByDescending<ScanMatch> { it.box.hint in setOf(ScanHint.BOARD,ScanHint.COW,ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) }.thenByDescending { it.box.hint!=ScanHint.NONE }.thenByDescending { it.score })) {
             if(m.box !in checked || !m.box.fits(width,height) || mask?.overlaps(m.box)==true) continue
             val previous=followed.firstOrNull { it.match.label.id==m.label.id && sameInstance(it.match,m) }
             if(m.box.hint in setOf(ScanHint.NONE,ScanHint.OBJECT) && m.label.id in setOf("animal.cow","animal.chicken") &&
@@ -420,26 +422,26 @@ internal class ScreenObjectScan(
             val conflicting=next.filter { it.match.label.id!=m.label.id && it.match.box.sameObject(m.box) &&
                 (!(it.match.label.category=="crop" || m.label.category=="crop") || it.match.box.iou(m.box)>=.65) }
             if(conflicting.isNotEmpty()) {
-                val penHint=setOf(ScanHint.COW,ScanHint.COOP)
+                val penHint=setOf(ScanHint.COW,ScanHint.COOP,ScanHint.BOARD)
                 val genericHint=setOf(ScanHint.NONE,ScanHint.OBJECT)
                 // A broad visual window cannot erase a verified individual pen.
                 if(m.box.hint in genericHint && conflicting.any{it.match.box.hint in penHint})continue
                 if(m.box.hint in penHint && conflicting.all{it.match.box.hint in genericHint})next.removeAll(conflicting.toSet())
                 else { next.removeAll { it.match.box.sameObject(m.box) };continue }
             }
-            if(m.box.hint in setOf(ScanHint.COW,ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD)) {
+            if(m.box.hint in setOf(ScanHint.BOARD,ScanHint.COW,ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD)) {
                 next.removeAll { it.match.label.id==m.label.id && it.match.box.hint!=m.box.hint &&
                     (sameInstance(it.match,m) || m.box.hint in setOf(ScanHint.COW,ScanHint.COOP) &&
                         it.match.box.hint in setOf(ScanHint.NONE,ScanHint.OBJECT) && it.match.box.overlaps(m.box)) }
             }
-            if(m.box.hint in setOf(ScanHint.COW,ScanHint.COOP) && (pan!=null || wasMoving))
+            if(m.box.hint in setOf(ScanHint.COW,ScanHint.COOP,ScanHint.BOARD) && (pan!=null || wasMoving))
                 next.removeAll{it.match.label.id==m.label.id && sameInstance(it.match,m)}
             if(next.any { sameInstance(it.match,m) }) continue
             val votes=minOf(2,(previous?.votes ?: 0)+1)
             next+=Track(m,sample(frame,m.box),votes,tick,votes>=2)
         }
         val unique=mutableListOf<Track>()
-        for(t in next.sortedWith(compareByDescending<Track> { it.votes }.thenByDescending { it.match.box.hint in setOf(ScanHint.COW,ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) }
+        for(t in next.sortedWith(compareByDescending<Track> { it.votes }.thenByDescending { it.match.box.hint in setOf(ScanHint.BOARD,ScanHint.COW,ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) }
             .thenByDescending { it.match.box.w*it.match.box.h }.thenByDescending { it.match.score })) {
             if(unique.none { it.match.label.id==t.match.label.id && sameInstance(it.match,t.match) })unique+=t
         }

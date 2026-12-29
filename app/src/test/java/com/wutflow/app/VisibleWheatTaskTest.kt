@@ -98,6 +98,29 @@ class VisibleWheatTaskTest {
         assertEquals(VisibleWheatCycle.Step.Stop("harvested",12),cycle.inspect(farm()))
         assertEquals(VisibleWheatCycle.Step.Stop("harvested",12),cycle.inspect(f))
     }
+    @Test fun sickleUsesActualSelectedTileEdgeWhenUiGapChanges(){
+        val f=ripeFarm();val field=VisibleRipeWheatVision.fields(f).single()
+        val p=field.points.minBy{it.x}
+        val toolOnly=withTestSickle(f,p,offsetX=-12,drawOutline=false)
+        assertNull(WheatSickleFingerprint.find(toolOnly,field))
+        val selected=withTestSickle(f,p,offsetX=-12,drawOutline=false)
+        for(i in 0..12){
+            val frac=i/12.0
+            val x=(p.x-field.tileW*.5+frac*field.tileW*.5).toInt()
+            val y=(p.y+frac*field.tileH*.5).toInt()
+            for(dx in -1..1)for(dy in -1..1)selected.rgb[(y+dy)*selected.w+x+dx]=0xFFFDF5
+        }
+        assertNotNull(WheatSickleFingerprint.find(selected,field))
+        val noTool=f.copy(rgb=f.rgb.copyOf())
+        for(i in 0..12){
+            val frac=i/12.0
+            val x=(p.x-field.tileW*.5+frac*field.tileW*.5).toInt()
+            val y=(p.y+frac*field.tileH*.5).toInt()
+            noTool.rgb[y*noTool.w+x]=0xFFFDF5
+        }
+        assertNull(WheatSickleFingerprint.find(noTool,field))
+    }
+
     @Test fun unknownPickerAndAlreadyPlantedFieldNeverDispatchGesture(){
         val cycle=VisibleWheatCycle()
         val frame=farm(true);repeat(5){assertEquals(VisibleWheatCycle.Step.Wait,cycle.inspect(frame))}
@@ -140,9 +163,11 @@ class VisibleWheatTaskTest {
     }
 }
 
-internal fun withTestSickle(frame:HarvestFrame,p:OverlayPoint):HarvestFrame {
+internal fun withTestSickle(frame:HarvestFrame,p:OverlayPoint):HarvestFrame=withTestSickle(frame,p,0,true)
+
+internal fun withTestSickle(frame:HarvestFrame,p:OverlayPoint,offsetX:Int,drawOutline:Boolean):HarvestFrame {
     val f=frame.copy(rgb=frame.rgb.copyOf())
-    val rad=18;val sx=p.x-(rad*2.7).toInt();val sy=p.y-(rad*1.7).toInt()
+    val rad=18;val sx=p.x-(rad*2.7).toInt()+offsetX;val sy=p.y-(rad*1.7).toInt()
     fun dots(points:IntArray,color:Int){
         for(i in points.indices step 2){
             val x=sx+kotlin.math.round(points[i]*rad/32.0).toInt()
@@ -153,6 +178,6 @@ internal fun withTestSickle(frame:HarvestFrame,p:OverlayPoint):HarvestFrame {
     dots(intArrayOf(-13,-16,-17,-8,-16,0,-12,8,-4,16,-5,-20,4,-23,16,-23,27,-20),0xDFE4F1)
     dots(intArrayOf(-20,44,-14,41,-8,36),0xAC8C32)
     dots(intArrayOf(13,25,20,32,30,41,40,47,46,53,50,58,17,45),0xFFDA7A)
-    dots(intArrayOf(56,42,58,48,61,56,63,60,67,66),0xFFFDF5)
+    if(drawOutline)dots(intArrayOf(56,42,58,48,61,56,63,60,67,66),0xFFFDF5)
     return f
 }
