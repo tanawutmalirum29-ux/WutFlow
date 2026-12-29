@@ -418,6 +418,19 @@ class PrototypeDeviceTest {
         }
     }
 
+    private fun openSingleBedDiagnostic() {
+        // Plan list deliberately retains its scroll offset after returning from
+        // status/editor. The diagnostic is above the plan rows; navigate there
+        // like a user rather than resetting the saved scroll in production.
+        repeat(5) {
+            if (!device.hasObject(By.text("ทดสอบแปลงเดี่ยว"))) {
+                device.findObject(By.pkg(context.packageName).clazz("android.widget.ScrollView").scrollable(true))
+                    ?.scroll(androidx.test.uiautomator.Direction.UP,.85f)
+            }
+        }
+        click("ทดสอบแปลงเดี่ยว")
+    }
+
     @Test fun generalProfiles() {
         try {
             verifyUpdateHandoff()
@@ -568,7 +581,7 @@ class PrototypeDeviceTest {
             click("‹ การปลูก")
             assertFalse(ScreenCaptureService.active)
             click("การปลูก")
-            click("ทดสอบแปลงเดี่ยว")
+            openSingleBedDiagnostic()
             click("ข้าวสาลี")
             val beforeReap=findText("เก็บเกี่ยวอัตโนมัติ").isChecked
             val beforeSow=findText("ปลูกอัตโนมัติ").isChecked
@@ -592,7 +605,7 @@ class PrototypeDeviceTest {
             click("เก็บเกี่ยวอัตโนมัติ");click("ปลูกอัตโนมัติ")
             panelHandle().click();openBubble()
             click("การปลูก")
-            click("ทดสอบแปลงเดี่ยว");click("ข้าวสาลี")
+            openSingleBedDiagnostic();click("ข้าวสาลี")
             assertTrue(findText("เก็บเกี่ยวอัตโนมัติ").isChecked)
             assertTrue(findText("ปลูกอัตโนมัติ").isChecked)
             findText("เลือกแปลง • แปลง 1")
