@@ -66,7 +66,7 @@ internal fun HarvestRequest.traceSettings():JSONObject {
     }
     return JSONObject().put("app_version",BuildConfig.VERSION_NAME).put("ai_version",VisionBrain.activeVersion() ?: JSONObject.NULL)
         .put("mode",mode.name).put("auto_harvest",autoHarvest).put("auto_plant",autoPlant)
-        .put("target_slot",targetSlot ?: JSONObject.NULL).put("plots",plans)
+        .put("target_slot",targetSlot ?: JSONObject.NULL).put("plots",plans).put("auto_sell",autoSell).put("sell_reserve",ShopVision.RESERVE).put("sell_price","regular")
 }
 internal fun ReadingTrace(read:WheatSearch.Reading):JSONObject {
     val data=JSONObject().put("navigation",read.status.name).put("anchors",read.anchors)

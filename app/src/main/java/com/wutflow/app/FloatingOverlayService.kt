@@ -96,7 +96,7 @@ class FloatingOverlayService : Service() {
             if (it.text.toString()!=value) it.text=value
             it.contentDescription=tr("สถานะ AI ", "AI status ")+value+tr(" • ลากเพื่อย้าย", " • drag to move")
         }
-        liveDetails?.text = dot + (if (scan) tr("กำลังสแกน", "Scanning") else tr("ข้าวสาลี", "Wheat")) +
+        liveDetails?.text = dot + (if (scan) tr("กำลังสแกน", "Scanning") else if(work.mode==HarvestMode.SELLING)tr("ขายของ","Selling")else tr("ข้าวสาลี", "Wheat")) +
             "\n" + second + "  ·  " + work.scanFrames + tr(" เฟรม", " frames")
     }
     private fun plantingPower(on: Boolean) {
@@ -114,6 +114,9 @@ class FloatingOverlayService : Service() {
             result = tr("รอ AI พร้อม หรือตรวจชุดอัปเดต AI", "Wait for AI or check for an update")
             showOverlay()
             return
+        }
+        if(preferences.getBoolean("roadside_with_planting",false)&&VisionBrain.farmTemplate().points.none{it.id=="building.shop"}){
+            result=tr("อัปเดต AI ที่มีร้านริมทางก่อน","Update AI with shop layout first");showOverlay();return
         }
         startHarvest(HarvestMode.PLANTING)
     }
@@ -736,8 +739,9 @@ class FloatingOverlayService : Service() {
         if (result != null) { showOverlay(); return }
         harvest = HarvestRequest(HarvestArea.screen, thai, mode, preferences.getBoolean("wheat_harvest",true),preferences.getBoolean("wheat_plant",true),preferences.getString("wheat_plot",null),
             if (mode == HarvestMode.PLANTING) planting else null,
-            record = !debugMode && preferences.getBoolean("record_game",false)).apply {
-            if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin() else progress=tr("หาแปลง","Find bed")
+            record = !debugMode && preferences.getBoolean("record_game",false),
+            autoSell=mode==HarvestMode.SELLING || mode==HarvestMode.PLANTING && preferences.getBoolean("roadside_with_planting",false)).apply {
+            if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin() else progress=if(mode==HarvestMode.SELLING)tr("หาร้านริมทาง","Find shop")else tr("หาแปลง","Find bed")
         }
         videoOffer=null
         videoGate.start(harvest,harvest?.record==true)
@@ -850,6 +854,18 @@ class FloatingOverlayService : Service() {
     private fun buildGameFeatures(content:LinearLayout){
         result?.let{content.note(it,true)}
         when(menu.editor){
+            OverlayEditor.SHOP -> {
+                content.line(button(tr("‹ ฟังก์ชันหลักเกม","‹ Game functions"),muted){menu.dismissEditor();showOverlay()})
+                content.note(tr("ขายของชิ้นแรกในยุ้งฉาง • เก็บสำรอง 120 ชิ้น • ราคาปกติ • รับเงินเมื่อขายแล้ว • โฆษณาฟรีทุก 5 นาที","First silo item • keep 120 • regular price • collect sold goods • free ads every 5 minutes"))
+                content.line(toggle(tr("ขายร่วมกับการปลูก","Sell between planting jobs"),preferences.getBoolean("roadside_with_planting",false)){
+                    preferences.edit().putBoolean("roadside_with_planting",it).apply();showOverlay()
+                })
+                content.line(button(tr("เริ่มขายของอัตโนมัติ","Start auto selling"),OverlayPanelViews.ACCENT){
+                    if(VisionBrain.farmTemplate().points.none{it.id=="building.shop"}){result=tr("อัปเดต AI ที่มีร้านริมทางก่อน","Update AI with shop layout first");showOverlay()}
+                    else startHarvest(HarvestMode.SELLING)
+                }.withIcon(R.drawable.ic_play).apply{isEnabled=harvest==null})
+                recordingControls(content)
+            }
             OverlayEditor.PLANS -> plantingUi.plans(content)
             OverlayEditor.ROTATION -> plantingUi.editor(content)
             OverlayEditor.LIVE -> plantingUi.monitor(content)
@@ -887,6 +903,7 @@ class FloatingOverlayService : Service() {
                     menu.edit(OverlayEditor.HARVEST)
                     showOverlay()
                 })
+                if(harvest==null)content.line(button(tr("ขายของอัตโนมัติ","Auto sell"),muted){menu.edit(OverlayEditor.SHOP);showOverlay()})
                 recordingControls(content)
             }
         }

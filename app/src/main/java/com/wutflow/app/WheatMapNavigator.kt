@@ -112,7 +112,7 @@ internal object WheatMapNavigator {
     /** Prefer clear grass, then real road/soil or a recognized world object.
      * Long drags only; never use this fallback for a tap, picker or UI.
      * Motion verification in WheatSearch remains mandatory after every pan. */
-    private fun cameraDrag(f:HarvestFrame,mask:ScanBox?,preferredObstacles:List<ScanBox>,
+    internal fun cameraDrag(f:HarvestFrame,mask:ScanBox?,preferredObstacles:List<ScanBox>,
                            avoid:List<ScanBox>,matches:List<ScanMatch>,beds:List<WheatObservation>,
                            dx:Double,dy:Double):List<OverlayPoint>? {
         if(PlantingVision.covered(f))return null
