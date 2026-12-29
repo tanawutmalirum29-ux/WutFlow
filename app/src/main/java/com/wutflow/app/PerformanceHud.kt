@@ -70,7 +70,7 @@ internal class PerformanceHud(
         val viewHeight=min(h,dp((121*scale).toInt()))
         val b=OverlayBounds(w,h,viewWidth,viewHeight)
         if(root!=null && bounds?.screenWidth==w && bounds?.screenHeight==h &&
-            bounds?.windowWidth==viewWidth && bounds?.windowHeight==viewHeight){restore();return}
+            params?.width==viewWidth && params?.height==viewHeight){restore();return}
         detach()
         val ui=OverlayPanelViews(context,thai)
         val head=TextView(context).apply{
