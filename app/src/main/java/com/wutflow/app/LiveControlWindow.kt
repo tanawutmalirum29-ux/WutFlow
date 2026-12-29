@@ -17,6 +17,7 @@ internal class LiveControlWindow(context: Context) : FrameLayout(context) {
     val busy: Boolean get() = fingerDown || SystemClock.uptimeMillis() < settledAt
     private var waiting: (() -> Unit)? = null
     private var sampling = false
+    private var visibleSample = false
     private var restoring = false
     private var serial = 0L
 
@@ -35,13 +36,28 @@ internal class LiveControlWindow(context: Context) : FrameLayout(context) {
         if (!isAttachedToWindow || sampling || restoring || busy || width == 0 || height == 0) return false
         serial++
         sampling = true
+        visibleSample = false
         waiting = ready
         invalidate()
         return true
     }
 
+    /** Active AI uses the small visible bubble as a vision exclusion mask.
+     * Its compositor pixels and input bounds stay unchanged across samples. */
+    fun sampleVisible(ready: () -> Unit): Boolean {
+        if (!isAttachedToWindow || sampling || restoring || busy || width == 0 || height == 0) return false
+        serial++
+        val current = serial
+        sampling = true
+        visibleSample = true
+        postOnAnimation {
+            if (sampling && visibleSample && serial == current && isAttachedToWindow) ready()
+        }
+        return true
+    }
+
     override fun dispatchDraw(canvas: Canvas) {
-        if (!sampling) {
+        if (!sampling || visibleSample) {
             super.dispatchDraw(canvas)
             // Always submit the real panel at least once between two samples.
             restoring = false
@@ -62,6 +78,12 @@ internal class LiveControlWindow(context: Context) : FrameLayout(context) {
     fun restore() {
         if (!sampling) return
         sampling = false
+        if (visibleSample) {
+            visibleSample = false
+            waiting = null
+            serial++
+            return
+        }
         restoring = true
         waiting = null
         serial++

@@ -47,7 +47,7 @@ internal object PlantingVision {
      * This is additional live maturity evidence only; it never supplies the
      * species, tool identity, or a route on its own. */
     fun matureCornTile(frame: HarvestFrame, p: OverlayPoint, w: Int, h: Int): Boolean {
-        fun sample(up: Double, minimum: Int): Boolean {
+        fun sample(up: Double, minimum: Int, dx:Int, dy:Int): Boolean {
             var total = 0
             var yellow = 0
             var textured = 0
@@ -56,25 +56,33 @@ internal object PlantingVision {
                 var low = 255
                 var high = 0
                 for (col in -8..8) {
-                    val x = p.x + col * w / 40
-                    val y = p.y - (h * up).toInt() + row * w / 50
+                    val x = p.x + dx + col * w / 40
+                    val y = p.y + dy - (h * up).toInt() + row * w / 50
                     if (x !in 0 until frame.w || y !in 0 until frame.h) return false
                     val c = frame.rgb[y * frame.w + x]
                     val r = c shr 16 and 255
                     val g = c shr 8 and 255
                     val b = c and 255
-                    if (r >= 165 && g >= 136 && g * 100 >= r * 85 && g - b >= 65 && b <= 115) yellow++
+                    if (r >= 165 && g >= 136 && g * 100 >= r * 85 && g - b >= 65 && b <= 115) {
+                        yellow++
+                        // Texture within ripe yellow heads, not an edge where
+                        // a flat yellow roof meets grass or bare soil.
+                        low = minOf(low, r)
+                        high = maxOf(high, r)
+                    }
                     if (VisibleWheatVision.earth(c)) earth++
-                    low = minOf(low, r)
-                    high = maxOf(high, r)
                     total++
                 }
                 if (high - low >= 28) textured++
             }
             return yellow * 100 >= total * minimum && earth * 100 <= total * 12 && textured >= 5
         }
-        // Require two separated upper bands, not one bright leaf or a badge.
-        return sample(.80, 65) && sample(.45, 43)
+        // At farther zooms the measured footprint can differ by a few pixels
+        // along a visible stalk. Search only within one tenth of this tile;
+        // both separated bands must still pass the original color/texture gates.
+        for(dx in listOf(0,-w/10,w/10))for(dy in listOf(0,-h/12,h/12))
+            if(sample(.80,65,dx,dy) && sample(.45,43,dx,dy))return true
+        return false
     }
 
     /** Green canopies sometimes hide the two lower soil edges. Segment textured
@@ -123,7 +131,7 @@ internal object PlantingVision {
         // seedling vote. Ordinary seedlings still short-circuit without a
         // model guess, and mixed/obscured evidence remains non-actionable.
         val cornTiles = if (sprouts == 0) 0 else field.points.count { p ->
-            val upper = ScanBox(p.x - w / 4, p.y - h * 3 / 2, w / 2, h * 3 / 2)
+            val upper = ScanBox(p.x - w / 3, p.y - h * 3 / 2, w * 2 / 3 + 2, h * 3 / 2 + h / 4)
             upper.fits(frame.w, frame.h) && mask?.overlaps(upper) != true &&
                 matureCornTile(frame, p, w, h)
         }

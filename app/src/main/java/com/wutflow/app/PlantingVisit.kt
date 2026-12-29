@@ -53,7 +53,16 @@ internal class PlantingVisit(
         // The canopy estimate is slightly taller than the furrow estimate.
         // Bound cross-detector jitter to a quarter tile, then still require
         // strict stability across consecutive tool and result observations.
-        val same = clear && if (measured == null) ScreenCameraMotion.stationary(bed.frame, f, mask)
+        // Opening the sickle puts a large translucent fan over the locked
+        // bed and invalidates generic whole-frame stationary matching. First
+        // prove the native tool belongs to the exact selected tile, then
+        // compare independent texture with only that tool fan excluded.
+        val sickle = if (clear && !sow && !dragged) PlantingVision.sickle(f,field,selected,mask) else null
+        val toolArea = sickle?.let { ScanBox(it.point.x-field.tileW,it.point.y-field.tileH*2,
+            field.tileW*3,field.tileH*5) }
+        val same = clear && if (measured == null) ScreenCameraMotion.stationary(bed.frame, f, mask) ||
+            (toolArea!=null && ScreenCameraMotion.stationaryOutsideTool(bed.frame,f,mask,toolArea,
+                (field.tileW/12).coerceIn(2,8)))
             else field.sameFootprint(measured) && abs(measured.tileW - field.tileW) <= field.tileW / 10 &&
                 field.points.zip(measured.points).all { (a, b) ->
                     abs(a.x - b.x) + abs(a.y - b.y) <= field.tileW / 4
@@ -76,7 +85,7 @@ internal class PlantingVisit(
         val tool = when {
             !same -> null
             sow -> PlantingVision.seed(f, field, selected, mask, plan.crop)
-            else -> PlantingVision.sickle(f, field, selected, mask)
+            else -> sickle
         }
         val prior = lastTool
         lastTool = tool

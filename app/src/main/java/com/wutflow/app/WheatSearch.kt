@@ -23,6 +23,13 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
     private var progressFrom: CameraGoal? = null
     private var suspect = 0
     private var zooms = 0
+    // Bounded acquisition of a usable overview when there is no scale at all.
+    // Unlike a map-guided zoom, this needs independent visual camera evidence.
+    private data class RecoveryZoom(val before:HarvestFrame,val pinch:Pinch,var frames:Int=0,var votes:Int=0)
+    private var recoveryZoom:RecoveryZoom?=null
+    private var recoveryZooms=0
+    private var unlocatedFrame:HarvestFrame?=null
+    private var unlocatedVotes=0
     private var zoomFrom: Double? = null
     private var previousScale: Double? = null
     private var zoomIn = false
@@ -55,6 +62,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             menuClearFrames=0
             pending?.let{avoid+=CameraPanSafety.failedStart(f,it.start)}
             pending=null;stationary=0;progressFrom=null;heldBearing=null;bearingFrames=0
+            recoveryZoom=null;unlocatedFrame=null;unlocatedVotes=0
             if(dismissals>0 && menuWait++<3)
                 return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PICKER)
             if(dismissals>=2)return Reading(WheatMapNavigator.Step.Inspect,Status.PICKER_BLOCKED)
@@ -106,6 +114,37 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         // A zoom changes all offsets. Require a new scale in the requested
         // direction on two frames, without carrying the old world transform.
         val scale = goal?.scale ?: FarmCamera.sceneScale(template,seen,f)
+        recoveryZoom?.let { recovery ->
+            // Do not act on a bed or issue another pinch until a new camera
+            // scale has been confirmed twice from the image itself.
+            if (++recovery.frames > 6) return inspect(Status.LIMIT)
+            if (!ScreenCameraMotion.zoomedOut(recovery.before,f,controls,recovery.pinch)) {
+                recovery.votes=0
+                return inspect(Status.RELOCALIZE)
+            }
+            if (++recovery.votes<2) return inspect(Status.RELOCALIZE)
+            recoveryZoom=null
+            unlocatedFrame=null;unlocatedVotes=0;missed=0
+        }
+        if (scale==null && fit==null && !PlantingVision.covered(f)) {
+            // Require unchanged, textured farm imagery for three consecutive
+            // frames. A blank/loading image or moving scene is not enough.
+            val prior=unlocatedFrame
+            unlocatedVotes=if(prior!=null && ScreenCameraMotion.stationary(prior,f,controls)) unlocatedVotes+1 else 1
+            unlocatedFrame=f
+            if(unlocatedVotes>=3) {
+                if(recoveryZooms>=2)return inspect(Status.LIMIT)
+                val blocked=matches.map{it.box}+beds.map{it.box}+avoid
+                val pinch=FarmCamera.pinch(f,controls,blocked,false)
+                if(pinch!=null) {
+                    recoveryZooms++
+                    recoveryZoom=RecoveryZoom(f,pinch)
+                    registration=null;heldBearing=null;bearingFrames=0;progressFrom=null
+                    unlocatedFrame=null;unlocatedVotes=0;avoid.clear()
+                    return inspect(Status.ZOOM_OUT).copy(step=WheatMapNavigator.Step.Zoom(pinch))
+                }
+            }
+        } else { unlocatedFrame=null;unlocatedVotes=0 }
         val steady = scale!=null && previousScale?.let { abs(it/scale-1) < .09 }==true
         previousScale = scale
         zoomFrom?.let { old ->

@@ -1061,6 +1061,22 @@ class PrototypeDeviceTest {
         } finally { back.recycle(); over.recycle(); clean.recycle() }
         assertEquals(token, controlWindow())
         assertEquals(bounds, panelHandle().visibleBounds)
+        // The running AI path keeps W visible instead of blinking through the
+        // compositor. Its bounds and window identity must remain unchanged.
+        val visibleLatch=java.util.concurrent.CountDownLatch(1)
+        instrumentation.runOnMainSync {
+            assertTrue(panel.sampleVisible { visibleLatch.countDown() })
+        }
+        try {
+            assertTrue("Visible sample callback",visibleLatch.await(3,java.util.concurrent.TimeUnit.SECONDS))
+            val before=BitmapFactory.decodeFile(overlaid.path)
+            val during=BitmapFactory.decodeFile(shot("04-visible-w-during-sample").path)
+            try {
+                assertTrue("W remains drawn during live sampling",meanDifference(before,during,bounds)<4.0)
+            } finally { before.recycle();during.recycle() }
+            assertEquals(token,controlWindow())
+            assertEquals(bounds,panelHandle().visibleBounds)
+        } finally { instrumentation.runOnMainSync { panel.restore() } }
         // A cancelled sample must never ask the reader for a late frame.
         val late = java.util.concurrent.atomic.AtomicBoolean()
         instrumentation.runOnMainSync {

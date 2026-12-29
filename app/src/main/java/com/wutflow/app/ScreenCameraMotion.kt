@@ -38,6 +38,75 @@ internal object ScreenCameraMotion {
         }
         return n.indices.count{n[it]>=15 && equal[it]>=n[it]*.72}>=3
     }
+    /** A verified native tool temporarily covers one part of the farm. Check
+     * independent texture outside its fan and W, tolerating only sub-tile
+     * compositor jitter. Do not accept a generic screen change as a lock. */
+    fun stationaryOutsideTool(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,tool:ScanBox,maxShift:Int):Boolean {
+        if(old.w!=now.w || old.h!=now.h || maxShift<0)return false
+        val a=reduced(old)
+        fun blocked(x:Int,y:Int)=tool.let{x in it.x until it.right && y in it.y until it.bottom} ||
+            mask?.let{x in it.x until it.right && y in it.y until it.bottom}==true
+        val pts=ArrayList<Int>()
+        for(y in 12 until 78 step 3)for(x in 18 until 142 step 3){
+            val p=y*W+x
+            val px=x*now.w/W;val py=y*now.h/H
+            if(!blocked(px,py) && difference(a[p],a[p+1])+difference(a[p],a[p+W])>=35)pts+=p
+        }
+        val shifts=(listOf(0)+(-maxShift..maxShift step 2)).distinct()
+        for(dy in shifts)for(dx in shifts){
+            val n=IntArray(4);val good=IntArray(4)
+            for(p in pts){
+                val ox=p%W;val oy=p/W;val px=ox*now.w/W;val py=oy*now.h/H
+                val x=px+dx;val y=py+dy
+                if(x !in 0 until now.w || y !in 0 until now.h || blocked(x,y))continue
+                val q=(if(ox>=W/2)1 else 0)+(if(oy>=H/2)2 else 0)
+                n[q]++
+                if(difference(old.rgb[py*old.w+px],now.rgb[y*now.w+x])<=65)good[q]++
+            }
+            if(n.indices.count{n[it]>=20 && good[it]>=n[it]*.65}>=3)return true
+        }
+        return false
+    }
+
+    /** A recovery pinch can start without a recognized landmark. Verify a
+     * coherent reduction in photographed texture, not a gesture callback or
+     * generic change in pixels. The expected pinch center bounds the search. */
+    fun zoomedOut(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,pinch:Pinch):Boolean {
+        if(old.w!=now.w || old.h!=now.h || now.w<240 || now.h<135)return false
+        val a=reduced(old)
+        val cx=(pinch.first[0].x+pinch.second[0].x)*.5
+        val cy=(pinch.first[0].y+pinch.second[0].y)*.5
+        fun masked(x:Int,y:Int)=mask?.let{x*now.w/W in it.x until it.right && y*now.h/H in it.y until it.bottom}==true
+        val pts=ArrayList<Int>()
+        for(y in 14 until 76 step 3)for(x in 24 until 136 step 3){
+            val p=y*W+x
+            if(!masked(x,y) && difference(a[p],a[p+1])+difference(a[p],a[p+W])>=35)pts+=p
+        }
+        if(pts.size<100)return false
+        fun score(scale:Double,dx:Int,dy:Int):Double {
+            val totals=IntArray(4);val good=IntArray(4);var sum=0.0;var count=0
+            for(p in pts){
+                val ox=p%W;val oy=p/W
+                val px=ox*old.w/W;val py=oy*old.h/H
+                val x=(cx+(px-cx)*scale+dx*now.w.toDouble()/W).roundToInt()
+                val y=(cy+(py-cy)*scale+dy*now.h.toDouble()/H).roundToInt()
+                if(x !in now.w/16 until now.w*15/16 || y !in now.h/10 until now.h*9/10 || masked(x*W/now.w,y*H/now.h))continue
+                val q=(if(ox>=W/2)1 else 0)+(if(oy>=H/2)2 else 0)
+                // Sample original-resolution pixels at the projected point;
+                // downsampled edge pixels alias differently after a pinch.
+                val diff=difference(old.rgb[py*old.w+px],now.rgb[y*now.w+x]);totals[q]++;if(diff<=95)good[q]++
+                sum+=(1-diff/150.0).coerceAtLeast(0.0);count++
+            }
+            if(count<pts.size*.65 || totals.indices.count{totals[it]>=15 && good[it]>=totals[it]*.55}<3)return 0.0
+            return sum/count
+        }
+        var stationaryBest=0.0;var shrunkBest=0.0
+        for(dy in -4..4 step 2)for(dx in -6..6 step 2){
+            stationaryBest=maxOf(stationaryBest,score(1.0,dx,dy))
+            for(i in 22..36)shrunkBest=maxOf(shrunkBest,score(i*.025,dx,dy))
+        }
+        return shrunkBest>=.57 && shrunkBest-stationaryBest>=.10
+    }
     fun estimate(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,drag:OverlayPoint?=null):ScreenPan? {
         if(old.w!=now.w || old.h!=now.h || now.w<240 || now.h<135)return null
         val a=reduced(old);val b=reduced(now)
