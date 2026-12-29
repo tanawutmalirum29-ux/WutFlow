@@ -1,0 +1,5 @@
+# AI 1.6.6: ripe soybean and carrot
+
+Adds 150 reviewed, normalized MobileNetV3 vectors from four user-identified screenshots: 86 ripe soybean and 64 ripe carrot. Whole bed, interior, partial visible and real-resolution 640/800 crop variants plus exact scan-window shapes; no raw screenshots, account information, or image crops in the package. Only `crop.soybean` and `crop.carrot` with `state=ripe`. Prior model, global action vectors and thresholds remain unchanged. Layout coordinates remain unchanged.
+
+Leave-one-source-image-out, retaining the prior reviewed index and excluding menu classes: all 150 variants rank the correct species first; 105 reach the live generic 0.90 floor, others should abstain. Five whole-bed crops from separate source images: top-1 5/5, cosine 0.932–0.960, margin at least 0.139. 19 negative crops (other tall plants, wheat, empty soil, grass, road, tree, machines, coop) max new-class score 0.831; none reach 0.90. These frames are limited evidence, not an independent farm/device evaluation. Review recognition does not authorize planting/harvesting carrots or soybeans.
