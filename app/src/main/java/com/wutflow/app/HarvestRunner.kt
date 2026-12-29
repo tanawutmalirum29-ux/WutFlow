@@ -89,6 +89,7 @@ internal class HarvestRunner(
     private var location: LayoutPoint? = null
     private var visit: PlantingVisit? = null
     private var dragCompletedAt = 0L
+    private val recoveryHistory by lazy { ActiveVisionStore.history(context) }
     private var sleeping = false
     private val wake = Runnable {
         sleeping = false
@@ -531,11 +532,14 @@ internal class HarvestRunner(
         })end(lost)
     }
 
-    private fun dispatchVisible(points:List<OverlayPoint>,sowing:Boolean,fw:Int,fh:Int,dw:Int,dh:Int){
+    private fun dispatchVisible(points:List<OverlayPoint>,sowing:Boolean,fw:Int,fh:Int,dw:Int,dh:Int,authorizedTiles:Int?=null){
         val tap=points.size==1
         val path = screenPath(points,fw,fh,dw,dh)
         val tiles = if (request.mode == HarvestMode.PLANTING) visit?.point?.wheatShape?.tileCount else production.tileCount
-        val validRoute=tap || (tiles != null && path.drop(1).distinct().size == tiles && (sowing || path.size == tiles + 1))
+        val validRoute=tap || (tiles != null && if(request.mode==HarvestMode.PLANTING && sowing){
+            authorizedTiles!=null && authorizedTiles in 1..tiles &&
+                path.drop(1).distinct().size==authorizedTiles && path.size==authorizedTiles+1
+        } else path.drop(1).distinct().size == tiles && (sowing || path.size == tiles + 1))
         if (!validRoute || path.any { it.x !in 1 until dw || it.y !in 1 until dh }) return end(changed)
         if (waitForControls(listOf(path))) return
         main.removeCallbacks(timeout);main.postDelayed(timeout,4500)
@@ -550,7 +554,17 @@ internal class HarvestRunner(
             FloatingOverlayService.restorePerformance(request)
             if(valid()){if(ok){
                 if (request.mode == HarvestMode.PLANTING) {
-                    if (!tap) dragCompletedAt = System.currentTimeMillis()
+                    if (!tap) {
+                        dragCompletedAt = System.currentTimeMillis()
+                        if(sowing)visit?.point?.let { point ->
+                            request.planting?.let{book->
+                                val saved=book.plan(point)
+                                if(saved.phase==PlotPhase.SOWING)
+                                    book.save(saved.awaitSowCheck(dragCompletedAt,dragCompletedAt),
+                                        tr("รอยืนยันทุกช่อง","Verify every planted tile"))
+                            }
+                        }
+                    }
                 } else production.gestureCompleted(points.size,sowing,SystemClock.elapsedRealtime())
                 val check=if(tap)tr("ตรวจเครื่องมือ","Check tool")else tr("ตรวจผล","Verify")
                 FloatingOverlayService.wheatProgress(request,check)
@@ -621,7 +635,13 @@ internal class HarvestRunner(
             val details=JSONObject().put("ok",ok).put("count",votes)
             if(type.startsWith("seed_") && page!=null)details.put("page",page)
             request.trace.event(type,point.number,details,sample=true)
-        } else null)
+        } else null,recovery=ActiveVision.Session(recoveryHistory){outcome->
+            if(request.record)request.trace.event("active_vision_result",point.number,JSONObject()
+                .put("problem",outcome.problem.name).put("method",outcome.method.name)
+                .put("dx",outcome.dx).put("dy",outcome.dy).put("zoom",outcome.zoom).put("pinch_ratio",outcome.zoomRatio)
+                .put("before",outcome.before).put("after",outcome.after)
+                .put("elapsed_ms",outcome.elapsedMs).put("success",outcome.success))
+        })
         FloatingOverlayService.wheatProgress(request, tr("หาแปลง", "Find"))
         return true
     }
@@ -667,7 +687,10 @@ internal class HarvestRunner(
                     val p = book.plan(active.point)
                     val reason = if (p.phase in setOf(PlotPhase.SOWING, PlotPhase.HARVESTING))
                         PlotPhase.CONFIRM else PlotPhase.UNCLEAR
-                    finish(PlantingVisit.Step.End(p.failed(reason, System.currentTimeMillis()), false))
+                    val now=System.currentTimeMillis()
+                    finish(PlantingVisit.Step.End(if(p.phase==PlotPhase.SOWING)
+                        p.awaitSowCheck(now,dragCompletedAt.takeIf{it>0}?:p.plantedAt)
+                        else p.failed(reason,now), false))
                 }
                 if (step == null || SystemClock.elapsedRealtime() - taken > 1800L) {
                     stale()
@@ -684,6 +707,24 @@ internal class HarvestRunner(
                             is WheatMapNavigator.Step.Pan -> dispatchPan(path, fw, fh, dw, dh)
                             is WheatMapNavigator.Step.Dismiss -> dispatchPan(listOf(nav.point), fw, fh, dw, dh, true)
                             else -> next(if (active.confirming) 110 else 200)
+                        }
+                    }
+                    is PlantingVisit.Step.Recover -> {
+                        if(SystemClock.elapsedRealtime()-taken>1100L){stale();return@post}
+                        val move=step.move
+                        FloatingOverlayService.hideScanAnnotations(request)
+                        FloatingOverlayService.wheatProgress(request,tr("ปรับมุมมอง","Recover view")+" • "+move.method.name)
+                        if(request.record)request.trace.event("active_vision",active.point.number,JSONObject()
+                            .put("problem",move.problem.name).put("method",move.method.name))
+                        // Any physical recovery invalidates object tracks. The
+                        // next frame registers the real camera, not the intent.
+                        screenScanner.resetCamera()
+                        when(move.method){
+                            ActiveVision.Method.PAN -> dispatchPan(move.path,fw,fh,dw,dh)
+                            ActiveVision.Method.ZOOM_IN,ActiveVision.Method.ZOOM_OUT ->
+                                dispatchZoom(requireNotNull(move.pinch),fw,fh,dw,dh)
+                            ActiveVision.Method.WAIT -> next(300)
+                            ActiveVision.Method.RELOCALIZE -> next(180)
                         }
                     }
                     PlantingVisit.Step.Again -> next(if (active.confirming) 110 else 230)
@@ -710,7 +751,7 @@ internal class HarvestRunner(
                             if (!valid() || !HarvestAccess.foreground()) { end(lost); return@save }
                             if (visit !== active) { next(100); return@save }
                             if (SystemClock.elapsedRealtime() - taken > 1100L) stale()
-                            else dispatchVisible(path, sow, fw, fh, dw, dh)
+                            else dispatchVisible(path, sow, fw, fh, dw, dh,drag?.route?.size?.minus(1))
                         }
                     }
                 }

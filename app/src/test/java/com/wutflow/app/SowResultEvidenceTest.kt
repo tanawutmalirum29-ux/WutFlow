@@ -46,10 +46,52 @@ class SowResultEvidenceTest {
         val mask=ScanBox(0,0,width,height)
         assertTrue(SowResultEvidence.changed(WheatBedLock(field,scene()),scene(field.points.indices.toSet()),field,mask,null).isEmpty())
     }
+    @Test fun timerOccludesCellsThenFreshMovedViewProvesEveryCell(){
+        val initial=scene()
+        val baseline=WheatBedLock(field,initial)
+        val all=field.points.indices.toSet()
+        val obstructed=scene(all,timer=true)
+        val panel=assertNotNullAndGet(SowResultEvidence.growthPanel(obstructed))
+        val first=SowResultEvidence.cells(baseline,obstructed,field,null,panel)
+        assertTrue(first.planted.isNotEmpty())
+        assertFalse(first.full)
+        val consensus=SowResultEvidence.Consensus()
+        assertNull(consensus.observe(first,field))
+        assertFalse(consensus.observe(first,field)!!.full)
+        val move=ActiveVision.Session().choose(obstructed,null,ActiveVision.Observation(field.bounds(),
+            first.confidence,panel,complete=false),emptyList(),1000)!!
+        // The simulator applies a small camera shift and dismisses the native
+        // panel. Reproject the physical bed and require two NEW observations.
+        val clear=scene(all)
+        val dx=0;val dy=-32
+        val shifted=HarvestFrame(width,height,IntArray(width*height){i->
+            val x=i%width;val y=i/width-dy
+            if(y in 0 until height)clear.rgb[y*width+x]else 0x6baa3c
+        })
+        val moved=field.translated(dx,dy)
+        val after=SowResultEvidence.cells(baseline,shifted,moved,null,null)
+        assertEquals(all,after.planted)
+        assertNull(consensus.observe(after,moved))
+        assertTrue(consensus.observe(after,moved)!!.full)
+        assertTrue(move.method==ActiveVision.Method.PAN || move.method==ActiveVision.Method.RELOCALIZE)
+    }
+    @Test fun partiallyPlantedCellsAreNeverPromotedByTwoPositiveCells(){
+        val baseline=WheatBedLock(field,scene())
+        val partial=scene(setOf(1,4,8))
+        val first=SowResultEvidence.cells(baseline,partial,field,null,null)
+        assertEquals(setOf(1,4,8),first.planted)
+        assertFalse(first.full)
+        val c=SowResultEvidence.Consensus()
+        assertNull(c.observe(first,field))
+        val evidence=c.observe(first,field)!!
+        assertFalse(evidence.full)
+        assertTrue(evidence.bare.intersect(evidence.planted).isEmpty())
+    }
+    private fun <T:Any> assertNotNullAndGet(value:T?):T {assertNotNull(value);return value!!}
     @Test fun completedButUnclearSowKeepsSlotActiveWithoutInventingCrop(){
         val p=PlotPlan("field-01","geometry",Rotation(listOf(Crop.WHEAT)),true,phase=PlotPhase.SOWING)
         val next=p.awaitSowCheck(10_000,9_000)
-        assertEquals(PlotPhase.CHECK,next.phase)
+        assertEquals(PlotPhase.SOWING,next.phase)
         assertTrue(next.active);assertNull(next.current)
         assertEquals(40_000L,next.wake)
         assertEquals(9_000+Crop.WHEAT.growthMs,next.due)

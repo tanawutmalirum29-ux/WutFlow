@@ -116,7 +116,7 @@ internal object WheatMapNavigator {
                            avoid:List<ScanBox>,matches:List<ScanMatch>,beds:List<WheatObservation>,
                            dx:Double,dy:Double):List<OverlayPoint>? {
         if(PlantingVision.covered(f))return null
-        val interactive=CameraPanSafety.interactive(matches)
+        val interactive=CameraPanSafety.interactive(matches)+listOfNotNull(SowResultEvidence.growthPanel(f))
         // Existing WheatSearch closes a verified seed picker before navigation.
         // A visible ripe-tool picker must also block a drag.
         if(beds.any{WheatSickleFingerprint.find(f,it.field)!=null})return null

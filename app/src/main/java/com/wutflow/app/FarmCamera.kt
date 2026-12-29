@@ -149,6 +149,9 @@ internal object FarmCamera {
      * free grass outside controls. Never pinch from a seed, dialog or inferred tile. */
     fun pinch(f: HarvestFrame, mask: ScanBox?, obstacles: List<ScanBox>, enlarge: Boolean): Pinch? {
         if (f.w <= f.h || f.h < 180) return null
+        // A native progress bar includes a premium speed-up control. Its
+        // full bounds protect all camera consumers, not only sow checks.
+        val panel=SowResultEvidence.growthPanel(f)
         val near = (f.h * .17).roundToInt()
         val far = (f.h * .25).roundToInt()
         val from = if (enlarge) near else far
@@ -168,7 +171,8 @@ internal object FarmCamera {
                 if ((a+b).any { it.x !in (f.w*.13).toInt()..(f.w*.87).toInt() ||
                         it.y !in (f.h*.15).toInt()..(f.h*.81).toInt() }) continue
                 if (listOf(a,b).any { (p,q) ->
-                        mask?.overlaps(ScanBox(minOf(p.x,q.x)-4,minOf(p.y,q.y)-4,abs(p.x-q.x)+9,abs(p.y-q.y)+9)) == true ||
+                        val path=ScanBox(minOf(p.x,q.x)-4,minOf(p.y,q.y)-4,abs(p.x-q.x)+9,abs(p.y-q.y)+9)
+                        mask?.overlaps(path)==true || panel?.overlaps(path)==true ||
                             !CameraPanSafety.grass(f,mask,obstacles,p.x,p.y)
                     }) continue
                 return Pinch(a,b,enlarge)

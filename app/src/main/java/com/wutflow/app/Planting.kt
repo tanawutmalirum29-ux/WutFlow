@@ -117,7 +117,7 @@ internal data class PlotPlan(
      * estimate until the actual bed is inspected; no crop is invented. */
     fun awaitSowCheck(now:Long,completedAt:Long):PlotPlan {
         val estimate=if(completedAt>0)completedAt+crop.growthMs else 0L
-        return copy(phase=PlotPhase.CHECK,current=null,plantedAt=completedAt,
+        return copy(phase=PlotPhase.SOWING,current=null,plantedAt=completedAt,
             due=estimate,checkedAt=now,wake=now+30_000,failures=0,similarity=null)
     }
 
