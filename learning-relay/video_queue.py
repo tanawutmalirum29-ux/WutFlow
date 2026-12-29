@@ -26,7 +26,9 @@ def validate(meta,version=2):
     if not HASH.fullmatch(meta['trace_sha256']) or type(meta['trace_bytes'])!=int or not 1<=meta['trace_bytes']<=220*1024:raise ValueError('trace bounds')
     if type(meta['duration_ms'])!=int or meta['duration_ms']<=0 or meta['chunk_count']!=(meta['bytes']+(CHUNK if version==2 else LEGACY_CHUNK)-1)//(CHUNK if version==2 else LEGACY_CHUNK):raise ValueError('video length')
 def next_clip(path,version=2):
-    if path.parent.resolve()!=Path('/tmp') or not path.name.startswith('wutflow-video-') or path.suffix!='.mp4':raise ValueError('temporary path')
+    spool=HOME/'video-spool'
+    if path.parent.resolve() not in (Path('/tmp'),spool.resolve()) or not path.name.startswith('wutflow-video-') or path.suffix!='.mp4':raise ValueError('temporary path')
+    if path.parent.resolve()==spool.resolve() and (not spool.is_dir() or os.stat(spool).st_mode&0o077):raise ValueError('private spool permissions')
     code,_,body=call(f'/admin/v{version}/video/next')
     if code==204:return {'empty':True}
     if code!=200:raise ValueError(f'queue HTTP {code}')

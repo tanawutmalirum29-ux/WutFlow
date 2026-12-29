@@ -45,7 +45,9 @@ def ensure_asset(tag,file,expected,tmp):
     return item['id']
 def run(synthetic=False):
     private_repo()
-    path=Path('/tmp/wutflow-video-'+uuid.uuid4().hex+'.mp4')
+    spool=HOME/'video-spool';spool.mkdir(mode=0o700,exist_ok=True)
+    if os.stat(spool).st_mode&0o077:raise ValueError('private spool permissions')
+    path=spool/('wutflow-video-'+uuid.uuid4().hex+'.mp4')
     trace=path.with_suffix('.json')
     try:
         m=next_clip(path,2)
