@@ -64,9 +64,22 @@ internal class PlantingVisit(
             // Independent stable background outside both native overlays and
             // the newly changed crop. If the camera really moved, do not
             // transplant the locked geometry; defer to a fresh map visit.
-            val same=completedAt>0 && baseline!=null &&
-                (ScreenCameraMotion.stationaryOutsideRegions(bed.frame,f,regions,0,minimumQuadrants=2) ||
-                    lastSowFrame?.let{ScreenCameraMotion.stationaryOutsideRegions(it,f,regions,0,minimumQuadrants=2)}==true)
+            val background=ScreenCameraMotion.stationaryOutsideRegions(bed.frame,f,regions,0,minimumQuadrants=2) ||
+                lastSowFrame?.let{ScreenCameraMotion.stationaryOutsideRegions(it,f,regions,0,minimumQuadrants=2)}==true
+            // Keep the original strict, independent whole-footprint proof
+            // when every tile is visible (e.g. a low-texture surrounding
+            // scene). A partial/obscured result must use background proof.
+            val fullGeometry=if(!background && panel==null &&
+                field.points.all{VisibleWheatVision.inside(f,it,field.tileW,field.tileH,mask) &&
+                    WheatSurvey.shoots(f,it,field.tileW,field.tileH)}) {
+                val measured=PlantingVision.measure(f,mask,field.bounds(),field.shape,field)
+                measured!=null && field.sameFootprint(measured) &&
+                    abs(measured.tileW-field.tileW)<=field.tileW/10 &&
+                    field.points.zip(measured.points).all{(a,b)->
+                        abs(a.x-b.x)+abs(a.y-b.y)<=field.tileW/4
+                    }
+            }else false
+            val same=completedAt>0 && baseline!=null && (background || fullGeometry)
             val changed=if(same)SowResultEvidence.changed(requireNotNull(baseline),f,field,mask,panel) else emptySet()
             val positive=changed.size>=2
             confirmed=if(positive && (changed intersect lastSowCells).size>=2 &&
