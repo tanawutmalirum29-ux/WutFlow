@@ -55,7 +55,7 @@ class WheatMapNavigatorTest {
         val mixed=WheatObservation(field,List(12){if(it==11)WheatTile.RIPE else WheatTile.SHOOT})
         val other=choice(t.points.single{it.number==2},fit)
         assertNull(WheatMapNavigator.readyFit(t,coops,f))
-        val report=WheatSearch(t,p).observe(f,null,coops,listOf(mixed),listOf(other))
+        val report=WheatSearch(t,p).observe(f,null,coops,listOf(mixed)){listOf(other)}
         assertSame(mixed,report.selected)
         assertEquals(3,report.anchors)
         assertEquals(WheatSearch.Status.NOT_READY,report.status)
@@ -69,7 +69,7 @@ class WheatMapNavigatorTest {
         val p=t.points.single{it.number==6}
         val matches=listOf(hit("sugar-mill",fit))
         val search=WheatSearch(t,p)
-        fun read()=search.observe(f,null,matches,emptyList(),emptyList())
+        fun read()=search.observe(f,null,matches,emptyList()){ emptyList() }
         repeat(3){assertEquals(WheatMapNavigator.Step.Inspect,read().step)}
         val pan=read()
         assertEquals(WheatSearch.Status.SEARCH_PAN,pan.status)
@@ -113,7 +113,7 @@ class WheatMapNavigatorTest {
         val p=t.points.single{it.number==2}
         val hits=listOf("coop-1","coop-2","sugar-mill").map{hit(it,fit)}
         fun start(search:WheatSearch):OverlayPoint {
-            val nav=search.observe(scene(),null,hits,emptyList(),emptyList())
+            val nav=search.observe(scene(),null,hits,emptyList()){ emptyList() }
             assertEquals(WheatSearch.Status.TARGET_PAN,nav.status)
             val (a,b)=(nav.step as WheatMapNavigator.Step.Pan).points
             return OverlayPoint(b.x-a.x,b.y-a.y)
@@ -127,14 +127,14 @@ class WheatMapNavigatorTest {
         val anchors=listOf("coop-1","sugar-mill").map{hit(it,moved)}
         val exact=choice(p,moved)
         val bed=WheatObservation(exact.field,List(12){WheatTile.RIPE},exact)
-        val next=search.observe(scene(90,-54),null,anchors,listOf(bed),listOf(exact))
+        val next=search.observe(scene(90,-54),null,anchors,listOf(bed)){listOf(exact)}
         assertNotNull(next.motion)
         assertEquals(WheatMapNavigator.Step.Found(exact),next.step)
         val wrong=WheatSearch(t,p)
         start(wrong)
-        assertEquals(WheatSearch.Status.WRONG_WAY,wrong.observe(scene(-90,54),null,anchors,listOf(bed),listOf(exact)).status)
+        assertEquals(WheatSearch.Status.WRONG_WAY,wrong.observe(scene(-90,54),null,anchors,listOf(bed)){listOf(exact)}.status)
         val lost=WheatSearch(t,p)
         start(lost)
-        assertEquals(WheatMapNavigator.Step.Inspect,lost.observe(scene(90,-54),null,emptyList(),listOf(bed),listOf(exact)).step)
+        assertEquals(WheatMapNavigator.Step.Inspect,lost.observe(scene(90,-54),null,emptyList(),listOf(bed)){listOf(exact)}.step)
     }
 }

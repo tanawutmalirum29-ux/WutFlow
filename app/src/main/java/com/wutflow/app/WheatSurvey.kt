@@ -73,30 +73,52 @@ internal object WheatSurvey {
         else -> WheatTile.UNKNOWN
     }
 
+    private fun observe(f:HarvestFrame,field:VisibleWheatField,sowing:Boolean?):WheatObservation? {
+        val tiles=field.points.map{tile(f,it,field.tileW,field.tileH,reviewOnly=sowing==null)}
+        val choice=when {
+            sowing==true && tiles.all{it==WheatTile.EMPTY} -> WheatBedChoice(field,true)
+            sowing==false && WheatTile.RIPE in tiles && tiles.all{it==WheatTile.EMPTY || it==WheatTile.RIPE} ->
+                WheatBedChoice(field,false)
+            else -> null
+        }
+        if(choice==null && (tiles.count{it==WheatTile.UNKNOWN}>3 ||
+                tiles.none{it==WheatTile.SHOOT || it==WheatTile.GREEN || it==WheatTile.RIPE}))return null
+        return WheatObservation(field,tiles,choice)
+    }
+
+    /** A local outline is never itself an action. Apply the same full-soil
+     * or strict ripe/soil checks as the whole-frame detectors. */
+    fun local(f:HarvestFrame,mask:ScanBox?,region:ScanBox):WheatObservation? {
+        val field=MappedWheatVision.locate(f,mask,region) ?: return null
+        return verifyLocal(f,mask,field)
+    }
+
+    fun verifyLocal(f:HarvestFrame,mask:ScanBox?,field:VisibleWheatField):WheatObservation? {
+        val sowing=when {
+            VisibleWheatVision.empty(f,field,mask)==12 -> true
+            VisibleRipeWheatVision.accepts(f,field,allowPartial=true) -> false
+            else -> null
+        }
+        val bed=observe(f,field,sowing) ?: return null
+        return bed.copy(choice=bed.choice?.copy(local=true))
+    }
+
     fun read(f:HarvestFrame,mask:ScanBox?):List<WheatObservation> {
         val beds=mutableListOf<WheatObservation>()
-        fun observe(field:VisibleWheatField,sowing:Boolean?){
+        fun add(field:VisibleWheatField,sowing:Boolean?){
             val box=field.bounds()
             if(beds.any{it.box.sameObject(box) && it.box.w>=box.w*.85})return
-            val tiles=field.points.map{tile(f,it,field.tileW,field.tileH,reviewOnly=sowing==null)}
-            val choice=when {
-                sowing==true && tiles.all{it==WheatTile.EMPTY} -> WheatBedChoice(field,true)
-                sowing==false && WheatTile.RIPE in tiles && tiles.all{it==WheatTile.EMPTY || it==WheatTile.RIPE} ->
-                    WheatBedChoice(field,false)
-                else -> null
-            }
-            if(choice==null && (tiles.count{it==WheatTile.UNKNOWN}>3 ||
-                    tiles.none{it==WheatTile.SHOOT || it==WheatTile.GREEN || it==WheatTile.RIPE}))return
+            val observation=observe(f,field,sowing) ?: return
             // A 2×3 yellow patch can also fit a smaller 3×4 canopy. Retain the
             // complete bed, never a second action on a subset of its tiles.
             beds.removeAll{it.box.sameObject(box)}
-            beds+=WheatObservation(field,tiles,choice)
+            beds+=observation
         }
-        VisibleWheatVision.fields(f,mask).forEach{observe(it,true)}
-        VisibleRipeWheatVision.fields(f,mask,allowPartial=true).forEach{observe(it,false)}
+        VisibleWheatVision.fields(f,mask).forEach{add(it,true)}
+        VisibleRipeWheatVision.fields(f,mask,allowPartial=true).forEach{add(it,false)}
         // Only this read-only pass can join sprouts and green plants to soil/gold.
         val mixed=VisibleWheatVision.components(f,mask){VisibleWheatVision.earth(it)||HarvestVision.wheat(it)||blade(it)}
-        VisibleRipeWheatVision.footprints(f,mask,mixed,false).forEach{observe(it,null)}
+        VisibleRipeWheatVision.footprints(f,mask,mixed,false).forEach{add(it,null)}
         return beds
     }
 

@@ -1,0 +1,157 @@
+package com.wutflow.app
+
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.math.roundToInt
+
+class MappedWheatVisionTest {
+    private val map = FarmLayoutTemplate.starter
+    private val one = map.points.single { it.number == 1 }
+    private val four = map.points.single { it.number == 4 }
+
+    // Approximate geometry of the two reported viewports, excluding the
+    // browser chrome. Synthetic textures only. Each box is an independent hit.
+    private fun hit(w:Int, slot:String, x:Int,y:Int,r:Int,b:Int):ScanMatch {
+        val p=map.points.single{it.slot==slot}
+        val coop=slot.startsWith("coop")
+        val label=Identity(p.id,p.name,p.slot,if(coop)"animal" else "machine",
+            if(coop) Place.CHICKEN_PEN else Place.MACHINE)
+        fun scaled(n:Int)=(w*n/1678.0).roundToInt()
+        return ScanMatch(ScanBox(scaled(x-74),scaled(y-292),scaled(r-x),scaled(b-y),
+            if(coop)ScanHint.COOP else ScanHint.SUGAR),label,.96)
+    }
+    private fun anchors(w:Int)=listOf(hit(w,"coop-1",1006,345,1408,683),
+        hit(w,"coop-2",1226,449,1616,778),hit(w,"sugar-mill",1226,687,1415,982))
+
+    private fun scene(w:Int, pattern:String="RREERREEERER", fourth:Boolean=false, flat:Boolean=false,
+                      columns:Int=4):HarvestFrame {
+        val height=w*9/16
+        val size=if(fourth)128.0 else 142.0
+        val ax=if(fourth)1097.0 else 953.0
+        val ay=if(fourth)916.0 else 578.0
+        val pixels=IntArray(w*height){0x74AA32}
+        for(y in 0 until height)for(x in 0 until w){
+            val a=(x*1678.0/w+74-ax)/size
+            val b=(y*1678.0/w+292-ay)/size
+            val u=a+2*b
+            val v=2*b-a
+            val i=y*w+x
+            if(!fourth && u in -2.0..-.25)pixels[i]=0xCA702E  // road touches the canopy
+            if(fourth && y>height*.855 && x>w*.52){pixels[i]=0xECF0D7;continue}
+            if(u !in -.6..columns.toDouble() || v !in -.6..12.0/columns)continue
+            val dirt=if(flat)0xB15420 else if(((v+2)*9).toInt()%2==0)0xB95B21 else 0x903E16
+            for(dy in 0..24){
+                val m=u+dy*.02
+                val n=v+dy*.02
+                if(m !in 0.0..<columns.toDouble() || n !in 0.0..<(12.0/columns))continue
+                val tile=pattern[m.toInt()+columns*n.toInt()]
+                if(dy>0 && tile!='R')continue
+                pixels[i]=when(tile){
+                    'R'->if((x+3*y)%5<2)0xFFC518 else 0xFFEA37
+                    'S'->if((x/2+y/3)%3==0)0x79AC2A else dirt
+                    '?'->0x646679
+                    else->dirt
+                }
+            }
+        }
+        return HarvestFrame(w,height,pixels)
+    }
+
+    @Test fun twoWheatPatchesTouchingRoadAreOneHarvestableBedAtThreeZoomLevels(){
+        for(w in listOf(640,800,1024)){
+            val f=scene(w)
+            val marks=anchors(w)
+            val before=WheatSurvey.read(f,null)
+            val cycle=WheatProductionCycle()
+            val search=WheatSearch(map,one)
+            fun read()=search.observe(f,null,marks,before){cycle.choices(f,null,it)}
+            val r=read()
+            val msg="width=$w status=${r.status} hits=${r.anchors} before=${before.map{it.summary(false)}} now=${r.beds.map{it.tiles}}"
+            assertEquals(msg,WheatSearch.Status.VERIFY_BED,r.status)
+            val plot=requireNotNull(r.selected)
+            assertEquals(msg,6,plot.tiles.count{it==WheatTile.RIPE})
+            assertEquals(msg,6,plot.tiles.count{it==WheatTile.EMPTY})
+            val choice=(r.step as WheatMapNavigator.Step.Found).choice
+            assertFalse(choice.sowing)
+            assertTrue(msg,choice.local)
+            val relock=WheatSurvey.local(f,null,choice.field.bounds())
+            assertTrue("local $w box=${choice.field.bounds()} reread=${relock?.summary(false)} other=${relock?.box}",relock?.choice?.sowing==false)
+            assertEquals(3,r.anchors)
+            assertTrue(choice.field.stable((read().step as WheatMapNavigator.Step.Found).choice.field))
+            cycle.select(choice,f)
+            assertEquals(WheatProductionCycle.Step.InspectAgain,cycle.inspect(f,null,0))
+            val tap=cycle.inspect(f,null,500) as WheatProductionCycle.Step.Action
+            assertTrue(VisibleRipeWheatVision.ripeTile(f,tap.points.single(),choice.field.tileW,choice.field.tileH))
+            repeat(9){assertEquals(WheatProductionCycle.Step.InspectAgain,cycle.inspect(f,null,1000L+it*500))}
+            assertEquals(WheatProductionCycle.Step.Stop("tool"),cycle.inspect(f,null,7000))
+        }
+    }
+
+    @Test fun separatedPatchesRequireTheCorrectSickleAndOneDragOnTheSameBed(){
+        val w=800
+        val f=scene(w)
+        val cycle=WheatProductionCycle(true,false)
+        val r=WheatSearch(map,one).observe(f,null,anchors(w),emptyList()){cycle.choices(f,null,it)}
+        val choice=(r.step as WheatMapNavigator.Step.Found).choice
+        cycle.select(choice,f)
+        assertEquals(WheatProductionCycle.Step.InspectAgain,cycle.inspect(f,null,0))
+        val tap=cycle.inspect(f,null,400) as WheatProductionCycle.Step.Action
+        val pick=withTestSickle(f,tap.points.single())
+        assertEquals(WheatProductionCycle.Step.InspectAgain,cycle.inspect(pick,null,800))
+        val drag=cycle.inspect(pick,null,1200) as WheatProductionCycle.Step.Action
+        assertFalse(drag.sowing)
+        assertEquals(13,drag.points.size)
+        assertEquals(12,drag.points.drop(1).distinct().size)
+        assertTrue(drag.points.drop(1).all{p->choice.field.points.any{q->
+            kotlin.math.abs(p.x-q.x)+kotlin.math.abs(p.y-q.y)<5
+        }})
+        val empty=scene(w,"EEEEEEEEEEEE")
+        assertEquals(WheatProductionCycle.Step.InspectAgain,cycle.inspect(empty,null,3200))
+        assertEquals(WheatProductionCycle.Step.Stop("harvested",12),cycle.inspect(empty,null,3600))
+    }
+
+    @Test fun mapAloneOrAnObstructedOrGrowingPlotCannotTriggerAnAction(){
+        val w=800
+        val hits=anchors(w)
+        fun search(f:HarvestFrame,mask:ScanBox?=null,anchors:List<ScanMatch> = hits) =
+            WheatSearch(map,one).observe(f,mask,anchors,emptyList()){it.mapNotNull{b->b.choice}}
+        val blank=HarvestFrame(w,450,IntArray(w*450){0x77AD3A})
+        val noBed=search(blank)
+        assertNotNull(noBed.projected)
+        assertNull(noBed.selected)
+        assertEquals(WheatSearch.Status.UNREADABLE,noBed.status)
+        assertNull(search(scene(w),noBed.projected).selected)
+        assertNull(search(scene(w),anchors=hits.take(1)).selected)
+        val sprouting=search(scene(w,"RREERRSEERER"))
+        assertTrue(sprouting.selected?.tiles?.contains(WheatTile.SHOOT)==true)
+        assertNull(sprouting.selected?.choice)
+        assertNull(search(scene(w,"RREERR?EERER")).selected?.choice)
+        val rotated=scene(w,"RREERREEERER",columns=3)
+        val roi=ScanBox(260,115,240,120)
+        assertEquals(3,MappedWheatVision.locate(rotated,null,roi)?.columns)
+    }
+
+    @Test fun fourthPlotUnderHudNeedsRealFurrowsAndTwoFramesAndNeverBecomesAnAction(){
+        for(w in listOf(640,800,1024)){
+            val f=scene(w,"EEEEEEEEEEEE",fourth=true)
+            val hits=listOf(hit(w,"coop-1",512,383,855,672),hit(w,"coop-2",715,490,1036,763),
+                hit(w,"coop-3",892,576,1246,876),hit(w,"sugar-mill",709,743,866,921))
+            val fit=requireNotNull(WheatMapNavigator.readyFit(map,hits,f))
+            val scan=MappedPlotScan()
+            fun frame(src:HarvestFrame=f,mask:ScanBox?=null,commit:Boolean=true)=scan.annotate(src,mask,map,fit,hits,commit)
+                .filter{it.layoutPoint==four}
+            assertTrue(frame(commit=false).isEmpty())
+            assertTrue(frame().isEmpty())
+            val fourth=frame().single()
+            assertTrue(fourth.title(true).startsWith("แปลง 4"))
+            assertTrue(fourth.box.bottom<=f.h*.90)
+            assertTrue(WheatMapNavigator.landmarks(map,listOf(fourth),emptyList()).isEmpty())
+            assertTrue(frame(mask=fourth.box).isEmpty())
+            assertTrue(frame().isEmpty())
+            assertTrue(frame(scene(w,"EEEEEEEEEEEE",fourth=true,flat=true)).isEmpty())
+            assertTrue(MappedPlotScan.fragments(f,null,map,fit.copy(stable=false),hits).isEmpty())
+            val step=WheatMapNavigator.decide(f,null,four,fit,emptyList(),hits)
+            assertTrue(step is WheatMapNavigator.Step.Pan)
+        }
+    }
+}

@@ -31,6 +31,7 @@ internal object ScanEvidencePolicy {
             (box.hint==ScanHint.FIELD && box.expectedId==best.id)
         val wellSeparated=runnerUp!=null && result.choices.firstOrNull()?.label?.id==best.id &&
             candidate.cosine-runnerUp.cosine>=maxOf(if(box.hint==ScanHint.LAYOUT && box.strongLayout) .07 else .10,thresholds.margin)
+        if(best.id==BakeryEvidence.ID && (!independent || !wellSeparated))return null
         val floor=when {
             best.category=="review" -> .93
             independent && wellSeparated && best.category!="product" -> .85

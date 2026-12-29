@@ -33,7 +33,7 @@ internal enum class Place(val th: String, val en: String, val weight: Int, val d
     TREE("ต้นไม้", "Tree",2), STORAGE("โกดัง", "Storage",5), SHOP("ร้านค้า", "Shop",5,true),
     ROAD("ถนน", "Road",1), WATER("น้ำ", "Water",1), OTHER("อื่น ๆ", "Other",1),
     SOIL("ดินว่าง", "Soil",0), RIPE("ข้าวสุก", "Ripe wheat",0), GROWING("กำลังโต", "Growing",0),
-    FEED_MILL("เครื่องผลิตอาหาร","Feed mill",5), BAKERY("เตาอบ","Bakery",5), TRUCK("รถส่งของ","Truck",0),
+    FEED_MILL("เครื่องผลิตอาหาร","Feed mill",5), BAKERY("เตาอบเบเกอรี่","Bakery oven",5), TRUCK("รถส่งของ","Truck",0),
     MENU("เมนู","Menu",0);
 
     val plot get() = this == PLOT || this == SOIL || this == RIPE || this == GROWING

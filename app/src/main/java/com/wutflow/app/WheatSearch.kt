@@ -13,7 +13,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         val landmarks:List<ScanMatch> = emptyList(),
         val beds:List<WheatObservation> = emptyList(),
         val selected:WheatObservation? = null,
-        val anchors:Int=0, val motion:ScreenPan?=null
+        val anchors:Int=0, val motion:ScreenPan?=null, val projected:ScanBox?=null
     )
 
     private data class Pending(val frame:HarvestFrame,val delta:OverlayPoint,val fit:LayoutFit?)
@@ -26,7 +26,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
     private var registration:LayoutFit?=null
 
     fun observe(f:HarvestFrame,mask:ScanBox?,matches:List<ScanMatch>,beds:List<WheatObservation>,
-                choices:List<WheatBedChoice>):Reading {
+                choose:(List<WheatObservation>)->List<WheatBedChoice>):Reading {
         val previous=pending
         var motion:ScreenPan?=null
         if(previous!=null){
@@ -44,8 +44,15 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         val fit=WheatMapNavigator.readyFit(template,matches,f,beds,registration)
         // Even after a measured translation the map needs fresh supporting hits.
         registration=fit
-        val selected=WheatMapNavigator.targetBed(beds,target,fit)
-        var step=WheatMapNavigator.decide(f,mask,target,fit,choices,matches,beds)
+        // A map-guided detection must never become an anchor for its own fit.
+        val projected=fit?.let{MappedWheatVision.projection(target,it,f)}
+        val initial=WheatMapNavigator.targetBed(beds,target,fit)
+        val recovered=if(projected!=null && initial==null && beds.none{it.box.sameObject(projected)})
+            WheatSurvey.local(f,mask,projected) else null
+        val visible=if(recovered==null)beds else beds+recovered
+        val selected=initial ?: WheatMapNavigator.targetBed(visible,target,fit)
+        val choices=choose(visible)
+        var step=WheatMapNavigator.decide(f,mask,target,fit,choices,matches,visible)
         if(fit!=null)missed=0 else if(++missed>=4 && seen.isNotEmpty()){
             step=WheatMapNavigator.explore(f,mask,template,target,matches,beds,probes)
         }
@@ -57,7 +64,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 probes>=4 -> Status.LIMIT
                 else -> Status.NO_GRASS
             }
-            WheatMapNavigator.Step.WaitForCrop->if(selected==null)Status.UNREADABLE else Status.NOT_READY
+            WheatMapNavigator.Step.WaitForCrop->if(selected==null || WheatTile.UNKNOWN in selected.tiles)Status.UNREADABLE else Status.NOT_READY
             is WheatMapNavigator.Step.Found->Status.VERIFY_BED
             is WheatMapNavigator.Step.Pan->{
                 if(pans>=8)return Reading(WheatMapNavigator.Step.Inspect,Status.LIMIT)
@@ -68,7 +75,8 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 if(step.searching){probes++;Status.SEARCH_PAN}else Status.TARGET_PAN
             }
         }
-        return Reading(step,status,seen.filter{it.label.category!="crop"},beds,selected,fit?.anchors?:0,motion)
+        return Reading(step,status,seen.filter{it.label.category!="crop"},visible,selected,fit?.anchors?:0,motion,
+            projected.takeIf{selected==null && status==Status.UNREADABLE})
     }
 
     companion object {

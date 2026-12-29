@@ -33,6 +33,7 @@ internal data class ScanMatch(val box: ScanBox,val label: Identity,val score: Do
             number!=null -> (if(thai) "แปลง $number" else "Plot $number") + " • " +
                 if(label.id=="crop.field_empty") (if(thai) "ว่าง" else "empty") else name
             point!=null && point.slot.startsWith("coop-") -> if(thai) point.name else "Coop "+point.slot.substringAfterLast('-')
+            label.id==BakeryEvidence.ID -> name
             point!=null && thai -> point.name
             else -> name
         }
@@ -60,6 +61,7 @@ internal class ScreenObjectScan(
     private var scene = emptyList<IntArray>()
     private var clean: HarvestFrame? = null
     private var displayed = emptyList<ScanMatch>()
+    private val plotScan = MappedPlotScan()
     private var lastMask: ScanBox? = null
     var lastMoving=false
         private set
@@ -296,6 +298,7 @@ internal class ScreenObjectScan(
         tick++
         val version=aiVersion()
         if(raw.w!=width || raw.h!=height || version!=currentVersion) {
+            plotScan.clear()
             currentVersion=version;width=raw.w;height=raw.h
             tracks=emptyList();carry=emptyList();displayed=emptyList();scene=emptyList();clean=null;lastLayoutKey=null;registration=null;registrationKey=null
             queue=windows(width,height);pending.clear();pending.addAll(queue)
@@ -309,6 +312,7 @@ internal class ScreenObjectScan(
             mask?.overlaps(tiles[it])!=true && similarity(scene[it],samples[it])<.93
         } else emptyList()
         val moved=dirty.size>=maxOf(5,tiles.size/5)
+        if(moved || pan!=null || !annotationsVisible)plotScan.clear()
         if(moved && pan==null) { registration=null;registrationKey=null }
         else if(pan!=null) { registration=registration?.moved(pan.dx,pan.dy);registrationKey=null }
         if(moved && pan==null && annotationsVisible && displayed.isNotEmpty()) {
@@ -322,7 +326,11 @@ internal class ScreenObjectScan(
             .filter { it.visible || tick-it.verified<=6 }
         // Show translated, still supported instances before any expensive model call.
         val visual=identify(followed.filter { it.visible }.map { it.match })
-        onTracked(visual)
+        // Add read-only fragments only after identifying the independent
+        // landmarks. The early UI callback must not cast a second frame vote.
+        fun annotate(hits:List<ScanMatch>,commit:Boolean) =
+            if(annotationsVisible)plotScan.annotate(frame,mask,template(),registration,hits,commit) else hits
+        onTracked(annotate(visual,false))
         if(scene.size!=samples.size || moved || pan!=null) {
             scene=samples
             carry=emptyList();pending.clear();pending.addAll(propose(frame));pending.addAll(queue)
@@ -369,7 +377,7 @@ internal class ScreenObjectScan(
         }
         if(boxes.isEmpty()) {
             tracks=followed
-            displayed=identify(tracks.filter { it.visible }.map { it.match })
+            displayed=annotate(identify(tracks.filter { it.visible }.map { it.match }),true)
             return displayed
         }
         val batch=classify(frame,boxes)
@@ -399,7 +407,7 @@ internal class ScreenObjectScan(
             if(unique.none { it.match.label.id==t.match.label.id && sameInstance(it.match,t.match) })unique+=t
         }
         tracks=unique.take(64)
-        displayed=identify(tracks.filter { it.visible }.map { it.match })
+        displayed=annotate(identify(tracks.filter { it.visible }.map { it.match }),true)
         return displayed
     }
 }

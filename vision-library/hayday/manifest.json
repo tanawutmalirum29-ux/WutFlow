@@ -208,19 +208,19 @@
     {
       "id": "machine.bakery",
       "category": "machine",
-      "name_th": "เตาอบ",
-      "name_en": "Bakery",
-      "version": 1,
+      "name_th": "เตาอบเบเกอรี่",
+      "name_en": "Bakery oven",
+      "version": 2,
       "files": [
         {
           "path": "machines/bakery/object.json",
           "role": "definition",
           "state": "",
-          "bytes": 255,
-          "sha256": "1ce38dcb87da353c5e4e99ba6372bbd0d6d1535e26aaa248667774c4dfcfc404"
+          "bytes": 284,
+          "sha256": "fee74876d35c583168273b58a1cb81c147f740d36e3c637992bfb52e2cc084ea"
         }
       ],
-      "bytes": 255
+      "bytes": 284
     },
     {
       "id": "machine.dairy",

@@ -50,7 +50,7 @@ internal class VisionCropView(context: Context, private val frame: HarvestFrame)
         for (m in reviewMatches) {
             val b=m.box; val l=bounds.left+b.x*sxAll; val t=bounds.top+b.y*syAll
             line.color=Color.rgb(39,230,100); canvas.drawRect(l,t,bounds.left+b.right*sxAll,bounds.top+b.bottom*syAll,line)
-            val title=m.label.name(true); val ty=(t+names.textSize).coerceAtMost(bounds.bottom)
+            val title=m.title(true); val ty=(t+names.textSize).coerceAtMost(bounds.bottom)
             val bg=Paint().apply { color=0xcc16462a.toInt() }; canvas.drawRect(l,ty-names.textSize,l+names.measureText(title)+6,ty+3,bg)
             canvas.drawText(title,l+3,ty,names)
         }
