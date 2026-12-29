@@ -106,7 +106,7 @@
     {
       "id": "building.silo",
       "category": "building",
-      "name_th": "ไซโล",
+      "name_th": "ยุ้งฉาง",
       "name_en": "Silo",
       "version": 1,
       "files": [
@@ -114,11 +114,11 @@
           "path": "buildings/silo/object.json",
           "role": "definition",
           "state": "",
-          "bytes": 234,
-          "sha256": "d19a146467276115888e1c19532ca5948c185dc7324b1a4ea4d5354c88458bc2"
+          "bytes": 243,
+          "sha256": "6ad42fabf4527d5090129bc78ff4e34b7eff8222b59de1ec4e4b657388ec9a9b"
         }
       ],
-      "bytes": 234
+      "bytes": 243
     },
     {
       "id": "building.truck",

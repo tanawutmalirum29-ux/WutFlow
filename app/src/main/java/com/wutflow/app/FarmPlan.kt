@@ -28,7 +28,7 @@ internal data class FarmCell(val col: Int, val row: Int)
 /** Relative weights for stationary edges only. A lone common pen is not a unique landmark. */
 internal enum class Place(val th: String, val en: String, val weight: Int, val distinct: Boolean = false) {
     PLOT("แปลง", "Plot",2), HOUSE("บ้าน", "House",5,true), BOARD("ป้าย", "Board",5,true),
-    BARN("โรงนา","Barn",6,true), SILO("ไซโล","Silo",6,true), MACHINE("เครื่องผลิต", "Machine",5),
+    BARN("โรงนา","Barn",6,true), SILO("ยุ้งฉาง","Silo",6,true), MACHINE("เครื่องผลิต", "Machine",5),
     PEN("คอกสัตว์", "Pen",6), COW_PEN("คอกวัว","Cow pen",6), CHICKEN_PEN("คอกไก่","Chicken pen",6),
     TREE("ต้นไม้", "Tree",2), STORAGE("โกดัง", "Storage",5), SHOP("ร้านค้า", "Shop",5,true),
     ROAD("ถนน", "Road",1), WATER("น้ำ", "Water",1), OTHER("อื่น ๆ", "Other",1),

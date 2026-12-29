@@ -10,7 +10,10 @@ internal data class VisionState(val release: VisionRelease, val personal: List<P
     // APK-bundled training is supplemental evidence for read-only review only.
     // It must not authorize automatic farm actions or change personal memory.
     val reviewIndex = VectorIndex(release.key,index.samples + personal.filter { it.reviewedPhoto }.map { it.sample } + bundledReview,release.thresholds)
-    val reviewLive = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" },release.thresholds)
+    // Seed-picker examples are a separate read-only context, not farm
+    // landmarks or action-authorizing samples. Explicit crop review can see them.
+    val reviewLive = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" || it.label.category in setOf("picker","inventory") },release.thresholds)
+    val explicitReview = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" },release.thresholds)
     // Empty layout previews can suggest a type. They must never authorize an action.
     val previews = VectorIndex(release.key,index.samples.filter { it.label.state == "preview" },release.thresholds)
     val live = VectorIndex(release.key,index.samples.filterNot { it.label.state == "preview" },release.thresholds)

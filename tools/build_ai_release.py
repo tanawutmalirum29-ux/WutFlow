@@ -81,7 +81,8 @@ with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         args.root/("release-public-v3.der" if epoch3 else "release-public-v2.der" if modern else "release-public.der"),"-signature",Path(tmp)/"manifest.sig",Path(tmp)/"manifest.json"],check=True)
     Path(tmp).rename(dest)
 if epoch3:
-    (args.root / "latest-v4.json").write_bytes(encode({"schema":4,"version":args.version,"min_app_version_code":args.min_app_code}))
+    schema=5 if args.min_app_code>=34 else 4
+    (args.root / f"latest-v{schema}.json").write_bytes(encode({"schema":schema,"version":args.version,"min_app_version_code":args.min_app_code}))
 elif modern:
     (args.root / "latest-v3.json").write_bytes(encode({"schema":3,"version":args.version,"min_app_version_code":args.min_app_code}))
 elif args.reviewed:

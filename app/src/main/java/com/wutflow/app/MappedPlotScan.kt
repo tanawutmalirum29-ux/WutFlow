@@ -26,10 +26,18 @@ internal class MappedPlotScan {
     companion object {
         private val mixed = Identity("plot.field","ข้าวสาลีสุกบางส่วน","Partly ripe wheat","plot",Place.PLOT)
         private val soil = Identity("plot.field","เห็นร่องดินบางส่วน","Visible furrows","plot",Place.PLOT)
+        private val ripe=Identity("plot.field","ข้าวสาลี • โตเต็มที่","Fully ripe wheat","plot",Place.PLOT)
 
         fun fragments(f: HarvestFrame, mask: ScanBox?, template: FarmLayoutTemplate, fit: LayoutFit?,
                       hits: List<ScanMatch>): List<ScanMatch> {
             if (fit == null || !fit.stable || fit.anchors < 2 || fit.residual > .20) return emptyList()
+            // Only invoked if a coarse mixed-colour observation conflicts
+            // with a possible whole ripe canopy. Measure once per call.
+            val fullRipe by lazy {
+                VisibleRipeWheatVision.fields(f,mask,allowPartial=false).filter{
+                    VisibleRipeWheatVision.ripe(f,it,mask)==it.tileCount
+                }
+            }
             return template.points.mapNotNull { target ->
                 if (!target.field) return@mapNotNull null
                 val existing=hits.firstOrNull { it.layoutPoint?.slot == target.slot }
@@ -69,8 +77,18 @@ internal class MappedPlotScan {
                     // to mark the number, never to claim a complete action route.
                     if(target.wheatShape==WheatFieldShape.L4)return@mapNotNull null
                     val crop=HarvestFrame(roi.w,roi.h,IntArray(roi.w*roi.h){i->f.rgb[(roi.y+i/roi.w)*f.w+roi.x+i%roi.w]})
-                    if(WheatSurvey.mixedCrop(crop) && hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(roi)})
+                    if(WheatSurvey.mixedCrop(crop) && hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(roi)}){
+                        // Prefer an independently measured full ripe bed over
+                        // brown road/furrow pixels outside the diamond inside a
+                        // rectangular ROI. Never infer ripe from color alone.
+                        val whole=fullRipe.map{it.bounds()}.filter{b->
+                            b.iou(roi)>=.55 && b.w/roi.w.toDouble() in .75..1.25 &&
+                                b.h/roi.h.toDouble() in .75..1.25 &&
+                                hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(b)}
+                        }.maxByOrNull{it.iou(roi)}
+                        if(whole!=null)return@mapNotNull ScanMatch(whole.copy(hint=ScanHint.LAYOUT),ripe,1.0,layoutPoint=target)
                         return@mapNotNull ScanMatch(roi,mixed,.86,layoutPoint=target)
+                    }
                 }
                 if(existing!=null || target.wheatShape==WheatFieldShape.L4)return@mapNotNull null
                 val sw = (w * .25).roundToInt()

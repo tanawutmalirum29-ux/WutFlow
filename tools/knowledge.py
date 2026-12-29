@@ -18,6 +18,8 @@ MAX = 2048
 DATA = {"labels.json", "objects.json", "embeddings.bin"}
 EXTRA_RELEASE = {"reviewed.wfai", "proposals.json", "layout.json"}
 RELEASE = DATA | {"model.tflite", "preprocessing.json", "thresholds.json", "LICENSE"}
+INVENTORY_IDS = {"review.inventory_wheat", "review.inventory_corn", "review.inventory_soybean", "review.inventory_sugarcane", "review.inventory_carrot", "review.inventory_tomato"}
+PICKER_IDS = {"review.seed_wheat", "review.seed_corn", "review.seed_soybean", "review.seed_sugarcane", "review.seed_carrot"}
 KINDS = set("PLOT HOUSE BOARD BARN SILO MACHINE PEN COW_PEN CHICKEN_PEN TREE STORAGE SHOP ROAD WATER OTHER SOIL RIPE GROWING FEED_MILL BAKERY TRUCK MENU".split())
 
 
@@ -131,7 +133,11 @@ def load(path):
                 check(set(archive.namelist()) == DATA | {"manifest.json"}, "review archive")
             rmodel, rlabels, rsamples, _ = load(path / "reviewed.wfai")
             check(rmodel == model and rsamples and all(x["state"] != "preview" for x in rsamples)
-                  and all(x["category"] in {"animal","building","machine","crop","product"} for x in rlabels), "review snapshot")
+                  and all(x["category"] in {"animal","building","machine","crop","product"}
+                          or (manifest["min_app_version_code"] >= 34 and x["kind"] == "MENU" and
+                              ((x["category"] == "picker" and x["id"] in PICKER_IDS) or
+                               (x["category"] == "inventory" and x["id"] in INVENTORY_IDS)))
+                          for x in rlabels), "review snapshot")
             validate_proposals(json.loads(files["proposals.json"]))
             if "layout.json" in listed:
                 check(manifest["min_app_version_code"] >= 16, "layout requires app 0.6.5+")
@@ -171,8 +177,14 @@ def validate_layout(root):
         check(all(isinstance(p[k],(int,float)) and math.isfinite(p[k]) and -40<=p[k]<=40 for k in ("x","y")) and
               all(isinstance(p[k],(int,float)) and math.isfinite(p[k]) and .1<=p[k]<=12 for k in ("w","h")), "layout geometry")
 
+def canonical_label(obj):
+    # Rename only this known identity when assembling new packages.
+    # Validation/verification of older immutable manifests stays byte-exact.
+    return dict(obj, name_th="ยุ้งฉาง") if obj["id"]=="building.silo" else obj
+
 def add_label(labels, obj):
-    previous = labels.setdefault(obj["id"], obj)
+    obj=canonical_label(obj)
+    previous = canonical_label(labels.setdefault(obj["id"], obj))
     # A newer catalog can add states like "preview" to a known type.
     check(dict(previous, states=obj["states"]) == obj, "conflicting label: " + obj["id"])
     labels[obj["id"]] = label(dict(obj, states=list(dict.fromkeys(previous["states"] + obj["states"]))))

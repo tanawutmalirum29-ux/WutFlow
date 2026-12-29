@@ -70,8 +70,9 @@ jobs:
             exit 0
           fi
           test -z "$(git diff --name-only --diff-filter=MDR -- wutflow-vision/releases/)"
-          git add "wutflow-vision/releases/$version" wutflow-vision/latest-v4.json
-          git diff --cached --name-only | python3 -c 'import sys;v=sys.argv[1];p=[x.strip() for x in sys.stdin if x.strip()];assert p and all(x=="wutflow-vision/latest-v4.json" or x.startswith("wutflow-vision/releases/"+v+"/") for x in p)' "$version"
+          channel=$(python3 -c 'import json; n=json.load(open("tools/ai-release-request.json"))["min_app_version_code"];print("wutflow-vision/latest-v5.json" if n>=34 else "wutflow-vision/latest-v4.json")')
+          git add "wutflow-vision/releases/$version" "$channel"
+          git diff --cached --name-only | python3 -c 'import sys;v,c=sys.argv[1:];p=[x.strip() for x in sys.stdin if x.strip()];assert p and all(x==c or x.startswith("wutflow-vision/releases/"+v+"/") for x in p)' "$version" "$channel"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Publish signed AI $version"

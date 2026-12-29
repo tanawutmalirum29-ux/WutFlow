@@ -233,7 +233,7 @@ internal class LiveTeacher(
     private fun names(height: Int) = col().apply {
         background = ui.shape(INK,16,LINE)
         setPadding(dp(9),dp(8),dp(9),dp(8))
-        val known = VisionBrain.state?.reviewLive?.samples.orEmpty().map { it.label }
+        val known = VisionBrain.state?.explicitReview?.samples.orEmpty().map { it.label }
             .distinctBy { it.id to it.state }.sortedBy { it.name(thai) }
         val names = (suggestions + ReviewImageScan.ovenCorrections + known).distinctBy { it.id to it.state }
         val title = text(tr("เลือกชื่อ หรือเพิ่มชื่อใหม่","Choose or add a name"),ACCENT,14f)

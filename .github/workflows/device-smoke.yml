@@ -2,7 +2,7 @@ name: WutFlow independent device checks
 on:
   pull_request:
     branches: [main]
-    paths-ignore: ['wutflow-vision/releases/**','wutflow-vision/latest.json','wutflow-vision/latest-v2.json','wutflow-vision/latest-v3.json','wutflow-vision/latest-v4.json','tools/ai-candidates/**','tools/ai-release-request.json','tools/publish_ai_snapshot.py','tools/test_publish_ai_snapshot.py']
+    paths-ignore: ['wutflow-vision/releases/**','wutflow-vision/latest.json','wutflow-vision/latest-v2.json','wutflow-vision/latest-v3.json','wutflow-vision/latest-v4.json','wutflow-vision/latest-v5.json','tools/ai-candidates/**','tools/ai-release-request.json','tools/publish_ai_snapshot.py','tools/test_publish_ai_snapshot.py']
   workflow_dispatch:
 permissions:
   contents: read

@@ -47,7 +47,7 @@ jobs:
           from knowledge import validate_layout
           validate_layout(json.loads(Path("tools/layout-starter.json").read_text()))
           root=Path("wutflow-vision")
-          for name in ("latest.json","latest-v2.json","latest-v3.json","latest-v4.json"):
+          for name in ("latest.json","latest-v2.json","latest-v3.json","latest-v4.json","latest-v5.json"):
               p=json.loads((root/name).read_text())
               import re
               assert re.fullmatch(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}", p["version"])
@@ -59,8 +59,12 @@ jobs:
                   if p["version"]!="1.1.0":
                       assert manifest["min_app_version_code"]==p["min_app_version_code"]
                       assert {"reviewed.wfai","proposals.json"} <= set(manifest["files"])
-              elif name in ("latest-v3.json","latest-v4.json"):
-                  assert p["schema"]==(4 if name=="latest-v4.json" else 3) and p["min_app_version_code"]>=(31 if name=="latest-v4.json" else 18)
+              elif name in ("latest-v3.json","latest-v4.json","latest-v5.json"):
+                  schemas={"latest-v3.json":(3,18),"latest-v4.json":(4,31),"latest-v5.json":(5,34)}
+                  schema,minimum=schemas[name]
+                  assert p["schema"]==schema and p["min_app_version_code"]>=minimum
+                  if name=="latest-v4.json":
+                      assert p["min_app_version_code"]<=33 and p["version"]=="1.6.4"
                   assert tuple(map(int,p["version"].split("."))) >= (1,2,0)
                   assert manifest["min_app_version_code"]==p["min_app_version_code"]
                   assert {"reviewed.wfai","proposals.json","layout.json"} <= set(manifest["files"])

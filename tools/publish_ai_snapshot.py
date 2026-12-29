@@ -9,7 +9,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from knowledge import (ROOT, add_label, check, encode, load, merge, pack,
+from knowledge import (ROOT, add_label, canonical_label, check, encode, load, merge, pack,
                        validate_layout, validate_proposals, version, write_zip)
 
 def verify(path, public):
@@ -36,8 +36,10 @@ def request(root):
 def prepare(root, key=None):
     req=request(root)
     vision=root/"wutflow-vision"; public=vision/"release-public-v3.der"
-    latest=vision/"latest-v4.json"
-    channel=json.loads((latest if latest.is_file() else vision/"latest-v3.json").read_text())
+    schema=5 if req["min_app_version_code"]>=34 else 4
+    latest=vision/f"latest-v{schema}.json"
+    fallback=vision/("latest-v4.json" if schema==5 else "latest-v3.json")
+    channel=json.loads((latest if latest.is_file() else fallback).read_text())
     target=req["version"]; base=req["base_version"]
     dest=vision/"releases"/target
     if key is not None:
@@ -45,9 +47,9 @@ def prepare(root, key=None):
         check(actual==public.read_bytes(),"existing signing key does not match pinned public key")
     if channel["version"]==target:
         verify(dest,public)
-        check(channel["schema"]==4,"incorrect signing epoch channel")
+        check(channel["schema"]==schema,"incorrect signing epoch channel")
         print("Already published:",target);return False
-    check(channel["schema"] in (3,4) and channel["version"]==base,"base is no longer latest; rebase request")
+    check(channel["schema"] in (schema-1,schema) and channel["version"]==base,"base is no longer latest; rebase request")
     check(not dest.exists(),"target already exists")
     old=vision/"releases"/base
     old_public=vision/("release-public-v3.der" if tuple(map(int,base.split("."))) >= (1,6,3) else "release-public-v2.der")
@@ -63,7 +65,7 @@ def prepare(root, key=None):
     check(rs==spec and records and all(x["state"]!="preview" for x in records),"invalid reviewed data")
     # Preserve original action-authorizing samples exactly; add only catalog
     # metadata from approved read-only review files, never their vectors.
-    catalog={x["id"]:x for x in labels}
+    catalog={x["id"]:canonical_label(x) for x in labels}
     for path in reviewed:
         _, names, _, _=load(path)
         for name in names:add_label(catalog,name)
@@ -85,7 +87,7 @@ def prepare(root, key=None):
         check(load(stage/"reviewed.wfai")[0]==spec,"review model mismatch")
         # Only now move a complete verified version into the release tree.
         stage.rename(dest)
-    latest.write_bytes(encode({"schema":4,"version":target,"min_app_version_code":req["min_app_version_code"]}))
+    latest.write_bytes(encode({"schema":schema,"version":target,"min_app_version_code":req["min_app_version_code"]}))
     print("Signed and verified",target)
     return True
 

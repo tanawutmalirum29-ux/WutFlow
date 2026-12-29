@@ -11,28 +11,24 @@ from publish_ai_snapshot import prepare, request, verify
 class ReleaseTests(unittest.TestCase):
     def test_signer_and_immutable_snapshot(self):
         data=request(ROOT)
-        version=data["version"]
-        base=data["base_version"]
+        version,base=data["version"],data["base_version"]
+        new_schema=5 if data["min_app_version_code"]>=34 else 4
+        base_schema=5 if tuple(map(int,base.split(".")))>=(1,6,5) else 4 if tuple(map(int,base.split(".")))>=(1,6,3) else 3
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
-            vision=root/"wutflow-vision"
-            dest=vision/"releases"/version
-            old=vision/"releases"/base
+            root=Path(tmp);vision=root/"wutflow-vision"
+            dest=vision/"releases"/version;old=vision/"releases"/base
             public=vision/"release-public-v3.der"
             old.parent.mkdir(parents=True)
             shutil.copytree(ROOT/"wutflow-vision/releases"/base,old)
             shutil.copy2(ROOT/"wutflow-vision/release-public-v3.der",public)
             shutil.copy2(ROOT/"wutflow-vision/release-public-v2.der",vision/"release-public-v2.der")
-            pointer=vision/"latest-v3.json"
-            new_pointer=vision/"latest-v4.json"
+            pointer=vision/f"latest-v{base_schema}.json";new_pointer=vision/f"latest-v{new_schema}.json"
             req=ROOT/"tools/ai-release-request.json"
             (root/"tools/ai-candidates").mkdir(parents=True)
             shutil.copy2(req,root/"tools/ai-release-request.json")
             shutil.copytree(ROOT/"tools/ai-candidates"/version,root/"tools/ai-candidates"/version)
-            pointer.write_bytes(encode({"schema":3,"version":base,"min_app_version_code":data["min_app_version_code"]}))
-            if tuple(map(int,base.split("."))) >= (1,6,3):
-                new_pointer.write_bytes(encode({"schema":4,"version":base,"min_app_version_code":data["min_app_version_code"]}))
-            # Original signed baseline must verify without any private key.
+            base_min=json.loads((old/"manifest.json").read_text())["min_app_version_code"]
+            pointer.write_bytes(encode({"schema":base_schema,"version":base,"min_app_version_code":base_min}))
             self.assertFalse(prepare(root))
             key=root/"ephemeral-test-only.pem"
             subprocess.run(["openssl","ecparam","-genkey","-name","prime256v1","-noout","-out",str(key)],check=True)
@@ -40,19 +36,18 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"does not match pinned"):
                 prepare(root,key)
             self.assertEqual(pointer.read_bytes(),baseline)
-            self.assertEqual(new_pointer.exists(),tuple(map(int,base.split("."))) >= (1,6,3))
+            self.assertEqual(new_pointer.exists(),new_pointer==pointer)
             self.assertFalse(dest.exists())
-            # This substitution lives exclusively in a discarded temporary
-            # test root; production key, source history and APK never change.
+            # Only this discarded test root gets an ephemeral signer.
             subprocess.run(["openssl","pkey","-in",str(key),"-pubout","-outform","DER","-out",str(public)],check=True)
-            if tuple(map(int,base.split("."))) >= (1,6,3):
+            if base_schema>=4:
                 subprocess.run(["openssl","dgst","-sha256","-sign",str(key),"-out",str(old/"manifest.sig"),str(old/"manifest.json")],check=True)
-                pointer.rename(new_pointer)
-                new_pointer.write_bytes(encode({"schema":4,"version":base,"min_app_version_code":data["min_app_version_code"]}))
             old_files={p.name:p.read_bytes() for p in old.iterdir()}
             self.assertTrue(prepare(root,key))
             verify(dest,public)
             self.assertEqual(json.loads(new_pointer.read_text())["version"],version)
+            self.assertEqual(json.loads(new_pointer.read_text())["schema"],new_schema)
+            if new_pointer!=pointer:self.assertEqual(pointer.read_bytes(),baseline)
             self.assertEqual({p.name:p.read_bytes() for p in old.iterdir()},old_files)
             self.assertEqual((dest/"embeddings.bin").read_bytes(),(old/"embeddings.bin").read_bytes())
             self.assertEqual(load(dest/"reviewed.wfai")[0],load(old/"reviewed.wfai")[0])

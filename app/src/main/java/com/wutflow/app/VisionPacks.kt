@@ -19,6 +19,7 @@ private fun displayName(id:String,th:String,en:String,thai:Boolean) = when {
     !thai -> en
     id == "machine.sugar_mill" -> "เครื่องคั้นอ้อย"
     id == "machine.dairy" -> "โรงผลิตนม"
+    id == "building.silo" -> "ยุ้งฉาง"
     else -> th
 }
 

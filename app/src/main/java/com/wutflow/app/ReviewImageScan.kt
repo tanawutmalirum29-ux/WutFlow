@@ -45,8 +45,8 @@ internal object ReviewImageScan {
         return HarvestFrame(w,h,IntArray(w*h){i -> frame.rgb[((i/w).toLong()*frame.h/h).toInt()*frame.w+((i%w).toLong()*frame.w/w).toInt()]})
     }
     fun guess(frame:HarvestFrame,current:VisionState):Neighbors {
-        val initial=current.reviewLive.search(current.release.key,current.release.engine.extract(frame))
-        val result=MuffinColorReview.review(frame,initial,current.reviewLive.labels.map { it.id }.toSet(),current.reviewLive.thresholds)
+        val initial=current.explicitReview.search(current.release.key,current.release.engine.extract(frame))
+        val result=MuffinColorReview.review(frame,initial,current.explicitReview.labels.map { it.id }.toSet(),current.explicitReview.thresholds)
         return BakeryEvidence.review(frame,result.neighbors)
     }
     // Explicit corrections only. They become review examples after confirmation
