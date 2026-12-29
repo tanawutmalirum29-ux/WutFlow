@@ -7,14 +7,15 @@ import kotlin.math.roundToInt
 class WheatSurveyTest {
     // The soil diamonds are four by three. Each column can ripen independently;
     // a high canopy occludes the rows behind it. No screenshot or fixed farm coordinates.
-    private fun farm(pattern:String,width:Int=1024):HarvestFrame {
+    private fun farm(pattern:String,width:Int=1024,top:OverlayPoint?=null,unit:Double=width*.085):HarvestFrame {
         val h=width*9/16
         val pixels=IntArray(width*h){0x72AD3C}
-        val unit=width*.085
+        val apexX=top?.x?.toDouble() ?: width*.43
+        val apexY=top?.y?.toDouble() ?: h*.43
         for(y in 0 until h)for(x in 0 until width){
             for(above in 0..(unit*.24).roundToInt()) {
-                val u=(x-width*.43+2*(y+above-h*.43))/unit
-                val v=(width*.43-x+2*(y+above-h*.43))/unit
+                val u=(x-apexX+2*(y+above-apexY))/unit
+                val v=(apexX-x+2*(y+above-apexY))/unit
                 if(u !in 0.0..<4.0 || v !in 0.0..<3.0)continue
                 val tile=pattern[u.toInt()+4*v.toInt()]
                 if(above>0 && tile!='R' && tile!='G')continue
@@ -28,6 +29,19 @@ class WheatSurveyTest {
             }
         }
         return HarvestFrame(width,h,pixels)
+    }
+
+    @Test fun oneRipeCornerBesideTallGreenWheatRemainsVisibleAfterASmallPan(){
+        for(dx in -2..2){
+            val f=farm("GGGRGGGGGGGG",top=OverlayPoint(443+dx,245),unit=87.27)
+            val bed=WheatSurvey.read(f,null).single()
+            assertEquals("dx=$dx",WheatTile.RIPE,bed.tiles[3])
+            assertEquals(11,bed.tiles.count{it==WheatTile.GREEN})
+            assertNull(bed.choice)
+            // A manually drawn crop can leave out the far left corner.
+            val crop=ReviewImageScan.crop(f,CropRegion(364,240,244,150))
+            assertTrue("crop dx=$dx",WheatSurvey.mixedCrop(crop))
+        }
     }
 
     @Test fun mixedStagesStayOneBedAndNeverAuthorizePlantingOrReapingOverShoots(){

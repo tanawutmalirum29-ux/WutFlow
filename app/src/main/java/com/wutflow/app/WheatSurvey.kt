@@ -62,11 +62,14 @@ internal object WheatSurvey {
         return PlantVision.isSoil(f,OverlayPoint(p.x,p.y-h*28/100),w*3/5,h*2/5)
     }
 
-    private fun tile(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int):WheatTile = when {
+    private fun tile(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int,reviewOnly:Boolean):WheatTile = when {
         VisibleRipeWheatVision.ripeTile(f,p,w,h) -> WheatTile.RIPE
         shoots(f,p,w,h) -> WheatTile.SHOOT
         PlantVision.isSoil(f,p,w,h) || upperSoil(f,p,w,h) -> WheatTile.EMPTY
         green(f,p,w,h) -> WheatTile.GREEN
+        // Adjacent tall green blades can cover the lower edge of a single
+        // ripe corner. A smaller canopy sample may label it, never authorize it.
+        reviewOnly && VisibleRipeWheatVision.ripeTile(f,OverlayPoint(p.x,p.y-h/10),w*2/3,h*2/3) -> WheatTile.RIPE
         else -> WheatTile.UNKNOWN
     }
 
@@ -75,7 +78,7 @@ internal object WheatSurvey {
         fun observe(field:VisibleWheatField,sowing:Boolean?){
             val box=field.bounds()
             if(beds.any{it.box.sameObject(box) && it.box.w>=box.w*.85})return
-            val tiles=field.points.map{tile(f,it,field.tileW,field.tileH)}
+            val tiles=field.points.map{tile(f,it,field.tileW,field.tileH,reviewOnly=sowing==null)}
             val choice=when {
                 sowing==true && tiles.all{it==WheatTile.EMPTY} -> WheatBedChoice(field,true)
                 sowing==false && WheatTile.RIPE in tiles && tiles.all{it==WheatTile.EMPTY || it==WheatTile.RIPE} ->
@@ -103,17 +106,19 @@ internal object WheatSurvey {
         if(f.w<84 || f.h<42 || f.w.toDouble()/f.h !in 1.1..2.9)return false
         val w=(f.w/4.0).roundToInt();val h=w/2
         val regions=mutableListOf<Pair<OverlayPoint,WheatTile>>()
-        for(j in 1..7)for(i in 1..11){
-            val p=OverlayPoint(i*f.w/12,j*f.h/8)
-            if(!VisibleWheatVision.inside(f,p,w,h,null))continue
-            val t=tile(f,p,w,h)
+        // Include the first and last fully visible sample. Skipping an
+        // incomplete outer column can miss a single ripe corner.
+        val mx=w/2+1;val my=h/2+1
+        for(j in 0..10)for(i in 0..12){
+            val p=OverlayPoint(mx+i*(f.w-2*mx-1)/12,my+j*(f.h-2*my-1)/10)
+            val t=tile(f,p,w,h,reviewOnly=true)
             if(t!=WheatTile.UNKNOWN)regions+=p to t
         }
-        if(regions.size<6)return false
+        if(regions.size<9)return false
         val gold=regions.filter{it.second==WheatTile.RIPE}
         val rest=regions.filter{it.second!=WheatTile.RIPE}
-        return gold.size>=2 && rest.size>=3 && gold.any{(p,_)->
-            rest.count{(q,_)->abs(p.x-q.x)+2*abs(p.y-q.y)>w}>=3
+        return gold.size>=3 && rest.size>=5 && gold.any{(p,_)->
+            rest.count{(q,_)->abs(p.x-q.x)+2*abs(p.y-q.y)>w}>=5
         }
     }
 }
