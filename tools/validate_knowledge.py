@@ -13,7 +13,8 @@ path = args.path
 if path.is_dir():
     manifest=json.loads((path / "manifest.json").read_text())
     modern=tuple(map(int,manifest["ai_version"].split("."))) >= (1,2,0)
-    key=args.public_key or ROOT / "wutflow-vision" / ("release-public-v2.der" if modern else "release-public.der")
+    epoch3=tuple(map(int,manifest["ai_version"].split("."))) >= (1,6,3)
+    key=args.public_key or ROOT / "wutflow-vision" / ("release-public-v3.der" if epoch3 else "release-public-v2.der" if modern else "release-public.der")
     subprocess.run(["openssl", "dgst", "-sha256", "-keyform", "DER", "-verify", key,
                     "-signature", path / "manifest.sig", path / "manifest.json"], check=True)
 spec, labels, samples, vectors = load(path)

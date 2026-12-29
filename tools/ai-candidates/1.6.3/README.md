@@ -1,8 +1,6 @@
 # AI 1.6.3 candidate — Salad Bar + Popcorn Pot near fields 7 and 8
 
-**HOLD**: reviewed training and layout inputs only. This is not an OTA release.
-Do not update latest-v3.json until a complete immutable snapshot is signed with
-the existing pinned AI v2 key and validated. No APK changes required.
+Reviewed training and layout inputs. AI 1.6.3 starts signing epoch 3, with owner-approved APK 0.8.6 migration. Publish only after verification with the new pinned AI key; keep legacy latest-v3 unchanged.
 
 Baseline AI 1.6.2, existing MobileNetV3 model fingerprint. Adds 24 confirmed
 unit vectors (16 salad bar, 8 popcorn pot); combined review index 717 vectors,
@@ -26,9 +24,9 @@ unit vectors (16 salad bar, 8 popcorn pot); combined review index 717 vectors,
 
 To publish, preserve AI 1.6.2's model, global data, thresholds, proposals and
 reviewed pack; merge salad-popcorn-reviewed.wfai into reviewed data; use this
-layout.json in build_ai_release.py with the same pinned key, min app code 21.
+layout.json in build_ai_release.py with the new pinned epoch-3 key, min app code 31.
 Include the new salad class catalog metadata in the release. Validate and
-verify release signature and byte hashes before changing latest-v3.json.
+verify release signature and byte hashes before changing latest-v4.json.
 
 ## Cow pasture follow-up — permanent group of three
 The single orange-fenced cow pasture and two images of the relocated group

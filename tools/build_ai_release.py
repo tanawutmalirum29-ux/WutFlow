@@ -23,6 +23,8 @@ parser.add_argument("--min-app-code", type=int, default=15)
 parser.add_argument("--layout", type=Path, help="reviewed standard layout JSON (requires app code >=16)")
 args = parser.parse_args()
 modern = tuple(map(int,args.version.split("."))) >= (1,2,0)
+epoch3 = tuple(map(int,args.version.split("."))) >= (1,6,3)
+check(not epoch3 or args.min_app_code>=31,"AI v3 signing epoch requires app code 31+")
 check(not modern or (args.reviewed and args.min_app_code>=18), "new signing epoch requires app code 18+ and full snapshot")
 check(bool(args.reviewed)==bool(args.proposals), "OTA requires both reviewed knowledge and proposals")
 check(not args.layout or (args.reviewed and args.min_app_code>=16), "layout requires full OTA snapshot and app code 16+")
@@ -76,9 +78,11 @@ with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
                     Path(tmp) / "manifest.json"], check=True)
     # Fail before publication if the configured release key is not the pinned key.
     subprocess.run(["openssl","dgst","-sha256","-keyform","DER","-verify",
-        args.root/("release-public-v2.der" if modern else "release-public.der"),"-signature",Path(tmp)/"manifest.sig",Path(tmp)/"manifest.json"],check=True)
+        args.root/("release-public-v3.der" if epoch3 else "release-public-v2.der" if modern else "release-public.der"),"-signature",Path(tmp)/"manifest.sig",Path(tmp)/"manifest.json"],check=True)
     Path(tmp).rename(dest)
-if modern:
+if epoch3:
+    (args.root / "latest-v4.json").write_bytes(encode({"schema":4,"version":args.version,"min_app_version_code":args.min_app_code}))
+elif modern:
     (args.root / "latest-v3.json").write_bytes(encode({"schema":3,"version":args.version,"min_app_version_code":args.min_app_code}))
 elif args.reviewed:
     (args.root / "latest-v2.json").write_bytes(encode({"schema":2,"version":args.version,"min_app_version_code":args.min_app_code}))

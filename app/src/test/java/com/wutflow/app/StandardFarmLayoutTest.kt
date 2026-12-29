@@ -250,4 +250,13 @@ class StandardFarmLayoutTest {
         assertTrue(StandardFarmLayout.proposals(t,anchors+falseBed,w,h,fit).any{it.expectedId=="machine.dairy"})
     }
 
+    @Test fun fourthCoopFalsePositiveCannotSurviveThreeConfirmedSlots() {
+        val anchors=listOf("coop-1","coop-2","coop-3","bakery").map(::hit)
+        val extra=hit("coop-1").let{m->m.copy(box=m.box.copy(x=m.box.x-40,y=m.box.y-36,w=m.box.w/2,h=m.box.h/2),score=.95)}
+        val fit=requireNotNull(StandardFarmLayout.fit(t,anchors+extra,w,h))
+        assertTrue(fit.stable)
+        val hits=StandardFarmLayout.assign(t,anchors+extra,w,h,fit)
+        assertEquals(3,hits.count{it.label.id=="animal.chicken"})
+        assertEquals(setOf("coop-1","coop-2","coop-3"),hits.filter{it.label.id=="animal.chicken"}.map{it.layoutPoint?.slot}.toSet())
+    }
 }

@@ -47,9 +47,9 @@ internal class VisionReleases(private val context: Context,
         return requireNotNull(data)
     }
     fun latest():String {
-        val info=JSONObject(remote("latest-v3.json",1024).decodeToString())
-        require(info.getInt("schema")==3 && info.getInt("min_app_version_code") in 18..BuildConfig.VERSION_CODE)
-        return info.getString("version").also { require(it.matches(VERSION) && signerAsset(it)=="release-public-v2.der") }
+        val info=JSONObject(remote("latest-v4.json",1024).decodeToString())
+        require(info.getInt("schema")==4 && info.getInt("min_app_version_code") in 31..BuildConfig.VERSION_CODE)
+        return info.getString("version").also { require(it.matches(VERSION) && signerAsset(it)=="release-public-v3.der") }
     }
 
     private fun download(path: String, hash: String, size: Int): ByteArray {
@@ -169,10 +169,14 @@ internal class VisionReleases(private val context: Context,
     }
 
     companion object {
-        // Scope the old trust key to immutable legacy snapshots. New releases must use v2.
+        // Scope the old trust key to immutable legacy snapshots. New releases beginning at 1.6.3 use v3; older releases retain their original key.
         fun signerAsset(version: String): String {
             require(version.matches(VERSION))
-            return if (version=="1.2.0" || newer(version,"1.2.0")) "release-public-v2.der" else "release-public.der"
+            return when {
+                version=="1.6.3" || newer(version,"1.6.3") -> "release-public-v3.der"
+                version=="1.2.0" || newer(version,"1.2.0") -> "release-public-v2.der"
+                else -> "release-public.der"
+            }
         }
         fun newer(candidate: String, current: String): Boolean {
             require(candidate.matches(VERSION) && current.matches(VERSION))
