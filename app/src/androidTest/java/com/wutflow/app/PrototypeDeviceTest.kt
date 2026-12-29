@@ -281,15 +281,30 @@ class PrototypeDeviceTest {
             assertFalse(device.hasObject(By.text("เก็บต่อเนื่อง")))
             findText("การปลูก")
             assertFalse(requireNotNull(device.wait(Until.findObject(By.desc("เปิดหรือหยุดการปลูก")), 5000)).isChecked)
+            val record = "อัดหน้าจอเมื่อเริ่มฟังก์ชัน"
+            assertFalse(findText(record).isChecked)
+            click(record)
+            assertTrue(findText(record).isChecked)
+            shot("00-record-option")
+            click(record)
+            assertFalse(findText(record).isChecked)
             shot("00-planting-home")
             click("การปลูก")
-            findText("แปลง 1 · 12 ช่อง")
+            fun plotSwitch() = requireNotNull(device.wait(Until.findObject(By.desc("เปิดใช้งาน แปลง 1")), 5000))
+            findText("แปลง 1")
+            assertFalse(plotSwitch().isChecked)
+            assertFalse(device.hasObject(By.textContains("ข้าวสาลี")))
+            assertFalse(device.hasObject(By.textContains("12 ช่อง")))
             shot("00-planting-plots")
-            click("แปลง 1 · 12 ช่อง")
-            assertFalse(findText("เปิดใช้งาน · 12 ช่อง").isChecked)
-            click("เปิดใช้งาน · 12 ช่อง")
+            plotSwitch().click()
+            assertTrue("The saved switch was re-rendered on",
+                device.wait(Until.hasObject(By.desc("เปิดใช้งาน แปลง 1").checked(true)), 8000))
+            device.waitForIdle(1000)
+            click("แปลง 1")
+            findText("ยังไม่มีพืช • AI จะข้ามแปลงนี้")
+            assertFalse(device.hasObject(By.text("เปิดใช้งาน · 12 ช่อง")))
+            click("+ ข้าวโพด  5 นาที")
             click("ความสำคัญ  ปกติ  ›")
-            assertTrue(findText("เปิดใช้งาน · 12 ช่อง").isChecked)
             findText("ความสำคัญ  สูง  ›")
             shot("00-planting-rotation")
             click("บันทึก")
@@ -343,8 +358,9 @@ class PrototypeDeviceTest {
             assertFalse(ScreenCaptureService.active)
             shot("00-planting-restored")
             click("การปลูก")
-            click("แปลง 1 · 12 ช่อง")
-            assertTrue(findText("เปิดใช้งาน · 12 ช่อง").isChecked)
+            assertTrue(plotSwitch().isChecked)
+            click("แปลง 1")
+            findText("1   ข้าวโพด")
             findText("ความสำคัญ  สูง  ›")
             click("ปิด W")
             assertTrue(eventually { !visibleOverlay() })
@@ -779,6 +795,187 @@ class PrototypeDeviceTest {
         } finally { cleanup() }
     }
 
+    /** Exercise the real H.264 encoder, a private display, the live guide view,
+     * and switches to and from an AI ImageReader. No external app or recording
+     * permission is used for the synthetic display. */
+    @Test fun recordingWithGuides() {
+        val width = 640
+        val height = 352
+        val movie = GameRecording(context, width, height)
+        val failed = java.util.concurrent.atomic.AtomicBoolean()
+        val dm = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+        val flags = android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
+            android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        val monitor = android.media.ImageReader.newInstance(width,height,android.graphics.PixelFormat.RGBA_8888,2)
+        var vd: android.hardware.display.VirtualDisplay? = null
+        var presentation: android.app.Presentation? = null
+        var saved: android.net.Uri? = null
+        lateinit var scene: ScreenScanOverlay
+        try {
+            main(debug = false)
+            // Match ScreenCaptureService: start with a reader, not the encoder.
+            // API 28 may show an empty display for a second before Presentation draws.
+            val display = requireNotNull(dm.createVirtualDisplay("WutFlow recorder QA",width,height,160,monitor.surface,flags))
+            vd = display
+            instrumentation.runOnMainSync {
+                val window = android.app.Presentation(context, display.display)
+                presentation = window
+                scene = ScreenScanOverlay(window.context,requireNotNull(window.context.getSystemService(WindowManager::class.java)),true)
+                window.setContentView(scene)
+                window.show()
+            }
+            fun draw(stage: Int, i: Int) {
+                instrumentation.runOnMainSync {
+                    scene.setBackgroundColor(if (stage == 0) 0xff1b509a.toInt() else 0xff228042.toInt())
+                    val route = listOf(OverlayPoint(146,210), OverlayPoint(364+8*i,152))
+                    scene.showWheat(WheatGuide("แปลง 1  •  สแกน $stage/$i",path=route),width,height,width,height)
+                }
+            }
+            var stamp = Long.MIN_VALUE
+            fun readVisibleFrame() = eventually(5000) {
+                monitor.acquireLatestImage()?.use { image ->
+                    val plane = image.planes[0]
+                    val visible = FrameSample.visibleRgba(plane.buffer, width, height, plane.rowStride, plane.pixelStride)
+                    if (!visible || image.timestamp > 0 && image.timestamp <= stamp) false else {
+                        stamp = image.timestamp
+                        true
+                    }
+                } == true
+            }
+            draw(0,0)
+            assertTrue("The source must already be visible before recording", readVisibleFrame())
+            display.surface = null
+            movie.start { failed.set(true) }
+            display.surface = movie.surface
+            for (stage in 0..2) {
+                if (stage > 0) {
+                    monitor.acquireLatestImage()?.close()
+                    display.surface = monitor.surface
+                    draw(stage,0)
+                    assertTrue("Read an intervening frame", readVisibleFrame())
+                    display.surface = null
+                    display.surface = movie.surface
+                }
+                for (i in 0..9) {
+                    draw(stage,i)
+                    SystemClock.sleep(105)
+                }
+            }
+            display.surface = null
+            assertFalse(failed.get())
+            val uri = requireNotNull(movie.finish())
+            saved = uri
+            assertNull(movie.finish())
+            assertEquals("media", uri.authority)
+            val videos = android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            val columns = mutableListOf("_display_name", "mime_type", "_size", "bucket_display_name")
+            val modern = android.os.Build.VERSION.SDK_INT >= 29
+            if (modern) columns.addAll(listOf("relative_path", "is_pending")) else columns.add("_data")
+            // Query the public collection, not a private file or just the returned URI.
+            val query = context.contentResolver.query(videos, columns.toTypedArray(), "_id = ?",
+                arrayOf(requireNotNull(uri.lastPathSegment)), null)
+            requireNotNull(query).use { row ->
+                assertTrue("Gallery contains a single video", row.count == 1 && row.moveToFirst())
+                assertTrue(row.getString(0).startsWith("WutFlow-") && row.getString(0).endsWith(".mp4"))
+                assertEquals("video/mp4", row.getString(1))
+                assertTrue(row.getLong(2) > 0)
+                assertEquals("WutFlow", row.getString(3))
+                if (modern) {
+                    assertEquals("Movies/WutFlow", row.getString(4).trimEnd('/'))
+                    assertEquals("Visible item, not pending", 0, row.getInt(5))
+                } else {
+                    assertTrue(row.getString(4).endsWith("/Movies/WutFlow/" + row.getString(0)))
+                }
+                File(evidence, "movie-gallery.txt").writeText("API ${android.os.Build.VERSION.SDK_INT} • Movies/WutFlow • ${row.getString(1)} • ${row.getLong(2)} bytes")
+            }
+            val reader = android.media.MediaMetadataRetriever()
+            try {
+                reader.setDataSource(context,uri)
+                assertEquals("yes",reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))
+                assertNull(reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+                val duration = requireNotNull(reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
+                assertTrue("Recording continued after sampling: $duration",duration>=2200)
+                fun frame(t:Long, name:String, green:Boolean) {
+                    val b = requireNotNull(reader.getFrameAtTime(t*1000,android.media.MediaMetadataRetriever.OPTION_CLOSEST))
+                    try {
+                        File(evidence,"recording-$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG,100,it) }
+                        val c = b.getPixel(110,110)
+                        assertEquals(green,android.graphics.Color.green(c)>android.graphics.Color.blue(c))
+                        var yellow = 0
+                        for(y in 140..229) for(x in 120..445) {
+                            val pixel = b.getPixel(x,y)
+                            if (android.graphics.Color.red(pixel)>185 && android.graphics.Color.green(pixel)>135 &&
+                                android.graphics.Color.blue(pixel)<125) yellow++
+                        }
+                        assertTrue("Video contains visible gesture guide, $yellow pixels",yellow>100)
+                    } finally { b.recycle() }
+                }
+                frame(550,"before", false)
+                frame(duration-350,"after",true)
+                println("Verified silent AVC guide recording after two display swaps, duration $duration ms")
+            } finally { reader.release() }
+        } finally {
+            instrumentation.runOnMainSync { presentation?.dismiss() }
+            vd?.release()
+            monitor.close()
+            (saved ?: movie.finish())?.let { context.contentResolver.delete(it,null,null) }
+            cleanup()
+        }
+    }
+
+    /** The production panel remains attached while the layer behind it is
+     * sampled. Compare real compositor pixels, then use the same control. */
+    @androidx.annotation.RequiresApi(29)
+    private fun verifyThroughPanel(reference: File, overlaid: File, bounds: Rect) {
+        lateinit var panel: LiveControlWindow
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val token = controlWindow()
+        assertTrue(eventually {
+            var started = false
+            instrumentation.runOnMainSync {
+                panel = android.view.inspector.WindowInspector.getGlobalWindowViews()
+                    .filterIsInstance<LiveControlWindow>().single()
+                started = panel.sample { latch.countDown() }
+            }
+            started
+        })
+        val sample = try {
+            assertTrue("Received callback for transparent frame", latch.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            shot("04-vision-under-w")
+        } finally {
+            instrumentation.runOnMainSync { panel.restore() }
+        }
+        val back = BitmapFactory.decodeFile(reference.path)
+        val over = BitmapFactory.decodeFile(overlaid.path)
+        val clean = BitmapFactory.decodeFile(sample.path)
+        try {
+            val underlying = meanDifference(back, clean, bounds)
+            val controls = meanDifference(over, clean, bounds)
+            assertTrue("Background visible through W", underlying < controls && controls > 8)
+            // Accessibility can already be idle while SurfaceFlinger is still
+            // showing the transparent frame. Check actual displayed pixels.
+            assertTrue("Panel restored on the same page", eventually(2000) {
+                val again = BitmapFactory.decodeFile(shot("04-restored-w").path)
+                try {
+                    val restoredDifference = meanDifference(over, again, bounds)
+                    File(evidence, "under-w.txt").writeText(
+                        "Background MAE $underlying, panel MAE $controls, restored MAE $restoredDifference")
+                    restoredDifference < controls * .2
+                } finally { again.recycle() }
+            })
+        } finally { back.recycle(); over.recycle(); clean.recycle() }
+        assertEquals(token, controlWindow())
+        assertEquals(bounds, panelHandle().visibleBounds)
+        // A cancelled sample must never ask the reader for a late frame.
+        val late = java.util.concurrent.atomic.AtomicBoolean()
+        instrumentation.runOnMainSync {
+            assertTrue(panel.sample { late.set(true) })
+            panel.restore()
+        }
+        SystemClock.sleep(140)
+        assertFalse("No capture after cancelling", late.get())
+    }
+
     @Test fun captureWithoutOverlay() {
         try {
             device.setOrientationNatural()
@@ -808,6 +1005,7 @@ class PrototypeDeviceTest {
             val header = panelHandle()
             val headerRect = Rect(header.visibleBounds)
             val overlaid = shot("04-overlay-on-target")
+            if (android.os.Build.VERSION.SDK_INT >= 29) verifyThroughPanel(reference, overlaid, headerRect)
             val store = CaptureStore(context)
             val before = store.captureFiles().size
             capture.click()
@@ -1053,10 +1251,21 @@ class PrototypeDeviceTest {
                 rotation = Rotation(listOf(Crop.CORN, Crop.CORN, Crop.SOYBEAN)), index = 1)
                 .growing(10_000, 9_800).edit(Rotation(listOf(Crop.SUGARCANE)))
             try {
-                PlantingStore(context, dbName).use { it.save(original, "sown") }
+                context.openOrCreateDatabase(dbName, 0, null).use { db ->
+                    db.execSQL("CREATE TABLE plans(slot TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+                    db.execSQL("CREATE TABLE events(id INTEGER PRIMARY KEY, event TEXT)")
+                    val old = org.json.JSONObject(PlotCodec.encode(original.copy(pending = null)))
+                        .put("index", 1).put("due", 200000).put("phase", "GROWING")
+                        .put("pending", org.json.JSONObject(PlotCodec.encode(original)).getJSONObject("rotation"))
+                    db.execSQL("INSERT INTO plans VALUES(?,?)", arrayOf(point.slot, old.toString()))
+                    db.version = 1
+                }
                 PlantingStore(context, dbName).use {
-                    assertEquals(original, it.load()[point.slot])
-                    assertEquals(listOf("sown"), it.recent())
+                    assertEquals(PlotPlan.from(point).copy(enabled = true, rotation = original.pending!!), it.load()[point.slot])
+                    it.save(original.copy(pending = null))
+                }
+                PlantingStore(context, dbName).use {
+                    assertEquals(PlotPlan.from(point).copy(enabled = true, rotation = original.rotation), it.load()[point.slot])
                 }
             } finally { context.deleteDatabase(dbName) }
             val memory = requireNotNull(VisionBrain.state)

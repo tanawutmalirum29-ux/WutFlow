@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OverlayMenuTest {
+    @Test fun livePanelAllowsVisionButBlocksAnyTapOrSwipeThroughItsBounds() {
+        val w = ScanBox(240, 40, 180, 240)
+        fun point(x: Int) = OverlayPoint(x, 130)
+        assertTrue(ControlPaths.intersects(w, listOf(listOf(point(300)))))
+        assertTrue(ControlPaths.intersects(w, listOf(listOf(point(200),point(500)))))
+        assertTrue(ControlPaths.intersects(w, listOf(listOf(point(201),point(239)))))
+        assertFalse(ControlPaths.intersects(w, listOf(listOf(point(200),point(135)), listOf(point(460),point(532)))))
+        assertFalse(ControlPaths.intersects(ScanBox(540,60,80,60), listOf(listOf(point(300)))))
+    }
+
     @Test fun oneTopicAtATimeAndNoDebugToolsInGeneralMode() {
         val general = OverlayMenu(false)
         assertEquals(listOf(OverlayTopic.SCAN, OverlayTopic.GAME_FEATURES, OverlayTopic.AI, OverlayTopic.SETTINGS),

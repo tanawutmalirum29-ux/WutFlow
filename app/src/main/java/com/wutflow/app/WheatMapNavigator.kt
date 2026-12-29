@@ -11,6 +11,7 @@ internal object WheatMapNavigator {
         data object WaitForCrop:Step()
         data class Found(val choice:WheatBedChoice):Step()
         data class Pan(val points:List<OverlayPoint>,val searching:Boolean=false):Step()
+        data class Zoom(val pinch:Pinch):Step()
         data class Dismiss(val point:OverlayPoint):Step()
     }
 
@@ -40,6 +41,7 @@ internal object WheatMapNavigator {
         val observed=landmarks(template,matches,beds)
         return StandardFarmLayout.fit(template,observed,f.w,f.h,prior)
             ?.takeIf{it.stable && it.anchors>=2 && it.residual<=.20}
+            ?: FarmCamera.corroborate(template,observed,beds,f)
     }
 
     private fun distance(field:VisibleWheatField,target:LayoutPoint,fit:LayoutFit):Double? {
@@ -86,24 +88,12 @@ internal object WheatMapNavigator {
                 matches:List<ScanMatch>,beds:List<WheatObservation>,attempt:Int,avoid:List<ScanBox> = emptyList()):Step {
         val seen=landmarks(template,matches,beds)
         if(attempt !in 0..3 || seen.isEmpty())return Step.Inspect
-        val single=seen.firstOrNull{m->m.score>=.90 && template.points.count{it.id==m.label.id}==1 &&
-            m.box.x>1 && m.box.y>1 && m.box.right<f.w-1 && m.box.bottom<f.h-1}
-        val hint=single?.let{StandardFarmLayout.fit(template,listOf(it),f.w,f.h)}
-        val directions=mutableListOf<Pair<Double,Double>>()
-        if(hint!=null)directions+=f.w*.5-hint.x(target) to f.h*.48-hint.y(target)
-        // Reveal the rest of the observed cluster first, then adjacent areas.
-        val cx=seen.map{it.box.x+it.box.w*.5}.average()
-        val cy=seen.map{it.box.y+it.box.h*.5}.average()
-        val sx=if(cx>f.w*.5)-1 else 1
-        val sy=if(cy>f.h*.5)-1 else 1
-        directions+=listOf(sx*f.w*.14 to sy*f.h*.10, -sx*f.w*.19 to 0.0,
-            -sx*f.w*.12 to -sy*f.h*.17, sx*f.w*.18 to 0.0)
+        val hint=FarmCamera.bearing(template,seen,f) ?: return Step.Inspect
+        val goal=CameraGoal.of(f,target,hint)
+        // Attempt number limits travel. It never changes the bearing.
+        if (hypot(goal.dx,goal.dy) < f.h*.115) return Step.Inspect
         val obstacles=matches.map{it.box}+beds.map{it.box}+avoid
-        for((dx,dy) in directions.drop(attempt)){
-            if(abs(dx)+abs(dy)<f.h*.08)continue
-            grassDrag(f,mask,obstacles,dx,dy)?.let{return Step.Pan(it,searching=true)}
-        }
-        return Step.Inspect
+        return grassDrag(f,mask,obstacles,-goal.dx,-goal.dy)?.let{Step.Pan(it,true)} ?: Step.Inspect
     }
 
     /** Search a dense grid for a patch of real grass. Shorten the same direction

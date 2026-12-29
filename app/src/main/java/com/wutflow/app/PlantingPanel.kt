@@ -27,7 +27,7 @@ internal class PlantingPanel(
     private fun name(p: LayoutPoint) = if (thai) p.name else "Plot " + (p.number ?: p.slot)
     private fun dp(n: Int) = (context.resources.displayMetrics.density * n + .5f).toInt()
     private var target: LayoutPoint? = null
-    private var draft = Rotation(listOf(Crop.WHEAT))
+    private var draft = Rotation(emptyList())
     private var priority = 1
     private var enabled = false
     private var copied: Rotation? = null
@@ -78,7 +78,6 @@ internal class PlantingPanel(
     private fun button(text: String, color: Int = OverlayPanelViews.SURFACE, action: () -> Unit) =
         ui.button(text, color, action)
 
-    private fun Rotation.line() = crops.joinToString(" → ") { it.title(thai) } + if (repeat) "  ↻" else ""
     private fun PlotPlan.status(): String {
         val now = System.currentTimeMillis()
         val phaseName = if (!enabled && !phase.blocked) tr("ปิด", "Off") else phase.title(thai)
@@ -100,13 +99,13 @@ internal class PlantingPanel(
             isEnabled = book.ready && !book.failed
         } to 92)
         status {
-            val active = slots.map(book::plan).filter { it.enabled }
+            val active = slots.map(book::plan).filter { it.enabled && it.configured }
             val n = active.size
             val kinds = active.flatMap { it.rotation.crops + it.pending?.crops.orEmpty() }.distinct().size
             when {
                 book.failed -> tr("เปิดฐานข้อมูลแผนไม่ได้", "Plan storage unavailable")
                 !book.ready -> tr("กำลังอ่านแผน…", "Loading plans…")
-                active.isEmpty() -> tr("แตะการปลูกเพื่อเลือกแปลงจากผังฟาร์ม", "Tap Planting to choose plots from your map")
+                active.isEmpty() -> tr("เลือกแปลงและเพิ่มพืชในลำดับ", "Select a plot and add crops")
                 else -> tr("$n แปลง · $kinds ชนิดพืช", "$n plots · $kinds crops") + "  •  " +
                     if (running) activity() else tr("ปิด AI", "AI off")
             }
@@ -134,8 +133,7 @@ internal class PlantingPanel(
         if (request()?.paused == true) add(ui.note(tr("พักการควบคุม • กดทำต่อในหน้าสถานะ", "Paused • Resume under Status")))
         for (p in slots) {
             val plan = book.plan(p)
-            val tiles = p.wheatShape.tileCount
-            val title = name(p) + tr(" · $tiles ช่อง", " · $tiles tiles")
+            val title = name(p)
             val pick = button(title, if (plan.enabled) OverlayPanelViews.PRIMARY else OverlayPanelViews.SURFACE) {
                 target = p
                 draft = plan.pending ?: plan.rotation
@@ -150,11 +148,6 @@ internal class PlantingPanel(
                 contentDescription = tr("เปิดใช้งาน ", "Enable ") + name(p)
                 isEnabled = plan.phase != PlotPhase.MAP
             } to 72)
-            status {
-                val now = book.plan(p)
-                (now.index + 1).toString() + "/" + now.rotation.crops.size + "  " + now.rotation.line() +
-                    "\n" + now.status() + (now.pending?.let { tr("\nรอบถัดไป  ", "\nNext  ") + it.line() } ?: "")
-            }
         }
     }
 
@@ -175,7 +168,7 @@ internal class PlantingPanel(
         }
         fun commit() {
             val edited = plan.edit(draft).copy(priority = priority, enabled = enabled)
-            val retry = if (enabled && (!plan.enabled || plan.phase.blocked)) edited.retry() else edited
+            val retry = if (edited.enabled && (!plan.enabled || plan.phase.blocked)) edited.retry() else edited
             save(p, retry)
         }
         row(button("‹ " + name(p)) { navigate(OverlayEditor.PLANS) } to 0,
@@ -189,8 +182,6 @@ internal class PlantingPanel(
             })
             return@with
         }
-        val tiles = p.wheatShape.tileCount
-        add(toggle(tr("เปิดใช้งาน · $tiles ช่อง", "Enabled · $tiles tiles"), enabled) { enabled = it })
         val level = listOf(tr("ต่ำ", "Low"), tr("ปกติ", "Normal"), tr("สูง", "High"))[priority]
         add(button(tr("ความสำคัญ  ", "Priority  ") + level + "  ›") { priority = (priority + 1) % 3; redraw() })
         if (plan.occupied) add(ui.note(tr("แผนใหม่เริ่มหลังยืนยันการเก็บ", "New plan starts after harvesting") +
@@ -205,6 +196,7 @@ internal class PlantingPanel(
             })
         }
         add(label(tr("ลำดับการปลูก", "Rotation")))
+        if (draft.crops.isEmpty()) add(ui.note(tr("ยังไม่มีพืช • AI จะข้ามแปลงนี้", "No crops • AI skips this plot")))
         for ((i, crop) in draft.crops.withIndex()) {
             fun control(text: String, description: String, active: Boolean, action: () -> Unit) =
                 button(text, action = action).apply {
@@ -215,19 +207,19 @@ internal class PlantingPanel(
             row(label("${i + 1}   " + crop.title(thai)) to 0,
                 control("↑", tr("เลื่อนขึ้น", "Move up"), i > 0) { move(i, -1) },
                 control("↓", tr("เลื่อนลง", "Move down"), i < draft.crops.lastIndex) { move(i, 1) },
-                control("×", tr("ลบ", "Remove"), draft.crops.size > 1) {
+                control("×", tr("ลบ", "Remove"), true) {
                     set(draft.crops.toMutableList().apply { removeAt(i) })
                 })
         }
-        add(toggle(tr("วนซ้ำเมื่อครบลำดับ", "Repeat rotation"), draft.repeat) { draft = draft.copy(repeat = it) })
-        add(ui.note(tr("เวลาเติบโตรวม ${draft.minutes} นาที • ไม่รวมเวลาทำงาน",
-            "Growth ${draft.minutes} min • excludes work")))
         add(label(tr("เพิ่มพืชในลำดับ", "Add crop")))
         for (pair in Crop.entries.chunked(2)) row(*pair.map { c ->
             button("+ " + c.title(thai) + tr("  ${c.minutes} นาที", "  ${c.minutes}m"), OverlayPanelViews.PRIMARY) {
                 set(draft.crops + c)
             } to 0
         }.toTypedArray())
+        add(toggle(tr("วนซ้ำเมื่อครบลำดับ", "Repeat rotation"), draft.repeat) { draft = draft.copy(repeat = it) })
+        add(ui.note(tr("เวลาเติบโตรวม ${draft.minutes} นาที • ไม่รวมเวลาทำงาน",
+            "Growth ${draft.minutes} min • excludes work")))
         row(button(tr("คัดลอกแผน", "Copy plan")) { copied = draft; redraw() } to 0,
             button(tr("วางแผนที่คัดลอก", "Paste plan")) { copied?.let { draft = it; redraw() } }
                 .apply { isEnabled = copied != null } to 0)
@@ -254,7 +246,7 @@ internal class PlantingPanel(
                 button(tr("หยุด AI", "Stop AI"), 0xffad2b4c.toInt()) { power(false) } to 0)
         }
         status {
-            val all = slots.map(book::plan).filter { it.enabled }
+            val all = slots.map(book::plan).filter { it.enabled && it.configured }
             val growing = all.count { it.phase == PlotPhase.GROWING }
             val mature = all.count { it.phase == PlotPhase.MATURE || it.phase == PlotPhase.HARVESTING }
             activity() + "\n" + tr("เปิด ${all.size} · กำลังโต $growing · โตเต็มที่ $mature",
@@ -262,7 +254,7 @@ internal class PlantingPanel(
         }
         for (p in slots) {
             val plan = book.plan(p)
-            if (!plan.enabled && plan.completed == 0L && !plan.phase.blocked) continue
+            if (!plan.configured || !plan.enabled && plan.completed == 0L && !plan.phase.blocked) continue
             status {
                 val a = book.plan(p)
                 val score = a.similarity?.let { tr(" · คล้าย ", " · similarity ") + "%.2f".format(it) } ?: ""

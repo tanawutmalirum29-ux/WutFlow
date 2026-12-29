@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: ${{ fromJSON(github.head_ref == 'fix/capture-return-011' && '["captureWithoutOverlay"]' || github.head_ref == 'feat/hayday-profile-012' && '["overlayPortraitLandscape","captureWithoutOverlay","hayDayFeatureMenu"]' || github.head_ref == 'feat/plot-debug-013' && '["captureWithoutOverlay","plotDebugCapture"]' || github.head_ref == 'feat/persistent-profile-014' && '["captureWithoutOverlay","plotDebugCapture","profileTransfer"]' || '["generalProfiles","overlayPortraitLandscape","captureWithoutOverlay","flowStudioOpens","hayDayFeatureMenu","plotDebugCapture","profileTransfer"]') }}
+        test: ${{ fromJSON(github.head_ref == 'fix/capture-return-011' && '["captureWithoutOverlay"]' || github.head_ref == 'feat/hayday-profile-012' && '["overlayPortraitLandscape","captureWithoutOverlay","hayDayFeatureMenu"]' || github.head_ref == 'feat/plot-debug-013' && '["captureWithoutOverlay","plotDebugCapture"]' || github.head_ref == 'feat/persistent-profile-014' && '["captureWithoutOverlay","plotDebugCapture","profileTransfer"]' || '["generalProfiles","overlayPortraitLandscape","captureWithoutOverlay","flowStudioOpens","hayDayFeatureMenu","plotDebugCapture","profileTransfer","recordingWithGuides","recordingAndroid9"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -36,10 +36,12 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Start Android emulator
+        env:
+          API: ${{ matrix.test == 'recordingAndroid9' && '28' || '35' }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-          sdkmanager emulator 'system-images;android-35;google_apis;x86_64'
+          sdkmanager emulator "system-images;android-${API};google_apis;x86_64"
           echo "KERNEL==\"kvm\", OWNER=\"$(id -un)\", MODE=\"0600\"" | sudo tee /etc/udev/rules.d/99-wutflow-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -47,7 +49,7 @@ jobs:
           export ANDROID_AVD_HOME
           ANDROID_AVD_HOME=$(mktemp -d "$RUNNER_TEMP/wutflow-avd.XXXXXXXX")
           adb start-server
-          echo no | avdmanager create avd -f -n wutflow35 -k 'system-images;android-35;google_apis;x86_64' --device pixel_2
+          echo no | avdmanager create avd -f -n wutflow35 -k "system-images;android-${API};google_apis;x86_64" --device pixel_2
           config="$ANDROID_AVD_HOME/wutflow35.avd/config.ini"
           sed -i '/^disk.dataPartition.size[[:space:]]*=/d; /^vm.heapSize[[:space:]]*=/d' "$config"
           echo 'vm.heapSize=512' >> "$config"
@@ -69,7 +71,7 @@ jobs:
               ready=$((ready+1))
             else ready=0; fi
           done
-          echo "Stable API 35 guest"
+          echo "Stable API ${API} guest"
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           adb shell svc power stayon true
@@ -86,7 +88,15 @@ jobs:
           adb install -r app/build/outputs/apk/debug/app-debug.apk
           adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb shell appops set com.wutflow.app SYSTEM_ALERT_WINDOW allow
-          adb shell pm grant com.wutflow.app android.permission.POST_NOTIFICATIONS
+          if [ "$CASE" = recordingAndroid9 ]; then
+            adb shell pm grant com.wutflow.app android.permission.READ_EXTERNAL_STORAGE
+            adb shell pm grant com.wutflow.app android.permission.WRITE_EXTERNAL_STORAGE
+            adb shell dumpsys package com.wutflow.app | grep EXTERNAL_STORAGE
+            adb shell sm list-volumes all
+            CASE=recordingWithGuides
+          else
+            adb shell pm grant com.wutflow.app android.permission.POST_NOTIFICATIONS
+          fi
           if [ "$CASE" = profileTransfer ]; then test_class=com.wutflow.app.CaptureTransferStoreTest; else test_class="com.wutflow.app.PrototypeDeviceTest#$CASE"; fi
           timeout 150 adb shell am instrument -w -r -e class "$test_class" com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/wutflow-instrumentation.txt"
           grep -Eq 'OK \(1 test\)' "$RUNNER_TEMP/wutflow-instrumentation.txt"
@@ -111,8 +121,8 @@ jobs:
           assert len(plans) == 1
           saved = plans[0]
           assert saved["enabled"] is True and saved["priority"] == 2
-          assert saved["rotation"] == {"crops": ["WHEAT"], "repeat": True}
-          assert saved["index"] == 0 and "running" not in saved
+          assert saved["rotation"] == {"crops": ["CORN"], "repeat": True}
+          assert set(saved) == {"slot", "geometry", "enabled", "priority", "rotation"}
           print("Saved plot retained and automation stayed off after cold start")
           PY
       - name: Keep on-device evidence and logs

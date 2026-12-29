@@ -81,3 +81,18 @@ class OverlayCaptureGate {
         return true
     }
 }
+
+/** Conservative screen-space collision check. Each finger has its own path. */
+internal object ControlPaths {
+    fun intersects(bounds: ScanBox, paths: List<List<OverlayPoint>>): Boolean {
+        val pad = 4
+        return paths.any { path ->
+            path.indices.any { i ->
+                val a = path[i]
+                val b = path[maxOf(0,i-1)]
+                bounds.overlaps(ScanBox(minOf(a.x,b.x)-pad,minOf(a.y,b.y)-pad,
+                    kotlin.math.abs(a.x-b.x)+2*pad+1,kotlin.math.abs(a.y-b.y)+2*pad+1))
+            }
+        }
+    }
+}

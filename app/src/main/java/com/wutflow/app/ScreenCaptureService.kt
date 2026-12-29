@@ -36,6 +36,7 @@ import kotlin.math.roundToInt
 class CaptureConsentActivity : Activity() {
     companion object {
         private const val REQUEST = 418
+        private const val WRITE_MOVIE = 419
         const val EXTRA_FROM_OVERLAY = "wutflow.capture.fromOverlay"
         const val EXTRA_TEACH = "wutflow.capture.teach"
         const val EXTRA_HARVEST = "wutflow.capture.harvest"
@@ -107,6 +108,38 @@ class CaptureConsentActivity : Activity() {
             return
         }
         FloatingOverlayService.suspendForCapture(this)
+        if (live && FloatingOverlayService.harvestRequest()?.record == true) {
+            val missing = GameRecording.missingGalleryPermissions(this)
+            if (missing.isNotEmpty()) {
+                requestPermissions(missing, WRITE_MOVIE)
+                return
+            }
+        }
+        requestProjection()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != WRITE_MOVIE) return
+        if (!overlayConsentValid() || !ScreenCaptureService.isConsentPending(leaseToken) ||
+            FloatingOverlayService.harvestRequest()?.record != true) {
+            releaseConsent()
+            closeConsent()
+            return
+        }
+        if (GameRecording.missingGalleryPermissions(this).isNotEmpty()) {
+            val message = if (FloatingOverlayService.harvestRequest()?.thai != false)
+                "อนุญาตให้บันทึกในแกลเลอรี หรือเอาติ๊กอัดหน้าจอออก"
+                else "Allow gallery storage or turn off recording."
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            releaseConsent()
+            closeConsent()
+            return
+        }
+        requestProjection()
+    }
+
+    private fun requestProjection() {
         try {
             val manager = requireNotNull(getSystemService(MediaProjectionManager::class.java))
             val request = if (Build.VERSION.SDK_INT >= 34) {
@@ -227,6 +260,18 @@ class ScreenCaptureService : Service() {
     private var endStatus: String? = null
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
+    private var recording: GameRecording? = null
+    private val movieGuard = object : Runnable {
+        override fun run() {
+            if (recording == null || cancelled) return
+            if (liveRequest !== FloatingOverlayService.harvestRequest() || !HarvestAccess.foreground() ||
+                realMetrics().let { it.widthPixels != sourceWidth || it.heightPixels != sourceHeight }) {
+                fail("หยุดอัดวิดีโอ • เกมไม่อยู่ด้านหน้าหรือขนาดจอเปลี่ยน")
+                return
+            }
+            main.postDelayed(this, 300)
+        }
+    }
     private var reader: ImageReader? = null
     private var received = false
     private var blankFrames = 0
@@ -416,6 +461,11 @@ class ScreenCaptureService : Service() {
         val ratio = min(1.0,limit/max(d.widthPixels,d.heightPixels))
         width = (d.widthPixels*ratio).roundToInt().coerceAtLeast(1)
         height = (d.heightPixels*ratio).roundToInt().coerceAtLeast(1)
+        if (liveRequest?.record == true) {
+            // H.264 encoders on cloud Android commonly require macroblock alignment.
+            width = (width / 16).coerceAtLeast(1) * 16
+            height = (height / 16).coerceAtLeast(1) * 16
+        }
         dpi = d.densityDpi
     }
     private fun debugReady(): Boolean = captureMode != CaptureMode.DEBUG ||
@@ -433,7 +483,7 @@ class ScreenCaptureService : Service() {
             reader = r
             r.setOnImageAvailableListener({ captureFrame(it) },main)
             val d = requireNotNull(display)
-            d.resize(width,height,dpi)
+            if (recording == null) d.resize(width,height,dpi)
             d.surface = r.surface
         } catch(e: Exception) { fail("เชื่อมจอแคปภาพไม่สำเร็จ") }
     }
@@ -490,6 +540,10 @@ class ScreenCaptureService : Service() {
             return
         }
         if (captureMode == CaptureMode.HARVEST) {
+            if (liveRequest?.record == true && !resumeMovie()) {
+                frame.recycle()
+                return
+            }
             // Reference crops stay in the private farm store. Full frames never enter the gallery pipeline.
             val live = runner
             if (live != null) live.receive(frame, sourceWidth, sourceHeight) else frame.recycle()
@@ -542,6 +596,47 @@ class ScreenCaptureService : Service() {
             }
         }
     }
+    // One projection and one virtual display. Swap its output back to the
+    // encoder between sampled AI frames so the actual visible overlays and
+    // movements appear in the video without contaminating the model input.
+    private fun resumeMovie(): Boolean {
+        if (liveRequest !== FloatingOverlayService.harvestRequest() || !HarvestAccess.foreground()) {
+            fail("หยุดอัดวิดีโอ • เปิด Hay Day ไว้ด้านหน้า")
+            return false
+        }
+        return try {
+            val movie = recording ?: GameRecording(applicationContext,width,height).also { video ->
+                video.start { main.post { if (recording === video) fail("หยุดอัดวิดีโอ • ตรวจพื้นที่ว่าง") } }
+                recording = video
+                main.post(movieGuard)
+            }
+            requireNotNull(display).surface = movie.surface
+            true
+        } catch (_: Exception) {
+            fail("อัดวิดีโอไม่ได้ • ตรวจพื้นที่ว่างหรือปิดการอัดแล้วลองใหม่")
+            false
+        }
+    }
+
+    private fun finishMovie() {
+        val movie = recording ?: return
+        recording = null
+        main.removeCallbacks(movieGuard)
+        val app = applicationContext
+        val thai = liveRequest?.thai != false
+        writer.execute {
+            val uri = movie.finish()
+            if (uri != null) GameRecording.remember(app,uri)
+            val msg = if (uri != null) {
+                if (thai) "บันทึกลงแกลเลอรี • อัลบั้ม WutFlow แล้ว" else "Saved to gallery • WutFlow album"
+            } else if (thai) "บันทึกวิดีโอไม่ได้หรือคลิปสั้นเกินไป" else "Video unavailable or too short"
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(app,msg,Toast.LENGTH_LONG).show()
+                if (uri != null) FloatingOverlayService.movieSaved()
+            }
+        }
+    }
+
     private fun createNotification() {
         val nm = requireNotNull(getSystemService(NotificationManager::class.java))
         nm.createNotificationChannel(NotificationChannel(CHANNEL,"WutFlow Capture",NotificationManager.IMPORTANCE_LOW))
@@ -551,7 +646,8 @@ class ScreenCaptureService : Service() {
             .setContentTitle("WutFlow • Screen Capture")
             .setContentText(when (captureMode) {
                 CaptureMode.TEACH -> "สอน AI สด • อ่านหน้าจอเมื่อสั่งให้ทาย"
-                CaptureMode.HARVEST -> "กำลังตรวจภาพแปลง • แตะหยุดเพื่อปิด"
+                CaptureMode.HARVEST -> if (liveRequest?.record == true) "● อัดหน้าจอพร้อมกรอบ AI • แตะหยุดเพื่อบันทึก"
+                    else "กำลังตรวจภาพแปลง • แตะหยุดเพื่อปิด"
                 else -> "พร้อมแคปเมื่อสั่ง • หยุดเพื่อปิดสิทธิ์เซสชัน"
             })
             .setSmallIcon(android.R.drawable.ic_menu_camera)
@@ -595,6 +691,7 @@ class ScreenCaptureService : Service() {
         val d = display; display = null
         val p = projection; projection = null
         runCatching { d?.release() }
+        finishMovie()
         runCatching { p?.unregisterCallback(callback) }
         runCatching { p?.stop() }
     }

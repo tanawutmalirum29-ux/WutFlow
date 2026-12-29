@@ -1,23 +1,37 @@
 package com.wutflow.app
 
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /** One search for the selected slot. A successful Android callback does not
  * prove movement. Compare clean frames before planning another gesture. */
 internal class WheatSearch(private val template:FarmLayoutTemplate,private val target:LayoutPoint) {
     enum class Status { SCANNING, LANDMARKS, NO_GRASS, SEARCH_PAN, TARGET_PAN, CHECK_PAN,
-        NO_MOTION, WRONG_WAY, LIMIT, VERIFY_BED, NOT_READY, UNREADABLE, DISMISS_PICKER, CHECK_PICKER, PICKER_BLOCKED }
+        NO_MOTION, WRONG_WAY, LIMIT, ZOOM_IN, ZOOM_OUT, RELOCALIZE, VERIFY_BED, NOT_READY, UNREADABLE, DISMISS_PICKER, CHECK_PICKER, PICKER_BLOCKED }
 
     data class Reading(
         val step:WheatMapNavigator.Step, val status:Status,
         val landmarks:List<ScanMatch> = emptyList(),
         val beds:List<WheatObservation> = emptyList(),
         val selected:WheatObservation? = null,
-        val anchors:Int=0, val motion:ScreenPan?=null, val projected:ScanBox?=null
+        val anchors:Int=0, val motion:ScreenPan?=null, val projected:ScanBox?=null, val goal:CameraGoal?=null
     )
 
-    private data class Pending(val frame:HarvestFrame,val delta:OverlayPoint,val fit:LayoutFit?,val start:OverlayPoint,val searching:Boolean)
+    private data class Pending(val frame:HarvestFrame,val delta:OverlayPoint,val fit:LayoutFit?,val start:OverlayPoint,val searching:Boolean,
+                               val landmarks:List<ScanMatch>,val goal:CameraGoal)
     private var pending:Pending?=null
+    private var progressFrom: CameraGoal? = null
+    private var suspect = 0
+    private var zooms = 0
+    private var zoomFrom: Double? = null
+    private var previousScale: Double? = null
+    private var zoomIn = false
+    private var zoomFrames = 0
+    private var zoomVotes = 0
+    private var zoomDirection: Boolean? = null
+    private var lastZoomScale = 0.0
+    private var heldBearing: LayoutFit? = null
+    private var bearingFrames = 0
     val expectedDrag get()=pending?.delta
     private var stationary=0
     private var probes=0
@@ -33,19 +47,20 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
 
     fun observe(f:HarvestFrame,mask:ScanBox?,matches:List<ScanMatch>,beds:List<WheatObservation>,
                 picker:ScanBox?=CameraPanSafety.picker(f,mask),
+                controls:ScanBox?=mask,
                 choose:(List<WheatObservation>)->List<WheatBedChoice>):Reading {
         // A confirmed tool picker can consume the gesture and make landmarks
         // disappear. Close it only by tapping verified bare grass outside it.
         if(picker!=null){
             menuClearFrames=0
             pending?.let{avoid+=CameraPanSafety.failedStart(f,it.start)}
-            pending=null;stationary=0
+            pending=null;stationary=0;progressFrom=null;heldBearing=null;bearingFrames=0
             if(dismissals>0 && menuWait++<3)
                 return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PICKER)
             if(dismissals>=2)return Reading(WheatMapNavigator.Step.Inspect,Status.PICKER_BLOCKED)
             val obstacles=matches.map{it.box}+beds.map{it.box}+avoid+dismissAvoid+
                 CameraPanSafety.mappedObstacles(template,registration,f)
-            val point=CameraPanSafety.dismissPoint(f,mask,obstacles,picker)
+            val point=CameraPanSafety.dismissPoint(f,controls,obstacles,picker)
                 ?:return Reading(WheatMapNavigator.Step.Inspect,Status.PICKER_BLOCKED)
             dismissals++;menuWait=0
             dismissAvoid+=CameraPanSafety.failedStart(f,point)
@@ -56,10 +71,12 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             if(++menuClearFrames<2)return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PICKER)
             dismissals=0;menuWait=0;menuClearFrames=0;missed=0;dismissAvoid.clear()
         }
+        val seen=WheatMapNavigator.landmarks(template,matches,beds)
         val previous=pending
         var motion:ScreenPan?=null
         if(previous!=null){
             motion=ScreenCameraMotion.estimate(previous.frame,f,mask,previous.delta)
+                ?: FarmCamera.translation(template,previous.landmarks,seen,f.h)
             if(motion==null){
                 if(++stationary<5)return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PAN)
                 if(failedPans>=2 || !ScreenCameraMotion.stationary(previous.frame,f,mask))
@@ -74,13 +91,103 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             }else{
                 if(!aligned(previous.delta,motion))return Reading(WheatMapNavigator.Step.Inspect,Status.WRONG_WAY)
                 registration=previous.fit?.moved(motion.dx,motion.dy)
+                progressFrom=previous.goal
+                heldBearing=null
+                bearingFrames=0
                 pending=null;stationary=0;failedPans=0;avoid.clear()
             }
         }
-        val seen=WheatMapNavigator.landmarks(template,matches,beds)
         val fit=WheatMapNavigator.readyFit(template,matches,f,beds,registration)
-        // Even after a measured translation the map needs fresh supporting hits.
+        val hint = fit ?: FarmCamera.bearing(template,seen,f)
+        val goal = hint?.let { CameraGoal.of(f,target,it) }
+        val landmarks = seen.filter { it.label.category!="crop" }
+        fun inspect(status: Status) = Reading(WheatMapNavigator.Step.Inspect, status, landmarks, beds,
+            anchors = hint?.anchors ?: 0, motion = motion, goal = goal)
+        // A zoom changes all offsets. Require a new scale in the requested
+        // direction on two frames, without carrying the old world transform.
+        val scale = goal?.scale ?: FarmCamera.sceneScale(template,seen,f)
+        val steady = scale!=null && previousScale?.let { abs(it/scale-1) < .09 }==true
+        previousScale = scale
+        zoomFrom?.let { old ->
+            if (++zoomFrames > 12) return inspect(Status.LIMIT)
+            val ratio = (scale ?: 0.0)/old
+            if (scale == null || (if (zoomIn) ratio !in 1.065..2.2 else ratio !in .45.. .94)) {
+                zoomVotes=0
+                return inspect(Status.RELOCALIZE)
+            }
+            zoomVotes = if (abs(lastZoomScale/scale - 1) <= .09) zoomVotes+1 else 1
+            lastZoomScale = scale
+            if (zoomVotes < 2) return inspect(Status.RELOCALIZE)
+            zoomFrom=null
+            zoomVotes=0
+            zoomDirection=null
+            missed=0
+        }
+        // A changed landmark, bad size estimate or oscillation must never
+        // reverse a just-verified drag. Allow a few frames to reacquire.
+        progressFrom?.let { old ->
+            if (goal != null) {
+                val closer = goal.remaining < old.remaining - .05 || goal.remaining < .35
+                val compatible = goal.scale/old.scale in .76..1.30
+                val reversed = goal.dx*old.dx + goal.dy*old.dy < 0 && goal.remaining > .65
+                if (!closer || !compatible || reversed) {
+                    registration=null
+                    return inspect(if (++suspect >= 4) Status.LIMIT else Status.RELOCALIZE)
+                }
+                suspect=0
+                progressFrom=null
+            }
+        }
+        // A visible machine under the projected plot is evidence against
+        // this registration. A landmark may guide travel, never be the bed.
+        if (fit != null && landmarks.any { hit ->
+                val b = hit.box
+                hit.score >= .90 && fit.x(target) in b.x.toDouble()..b.right.toDouble() &&
+                    fit.y(target) in b.y.toDouble()..b.bottom.toDouble()
+            }) {
+            registration=null
+            return inspect(if (++suspect >= 4) Status.LIMIT else Status.RELOCALIZE)
+        }
+        // Only freshly supported transforms are eligible to open a tool.
         registration=fit
+        val prior = heldBearing
+        bearingFrames = if (hint != null && prior != null &&
+            abs(prior.scale/hint.scale-1) <= .09 &&
+            hypot(prior.x(target)-hint.x(target),prior.y(target)-hint.y(target)) < .35*hint.scale)
+            bearingFrames+1 else if (hint==null) 0 else 1
+        heldBearing=hint
+        if (fit!=null) missed=0 else missed++
+        if (scale != null && zooms < 2 && !PlantingVision.covered(f)) {
+            val zoom = when {
+                scale > f.h*.49 || fit==null && scale > f.h*.32 -> false
+                fit!=null && scale < maxOf(48.0,f.h*.125) && goal!=null && goal.remaining < 1.45 -> true
+                fit==null && missed >= 6 && scale > f.h*.18 && (goal==null || goal.remaining < .85) -> false
+                else -> null
+            }
+            if (zoom != null && (zooms==0 || zoom==zoomIn)) {
+                if (zoomDirection != zoom || !steady || goal!=null && bearingFrames < 2) {
+                    zoomDirection=zoom
+                    return inspect(Status.RELOCALIZE)
+                }
+                val blocked = matches.map { it.box } + beds.map { it.box } + avoid +
+                    CameraPanSafety.mappedObstacles(template,fit,f)
+                val pinch = FarmCamera.pinch(f,controls,blocked,zoom)
+                if (pinch!=null) {
+                    zooms++
+                    zoomIn=zoom
+                    zoomFrom=scale
+                    zoomVotes=0
+                    zoomFrames=0
+                    lastZoomScale=0.0
+                    heldBearing=null
+                    registration=null
+                    progressFrom=null
+                    avoid.clear()
+                    return inspect(if(zoom) Status.ZOOM_IN else Status.ZOOM_OUT)
+                        .copy(step=WheatMapNavigator.Step.Zoom(pinch))
+                }
+            }
+        }
         // A map-guided detection must never become an anchor for its own fit.
         val projected=fit?.let{MappedWheatVision.projection(target,it,f)}
         val initial=WheatMapNavigator.targetBed(beds,target,fit)
@@ -103,15 +210,16 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                     m.box.sameObject(choice.field.bounds()))
             }
         }
-        var step=WheatMapNavigator.decide(f,mask,target,fit,choices,matches,visible,
+        var step=WheatMapNavigator.decide(f,controls,target,fit,choices,matches,visible,
             avoid+CameraPanSafety.mappedObstacles(template,fit,f))
-        if(fit!=null)missed=0 else if(++missed>=4 && seen.isNotEmpty()){
-            step=WheatMapNavigator.explore(f,mask,template,target,matches,beds,probes,avoid)
+        if(fit==null && missed>=4 && bearingFrames>=2 && seen.isNotEmpty()){
+            step=WheatMapNavigator.explore(f,controls,template,target,matches,beds,probes,avoid)
         }
         val status=when(step){
             WheatMapNavigator.Step.Inspect->when {
                 fit!=null -> Status.NO_GRASS
                 seen.isEmpty() -> Status.SCANNING
+                hint==null || bearingFrames<2 -> Status.LANDMARKS
                 missed<4 -> Status.LANDMARKS
                 probes>=4 -> Status.LIMIT
                 else -> Status.NO_GRASS
@@ -119,17 +227,18 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             WheatMapNavigator.Step.WaitForCrop->if(selected==null || WheatTile.UNKNOWN in selected.tiles)Status.UNREADABLE else Status.NOT_READY
             is WheatMapNavigator.Step.Found->Status.VERIFY_BED
             is WheatMapNavigator.Step.Dismiss->Status.DISMISS_PICKER
+            is WheatMapNavigator.Step.Zoom->if(step.pinch.enlarge)Status.ZOOM_IN else Status.ZOOM_OUT
             is WheatMapNavigator.Step.Pan->{
                 if(pans>=8)return Reading(WheatMapNavigator.Step.Inspect,Status.LIMIT)
                 pans++
                 missed=0
                 val a=step.points.first();val b=step.points.last()
-                pending=Pending(f,OverlayPoint(b.x-a.x,b.y-a.y),fit,a,step.searching)
+                pending=Pending(f,OverlayPoint(b.x-a.x,b.y-a.y),fit,a,step.searching,landmarks,requireNotNull(goal))
                 if(step.searching){probes++;Status.SEARCH_PAN}else Status.TARGET_PAN
             }
         }
         return Reading(step,status,seen.filter{it.label.category!="crop"},visible,selected,fit?.anchors?:0,motion,
-            projected.takeIf{selected==null && status==Status.UNREADABLE})
+            projected.takeIf{selected==null && status==Status.UNREADABLE},goal)
     }
 
     companion object {
