@@ -142,6 +142,10 @@ internal class PoolPanel(
     private var latest: Experiment?=null
     private var report=JSONObject()
     private var version="…"
+    private var official="…"
+    private var availableUpdate:String?=null
+    private var updateBusy=false
+    private var updateStatus="ตรวจสอบรุ่น WP จากช่องอัปเดตโดยตรง"
     private var history=listOf<String>()
     private var lastId=0L
     private var summary=""
@@ -168,7 +172,7 @@ internal class PoolPanel(
             }
         }
     }
-    private data class Snapshot(val report: JSONObject,val version: String,val history: List<String>,
+    private data class Snapshot(val report: JSONObject,val version: String,val official:String,val history: List<String>,
                                 val last: Long,val counts: String)
     private fun refresh() {
         confirmReady=false
@@ -177,10 +181,11 @@ internal class PoolPanel(
             store.comparison()?.let { r.put("comparison",it) }
             val counts="ในเครื่อง ${store.count("local")} • รอส่ง ${store.count("queued")} • คลังรับเข้าคิว ${store.count("received")}"
             if (store.count("queued")>0) PoolUploadJob.schedule(context)
-            Snapshot(r,store.model().version,store.history(),store.lastId(),counts)
+            Snapshot(r,store.model().version,store.officialVersion(),store.history(),store.lastId(),counts)
         }) {
             report=it.report
             version=it.version
+            official=it.official
             history=it.history
             lastId=it.last
             summary=it.counts
@@ -188,6 +193,61 @@ internal class PoolPanel(
             redraw()
         }
     }
+    private fun remoteUpdate(install:Boolean) {
+        if(closed || updateBusy || training || observer!=null)return
+        val next=availableUpdate
+        if(install && next==null)return
+        updateBusy=true
+        updateStatus=if(install) "กำลังดาวน์โหลด ตรวจลายเซ็น และทดสอบโมเดล…" else "กำลังตรวจสอบรุ่น WP…"
+        redraw()
+        GameSession.poolWorker.execute {
+            val result=runCatching {
+                val remote=PoolUpdates(context.applicationContext)
+                if(install) {
+                    check(remote.install(store,requireNotNull(next)))
+                    null
+                } else remote.available(store)
+            }
+            main.post {
+                if(closed)return@post
+                updateBusy=false
+                result.fold({available->
+                    availableUpdate=available
+                    updateStatus=if(install) "อัปเดตโมเดล WP สำเร็จ"
+                        else if(available==null) "ใช้รุ่นทางการล่าสุดแล้ว" else "พบรุ่น WP $available"
+                    if(install){
+                        latest=null
+                        detection=null
+                    }
+                },{
+                    availableUpdate=null
+                    updateStatus=if(install) "คงโมเดลเดิม • ตรวจลายเซ็นหรือผลทดสอบไม่ผ่าน"
+                        else "ตรวจสอบ WP ไม่สำเร็จ • ลองใหม่เมื่อเชื่อมต่อ"
+                })
+                refresh()
+                redraw()
+            }
+        }
+    }
+
+    private fun rollbackModel() {
+        if(closed || updateBusy || training || observer!=null)return
+        updateBusy=true
+        availableUpdate=null
+        redraw()
+        GameSession.poolWorker.execute {
+            val result=runCatching{store.rollback()}
+            main.post {
+                if(closed)return@post
+                updateBusy=false
+                updateStatus=if(result.getOrDefault(false)) "ย้อนรุ่น WP แล้ว" else "ยังไม่มีรุ่นก่อนหน้า"
+                latest=null;detection=null
+                refresh()
+                redraw()
+            }
+        }
+    }
+
     private fun show(next: Page) {
         page=next
         if (next in listOf(Page.HISTORY,Page.SEND,Page.MODEL,Page.STATS)) refresh()
@@ -257,7 +317,7 @@ internal class PoolPanel(
         fun note(text: String) = add(ui.note(text))
         fun action(name: String,active: Boolean=true,accent: Boolean=false,click: ()->Unit) {
             val color=if (accent) OverlayPanelViews.ACCENT else OverlayPanelViews.SURFACE
-            add(ui.button(name,color,click).apply { isEnabled=active })
+            add(ui.button(name,color,click).apply { isEnabled=active && !updateBusy })
         }
         fun diagram(balls: List<Ball>,holes: List<V>,run: Run?=null) =
             add(Diagram(context,balls,holes,run),(144*context.resources.displayMetrics.density).toInt())
@@ -344,7 +404,14 @@ internal class PoolPanel(
                 }
             }
             Page.MODEL -> {
-                note("WP $version • CPU • ตั้งค่าแยกจาก WF\nนำเข้าหรือย้อนรุ่นที่หน้าหลักหลังปิด WP")
+                note("WP $version • CPU • รุ่นทางการ $official • ตั้งค่าแยกจาก WF")
+                note(updateStatus)
+                val idle=!training && observer==null
+                if(!idle)note("หยุดฝึกหรือหยุดสังเกตก่อนอัปเดต")
+                action("ตรวจสอบอัปเดต WP",idle){remoteUpdate(false)}
+                availableUpdate?.let{next->action("ดาวน์โหลด WP $next",idle,true){remoteUpdate(true)}}
+                action("ย้อนกลับรุ่นก่อนหน้า",idle){rollbackModel()}
+                note("หากต้องการนำเข้าไฟล์เอง ให้ปิด WP แล้วใช้หน้าหลัก")
                 val adapt=prefs.getBoolean("adapt",true)
                 action(if (adapt) "ปิดการปรับค่าจากสนามฝึก" else "เปิดการปรับค่าจากสนามฝึก") {
                     prefs.edit().putBoolean("adapt",!adapt).apply()

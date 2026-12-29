@@ -28,6 +28,8 @@ fi
 
 if [[ "$name" == profileTransfer ]]; then
   test_class=com.wutflow.app.CaptureTransferStoreTest
+elif [[ "$name" == poolRemoteStore ]]; then
+  test_class=com.wutflow.app.pool.PoolRemoteStoreTest
 else
   test_class="com.wutflow.app.PrototypeDeviceTest#$name"
 fi

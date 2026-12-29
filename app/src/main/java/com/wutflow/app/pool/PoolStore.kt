@@ -9,8 +9,8 @@ import org.json.JSONObject
 
 /** Only a completed simulation advances the seed. Process death during a
  * calculation leaves the previous checkpoint ready to replay. */
-internal class PoolStore(context: Context) :
-    SQLiteOpenHelper(context.applicationContext,"pool.db",null,1) {
+internal class PoolStore(context: Context,dbName:String="pool.db") :
+    SQLiteOpenHelper(context.applicationContext,dbName,null,1) {
     private val folder=context.applicationContext.filesDir
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE state (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -38,6 +38,7 @@ internal class PoolStore(context: Context) :
     }
 
     fun model()=read("current")?.let(::parseModel) ?: PoolCourse.baseline
+    fun officialVersion()=read("official")?.getString("version") ?: PoolCourse.baseline.version
     fun progress()=Progress(read("progress") ?: JSONObject())
     fun comparison()=read("comparison")
     fun history()=readableDatabase.rawQuery(
@@ -94,6 +95,7 @@ internal class PoolStore(context: Context) :
 
     private fun activate(before: Model,after: Model,scores: Pair<Score,Score>) {
         write("previous",before.json())
+        write("previous-official",read("official") ?: JSONObject().put("version",PoolCourse.baseline.version))
         write("current",after.json())
         write("comparison",JSONObject().put("old",before.version).put("new",after.version)
             .put("old_error",scores.first.final.rounded()).put("new_error",scores.second.final.rounded()))
@@ -107,11 +109,36 @@ internal class PoolStore(context: Context) :
         }
     }
 
+    /** Downloaded data passes the same held-out model gate as an import.
+     * Persist the channel marker in the same SQLite transaction as the model. */
+    fun installOfficial(verified:PoolRelease.Verified):Boolean {
+        val old=model()
+        val official=officialVersion()
+        val new=verified.model
+        if(!PoolRelease.newer(new.version,official))return false
+        val historyKey="wp-signed-${new.version}"
+        if(read(historyKey)?.getString("sha256")?.let{it!=verified.sha256}==true)return false
+        // A local learned model may have the same numeric revision. Score
+        // coefficients independently, not by its locally generated version.
+        val scores=PoolLearning.approve(old,new,allowVersionCollision=true) ?: return false
+        return transaction {
+            if(model()!=old || officialVersion()!=official ||
+                read(historyKey)?.getString("sha256")?.let{it!=verified.sha256}==true) false else {
+                activate(old,new,scores)
+                val marker=JSONObject().put("version",new.version).put("sha256",verified.sha256)
+                write("official",marker)
+                write(historyKey,marker)
+                true
+            }
+        }
+    }
+
     fun rollback()=transaction { db ->
         val previous=read("previous") ?: return@transaction false
         parseModel(previous)
         write("current",previous)
-        db.execSQL("DELETE FROM state WHERE name IN ('previous','comparison')")
+        read("previous-official")?.let{write("official",it)}
+        db.execSQL("DELETE FROM state WHERE name IN ('previous','comparison','previous-official')")
         true
     }
 

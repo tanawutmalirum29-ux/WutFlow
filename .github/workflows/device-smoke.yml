@@ -36,7 +36,7 @@ jobs:
             cases: overlayPortraitLandscape
           - suite: pool
             api: 35
-            cases: poolSwitchAndRecovery poolObservation
+            cases: poolSwitchAndRecovery poolObservation poolRemoteStore
           - suite: capture
             api: 35
             cases: captureWithoutOverlay flowStudioOpens recordingWithGuides

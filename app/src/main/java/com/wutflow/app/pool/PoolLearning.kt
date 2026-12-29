@@ -66,8 +66,8 @@ internal object PoolLearning {
         return Score(distance/24,speed/24,rail,impacts,pocket)
     }
 
-    fun approve(old: Model, new: Model): Pair<Score,Score>? {
-        if (old.k==new.k || old.version==new.version) return null
+    fun approve(old: Model, new: Model,allowVersionCollision:Boolean=false): Pair<Score,Score>? {
+        if (old.k==new.k || !allowVersionCollision && old.version==new.version) return null
         val prior=evaluate(old)
         val candidate=evaluate(new)
         return if (candidate.improves(prior)) prior to candidate else null

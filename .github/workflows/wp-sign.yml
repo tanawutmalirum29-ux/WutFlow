@@ -1,0 +1,71 @@
+name: Sign and publish WP model
+on:
+  pull_request:
+    branches: [main]
+    paths: ['tools/wp-release-request.json','tools/publish_wp_snapshot.py','tools/test_publish_wp_snapshot.py','.github/workflows/wp-sign.yml']
+  push:
+    branches: [main]
+    paths: ['tools/wp-release-request.json','tools/publish_wp_snapshot.py','tools/test_publish_wp_snapshot.py','.github/workflows/wp-sign.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wutflow-wp-signed-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m unittest discover -s tools -p 'test_publish_wp_snapshot.py'
+          python3 tools/publish_wp_snapshot.py
+  publish:
+    needs: check
+    if: github.repository == 'tanawutmalirum29-ux/WutFlow' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+      - name: Sign with the existing pinned AI v3 key
+        env:
+          AI_KEY_B64: ${{ secrets.WUTFLOW_VISION_V3_KEY_BASE64 }}
+          AI_KEY_PEM: ${{ secrets.WUTFLOW_VISION_V3_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/wp-ai-key.pem"
+          trap 'rm -f "$key"' EXIT
+          if [[ -n "${AI_KEY_B64:-}" ]]; then
+            printf '%s' "$AI_KEY_B64" | base64 --decode > "$key"
+          elif [[ -n "${AI_KEY_PEM:-}" ]]; then
+            printf '%s' "$AI_KEY_PEM" > "$key"
+          else
+            echo "::error::Existing AI v3 signing secret missing. Restore the existing key; do not generate a replacement."
+            exit 1
+          fi
+          unset AI_KEY_B64 AI_KEY_PEM
+          python3 tools/publish_wp_snapshot.py --key "$key"
+      - name: Verify and publish atomically
+        run: |
+          set -euo pipefail
+          python3 tools/publish_wp_snapshot.py
+          version=$(python3 -c 'import json; print(json.load(open("tools/wp-release-request.json"))["model"]["version"])')
+          if [[ -z "$(git status --porcelain -- pool-vision/)" ]]; then
+            echo "Already published."
+            exit 0
+          fi
+          test -z "$(git diff --name-only --diff-filter=MDR -- pool-vision/releases/)"
+          git add "pool-vision/releases/$version" pool-vision/latest-v1.json
+          git diff --cached --name-only | python3 -c 'import sys; v=sys.argv[1]; p=[x.strip() for x in sys.stdin if x.strip()]; assert p and all(x=="pool-vision/latest-v1.json" or x.startswith("pool-vision/releases/"+v+"/") for x in p)' "$version"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Publish signed WP model $version"
+          git push origin HEAD:main
+          git fetch origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)"

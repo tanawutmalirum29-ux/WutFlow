@@ -345,6 +345,15 @@ class PrototypeDeviceTest {
             val old=hayDayReferences()
             click("8 Ball Pool • WP")
             findText("เปิดหน้าต่าง WP")
+            scrollTo("ตรวจสอบอัปเดต WP")
+            assertTrue(findText("ตรวจสอบอัปเดต WP").isEnabled)
+            // Return to the main start button after inspecting the separate WP update card.
+            repeat(3) {
+                if (!device.hasObject(By.text("เปิดหน้าต่าง WP"))) {
+                    device.swipe(device.displayWidth/2,(device.displayHeight*.27).toInt(),
+                        device.displayWidth/2,(device.displayHeight*.81).toInt(),18)
+                }
+            }
             assertNull(VisionBrain.state)
             assertTrue("A Hay Day runtime is retained",eventually {
                 // A test-only reachability probe, never called in the app.

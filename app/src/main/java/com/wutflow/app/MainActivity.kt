@@ -18,6 +18,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.wutflow.app.WutStyle.styleButton
 import com.wutflow.app.pool.PoolStore
+import com.wutflow.app.pool.PoolUpdates
 import com.wutflow.app.pool.parseModel
 import org.json.JSONObject
 
@@ -37,6 +38,8 @@ class MainActivity : Activity() {
     }
     private val pool get() = Game.selected(this)==Game.POOL
     private var importing=false
+    private var wpAvailable:String?=null
+    private var wpUpdateStatus="ตรวจสอบรุ่น WP จากช่องอัปเดตโดยตรง ไม่ต้องล็อกอิน"
     private var page = 0
     private var thai = true
     private var debug = false
@@ -287,6 +290,16 @@ class MainActivity : Activity() {
             }.apply { isEnabled=!startingOverlay && !importing })
             addBlock(label("ลาก WP ไปไว้ริมจอ แตะเพื่อเปิดแผง แล้วเลือกเปิด AI การฝึกที่บันทึกไว้จะอยู่ในเครื่องจนกว่าจะยืนยันส่ง",13f,subtle))
         }
+        card(body,"อัปเดต AI • WP") {
+            addBlock(label(wpUpdateStatus,13f,subtle))
+            addBlock(button(if (importing) "กำลังตรวจสอบ…" else "ตรวจสอบอัปเดต WP") { remotePool(false) }
+                .apply { isEnabled=!running && !importing })
+            wpAvailable?.let { next ->
+                addBlock(button("ดาวน์โหลด WP $next",true) { remotePool(true) }
+                    .apply { isEnabled=!running && !importing })
+            }
+            if (running) addBlock(label("ขณะเปิดหน้าต่าง WP ให้ตรวจสอบในแผงตั้งค่าโมเดล",13f,subtle))
+        }
         card(body,"โมเดลฟิสิกส์ WP") {
             addBlock(label(if (running) "ปิด WP ก่อนนำเข้าโมเดลหรือย้อนรุ่น" else
                 "นำเข้าไฟล์ JSON จากการฝึก WP ระบบจะตรวจช่วงค่าและทดสอบกับชุดที่กันไว้ก่อนใช้",13f,subtle))
@@ -308,9 +321,48 @@ class MainActivity : Activity() {
         if (requestCode==811 && resultCode==RESULT_OK) data?.data?.let { updatePool(it) }
     }
 
+    private fun remotePool(install:Boolean) {
+        if (!pool || importing || GameSession.switching || FloatingOverlayService.isRunning()) return
+        val next=wpAvailable
+        if(install && next==null)return
+        importing=true
+        wpUpdateStatus=if(install) "กำลังดาวน์โหลด ตรวจลายเซ็น และทดสอบโมเดล…" else "กำลังตรวจสอบเวอร์ชัน WP…"
+        render()
+        val app=applicationContext
+        GameSession.poolWorker.execute {
+            val result=runCatching {
+                PoolStore(app).use { store ->
+                    val remote=PoolUpdates(app)
+                    if(install) {
+                        check(remote.install(store,requireNotNull(next)))
+                        Triple(null,store.officialVersion(),store.model().version)
+                    } else Triple(remote.available(store),store.officialVersion(),store.model().version)
+                }
+            }
+            runOnUiThread {
+                importing=false
+                if(!isDestroyed) {
+                    result.fold({(available,official,active)->
+                        wpAvailable=available
+                        wpUpdateStatus=if(install) "อัปเดตแล้ว • WP $active"
+                            else if(available==null) "รุ่นทางการล่าสุด $official • ใช้งาน $active"
+                            else "รุ่นทางการ $official • ใช้งาน $active • พบรุ่น $available"
+                    }, {
+                        wpAvailable=null
+                        wpUpdateStatus=if(install) "ไม่ได้เปลี่ยนโมเดล • ตรวจลายเซ็นหรือผลทดสอบไม่ผ่าน"
+                            else "ตรวจสอบ WP ไม่สำเร็จ • ลองใหม่เมื่อเชื่อมต่อ"
+                    })
+                    render()
+                }
+            }
+        }
+    }
+
     private fun updatePool(uri: android.net.Uri?) {
         if (!pool || importing || GameSession.switching || FloatingOverlayService.isRunning()) return
         importing=true
+        wpAvailable=null
+        wpUpdateStatus="ตรวจสอบรุ่น WP ใหม่หลังเปลี่ยนโมเดล"
         render()
         val app=applicationContext
         GameSession.poolWorker.execute {
