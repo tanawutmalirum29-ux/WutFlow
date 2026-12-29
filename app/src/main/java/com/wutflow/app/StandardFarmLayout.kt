@@ -77,7 +77,7 @@ internal object StandardFarmLayout {
         val bounds=if(p.field) .63..1.50 else .52..1.75
         return wr in bounds && hr in bounds
     }
-    private val fixedMachines=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","machine.dairy","building.silo","machine.salad_bar",OrderBoardEvidence.ID)
+    private val fixedMachines=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","machine.dairy","building.silo","machine.salad_bar",OrderBoardEvidence.ID,"building.farmhouse","building.barn","machine.sushi_bar")
     /**
      * A fixed object at a clearly impossible relative angle/distance/scale
      * cannot become a second anchor. Use only a stronger, fully visible,
@@ -111,7 +111,7 @@ internal object StandardFarmLayout {
     }
     private data class Pairing(val m:Int,val p:Int)
     private data class Edge(val m:Int,val p:Int,val residual:Double,val cost:Double)
-    private data class CandidateFit(val fit:LayoutFit,val cost:Double,val nonFields:Int)
+    private data class CandidateFit(val fit:LayoutFit,val cost:Double,val nonFields:Int,val uniqueFixed:Int,val assignment:Map<Int,Int>)
     /** Visually observed groups jointly identify a layout. A lone identical bed cannot. */
     fun fit(template:FarmLayoutTemplate,matches:List<ScanMatch>,width:Int,height:Int,prior:LayoutFit?=null):LayoutFit? {
         val exactPens=matches.filter{it.box.hint in setOf(ScanHint.COW,ScanHint.COOP)}
@@ -138,14 +138,14 @@ internal object StandardFarmLayout {
                     edges+=Edge(pair.m,pair.p,d,d+.06*sizeError)
                 }
             }
-            val usedM=HashSet<Int>();val usedP=HashSet<Int>();var residual=0.0;var cost=0.0;var nonFields=0
+            val usedM=HashSet<Int>();val usedP=HashSet<Int>();val assignment=mutableMapOf<Int,Int>();var residual=0.0;var cost=0.0;var nonFields=0;var uniqueFixed=0
             for(e in edges.sortedBy{it.cost})if(e.m !in usedM && e.p !in usedP) {
-                usedM+=e.m;usedP+=e.p;residual+=e.residual;cost+=e.cost
-                if(!points[e.p].field)nonFields++
+                usedM+=e.m;usedP+=e.p;assignment[e.m]=e.p;residual+=e.residual;cost+=e.cost
+                if(!points[e.p].field){nonFields++;if(points.count{it.id==points[e.p].id}==1)uniqueFixed++}
             }
             val n=usedM.size
             if(n==0)return null
-            return CandidateFit(LayoutFit(ox,oy,s,n,residual/n),cost/n,nonFields).also { if(!continuity)found+=it }
+            return CandidateFit(LayoutFit(ox,oy,s,n,residual/n),cost/n,nonFields,uniqueFixed,assignment).also { if(!continuity)found+=it }
         }
         val carried=prior?.takeIf{it.stable}?.let{evaluate(it.ox,it.oy,it.scale,true)}
         if(carried!=null && carried.fit.residual<=.12 && carried.fit.anchors>=3 &&
@@ -167,12 +167,27 @@ internal object StandardFarmLayout {
                 hypot(cx(n)-cx(m)-rx*s,cy(n)-cy(m)-ry*s)>s*.45)continue
             evaluate((cx(m)+cx(n)-(p.x+q.x)*s)/2,(cy(m)+cy(n)-(p.y+q.y)*s)/2,s)
         }
-        val ranked=found.sortedWith(compareByDescending<CandidateFit>{it.fit.anchors}.thenBy{it.cost})
+        // Two distinct stationary landmarks constrain scale and direction much
+        // more strongly than many interchangeable crop fragments. Only prefer
+        // this geometry when both are supported by current visual observations.
+        val hasFixedPair=found.any{it.uniqueFixed>=2 && it.fit.residual<.23}
+        val ranked=(if(hasFixedPair)found.filter{it.uniqueFixed>=2 && it.fit.residual<.23}else found)
+            .sortedWith(compareByDescending<CandidateFit>{if(hasFixedPair)it.uniqueFixed else 0}
+                .thenByDescending{it.fit.anchors}.thenBy{it.cost})
         val best=ranked.firstOrNull()
         if(best!=null) {
             val f=best.fit
-            val ambiguous=ranked.any { it.fit.anchors==f.anchors && it.cost<=best.cost+.065 &&
-                hypot(it.fit.ox-f.ox,it.fit.oy-f.oy)>f.scale*.45 }
+            val ambiguous=ranked.any { (!hasFixedPair || it.uniqueFixed==best.uniqueFixed) && it.fit.anchors==f.anchors && it.cost<=best.cost+.065 &&
+                // Fits with the same observed landmark/field identities
+                // are not slot ambiguity just because the distant map origin
+                // moves under a small zoom difference. Compare assignments
+                // and the actual projected observed locations instead.
+                (if(hasFixedPair) {
+                    it.assignment!=best.assignment || best.assignment.values.any{j->
+                        val p=points[j]
+                        hypot(it.fit.x(p)-f.x(p),it.fit.y(p)-f.y(p))>f.scale*.45
+                    }
+                } else hypot(it.fit.ox-f.ox,it.fit.oy-f.oy)>f.scale*.45) }
             val strong=!ambiguous && f.residual<.23 &&
                 (best.nonFields>=2 || best.nonFields>=1 && f.anchors>=3 || best.nonFields==0 && f.anchors>=4)
             if(strong)return f.copy(stable=true)
