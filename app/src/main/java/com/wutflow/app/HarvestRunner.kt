@@ -634,7 +634,7 @@ internal class HarvestRunner(
         },traceCheck=if(request.record) { type,ok,page,votes ->
             val details=JSONObject().put("ok",ok).put("count",votes)
             if(type.startsWith("seed_") && page!=null)details.put("page",page)
-            request.trace.event(type,point.number,details,sample=true)
+            request.trace.event(type,point.number,details,sample=!(ok && (type=="verify_sow" || type=="verify_harvest" || type.startsWith("maturity_"))))
         } else null,recovery=ActiveVision.Session(recoveryHistory){outcome->
             if(request.record)request.trace.event("active_vision_result",point.number,JSONObject()
                 .put("problem",outcome.problem.name).put("method",outcome.method.name)
@@ -690,6 +690,7 @@ internal class HarvestRunner(
                     val now=System.currentTimeMillis()
                     finish(PlantingVisit.Step.End(if(p.phase==PlotPhase.SOWING)
                         p.awaitSowCheck(now,dragCompletedAt.takeIf{it>0}?:p.plantedAt)
+                        else if(p.phase==PlotPhase.HARVESTING)p.awaitHarvestCheck(now)
                         else p.failed(reason,now), false))
                 }
                 if (step == null || SystemClock.elapsedRealtime() - taken > 1800L) {

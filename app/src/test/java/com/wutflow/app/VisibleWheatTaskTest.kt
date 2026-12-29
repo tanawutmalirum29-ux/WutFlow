@@ -262,6 +262,11 @@ class VisibleWheatTaskTest {
             fun check() = work.inspect(farm(true), null, 124000, 9000, 0)
             assertTrue(check() is PlantingVisit.Step.Navigate)
             val result = check()
+            if(kind=="overdue"){
+                assertTrue(result is PlantingVisit.Step.Open)
+                assertFalse((result as PlantingVisit.Step.Open).sow)
+                continue
+            }
             assertTrue("$kind $result", result is PlantingVisit.Step.End)
             val p = (result as PlantingVisit.Step.End).plan
             assertEquals(PlotPhase.GROWING, p.phase)
@@ -442,7 +447,8 @@ class VisibleWheatTaskTest {
             } else {
                 repeat(8) { assertEquals(PlantingVisit.Step.Again, check(ripeFarm())) }
                 val blocked = check(ripeFarm()) as PlantingVisit.Step.End
-                assertFalse(blocked.plan.active)
+                assertTrue(blocked.plan.active)
+                assertEquals(PlotPhase.HARVESTING,blocked.plan.phase)
                 assertEquals(0, blocked.plan.index)
                 assertEquals(0L, blocked.plan.completed)
             }
@@ -461,6 +467,54 @@ class VisibleWheatTaskTest {
         assertEquals(PlotPhase.EMPTY,end.plan.phase)
         assertEquals(1L,end.plan.completed)
         assertEquals(Crop.CORN,end.plan.crop)
+    }
+
+    @Test fun uncertainMatureCropUsesNativeSickleProbeWithoutInventingSpecies(){
+        // The image classifier returns no crop identity, while the
+        // established bed is occupied and shows actual ripe-looking pixels.
+        val work=visit(ripe=false)
+        fun check(f:HarvestFrame,completed:Long=0L)=work.inspect(f,null,120_000,9000,completed)
+        assertTrue(check(ripeFarm()) is PlantingVisit.Step.Navigate)
+        val open=check(ripeFarm()) as PlantingVisit.Step.Open
+        assertFalse(open.sow)
+        assertNull(open.plan.current) // no guessed species or rotation advance
+        assertEquals(PlantingVisit.Step.Again,check(sicklePicker()))
+        val drag=check(sicklePicker()) as PlantingVisit.Step.Drag
+        assertFalse(drag.sow)
+        assertEquals(13,drag.route.size)
+        assertEquals(PlantingVisit.Step.Again,check(farm(),119_000))
+        val done=check(farm(),119_000) as PlantingVisit.Step.End
+        assertEquals(PlotPhase.EMPTY,done.plan.phase)
+        assertEquals(0,done.plan.index)
+    }
+
+    @Test fun maturityProbeWithNewGrowthTimerOnlyWaits(){
+        val work=visit{plan->plan.growing(1000,1000)}
+        fun check(f:HarvestFrame)=work.inspect(f,null,150_000,9000,0)
+        assertTrue(check(farm(true)) is PlantingVisit.Step.Navigate)
+        assertFalse((check(farm(true)) as PlantingVisit.Step.Open).sow)
+        val withTimer=farm(true)
+        for(y in 255..313)for(x in 180..480)withTimer.rgb[y*withTimer.w+x]=0xffffff
+        for(y in 271..287)for(x in 195..385)withTimer.rgb[y*withTimer.w+x]=0x146acd
+        assertNotNull(SowResultEvidence.growthPanel(withTimer))
+        assertEquals(PlantingVisit.Step.Again,check(withTimer))
+        val done=check(withTimer) as PlantingVisit.Step.End
+        assertEquals(PlotPhase.GROWING,done.plan.phase)
+        assertTrue(done.plan.active)
+        assertEquals(0L,done.plan.completed)
+    }
+
+    @Test fun overdueGrowingBedProbeWithoutSickleNeverDrags(){
+        val work=visit{plan->plan.growing(1000,1000)}
+        fun check(f:HarvestFrame)=work.inspect(f,null,150_000,9000,0)
+        assertTrue(check(farm(true)) is PlantingVisit.Step.Navigate)
+        val open=check(farm(true)) as PlantingVisit.Step.Open
+        assertFalse(open.sow)
+        repeat(7){assertEquals(PlantingVisit.Step.Again,check(farm(true)))}
+        val end=check(farm(true)) as PlantingVisit.Step.End
+        assertTrue(end.plan.active)
+        assertEquals(0,end.plan.index)
+        assertEquals(0L,end.plan.completed)
     }
 
     @Test fun growthPanelDoesNotCompleteSowFromOnlySomeVisibleCells(){

@@ -157,6 +157,8 @@ internal object PlantingVision {
             upper.fits(frame.w, frame.h) && mask?.overlaps(upper) != true &&
                 matureCornTile(frame, p, w, h)
         }
+        // Incomplete canopy stays uncertain, not visually ripe. The native
+        // sickle probe can resolve this without weakening the visual gate.
         val tallCorn = cornTiles == field.tileCount
         if (sprouts == field.tileCount && !tallCorn) {
             // A largely tall canopy with one missing/obscured tile is not a
@@ -181,6 +183,8 @@ internal object PlantingVision {
             return Observation(State.MATURE, match.cosine, crop)
         }
         if (hints.any { it.label.category == "crop" && it.label.state == "ripe" } || tallCorn) return unclear
+        // An established bed with positive occupancy and no recognized
+        // mature crop is a growing bed; there is no seedling species class.
         return Observation(State.GROWING)
     }
 
