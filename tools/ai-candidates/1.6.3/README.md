@@ -29,3 +29,14 @@ reviewed pack; merge salad-popcorn-reviewed.wfai into reviewed data; use this
 layout.json in build_ai_release.py with the same pinned key, min app code 21.
 Include the new salad class catalog metadata in the release. Validate and
 verify release signature and byte hashes before changing latest-v3.json.
+
+## Cow pasture follow-up
+Two additional user-confirmed frames show a single orange-fenced cow pasture.
+Added 8 cow vectors and 4 extra salad-bar vectors (total combined review:
+729 vectors, 28 classes). Leave-one-source-out cow cosine 0.960–0.964;
+additional independent salad frame 0.967. Grass and bench negatives remain below
+high confidence. Existing cow identity retained rather than creating a duplicate
+class. Added cow-1 at x=8.52, y=5.64, w=2.39, h=1.35, relative to the co-visible
+salad bar. This is a one-view estimate, not independently validated as a farm
+position yet. Merge cow-salad-reviewed.wfai as well when signing the complete
+snapshot. Reconfirm cow layout position with a wider view of adjacent landmarks.
