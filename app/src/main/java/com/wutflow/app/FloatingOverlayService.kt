@@ -19,12 +19,10 @@ import android.graphics.drawable.Icon
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
-import android.os.Debug
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
@@ -90,7 +88,11 @@ class FloatingOverlayService : Service() {
             }
         }
     }
-    private var metricsView: TextView? = null
+    private val performanceHud by lazy {
+        PerformanceHud(overlayContext,windowManager,preferences,handler,{thai}){
+            disablePerformanceHud()
+        }
+    }
     private var scanOverlay: ScreenScanOverlay? = null
     private val blue = OverlayPanelViews.PRIMARY
     private val muted = OverlayPanelViews.SURFACE
@@ -102,8 +104,6 @@ class FloatingOverlayService : Service() {
     @Volatile private var stopping = false
     private var registered = false
     private var pendingLaunchToken = 0L
-    private var cpuTime = 0L
-    private var wallTime = 0L
     private val ink = OverlayPanelViews.INK
     private val primary = OverlayPanelViews.PRIMARY
     private val cream = Color.WHITE
@@ -143,7 +143,7 @@ class FloatingOverlayService : Service() {
                 emergencyStop()
                 return
             }
-            if (expanded && !captureHidden) refreshMetrics()
+            if (!captureHidden) performanceHud.refresh(harvest)
             handler.postDelayed(this, 2000)
         }
     }
@@ -252,6 +252,7 @@ class FloatingOverlayService : Service() {
         }
         handler.removeCallbacksAndMessages(null)
         detachWindow()
+        performanceHud.close()
         stopCapture()
         if (registered) {
             displays.unregisterDisplayListener(displayListener)
@@ -397,12 +398,12 @@ class FloatingOverlayService : Service() {
         controlWindow = null
         params = null
         geometry = null
+        performanceHud.detach()
         resetBindings()
     }
 
     private fun resetBindings() {
         titleField = null
-        metricsView = null
     }
 
     private fun clearAnnotations() {
@@ -437,6 +438,7 @@ class FloatingOverlayService : Service() {
         if (!foreground || stopping || (!debugCaptureVisible && (captureHidden || captureGate.isSuspended()))) return
         try {
             renderWindow()
+            syncPerformanceHud()
         } catch (_: RuntimeException) {
             emergencyStop()
         }
@@ -502,7 +504,6 @@ class FloatingOverlayService : Service() {
         } else {
             windowManager.updateViewLayout(window, layout)
         }
-        refreshMetrics()
     }
 
     private fun buildBubble(): View {
@@ -797,15 +798,10 @@ class FloatingOverlayService : Service() {
             preferences.edit().putBoolean("dock", it).apply()
         })
         val metrics = preferences.getBoolean("metrics", false)
-        content.line(toggle(tr("แสดง CPU / RAM", "Show CPU / RAM"), metrics) {
+        content.line(toggle(tr("หน้าต่างประสิทธิภาพ", "Performance HUD"), metrics) {
             preferences.edit().putBoolean("metrics", it).apply()
             showOverlay()
         })
-        if (metrics) {
-            metricsView = text("", 12f, light).also { content.addView(it) }
-            cpuTime = Process.getElapsedCpuTime()
-            wallTime = SystemClock.elapsedRealtime()
-        }
         content.line(button(tr("แอปหลัก", "Main app"), muted) { openMain() },
             button(tr("อัปเดตแอป", "App update"), muted) { openOwn(AppUpdateActivity::class.java) })
         content.addView(text(tr("ลากชื่อเพื่อย้าย  •  แตะเพื่อย่อ", "Drag the title to move  •  Tap to minimize"),
@@ -885,21 +881,19 @@ class FloatingOverlayService : Service() {
         }, body = content)
     }
 
-    private fun refreshMetrics() {
-        val label = metricsView ?: return
-        val now = SystemClock.elapsedRealtime()
-        val processCpu = Process.getElapsedCpuTime()
-        val elapsed = now - wallTime
-        if (elapsed < 500L) {
-            label.text = tr("กำลังวัด CPU / RAM…", "Measuring CPU / RAM…")
-            return
+    private fun disablePerformanceHud(){
+        preferences.edit().putBoolean("metrics",false).apply()
+        performanceHud.detach()
+        showOverlay()
+    }
+    private fun syncPerformanceHud(){
+        if(!preferences.getBoolean("metrics",false) || stopping || !foreground ||
+            captureHidden || debugCaptureVisible || teacher!=null){
+            performanceHud.detach();return
         }
-        val usage = ((processCpu - cpuTime) * 100L / elapsed).coerceAtLeast(0L)
-        cpuTime = processCpu
-        wallTime = now
-        label.text = tr("CPU โปรเซส (เทียบ 1 คอร์): ", "Process CPU (one-core scale): ") + usage + "%" +
-            "\n" + tr("RAM โปรเซส PSS: ", "Process RAM PSS: ") + Debug.getPss() / 1024 + " MB" +
-            "\n" + tr("วิเคราะห์ภาพต่อเนื่อง: ปิด • จับภาพครั้งเดียวเมื่อสั่ง", "Continuous image analysis: off • capture on demand")
+        val (w,h)=safeScreen()
+        performanceHud.show(w,h)
+        performanceHud.refresh(harvest)
     }
 
     private fun openMain(page: Int = -1) {
@@ -1095,6 +1089,17 @@ class FloatingOverlayService : Service() {
         internal fun prepareWheatCapture(request:HarvestRequest):Boolean =
             active?.takeIf{!it.stopping && it.harvest===request && request.mode==HarvestMode.WHEAT_LOOP}
                 ?.scanOverlay?.beforeWheatCapture()==true
+
+        internal fun suspendPerformance(request:HarvestRequest):Boolean =
+            active?.takeIf{!it.stopping && it.harvest===request}?.performanceHud?.suspend()==true
+
+        internal fun suspendPerformanceGesture(request:HarvestRequest,points:List<OverlayPoint>):Boolean =
+            active?.takeIf{!it.stopping && it.harvest===request}?.performanceHud?.suspendForGesture(points)==true
+
+        internal fun restorePerformance(request:HarvestRequest){
+            active?.takeIf{!it.stopping && it.harvest===request && !it.captureHidden &&
+                it.preferences.getBoolean("metrics",false)}?.performanceHud?.restore()
+        }
 
         internal fun hideScanAnnotations(request: HarvestRequest) {
             active?.takeIf { !it.stopping && it.harvest===request }?.scanOverlay?.hide()

@@ -81,6 +81,7 @@ internal class HarvestRunner(
         if (closed) return
         closed = true
         FloatingOverlayService.hideScanAnnotations(request)
+        FloatingOverlayService.restorePerformance(request)
         if(request.mode==HarvestMode.SCAN)ScanLayoutJournal.seal(journalToken)
         HarvestAccess.onLost = null
         HarvestAccess.onWindowChange = null
@@ -100,7 +101,9 @@ internal class HarvestRunner(
             main.postDelayed(timeout, 4000)
             // Unlike a read-only scan, a frame used for a gesture must contain
             // no guide pixels. Recheck ownership after the compositor delay.
-            if(request.mode==HarvestMode.WHEAT_LOOP && FloatingOverlayService.prepareWheatCapture(request)){
+            val hideGuide=request.mode==HarvestMode.WHEAT_LOOP && FloatingOverlayService.prepareWheatCapture(request)
+            val hidePerformance=FloatingOverlayService.suspendPerformance(request)
+            if(hideGuide || hidePerformance){
                 main.postDelayed({
                     if(valid() && HarvestAccess.foreground())capture() else end(lost)
                 },100)
@@ -314,7 +317,9 @@ internal class HarvestRunner(
         }
         main.removeCallbacks(timeout);main.postDelayed(timeout,4500)
         FloatingOverlayService.wheatProgress(request,tr("เลื่อน","Pan"))
+        FloatingOverlayService.suspendPerformanceGesture(request,path)
         if(!valid()||!HarvestAccess.perform(path,durationMs=650L){ok->
+            FloatingOverlayService.restorePerformance(request)
             if(valid()){
                 if(ok){
                     guide(tr("ตรวจภาพหลังลาก","Checking after drag"),fw,fh,dw,dh)
@@ -352,7 +357,9 @@ internal class HarvestRunner(
         val message=if(tap)tr("เปิดเครื่องมือ","Open tool") else if(sowing)tr("ลากปลูก","Sowing") else tr("ลากเกี่ยว","Harvesting")
         FloatingOverlayService.wheatProgress(request,message)
         guide(message,fw,fh,dw,dh,path=points)
+        FloatingOverlayService.suspendPerformanceGesture(request,path)
         if(!valid() || !HarvestAccess.perform(path,durationMs=2000L){ok->
+            FloatingOverlayService.restorePerformance(request)
             if(valid()){if(ok){
                 production.gestureCompleted(points.size,sowing,SystemClock.elapsedRealtime())
                 val check=if(tap)tr("ตรวจเครื่องมือ","Check tool")else tr("ตรวจผล","Verify")
@@ -368,6 +375,7 @@ internal class HarvestRunner(
     }
 
     fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int) {
+        FloatingOverlayService.restorePerformance(request)
         if (!valid() || !HarvestAccess.foreground()) { bitmap.recycle(); end(lost); return }
         if (displayWidth <= displayHeight || (width > 0 && (width != displayWidth || height != displayHeight))) {
             bitmap.recycle();end(tr("เปิดเกมแนวนอน","Use landscape."));return

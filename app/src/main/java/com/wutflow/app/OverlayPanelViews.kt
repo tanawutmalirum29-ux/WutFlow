@@ -106,21 +106,20 @@ internal class OverlayPanelViews(private val context: Context, private val isTha
             for (topic in topics) {
                 val current = topic == selected
                 val tint = if (current) Color.WHITE else SECONDARY
-                val tab = button(topic.label(thai), if (current) PRIMARY else Color.TRANSPARENT) {
-                    choose(topic)
-                }.apply {
+                val tab = android.widget.ImageButton(context).apply {
                     isSelected = current
-                    setTextColor(tint)
-                    textSize = 12f
-                    setPadding(dp(1), dp(5), dp(1), dp(4))
-                    val symbol = context.getDrawable(topic.icon)?.apply {
-                        setBounds(0, 0, dp(18), dp(18))
-                        setTint(tint)
-                    }
-                    setCompoundDrawables(null, symbol, null, null)
-                    compoundDrawablePadding = dp(2)
+                    contentDescription = topic.label(thai)
+                    tooltipText = topic.label(thai)
+                    background = touch(if(current) PRIMARY else Color.TRANSPARENT,11)
+                    val symbol=context.getDrawable(topic.icon)?.mutate()?.apply{setTint(tint)}
+                    setImageDrawable(symbol)
+                    scaleType=android.widget.ImageView.ScaleType.CENTER
+                    minimumWidth=0
+                    minimumHeight=dp(44)
+                    setPadding(dp(4),dp(4),dp(4),dp(4))
+                    setOnClickListener{choose(topic)}
                 }
-                addView(tab, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(tab, LinearLayout.LayoutParams(0, dp(44), 1f))
             }
         }
 
