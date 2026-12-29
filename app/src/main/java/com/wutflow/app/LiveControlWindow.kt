@@ -2,6 +2,7 @@ package com.wutflow.app
 
 import android.content.Context
 import android.graphics.Canvas
+import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.widget.FrameLayout
@@ -66,12 +67,26 @@ internal class LiveControlWindow(context: Context) : FrameLayout(context) {
         val afterDraw = waiting ?: return
         waiting = null
         val current = serial
-        // Wait for this transparent buffer to be submitted before asking
-        // MediaProjection for a fresh frame. Ignore late callbacks after Stop.
-        postOnAnimation {
-            postDelayed({
-                if (sampling && serial == current && isAttachedToWindow) afterDraw()
-            }, 16L)
+        // Draw completion on the UI thread does not imply that the compositor
+        // has latched the transparent buffer. On hardware rendering, wait for a
+        // committed frame before allowing the caller to sample the display.
+        // The following animation tick allows SurfaceFlinger to present it.
+        val presented = Runnable {
+            postOnAnimation {
+                postDelayed({
+                    if (sampling && serial == current && isAttachedToWindow) afterDraw()
+                }, 32L)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated && viewTreeObserver.isAlive) {
+            // Register while recording this transparent draw and force a
+            // following transparent frame in case the current one is submitted
+            // before the observer can register its callback.
+            viewTreeObserver.registerFrameCommitCallback(presented)
+            postInvalidateOnAnimation()
+        } else {
+            // Software rendering has no frame-commit callback.
+            postOnAnimation { presented.run() }
         }
     }
 

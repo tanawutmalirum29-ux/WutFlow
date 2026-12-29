@@ -11,7 +11,7 @@ SHA=re.compile(r'^[a-f0-9]{64}$'); COMMIT=re.compile(r'^[a-f0-9]{40}$')
 def names(kind,tag,digest,trace):
     if kind=='crop' and re.fullmatch(r'learning-crops-\d{4}-\d{2}',tag) and SHA.fullmatch(digest) and trace=='-':
         return re.compile(re.escape('crop-'+digest+'.json')+'$')
-    if kind=='clip' and re.fullmatch(r'recordings-\d{4}-\d{2}',tag) and SHA.fullmatch(digest) and SHA.fullmatch(trace):
+    if kind=='clip' and re.fullmatch(r'(?:wp-)?recordings-\d{4}-\d{2}',tag) and SHA.fullmatch(digest) and SHA.fullmatch(trace):
         return re.compile(re.escape('WutFlow-'+digest[:32]+'-'+trace[:16])+r'\.(mp4|json|manifest\.json|part\d+)$')
     raise ValueError('scope')
 def check_release(fix,proof):

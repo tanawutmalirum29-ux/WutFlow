@@ -30,3 +30,4 @@ jobs:
           node-version: '24'
       - run: node --test learning-relay/worker.test.mjs
       - run: python3 -m unittest discover -s tools -p 'test_train_pool.py'
+      - run: python3 -m unittest discover -s learning-relay -p 'test_video_publish.py'

@@ -51,8 +51,8 @@ def verify(raw, digest):
 
 
 def download(tag, folder, trace_sha=None):
-    if not re.fullmatch(r'recordings-\d{4}-(0[1-9]|1[0-2])', tag):
-        raise ValueError('expected recordings-YYYY-MM')
+    if not re.fullmatch(r'(?:wp-)?recordings-\d{4}-(0[1-9]|1[0-2])', tag):
+        raise ValueError('expected wp-recordings-YYYY-MM or legacy recordings-YYYY-MM')
     if trace_sha and not re.fullmatch('[a-f0-9]{64}', trace_sha):
         raise ValueError('expected full SHA-256')
     private_repo()
@@ -246,7 +246,7 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--version', required=True)
     parser.add_argument('--previous', type=Path)
-    parser.add_argument('--download', help='private recordings-YYYY-MM release')
+    parser.add_argument('--download', help='private wp-recordings-YYYY-MM release (legacy recordings-YYYY-MM supported)')
     parser.add_argument('--trace-sha', help='restrict the download to one known WP trace')
     args = parser.parse_args()
     if args.trace_sha and not args.download:

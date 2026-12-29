@@ -66,14 +66,14 @@ WP ใช้ `VideoInbox` และ `/v2/video` แบบเดียวกั�
 
 สถานะ `local` ยังอยู่ในเครื่องเท่านั้น `queued` คือรอส่งจากเครื่อง `received` คือระบบรับชุดแล้ว การรับเข้าคิวและการจัดเก็บใน GitHub เป็นคนละขั้นตอน เก็บไบต์ของชุดและรหัสเซสชันไว้ในเครื่องเพื่อใช้ซ้ำเมื่อขาดการเชื่อมต่อ ชุด WP ขนาดเล็กมักมีเพียงหนึ่งชิ้น จึงส่งชิ้นเดิมซ้ำได้อย่างปลอดภัย รหัสยืนยันใช้ในส่วนหัว HTTPS เท่านั้น
 
-ระบบเดิมตรวจไฟล์และนำเข้า release ส่วนตัว `WutFlow-Learning/recordings-YYYY-MM` เป็นคู่ `WutFlow-<ส่วนต้นของแฮชวิดีโอ>-<ส่วนต้นของแฮช JSON>` แยกด้วย `settings.game_id=pool` และ `mode=POOL_REPLAY` ส่วนคลิป Hay Day ใช้ `hayday` หรือรูปแบบเดิม ไม่มีการเปลี่ยน Worker หรือสคีมาฐานข้อมูลฝั่งเซิร์ฟเวอร์
+ระบบเดิมตรวจไฟล์และนำเข้า release ส่วนตัว `WutFlow-Learning/wp-recordings-YYYY-MM` เป็นคู่ `WutFlow-<ส่วนต้นของแฮชวิดีโอ>-<ส่วนต้นของแฮช JSON>` แยกด้วย `settings.game_id=pool` และ `mode=POOL_REPLAY` ส่วนคลิป Hay Day ใช้ `hayday` หรือรูปแบบเดิม เข้า `recordings-YYYY-MM` แยกกัน ไม่มีการเปลี่ยน Worker หรือสคีมาฐานข้อมูลฝั่งเซิร์ฟเวอร์
 
 ## ฝึกจาก GitHub และอ่านรายงาน
 
 บนเครื่องผู้ดูแลใช้ Python 3.10 ขึ้นไป Node.js 24 และ GitHub CLI ที่เข้าถึงคลังส่วนตัวเดิม เก็บไดเรกทอรีข้อมูลนอกซอร์สสาธารณะ ตัวอย่างคำสั่งจากรากโปรเจกต์
 
 ```sh
-python3 tools/train_pool.py ../pool-input ../pool-output --version 1.1.0 --download recordings-2026-12
+python3 tools/train_pool.py ../pool-input ../pool-output --version 1.1.0 --download wp-recordings-2026-12
 ```
 
 เปลี่ยนช่วงเดือนตาม release ใช้ `--trace-sha` กับ SHA-256 เต็มของ JSON เมื่อต้องการโหลดชุดเดียว ละ `--download` เมื่อมีไฟล์ WP ในเครื่องแล้ว ใช้โฟลเดอร์ผลลัพธ์ว่างเสมอ และระบุ `--previous ../pool-output/model_versions/wp-1.1.0.json` เมื่อเทียบกับรุ่นที่ฝึกไว้ก่อน
