@@ -29,12 +29,19 @@ class VisionDeviceTest {
         repo.open(repo.original).use { release ->
             val frame=HarvestFrame(128,64,IntArray(128*64){i->(i*64513) and 0xffffff})
             val boxes=listOf(ScanBox(0,0,64,64),ScanBox(64,0,64,64))
+            val serialStart=System.nanoTime()
             val expected=boxes.map { release.engine.extract(frame,it.crop()) }
+            val serialNs=System.nanoTime()-serialStart
             ScreenInferencePool(release.engine,2,4*1024*1024).use { pool ->
                 assertEquals(2,pool.parallelism)
+                val parallelStart=System.nanoTime()
                 val actual=pool.classify(frame,boxes){_,vector->vector}
+                val parallelNs=System.nanoTime()-parallelStart
                 actual.forEachIndexed { i,v -> assertEquals(1.0,expected[i].dot(requireNotNull(v)),.001) }
+                val cacheStart=System.nanoTime()
                 val cached=pool.classify(frame,boxes){_,vector->vector}
+                val cacheNs=System.nanoTime()-cacheStart
+                android.util.Log.i("WFAI","scan speed serial_ms=${serialNs/1e6} parallel_ms=${parallelNs/1e6} exact_cache_ms=${cacheNs/1e6}")
                 cached.forEachIndexed { i,v -> assertSame(actual[i],v) }
                 val changed=frame.copy(rgb=IntArray(frame.rgb.size){i->frame.rgb[i] xor 0x00ffffff})
                 val output=pool.classify(changed,boxes){_,vector->vector}
