@@ -77,7 +77,7 @@ internal object StandardFarmLayout {
         val bounds=if(p.field) .63..1.50 else .52..1.75
         return wr in bounds && hr in bounds
     }
-    private val fixedMachines=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","machine.dairy","building.silo","machine.salad_bar",OrderBoardEvidence.ID,"building.farmhouse","building.barn","machine.sushi_bar")
+    private val fixedMachines=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","machine.dairy","building.silo","machine.salad_bar",OrderBoardEvidence.ID,"building.farmhouse","building.barn","machine.sushi_bar","building.shop")
     /**
      * A fixed object at a clearly impossible relative angle/distance/scale
      * cannot become a second anchor. Use only a stronger, fully visible,
