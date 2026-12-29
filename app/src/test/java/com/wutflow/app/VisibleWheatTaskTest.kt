@@ -276,17 +276,22 @@ class VisibleWheatTaskTest {
         return f
     }
 
-    @Test fun queueDoesNotDragWithTooFewSeedsOrUncertainStock() {
-        for (f in listOf(countedPicker("02"), picker())) {
-            val work = visit()
-            fun check(frame: HarvestFrame) = work.inspect(frame, null, 100_000, 9000, 0)
+    @Test fun verifiedSeedNeverRequiresReadableStockButStillRequiresTool(){
+        for (f in listOf(countedPicker("02"),picker())) {
+            val work=visit()
+            fun check(frame:HarvestFrame)=work.inspect(frame,null,100_000,9000,0)
             check(farm())
             assertTrue(check(farm()) is PlantingVisit.Step.Open)
-            assertEquals(PlantingVisit.Step.Again, check(f))
-            val blocked = check(f) as PlantingVisit.Step.End
-            assertEquals(PlotPhase.SEEDS, blocked.plan.phase)
-            assertEquals(0L, blocked.plan.completed)
+            assertEquals(PlantingVisit.Step.Again,check(f))
+            val drag=check(f)
+            assertTrue(drag.toString(),drag is PlantingVisit.Step.Drag)
+            assertEquals(13,(drag as PlantingVisit.Step.Drag).route.size)
         }
+        val work=visit()
+        fun check(frame:HarvestFrame)=work.inspect(frame,null,100_000,9000,0)
+        check(farm());assertTrue(check(farm()) is PlantingVisit.Step.Open)
+        repeat(7){assertEquals(PlantingVisit.Step.Again,check(farm()))}
+        assertEquals(PlotPhase.SEEDS,(check(farm()) as PlantingVisit.Step.End).plan.phase)
     }
 
     @Test fun plantingRewindsSecondPageAndWaitsForFreshSeedEvidence(){

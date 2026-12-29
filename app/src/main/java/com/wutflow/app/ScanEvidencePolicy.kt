@@ -20,6 +20,7 @@ internal object ScanEvidencePolicy {
         if(best.id==OrderBoardEvidence.ID && box.hint !in setOf(ScanHint.BOARD,ScanHint.LAYOUT))return null
         if(box.hint==ScanHint.BAKERY && best.id!="machine.bakery")return null
         if(box.hint==ScanHint.SILO && best.id!="building.silo")return null
+        if(box.hint==ScanHint.OBJECT && box.expectedId=="building.barn" && best.id!="building.barn")return null
         if(box.hint==ScanHint.SUGAR && best.id!="machine.sugar_mill")return null
         if(box.hint==ScanHint.POPCORN && best.id!="machine.popcorn_pot")return null
         if(box.hint==ScanHint.DAIRY && best.id!="machine.dairy")return null

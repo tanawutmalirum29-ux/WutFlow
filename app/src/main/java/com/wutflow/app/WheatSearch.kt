@@ -264,7 +264,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             }
         }
         var step=boardPan ?: WheatMapNavigator.decide(f,controls,target,fit,choices,matches,visible,
-            avoid+CameraPanSafety.mappedObstacles(template,fit,f))
+            avoid,CameraPanSafety.mappedObstacles(template,fit,f))
         if(boardPan==null && fit==null && missed>=4 && bearingFrames>=2 && seen.isNotEmpty()){
             step=WheatMapNavigator.explore(f,controls,template,target,matches,beds,probes,avoid)
         }

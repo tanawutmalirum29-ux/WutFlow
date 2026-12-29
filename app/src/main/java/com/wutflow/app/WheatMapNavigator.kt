@@ -60,7 +60,7 @@ internal object WheatMapNavigator {
 
     fun decide(f:HarvestFrame,mask:ScanBox?,target:LayoutPoint,fit:LayoutFit?,
                choices:List<WheatBedChoice>,matches:List<ScanMatch>,beds:List<WheatObservation> = emptyList(),
-               avoid:List<ScanBox> = emptyList()):Step {
+               avoid:List<ScanBox> = emptyList(),sceneObstacles:List<ScanBox> = emptyList()):Step {
         if(fit==null || !fit.stable || fit.anchors<2 || fit.residual>.20)return Step.Inspect
         val x=fit.x(target);val y=fit.y(target)
         val halfW=target.w*fit.scale/2;val halfH=target.h*fit.scale/2
@@ -69,8 +69,8 @@ internal object WheatMapNavigator {
         // Recenter edge beds before opening the game tool, even when all tiles
         // were detected. Keep the crop picker and the route away from the HUD.
         if((!visible || abs(dx)>f.w*.16 || abs(dy)>f.h*.17) && abs(dx)+abs(dy)>=f.h*.07) {
-            val obstacles=matches.map{it.box}+beds.map{it.box}+choices.map{it.field.bounds()}+avoid
-            return grassDrag(f,mask,obstacles,dx,dy)?.let{Step.Pan(it)} ?: Step.Inspect
+            val obstacles=matches.map{it.box}+beds.map{it.box}+choices.map{it.field.bounds()}+sceneObstacles
+            return cameraDrag(f,mask,obstacles,avoid,matches,beds,dx,dy)?.let{Step.Pan(it)} ?: Step.Inspect
         }
         if(!visible)return Step.Inspect
         if(beds.isNotEmpty()){
@@ -92,26 +92,42 @@ internal object WheatMapNavigator {
         val goal=CameraGoal.of(f,target,hint)
         // Attempt number limits travel. It never changes the bearing.
         if (hypot(goal.dx,goal.dy) < f.h*.115) return Step.Inspect
-        val obstacles=matches.map{it.box}+beds.map{it.box}+avoid
-        return grassDrag(f,mask,obstacles,-goal.dx,-goal.dy)?.let{Step.Pan(it,true)} ?: Step.Inspect
+        val obstacles=matches.map{it.box}+beds.map{it.box}
+        return cameraDrag(f,mask,obstacles,avoid,matches,beds,-goal.dx,-goal.dy)?.let{Step.Pan(it,true)} ?: Step.Inspect
     }
 
-    /** Search a dense grid for a patch of real grass. Shorten the same direction
-     * if the only available patch is near the edge. Limit diagonal travel so
-     * the motion estimator still has enough overlapping texture after a drag. */
-    private fun grassDrag(f:HarvestFrame,mask:ScanBox?,obstacles:List<ScanBox>,
-                          dx:Double,dy:Double):List<OverlayPoint>? {
+    /** Prefer clear grass, then real road/soil or a recognized world object.
+     * Long drags only; never use this fallback for a tap, picker or UI.
+     * Motion verification in WheatSearch remains mandatory after every pan. */
+    private fun cameraDrag(f:HarvestFrame,mask:ScanBox?,preferredObstacles:List<ScanBox>,
+                           avoid:List<ScanBox>,matches:List<ScanMatch>,beds:List<WheatObservation>,
+                           dx:Double,dy:Double):List<OverlayPoint>? {
+        if(PlantingVision.covered(f))return null
+        val interactive=CameraPanSafety.interactive(matches)
+        // Existing WheatSearch closes a verified seed picker before navigation.
+        // A visible ripe-tool picker must also block a drag.
+        if(beds.any{WheatSickleFingerprint.find(f,it.field)!=null})return null
+        val world=CameraPanSafety.worldObjects(matches)+beds.filter{b->
+            b.tiles.any{it!=WheatTile.UNKNOWN}
+        }.map{it.box}
         val factor=maxOf(1.0,abs(dx)/(f.w*.20),abs(dy)/(f.h*.20))
-        for(length in listOf(1.0,.72,.50)){
-            val mx=(dx*length/factor).roundToInt();val my=(dy*length/factor).roundToInt()
-            if(hypot(mx.toDouble(),my.toDouble())<f.h*.05)continue
-            for(start in CameraPanSafety.grassPoints(f)){
-                val px=start.x;val py=start.y
-                val q=OverlayPoint(px+mx,py+my)
-                if(q.x !in (f.w*.12).toInt()..(f.w*.88).toInt()||q.y !in (f.h*.14).toInt()..(f.h*.82).toInt())continue
-                val path=ScanBox(minOf(px,q.x)-2,minOf(py,q.y)-2,abs(mx)+5,abs(my)+5)
-                if(mask?.overlaps(path)==true)continue
-                if(CameraPanSafety.grass(f,mask,obstacles,px,py))return listOf(start,q)
+        for(fallback in listOf(false,true)){
+            for(length in listOf(1.0,.72,.50)){
+                val mx=(dx*length/factor).roundToInt();val my=(dy*length/factor).roundToInt()
+                if(hypot(mx.toDouble(),my.toDouble())<f.h*.05)continue
+                for(start in CameraPanSafety.grassPoints(f)){
+                    val px=start.x;val py=start.y
+                    val q=OverlayPoint(px+mx,py+my)
+                    if(q.x !in (f.w*.12).toInt()..(f.w*.88).toInt()||q.y !in (f.h*.14).toInt()..(f.h*.82).toInt())continue
+                    val path=ScanBox(minOf(px,q.x)-5,minOf(py,q.y)-5,abs(mx)+11,abs(my)+11)
+                    if(mask?.overlaps(path)==true || interactive.any{it.overlaps(path)})continue
+                    val r=maxOf(5,f.h/36)
+                    val startBox=ScanBox(px-r,py-r,r*2+1,r*2+1)
+                    if(avoid.any{it.overlaps(startBox)} || interactive.any{it.overlaps(startBox)})continue
+                    if(!fallback && CameraPanSafety.grass(f,mask,preferredObstacles+avoid+interactive,px,py))
+                        return listOf(start,q)
+                    if(fallback && CameraPanSafety.sceneStart(f,world,px,py))return listOf(start,q)
+                }
             }
         }
         return null

@@ -99,6 +99,38 @@ internal object CameraPanSafety {
         }
         return green*100>=n*92
     }
+    /** A long camera drag is not a tap. Prefer grass, but ordinary visible
+     * dirt/roads and positively recognized farm objects are also valid origins.
+     * A map prediction on its own never authorizes this fallback. */
+    fun ordinaryGround(f:HarvestFrame,px:Int,py:Int):Boolean {
+        val radius=maxOf(5,f.h/36)
+        var n=0;var earth=0;var minLight=765;var maxLight=0
+        for(y in py-radius..py+radius step 2)for(x in px-radius..px+radius step 2){
+            if(x !in 0 until f.w || y !in 0 until f.h)return false
+            val c=f.rgb[y*f.w+x];val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+            n++
+            if(r in 90..245 && g in 55..225 && r>=g && g>=b && r-b>=12){
+                earth++
+                minLight=minOf(minLight,r+g+b);maxLight=maxOf(maxLight,r+g+b)
+            }
+        }
+        // A flat brown overlay is not evidence of a real road.
+        return earth*100>=n*85 && maxLight-minLight>=15
+    }
+    fun interactive(matches:List<ScanMatch>):List<ScanBox> = matches.filter{m->
+        m.label.kind==Place.MENU || m.box.hint==ScanHint.PRODUCT ||
+            m.label.category in setOf("product","menu","tool","seed","ui")
+    }.map{it.box}
+    fun worldObjects(matches:List<ScanMatch>):List<ScanBox> = matches.filter{m->
+        m.score>=.85 && m.box.hint!=ScanHint.LAYOUT && m.box.hint!=ScanHint.PRODUCT &&
+            m.label.kind!=Place.MENU &&
+            m.label.category in setOf("crop","machine","building","animal","landmark","object")
+    }.map{it.box}
+    fun sceneStart(f:HarvestFrame,world:List<ScanBox>,px:Int,py:Int):Boolean =
+        ordinaryGround(f,px,py) || world.any{
+            val pad=maxOf(2,f.h/100)
+            px in (it.x+pad)..(it.right-pad) && py in (it.y+pad)..(it.bottom-pad)
+        }
     fun grassPoints(f:HarvestFrame):Sequence<OverlayPoint> {
         val r=maxOf(5,f.h/45)
         val xs=((f.w*.16).roundToInt()..(f.w*.84).roundToInt() step r).sortedBy{abs(it-f.w/2)}
