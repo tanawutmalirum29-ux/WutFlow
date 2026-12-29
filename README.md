@@ -1,4 +1,4 @@
-# WutFlow 0.11.2
+# WutFlow 0.11.1
 
 **ปลูกหลายแปลง** เปิด **W → การปลูก** แตะชื่อแปลงเพื่อจัดลำดับพืช กดบันทึก เปิดสวิตช์รายแปลงแล้วกลับมาเปิด AI แปลงใหม่เริ่มว่าง ระบบข้ามแปลงที่ยังไม่ได้เลือกพืช เมื่อปิด W แล้วเปิดใหม่จะจำเฉพาะการตั้งค่าและเริ่มตรวจภาพใหม่ [คู่มือการปลูก](docs/PLANTING_TH.md)
 
@@ -26,7 +26,7 @@
 
 WutFlow เป็นแอป Android ที่เปิดแผงควบคุม W เหนือเกม ใช้สแกนภาพ ดูผล สอน AI และใช้ฟังก์ชันเกมในแผงเดียว
 
-[ดาวน์โหลด WutFlow 0.11.2 APK](https://github.com/tanawutmalirum29-ux/WutFlow/releases/download/v0.11.2/WutFlow-0.11.2.apk) • [รุ่นล่าสุด](https://github.com/tanawutmalirum29-ux/WutFlow/releases/latest) • [สิ่งที่เปลี่ยนในรุ่นนี้](docs/releases/0.11.2.md)
+[ดาวน์โหลด WutFlow 0.11.1 APK](https://github.com/tanawutmalirum29-ux/WutFlow/releases/download/v0.11.1/WutFlow-0.11.1.apk) • [รุ่นล่าสุด](https://github.com/tanawutmalirum29-ux/WutFlow/releases/latest) • [สิ่งที่เปลี่ยนในรุ่นนี้](docs/releases/0.11.1.md)
 
 ติดตั้งทับ WutFlow ทางการได้ ใช้แพ็กเกจเดิม `com.wutflow.app` และลายเซ็นเดิม ตั้งแต่รุ่น 0.8.0 แอปยกเลิกการตั้งกริด การเลือกช่อง และการกู้ผังเก่า รวมถึงการเก็บและปลูกตามพิกัดที่บันทึกไว้ แอปไม่ลบภาพ ตัวอย่าง AI หรือข้อมูลเก่าในเครื่อง
 

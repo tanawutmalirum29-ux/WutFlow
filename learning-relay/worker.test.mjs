@@ -4,7 +4,7 @@ function chunk(tag,data){const name=Buffer.from(tag),block=Buffer.concat([name,d
 function fixture(n=1){const h=Buffer.alloc(13);h.writeUInt32BE(20);h.writeUInt32BE(20,4);h[8]=8;h[9]=2;const rows=Buffer.alloc(20*61);for(let y=0;y<20;y++)for(let x=0;x<20;x++){rows[y*61+x*3+1]=n%256;rows[y*61+x*3+2]=Math.floor(n/256)%256;rows[y*61+x*3+3]=y*x;}const png=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',h),chunk('IDAT',deflateSync(rows)),chunk('IEND',Buffer.alloc(0))]);const vector=Buffer.alloc(576*4);vector.writeFloatLE(1);return {png,vector};}
 async function sample(n){const {png,vector}=fixture(n);return {schema:1,confirmed:true,ai_version:'1.6.2',model,label:{id:'machine.bakery',name_th:'เบเกอร์รี่',name_en:'Bakery',category:'machine',kind:'BAKERY',states:[],state:''},quality:.9,embedding_le_f32:vector.toString('base64'),crop_png:png.toString('base64'),crop_sha256:await sha256(png)};}
 const raw=e=>Buffer.from(JSON.stringify(e));
-function db(){const sql=new DatabaseSync(':memory:');sql.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));sql.exec(readFileSync(new URL('./video-schema.sql',import.meta.url),'utf8'));return {prepare(query){const stmt=(args=[])=>({bind(...args){return stmt(args.map(x=>x instanceof ArrayBuffer?new Uint8Array(x):x))},async run(){const result=sql.prepare(query).run(...args);return {meta:{changes:result.changes}}},async first(){return sql.prepare(query).get(...args)??null}});return stmt();},async batch(statements){sql.exec('BEGIN');try{const rows=[];for(const stmt of statements)rows.push(await stmt.run());sql.exec('COMMIT');return rows}catch(e){sql.exec('ROLLBACK');throw e}}};}
+function db(){const sql=new DatabaseSync(':memory:');sql.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));sql.exec(readFileSync(new URL('./video-schema.sql',import.meta.url),'utf8'));sql.exec(readFileSync(new URL('./video-large-schema.sql',import.meta.url),'utf8'));return {prepare(query){const stmt=(args=[])=>({bind(...args){return stmt(args.map(x=>x instanceof ArrayBuffer?new Uint8Array(x):x))},async run(){const result=sql.prepare(query).run(...args);return {meta:{changes:result.changes}}},async first(){return sql.prepare(query).get(...args)??null},async all(){return {results:sql.prepare(query).all(...args)}}});return stmt();},async batch(statements){sql.exec('BEGIN');try{const rows=[];for(const stmt of statements)rows.push(await stmt.run());sql.exec('COMMIT');return rows}catch(e){sql.exec('ROLLBACK');throw e}}};}
 const env=()=>({DB:db(),ADMIN_TOKEN:token});
 const req=(path,method='GET',headers={},body)=>new Request('https://test.invalid'+path,{method,headers,body});
 async function submit(e,v,ip='192.0.2.1'){const body=raw(e),id=await sha256(body);const r=await worker.fetch(req('/v1/submit','POST',{'Content-Type':'application/json','Idempotency-Key':id,'CF-Connecting-IP':ip},body),v);return {r,id,body};}
@@ -72,4 +72,66 @@ test('schema migration is admin only and idempotent',async()=>{
  const v=env();
  assert.equal((await worker.fetch(req('/admin/v1/video/setup','POST'),v)).status,404);
  for(let i=0;i<2;i++)assert.equal((await worker.fetch(req('/admin/v1/video/setup','POST',auth),v)).status,200);
+});
+import {VIDEO_CHUNK as LARGE_CHUNK} from './video-large.mjs';
+function fakeBucket(){
+ const objects=new Map();
+ return {
+   objects,failDelete:false,
+   async head(key){const o=objects.get(key);return o?{size:o.bytes.length,checksums:{toJSON:()=>({sha256:o.digest})}}:null},
+   async put(key,body,opts){
+     if(objects.has(key)&&opts.onlyIf?.etagDoesNotMatch==="*")return null;
+     const bytes=new Uint8Array(await new Response(body).arrayBuffer()),digest=await sha256(bytes);
+     if(opts.sha256!==digest)throw Error('checksum'); objects.set(key,{bytes,digest});return this.head(key);
+   },
+   async get(key){const o=objects.get(key);return o?{...(await this.head(key)),body:o.bytes}:null},
+   async list({prefix,limit}){return {objects:[...objects.keys()].filter(x=>x.startsWith(prefix)).slice(0,limit).map(key=>({key}))}},
+   async delete(keys){if(this.failDelete)throw Error('cleanup unavailable');for(const k of Array.isArray(keys)?keys:[keys])objects.delete(k)}
+ };
+}
+const traceText=JSON.stringify({schema:1,recording_offset_ms:0,settings:{mode:'SCAN'},dropped_events:0,events:[]});
+async function beginLarge(v,id,bytes,digest,extra={}){
+ const m={id,bytes,duration_ms:180000,sha256:digest,confirmed:true,trace:traceText,trace_sha256:await sha256(Buffer.from(traceText)),...extra};
+ return worker.fetch(req('/v2/video/start','POST',videoAuth,raw(m)),v);
+}
+async function putLarge(v,id,i,bytes){
+ return worker.fetch(req('/v2/video/'+id+'/chunk/'+i,'PUT',{...videoAuth,'Content-Length':String(bytes.byteLength),'X-Chunk-SHA256':await sha256(bytes)},bytes),v);
+}
+test('large upload crosses old 64MiB ceiling, authenticated chunks and resumable cleanup',async()=>{
+ const bucket=fakeBucket(),v={...env(),VIDEO_BUCKET:bucket},id='7'.repeat(32);
+ const count=9,part=mp4(LARGE_CHUNK),tail=Buffer.alloc(32,5);
+ const total=(count-1)*LARGE_CHUNK+tail.length; // just over 64MiB
+ assert(total>VIDEO_MAX);
+ const dataHash=await sha256(Buffer.concat([...Array(count-1).fill(part),tail]));
+ assert.equal((await beginLarge(v,id,total,dataHash)).status,201);
+ assert.equal((await putLarge(v,id,0,part)).status,201);
+ assert.equal((await putLarge(v,id,0,part)).status,200);
+ assert.equal((await putLarge(v,id,0,Buffer.alloc(LARGE_CHUNK,3))).status,409);
+ for(let i=1;i<count-1;i++)assert.equal((await putLarge(v,id,i,part)).status,201);
+ assert.equal((await worker.fetch(req('/v2/video/'+id+'/finish','POST',videoAuth),v)).status,409);
+ assert.equal((await putLarge(v,id,count-1,tail)).status,201);
+ assert.equal((await worker.fetch(req('/v2/video/'+id+'/finish','POST',videoAuth),v)).status,200);
+ const meta=await (await worker.fetch(req('/admin/v2/video/next','GET',auth),v)).json();
+ assert.equal(meta.bytes,total);assert.equal(meta.sha256,dataHash);assert.equal(meta.state,'queued');
+ assert.equal((await worker.fetch(req('/admin/v2/video/'+id+'/chunk/0'),v)).status,404);
+ const body=await worker.fetch(req('/admin/v2/video/'+id+'/chunk/'+(count-1),'GET',auth),v);
+ assert.deepEqual(Buffer.from(await body.arrayBuffer()),tail);
+ const receipt={...auth,'X-WutFlow-SHA256':meta.sha256,'X-Trace-SHA256':meta.trace_sha256};
+ bucket.failDelete=true;
+ assert.equal((await worker.fetch(req('/admin/v2/video/'+id+'/ack','POST',receipt),v)).status,503);
+ assert.equal((await (await worker.fetch(req('/admin/v2/video/next','GET',auth),v)).json()).state,'cleanup');
+ bucket.failDelete=false;
+ assert.equal((await worker.fetch(req('/admin/v2/video/'+id+'/ack','POST',receipt),v)).status,200);
+ assert.equal(bucket.objects.size,0);
+ assert.equal((await worker.fetch(req('/admin/v2/video/next','GET',auth),v)).status,204);
+});
+test('private staging reserves account quota, not arbitrary video cap; no unconfirmed data',async()=>{
+ const v={...env(),VIDEO_BUCKET:fakeBucket(),VIDEO_STAGING_BUDGET_BYTES:150*1024*1024},d='9'.repeat(64);
+ assert.equal((await beginLarge(v,'1'.repeat(32),80*1024*1024,d,{confirmed:false})).status,400);
+ assert.equal((await beginLarge(v,'1'.repeat(32),80*1024*1024,d)).status,201);
+ assert.equal((await beginLarge(v,'2'.repeat(32),80*1024*1024,d)).status,429);
+ assert.equal((await worker.fetch(req('/v2/video/'+'1'.repeat(32)+'/abort','POST',videoAuth),v)).status,200);
+ assert.equal((await beginLarge(v,'2'.repeat(32),80*1024*1024,d)).status,201);
+ assert.equal((await worker.fetch(req('/admin/v2/video/setup','POST'),v)).status,404);
+ assert.equal((await worker.fetch(req('/admin/v2/video/setup','POST',auth),v)).status,200);
 });

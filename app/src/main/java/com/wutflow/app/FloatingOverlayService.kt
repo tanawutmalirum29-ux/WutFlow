@@ -133,31 +133,33 @@ class FloatingOverlayService : Service() {
     private var videoProgress:TextView?=null
     private var videoPercent=0
     private var videoError=false
+    private var videoQuotaFull=false
     private val videoWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
     private fun offerVideo(clip:RecordedClip?) {
         if(clip==null || stopping || debugMode || harvest!=null)return
-        videoOffer=clip;videoPercent=0;videoError=false;expanded=true
+        videoOffer=clip;videoPercent=0;videoError=false;videoQuotaFull=false;expanded=true
     }
     private fun sendVideo(clip:RecordedClip) {
-        if(videoCancel!=null || clip!==videoOffer || clip.bytes>VideoInbox.MAX_BYTES)return
+        if(videoCancel!=null || clip!==videoOffer)return
         val cancel=java.util.concurrent.atomic.AtomicBoolean(false)
-        videoCancel=cancel;videoPercent=0;videoError=false;showOverlay()
+        videoCancel=cancel;videoPercent=0;videoError=false;videoQuotaFull=false;showOverlay()
         videoWorker.execute {
-            val sent=runCatching{VideoInbox(applicationContext).submit(clip,cancel){percent->
+            val transfer=runCatching{VideoInbox(applicationContext).submit(clip,cancel){percent->
                 handler.post{if(videoCancel===cancel){videoPercent=percent;videoProgress?.text=videoStatus()}}
-            }}.isSuccess
+            }}
             handler.post {
                 if(stopping||videoCancel!==cancel)return@post
                 videoCancel=null
-                if(sent){videoOffer=null;result=tr("ส่งคลิปเข้าคิวคลังส่วนตัวแล้ว","Video queued for private review")}
+                if(transfer.isSuccess){videoOffer=null;result=tr("ส่งคลิปเข้าคิวคลังส่วนตัวแล้ว","Video queued for private review")}
                 else if(cancel.get()){videoOffer=null;result=tr("หยุดส่ง • คลิปยังอยู่ในแกลเลอรี","Upload stopped • clip retained")}
-                else videoError=true
+                else {videoError=true;videoQuotaFull=(transfer.exceptionOrNull() as? VideoInbox.Rejected)?.code==429}
                 showOverlay()
             }
         }
     }
     private fun videoStatus()=when {
         videoCancel!=null -> tr("กำลังส่ง $videoPercent%","Uploading $videoPercent%")
+        videoQuotaFull -> tr("คลังพักหรือโควตาเต็ม • คลิปยังอยู่ในเครื่อง","Staging capacity or quota full • clip retained")
         videoError -> tr("ส่งไม่สำเร็จ • คลิปยังอยู่ในเครื่อง","Upload failed • clip retained")
         else -> tr("เลือกส่งเฉพาะคลิปที่เพิ่งบันทึก","Send only this finished clip")
     }
@@ -169,8 +171,7 @@ class FloatingOverlayService : Service() {
         if(videoCancel!=null) {
             content.line(button(tr("หยุดส่ง","Cancel upload"),muted){videoCancel?.set(true)})
         }else{
-            if(clip.bytes<=VideoInbox.MAX_BYTES)content.line(button(tr("ส่งคลิปนี้","Send this clip"),OverlayPanelViews.ACCENT){sendVideo(clip)})
-            else content.note(tr("คลิปเกิน 64 MB • เก็บในเครื่องหรือแชร์จากแกลเลอรี","Clip exceeds 64 MB • keep or share from gallery"))
+            content.line(button(tr("ส่งคลิปนี้","Send this clip"),OverlayPanelViews.ACCENT){sendVideo(clip)})
             content.line(button(tr("ไม่ส่ง","Don't send"),muted){videoOffer=null;showOverlay()})
         }
     }
@@ -306,7 +307,17 @@ class FloatingOverlayService : Service() {
             if (!debugMode) {
                 menu.select(OverlayTopic.GAME_FEATURES)
                 planting.load {
-                    if (!stopping && expanded && menu.topic == OverlayTopic.GAME_FEATURES) showOverlay()
+                    if (!stopping && expanded && menu.topic == OverlayTopic.GAME_FEATURES) {
+                        // The async database startup must not replace a user's live
+                        // tab strip while they are navigating. Home's status and AI
+                        // toggle can be updated in place; only pages whose rows
+                        // depend on the loaded plans need to be rebuilt.
+                        when (menu.editor) {
+                            null -> plantingUi.tick()
+                            OverlayEditor.PLANS, OverlayEditor.LIVE -> showOverlay()
+                            else -> Unit
+                        }
+                    }
                 }
             }
             if (intent == null || debugMode != appPrefs.getBoolean(DEBUG_MODE, false)) {

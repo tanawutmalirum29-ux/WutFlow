@@ -48,11 +48,37 @@ class PrototypeDeviceTest {
             error("Missing visible UI: " + text)
         }
     }
-    private fun findTab(label:String):UiObject2 =
-        requireNotNull(device.wait(Until.findObject(By.desc(label).clazz("android.widget.ImageButton")),20_000)){
-            "Missing icon tab: $label"
-        }
-    private fun clickTab(label:String){findTab(label).click();device.waitForIdle(1_000)}
+    private fun currentTab(label: String): UiObject2? {
+        // Window child replacement leaves UiAutomation's cached overlay tree
+        // stale on API 34+. Read the current tree, not a previous panel snapshot.
+        if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+        return device.findObject(By.desc(label).clazz("android.widget.ImageButton"))
+    }
+    private fun missingTab(label: String): Nothing {
+        shot("missing-icon-tab")
+        device.dumpWindowHierarchy(File(evidence, "missing-icon-tab.xml"))
+        error("Missing/could not click icon tab: $label")
+    }
+    private fun findTab(label: String): UiObject2 {
+        var current: UiObject2? = null
+        if (!eventually(20_000) {
+            current = currentTab(label)
+            current != null
+        }) missingTab(label)
+        return requireNotNull(current)
+    }
+    private fun clickTab(label: String) {
+        if (!eventually(20_000) {
+            val tab = currentTab(label) ?: return@eventually false
+            try {
+                tab.click()
+                true
+            } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                false
+            }
+        }) missingTab(label)
+        device.waitForIdle(1_000)
+    }
     private fun performanceWindow():Boolean = device.executeShellCommand("dumpsys window windows")
         .lineSequence().any{it.contains("Window{") && it.contains("WutFlow Performance")}
     private fun performanceHandle():UiObject2 = requireNotNull(device.wait(

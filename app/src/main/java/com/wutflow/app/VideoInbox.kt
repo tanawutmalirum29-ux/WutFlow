@@ -35,9 +35,8 @@ internal data class RecordedClip(val uri:Uri,val bytes:Long,val duration:Long,va
  * (digest and bounded chunks). No automatic upload, account or embedded token. */
 internal class VideoInbox(private val context:Context) {
     companion object {
-        const val CHUNK=1048576
-        const val MAX_BYTES=64L*CHUNK
-        private const val ENDPOINT="https://wutflow-learning-inbox.tanawutmalirum29.workers.dev/v1/video"
+        const val CHUNK=8*1048576
+        private const val ENDPOINT="https://wutflow-learning-inbox.tanawutmalirum29.workers.dev/v2/video"
         private fun random(n:Int)=ByteArray(n).also{SecureRandom().nextBytes(it)}.hex()
         private fun ByteArray.hex()=joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
         private fun MessageDigest.hex()=digest().hex()
@@ -69,9 +68,9 @@ internal class VideoInbox(private val context:Context) {
         }
         throw IOException("upload unavailable",last)
     }
-    private class Rejected(val code:Int):IOException("upload rejected")
+    internal class Rejected(val code:Int):IOException("upload rejected")
     fun submit(clip:RecordedClip,cancel:AtomicBoolean,progress:(Int)->Unit) {
-        require(clip.bytes in 32..MAX_BYTES && clip.duration>0)
+        require(clip.bytes>=32 && clip.duration>0)
         val resolver=context.contentResolver
         val digest=MessageDigest.getInstance("SHA-256")
         var length=0L
@@ -85,7 +84,7 @@ internal class VideoInbox(private val context:Context) {
         require(trace.isNotEmpty()&&trace.size<=RecordingTrace.MAX_BYTES)
         val traceSha=trace.sha256()
         val id=random(16);val token=random(32)
-        val count=((clip.bytes+CHUNK-1)/CHUNK).toInt()
+        val count=((clip.bytes-1)/CHUNK+1).also{require(it<=Int.MAX_VALUE)}.toInt()
         var accepted=false
         var started=false
         try {
@@ -108,7 +107,7 @@ internal class VideoInbox(private val context:Context) {
                     val part=bytes.sha256()
                     val receipt=api("/$id/chunk/$i","PUT",token,bytes,part)
                     check(receipt.getBoolean("accepted")&&receipt.getInt("index")==i&&receipt.getString("sha256")==part)
-                    progress(((i+1)*100/count).coerceAtMost(99))
+                    progress(((i+1L)*100/count).toInt().coerceAtMost(99))
                 }
                 check(input.read()==-1&&replay.hex()==sha)
             }

@@ -37,13 +37,16 @@ internal class PlantingPanel(
     private val live = mutableListOf<Pair<TextView, () -> String>>()
     private val clock = DateFormat.getTimeInstance(DateFormat.MEDIUM)
 
+    private var homePower: View? = null
     private var screen = 0L
     fun detach() {
         screen++
         live.clear()
         planRows.clear()
+        homePower = null
     }
     fun tick() {
+        homePower?.let { it.isEnabled = book.ready && !book.failed }
         for ((view, value) in live) {
             val next = value()
             if (view.text.toString() != next) view.text = next
@@ -101,6 +104,7 @@ internal class PlantingPanel(
         }.withIcon(R.drawable.ic_profiles) to 0, toggle("AI", running, power).apply {
             contentDescription = tr("เปิดหรือหยุดการปลูก", "Start or stop planting")
             isEnabled = book.ready && !book.failed
+            homePower = this
         } to 92)
         status {
             val active = slots.map(book::plan).filter { it.enabled && it.configured }

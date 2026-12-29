@@ -20,7 +20,7 @@ class PlantingCornMaturityTest {
         return HarvestFrame(640, 360, pixels)
     }
     private fun ripe(crop: Crop, score: Double = .96, state: String = "ripe") =
-        Candidate(Identity(crop.fieldId, crop.th, crop.en, "crop", Place.PLOT, listOf("ripe"), state), score)
+        Candidate(Identity(crop.fieldId, crop.th, crop.en, "crop", Place.PLOT, listOf("ripe", "growing"), state), score)
 
     @Test fun tallCornWithMisleadingGroundShootsRequiresAgreementOfTwoDistinctProbes() {
         val frame = fixture(true)

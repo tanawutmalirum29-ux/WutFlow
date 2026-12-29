@@ -1,3 +1,4 @@
+import {largeVideoRoute,VIDEO_CHUNK as LARGE_CHUNK} from "./video-large.mjs";
 import {videoRoute,VIDEO_MAX,VIDEO_CHUNK} from "./video.mjs";
 // Public intake is write-only, bounded and curated, never a model update or authorization service.
 export const MAX_PAYLOAD = 1_500_000;
@@ -36,8 +37,9 @@ AND (SELECT count(*) FROM samples WHERE day=? AND device_day=?)<?
 AND (SELECT count(*) FROM samples WHERE delivered IS NULL)<?`;
 export default {async fetch(req,env){
   const path=new URL(req.url).pathname;
-  if(path==='/health' && req.method==='GET')return response(200,{service:'wutflow-learning',schema:1,mode:'private-inbox',ready:!!env.DB&&typeof env.ADMIN_TOKEN==='string'&&env.ADMIN_TOKEN.length>=32,max_bytes:MAX_PAYLOAD,video_max_bytes:VIDEO_MAX,video_chunk_bytes:VIDEO_CHUNK});
+  if(path==='/health' && req.method==='GET')return response(200,{service:'wutflow-learning',schema:1,mode:'private-inbox',ready:!!env.DB&&typeof env.ADMIN_TOKEN==='string'&&env.ADMIN_TOKEN.length>=32,max_bytes:MAX_PAYLOAD,video_max_bytes:VIDEO_MAX,video_chunk_bytes:VIDEO_CHUNK,large_video_ready:!!env.VIDEO_BUCKET,large_video_chunk_bytes:LARGE_CHUNK});
   if(!env.DB || typeof env.ADMIN_TOKEN!=='string'||env.ADMIN_TOKEN.length<32)return response(503,{error:'not_ready'});
+  if(path.startsWith('/v2/video/')||path.startsWith('/admin/v2/video/'))return largeVideoRoute(req,env,{response,sha256,equal,pseudonym});
   if(path.startsWith('/v1/video/')||path.startsWith('/admin/v1/video/'))return videoRoute(req,env,{response,sha256,equal,pseudonym});
   if(path==='/v1/submit' && req.method==='POST'){
     if(!(req.headers.get('content-type')||'').toLowerCase().startsWith('application/json'))return response(415,{error:'content_type'});

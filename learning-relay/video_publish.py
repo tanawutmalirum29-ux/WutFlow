@@ -5,6 +5,8 @@ import datetime, hashlib, json, os, shutil, subprocess, sys, tempfile, uuid
 from video_queue import next_clip, ack, HOME
 REPO='tanawutmalirum29-ux/WutFlow-Learning'
 REPO_ID=1515458017
+# GitHub individual release asset limit is <2 GiB. Split only at that platform boundary.
+ASSET_PART=1_900_000_000
 def gh(*args,check=True):
     return subprocess.run(['gh',*args],text=True,capture_output=True,timeout=300,check=check)
 def private_repo():
@@ -46,12 +48,17 @@ def run(synthetic=False):
     path=Path('/tmp/wutflow-video-'+uuid.uuid4().hex+'.mp4')
     trace=path.with_suffix('.json')
     try:
-        m=next_clip(path)
+        m=next_clip(path,2)
         if m['empty']:return m
+        if m.get('cleanup'):
+            # Server enters cleanup only after the owner verified every asset
+            # and submitted both exact digests. Finish interrupted deletion.
+            private_repo();ack(m['id'],m['sha256'],m['trace_sha256'],m['version'])
+            return {'empty':False,'stored':True,'cleanup_only':True,'sha256':m['sha256']}
         t=json.loads(trace.read_bytes())
         is_test=t.get('settings',{}).get('mode')=='SYNTHETIC_TEST'
         if is_test!=synthetic:raise ValueError('wrong queue class')
-        tag=('video-relay-integration-20261229' if synthetic else
+        tag=('video-relay-large-integration-20261229' if synthetic else
              'recordings-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m'))
         private_repo()
         if release(tag) is None:
@@ -60,18 +67,43 @@ def run(synthetic=False):
             gh(*args)
         private_repo()
         with tempfile.TemporaryDirectory(dir=HOME) as td:
-            tmp=Path(td); stem='WutFlow-'+m['sha256'][:32]
-            movie=tmp/(stem+'.mp4')
-            # Include the trace hash so two reports for identical media cannot
-            # overwrite one another; the name still groups them together.
-            report=tmp/(stem+'-'+m['trace_sha256'][:16]+'.json')
-            shutil.copyfile(path,movie);shutil.copyfile(trace,report)
-            os.chmod(movie,0o600);os.chmod(report,0o600)
-            one=ensure_asset(tag,movie,m['sha256'],tmp)
+            tmp=Path(td); stem='WutFlow-'+m['sha256'][:32]+'-'+m['trace_sha256'][:16]
+            report=tmp/(stem+'.json')
+            shutil.copyfile(trace,report);os.chmod(report,0o600)
+            ids=[]
+            if m['bytes']<2*1024**3:
+                movie=tmp/(stem+'.mp4')
+                # Rename in a private temp directory if possible; avoid a
+                # second full-size copy on systems with limited space.
+                try:os.link(path,movie)
+                except OSError:shutil.copyfile(path,movie)
+                os.chmod(movie,0o600)
+                ids.append(ensure_asset(tag,movie,m['sha256'],tmp));movie.unlink()
+            else:
+                manifest={'schema':1,'sha256':m['sha256'],'bytes':m['bytes'],'format':'mp4','parts':[]}
+                with path.open('rb') as f:
+                    index=1
+                    while True:
+                        part=tmp/(stem+f'.part{index:04d}')
+                        size=0; digest=hashlib.sha256()
+                        with part.open('wb') as out:
+                            while size<ASSET_PART:
+                                data=f.read(min(1024*1024,ASSET_PART-size))
+                                if not data:break
+                                out.write(data);digest.update(data);size+=len(data)
+                        if not size:part.unlink();break
+                        os.chmod(part,0o600)
+                        ids.append(ensure_asset(tag,part,digest.hexdigest(),tmp))
+                        manifest['parts'].append({'name':part.name,'bytes':size,'sha256':digest.hexdigest()})
+                        part.unlink();index+=1
+                if sum(x['bytes'] for x in manifest['parts'])!=m['bytes']:raise ValueError('parts length')
+                item=tmp/(stem+'.manifest.json')
+                item.write_text(json.dumps(manifest,separators=(',',':')))
+                ids.append(ensure_asset(tag,item,sha(item),tmp));item.unlink()
             two=ensure_asset(tag,report,m['trace_sha256'],tmp)
             private_repo()
-            ack(m['id'],m['sha256'],m['trace_sha256'])
-        return {'empty':False,'stored':True,'bytes':m['bytes'],'sha256':m['sha256'],'trace_sha256':m['trace_sha256'],'tag':tag,'video_asset':one,'trace_asset':two,'synthetic':synthetic}
+            ack(m['id'],m['sha256'],m['trace_sha256'],m['version'])
+        return {'empty':False,'stored':True,'bytes':m['bytes'],'sha256':m['sha256'],'trace_sha256':m['trace_sha256'],'tag':tag,'video_assets':ids,'trace_asset':two,'synthetic':synthetic}
     finally:
         path.unlink(missing_ok=True);trace.unlink(missing_ok=True)
 if __name__=='__main__':
