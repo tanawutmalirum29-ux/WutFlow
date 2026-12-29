@@ -408,7 +408,7 @@ class PrototypeDeviceTest {
             click("‹ การปลูก")
             assertFalse(ScreenCaptureService.active)
             click("การปลูก")
-            click("ทดสอบข้าวสาลีเฉพาะแปลง")
+            click("ทดสอบแปลงเดี่ยว")
             click("ข้าวสาลี")
             val beforeReap=findText("เก็บเกี่ยวอัตโนมัติ").isChecked
             val beforeSow=findText("ปลูกอัตโนมัติ").isChecked
@@ -432,7 +432,7 @@ class PrototypeDeviceTest {
             click("เก็บเกี่ยวอัตโนมัติ");click("ปลูกอัตโนมัติ")
             panelHandle().click();openBubble()
             click("การปลูก")
-            click("ทดสอบข้าวสาลีเฉพาะแปลง");click("ข้าวสาลี")
+            click("ทดสอบแปลงเดี่ยว");click("ข้าวสาลี")
             assertTrue(findText("เก็บเกี่ยวอัตโนมัติ").isChecked)
             assertTrue(findText("ปลูกอัตโนมัติ").isChecked)
             findText("เลือกแปลง • แปลง 1")

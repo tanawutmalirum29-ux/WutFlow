@@ -870,7 +870,7 @@ class FloatingOverlayService : Service() {
                 content.note(tr("เปิดฟังก์ชันขายที่หน้าหลักเกม แล้วกดเริ่มทำงานเกมปุ่มเดียว; หากเปิดทั้งคู่ งานปลูกมาก่อนเสมอ","Enable selling on the game functions page. Start both using the single game button; planting has priority."))
             }
             OverlayEditor.PLANS -> {
-                if(harvest==null)content.line(button(tr("ทดสอบข้าวสาลีเฉพาะแปลง","Single-bed wheat test"),muted){menu.edit(OverlayEditor.HARVEST);showOverlay()})
+                if(harvest==null)content.line(button(tr("ทดสอบแปลงเดี่ยว","Single-bed test"),muted){menu.edit(OverlayEditor.HARVEST);showOverlay()})
                 plantingUi.plans(content)
             }
             OverlayEditor.ROTATION -> plantingUi.editor(content)
