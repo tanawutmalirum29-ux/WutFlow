@@ -11,6 +11,7 @@ import org.json.JSONObject
  * calculation leaves the previous checkpoint ready to replay. */
 internal class PoolStore(context: Context) :
     SQLiteOpenHelper(context.applicationContext,"pool.db",null,1) {
+    private val folder=context.applicationContext.filesDir
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE state (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE records (
@@ -48,7 +49,7 @@ internal class PoolStore(context: Context) :
 
     private fun add(item: JSONObject,summary: String) {
         val payload=item.toString()
-        check(payload.toByteArray().size<=1_350_000)
+        check(payload.toByteArray().size<=198_000)
         writableDatabase.execSQL("INSERT INTO records(id,summary,payload) VALUES(?,?,?)",
             arrayOf(item.getString("id"),summary,payload))
     }
@@ -59,6 +60,8 @@ internal class PoolStore(context: Context) :
     }
 
     fun experiment(learn: Boolean): Pair<Experiment,JSONObject> {
+        // Check before generating a new run. Retain every committed experiment.
+        check(folder.usableSpace>32L*1024*1024)
         val model=model()
         val p=progress()
         val bin=p.bin()
@@ -71,7 +74,11 @@ internal class PoolStore(context: Context) :
             if (record.getBoolean("passed")) "ผ่าน" else "ทบทวน"
         val estimate=if (learn && record.getBoolean("usable"))
             PoolLearning.estimate(e.runs.first(),model.k) else null
-        val next=estimate?.let { Model("1.0.${p.total}",it) }
+        val next=estimate?.let {
+            val components=model.version.split('.')
+            val revision=components.last().toInt()+1
+            if (revision>99_999) null else Model("${components[0]}.${components[1]}.$revision",it)
+        }
         val scores=next?.let { PoolLearning.approve(model,it) }
         val report=p.report()
         transaction {
@@ -128,12 +135,12 @@ internal class PoolStore(context: Context) :
             while (it.moveToNext()) {
                 val text=it.getString(0)
                 bytes+=text.toByteArray().size
-                if (bytes>1_360_000) break
+                if (bytes>199_000) break
                 items+=JSONObject(text)
             }
         }
         if (items.isEmpty()) return@transaction null
-        val payload=PoolData.batch(items)
+        val payload=PoolData.replayTrace(items)
         val digest=payload.sha256()
         db.execSQL("INSERT INTO outbox VALUES(?,?)",arrayOf(digest,payload))
         for (item in items) db.execSQL("UPDATE records SET batch=? WHERE id=?",arrayOf(digest,item.getString("id")))

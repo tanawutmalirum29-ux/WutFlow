@@ -54,7 +54,7 @@ internal object PoolLearning {
         var pocket=0
         for (lesson in 2..9) for (bin in 0..2) {
             val s=PoolCourse.generate(lesson,bin, -1400-lesson*12-bin)
-            val exp=PoolCourse.measure(s,model)
+            val exp=PoolCourse.measure(s,model,inspectImage=false)
             val e=exp.errors
             distance+=e.final
             speed+=e.speed

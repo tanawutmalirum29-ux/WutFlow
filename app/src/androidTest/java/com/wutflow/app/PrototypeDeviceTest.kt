@@ -1,5 +1,6 @@
 package com.wutflow.app
 
+import com.wutflow.app.pool.*
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -258,21 +259,89 @@ class PrototypeDeviceTest {
         } finally { baseline.recycle() }
     }
 
+    private fun wpBubble()=requireNotNull(
+        device.wait(Until.findObject(By.descContains("WP เปิดแผงควบคุม")),12_000))
+
+    private fun hayDayReferences(): List<java.lang.ref.WeakReference<*>> {
+        val active=requireNotNull(VisionBrain.state)
+        return listOf(active,active.release,active.release.engine,active.release.screenPool)
+            .map { java.lang.ref.WeakReference(it) }
+    }
+
+    @Test fun poolObservation() {
+        try {
+            device.setOrientationLeft()
+            assertTrue(eventually { device.displayWidth>device.displayHeight })
+            val activity=instrumentation.startActivitySync(Intent(context,MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            click("8 Ball Pool • WP")
+            click("เปิดหน้าต่าง WP")
+            wpBubble().click()
+            click("เปิด AI")
+            click("สังเกตและเรียนรู้")
+            consent()
+            assertTrue(eventually { ScreenCaptureService.active })
+            val image=android.widget.ImageView(activity)
+            // Exercise the real projection/overlay pipeline against known positions.
+            // Only the test Activity's content changes. No external game is opened.
+            fun display(x:Double) {
+                val frame=PracticeTable.render(listOf(Ball(0,V(x,.4)),Ball(8,V(1.4,.61))))
+                val bitmap=Bitmap.createBitmap(frame.rgb,frame.w,frame.h,Bitmap.Config.ARGB_8888)
+                instrumentation.runOnMainSync { image.setImageBitmap(bitmap) }
+            }
+            instrumentation.runOnMainSync {
+                image.setBackgroundColor(0xff50535c.toInt())
+                activity.setContentView(image)
+            }
+            display(.53)
+            wpBubble()
+            SystemClock.sleep(2300)
+            shot("wp-observe-before")
+            display(.74)
+            SystemClock.sleep(450)
+            display(.97)
+            PoolStore(context).use { db ->
+                assertTrue("Motion did not reach SQLite",eventually(15_000) { db.count("local")>0 })
+                assertNull(db.nextBatch())
+                assertEquals(0,db.progress().total)
+                assertTrue(db.history().first().endsWith("หยุดแล้ว"))
+            }
+            wpBubble().click()
+            shot("wp-observe-after")
+            click("หยุดสังเกต")
+            assertTrue(eventually { !ScreenCaptureService.active })
+            assertNull(VisionBrain.state)
+        } finally {
+            instrumentation.runOnMainSync { FloatingOverlayService.stop(context) }
+            device.unfreezeRotation()
+        }
+    }
+
     @Test fun poolSwitchAndRecovery() {
         try {
             device.setOrientationNatural()
             main(debug=false)
             assertTrue(eventually(30_000) { VisionBrain.state!=null })
+            val old=hayDayReferences()
             click("8 Ball Pool • WP")
             findText("เปิดหน้าต่าง WP")
             assertNull(VisionBrain.state)
+            assertTrue("A Hay Day runtime is retained",eventually {
+                // A test-only reachability probe, never called in the app.
+                Runtime.getRuntime().gc()
+                old.all { it.get()==null }
+            })
             click("เปิดหน้าต่าง WP")
-            requireNotNull(device.wait(Until.findObject(By.descContains("WP เปิดแผงควบคุม")),12_000)).click()
+            wpBubble().click()
             click("เปิด AI")
             click("ทดลองในสนามฝึก")
             assertTrue(device.wait(Until.hasObject(By.textStartsWith("ฝึก #")),15_000))
             shot("wp-practice")
             click("หยุดฝึก")
+            click("วิเคราะห์ฟิสิกส์")
+            findText("‹ เมนู WP")
+            shot("wp-physics")
+            click("‹ เมนู WP")
             panelHandle().click()
             assertFalse(ScreenCaptureService.active)
             click("Hay Day • WF")
@@ -289,6 +358,12 @@ class PrototypeDeviceTest {
                 db.confirm(db.lastId())
                 requireNotNull(db.nextBatch())
             }
+            val replay=File(context.cacheDir,"wp-qa.mp4")
+            try {
+                val duration=com.wutflow.app.pool.PoolReplay.prepare(replay,bytes.decodeToString())
+                assertTrue(duration>0)
+                assertEquals(duration,com.wutflow.app.pool.PoolReplay.prepare(replay,bytes.decodeToString()))
+            } finally { replay.delete() }
             com.wutflow.app.pool.PoolStore(context).use { db ->
                 assertArrayEquals(bytes,db.nextBatch())
                 db.experiment(false)
@@ -296,6 +371,14 @@ class PrototypeDeviceTest {
                 db.received(bytes.sha256())
                 assertEquals(1,db.count("local"))
                 assertNull(db.nextBatch())
+                val baseline=db.model()
+                val good=Model("1.2.0",Coefficients(2.24,.64,.82,.95,.12))
+                assertTrue(db.install(good))
+                assertFalse(db.install(baseline))
+                assertEquals(good,db.model())
+                assertTrue(db.rollback())
+                assertEquals(baseline,db.model())
+                assertFalse(db.rollback())
             }
             shot("wp-home")
         } finally {

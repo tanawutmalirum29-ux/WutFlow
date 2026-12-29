@@ -678,7 +678,7 @@ class FloatingOverlayService : Service() {
             panel==null -> buildPanel(pendingTitle)
             else -> ui.panel("WP • 8 Ball Pool",emptyList(),OverlayTopic.AI,
                 { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},panel.body(),
-                scrollMemory[panel.pageId] ?: 0) { scroll ->
+                scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
                     panelScroll=scroll
                     scrollPage=panel.pageId
                 }

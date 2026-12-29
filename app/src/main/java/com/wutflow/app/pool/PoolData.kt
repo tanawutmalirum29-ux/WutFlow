@@ -49,6 +49,9 @@ internal object PoolData {
             })).put("confidence",d.confidence.rounded())
             .put("cue_deg",ui.cueAngle).put("aim_deg",ui.aimAngle).put("contact",ui.contact?.xy())
             .put("power",ui.power?.rounded()).put("spin",ui.spin?.vector())
+            .put("meter",ui.meter?.let { m ->
+                JSONArray(listOf(m.l.toDouble()/w,m.t.toDouble()/h,m.r.toDouble()/w,m.b.toDouble()/h).map { it.rounded() })
+            })
     }
 
     // Palette RLE keeps evidence small. Only the local simulator can supply
@@ -97,6 +100,20 @@ internal object PoolData {
                 error.pockets+error.collisions>0 -> "events"
                 else -> "none"
             })
+    }
+
+    const val REPLAY_MS=1500
+    fun replayTrace(records: List<JSONObject>): ByteArray {
+        require(records.size in 1..12)
+        val events=JSONArray()
+        records.forEachIndexed { i,item ->
+            events.put(JSONObject().put("t_ms",i*REPLAY_MS).put("plot",JSONObject.NULL)
+                .put("type","pool_replay").put("data",item))
+        }
+        return JSONObject().put("schema",1).put("recording_offset_ms",0)
+            .put("settings",JSONObject().put("game_id","pool").put("mode","POOL_REPLAY"))
+            .put("events",events).put("dropped_events",0).toString().toByteArray()
+            .also { require(it.size<=220*1024) }
     }
 
     fun batch(records: List<JSONObject>): ByteArray {

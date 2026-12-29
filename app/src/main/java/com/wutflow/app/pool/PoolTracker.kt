@@ -22,23 +22,27 @@ internal class PoolTracker(private val app: String, private val model: Model) {
     var status="รอภาพโต๊ะ"
         private set
     private var record: JSONObject?=null
-    private var signature: Int?=null
+    private var lastPixels: Pixels?=null
     private var cached: Detection?=null
     private var retries=0
     var evaluations=0
         private set
 
     fun feed(f: Pixels,ms: Long,wall: Long): JSONObject? {
-        val key=31*(31*f.w+f.h)+f.rgb.contentHashCode()
-        // Identical frames advance the rest timer without rerunning vision.
-        val d=if (key==signature) cached else PoolVision.detect(f).also {
-            cached=it; signature=key; evaluations++
-        }
-        if (d==null || !d.ready) {
-            confirmed=null
+        val prev=lastPixels
+        // Exact pixel equality, not an integer hash collision. This single
+        // in-memory frame dies with the observation session.
+        val d=if (prev?.w==f.w && prev.h==f.h && f.rgb.contentEquals(prev.rgb)) cached
+            else PoolVision.detect(f).also { cached=it; lastPixels=f; evaluations++ }
+        if (d==null || d.pockets.size!=6 || d.known.isEmpty()) {
+            // Show measured outlines, including uncertain identities, but
+            // never use a partial rack to infer a pot or train the model.
+            confirmed=d
             stable=0
             retries++
-            status="หลักฐานไม่พอ • กำลังตรวจเพิ่ม"
+            status=if (d==null) "หลักฐานไม่พอ • กำลังตรวจเพิ่ม"
+                else "อ่านได้ ${d.known.size}/${d.balls.size} ลูก • กำลังตรวจเพิ่ม"
+            if (moving) lost=true
             if (retries>=3) {
                 last=null
                 previousStable=null
@@ -52,17 +56,22 @@ internal class PoolTracker(private val app: String, private val model: Model) {
         val oldMs=lastMs
         lastMs=ms
         last=d
-        if (prior==null || dt !in 1..2000 || prior.table!=d.table) {
+        if (prior==null || dt !in 1..2000 || !sameTable(prior.table,d.table)) {
             stable=0
             confirmed=null
             previousStable=null
             status="กำลังยืนยันโต๊ะ"
             return finish(true)
         }
-        val before=prior.known.associateBy { it.id }
-        val current=d.known.associateBy { it.id }
-        val changed=current.any { (id,b) -> before[id]?.let { (it.p-b.p).length()>.005 } ?: true } ||
-            current.keys!=before.keys
+        fun reliable(frame: Detection)=frame.known.filter { ball ->
+            frame.balls.any { it.number==ball.id && it.confidence>=.74 }
+        }.associateBy { it.id }
+        val before=reliable(prior)
+        val current=reliable(d)
+        val uncertain=!prior.ready || !d.ready
+        val movementThreshold=maxOf(.005,2.1/d.table.h)
+        val changed=current.any { (id,b) -> before[id]?.let { (it.p-b.p).length()>movementThreshold }==true } ||
+            (!uncertain && current.keys!=before.keys)
         stable=if (changed) 0 else stable+1
         confirmed=if (stable>=2 || moving) d else null
         if (!moving && changed && previousStable!=null) {
@@ -71,21 +80,24 @@ internal class PoolTracker(private val app: String, private val model: Model) {
             val start=requireNotNull(previousStable)
             record=PoolData.base(app,model,"observation",f.w,f.h,wall-dt)
                 .put("observations",PoolData.detection(start,f.w,f.h))
-            for (b in start.known) trace.put(Sample(0,b.id,b.p,V.ZERO).json())
+            for (b in reliable(start).values) trace.put(Sample(0,b.id,b.p,V.ZERO).json())
+            if (trace.length()==0) { moving=false; record=null; return null }
         }
         if (!moving && stable>=2) previousStable=d
         status=when {
+            uncertain -> "ตรวจเพิ่ม • ระบุได้ ${current.size}/${d.balls.size} ลูก"
             moving -> "กำลังติดตาม • ${d.balls.size} ลูก"
             stable>=2 -> "หยุดนิ่ง • ${d.balls.size} ลูก"
             else -> "กำลังตรวจซ้ำ"
         }
         if (!moving) return null
+        if (uncertain || current.keys.any { it !in before }) lost=true
         for ((id,b) in before) if (id !in current) {
-            if (d.pockets.any { (it-b.p).length()<=b.radius*2.6 }) misses[id]=1
+            if (!uncertain && d.pockets.any { (it-b.p).length()<=b.radius*2.6 }) misses[id]=1
             else lost=true
         }
         for (id in misses.keys.toList()) {
-            if (id in current) { misses.remove(id); potted.remove(id); lost=true }
+            if (uncertain || id in current) { misses.remove(id); potted.remove(id); lost=true }
             else if (misses.compute(id) { _,v -> (v ?: 0)+1 }!!>=3) potted+=id
         }
         for ((id,b) in current) {
@@ -93,12 +105,19 @@ internal class PoolTracker(private val app: String, private val model: Model) {
             val velocity=(b.p-a.p)*(1000.0/dt)
             trace.put(Sample((ms-firstMs).toInt(),id,b.p,velocity).json())
         }
-        if (stable>=3 || ms-firstMs>25000 || trace.length()>5000) {
+        if (stable>=3 || ms-firstMs>25000 || trace.length()>2000) {
             record?.put("actual_results",PoolData.detection(d,f.w,f.h))
             previousStable=if (stable>=3) d else null
             return finish(stable<3)
         }
         return null
+    }
+
+    private fun sameTable(a: Bounds,b: Bounds): Boolean {
+        // The sampled edge can move by a pixel between compressed frames.
+        val t=maxOf(2,a.h/160)
+        return kotlin.math.abs(a.l-b.l)<=t && kotlin.math.abs(a.t-b.t)<=t &&
+            kotlin.math.abs(a.r-b.r)<=t && kotlin.math.abs(a.b-b.b)<=t
     }
 
     fun finish(interrupted: Boolean): JSONObject? {

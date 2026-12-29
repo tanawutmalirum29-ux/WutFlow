@@ -6,7 +6,9 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
-import com.wutflow.app.ReviewInbox
+import com.wutflow.app.VideoInbox
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import com.wutflow.app.sha256
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -17,15 +19,26 @@ class PoolUploadJob : JobService() {
     private var work: Future<*>?=null
     @Volatile private var active: JobParameters?=null
 
+    private var cancel=AtomicBoolean()
     override fun onStartJob(params: JobParameters): Boolean {
         active=params
+        val cancellation=AtomicBoolean()
+        cancel=cancellation
         work=worker.submit {
             val retry=runCatching {
                 PoolStore(applicationContext).use { db ->
                     for (i in 0..7) {
                         if (active!==params) break
                         val bytes=db.nextBatch() ?: return@use false
-                        if (ReviewInbox.send(bytes,pool=true)) db.received(bytes.sha256()) else break
+                        val key=bytes.sha256()
+                        val movie=File(noBackupFilesDir,"wp-$key.mp4")
+                        val text=bytes.decodeToString()
+                        val duration=PoolReplay.prepare(movie,text)
+                        val inbox=VideoInbox(applicationContext)
+                        inbox.submitReplay(movie,duration,text,cancellation)
+                        db.received(key)
+                        inbox.forgetReplay(key)
+                        movie.delete()
                     }
                     db.count("queued")>0
                 }
@@ -39,11 +52,13 @@ class PoolUploadJob : JobService() {
     private val mainHandler=android.os.Handler(android.os.Looper.getMainLooper())
     override fun onStopJob(params: JobParameters): Boolean {
         active=null
+        cancel.set(true)
         work?.cancel(true)
         return true
     }
     override fun onDestroy() {
         active=null
+        cancel.set(true)
         worker.shutdownNow()
         super.onDestroy()
     }

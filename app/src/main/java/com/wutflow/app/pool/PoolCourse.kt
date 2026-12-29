@@ -6,7 +6,7 @@ import kotlin.random.Random
 /** Original synthetic training environment. The reference coefficients and
  * integration frequency are independent of the learner. No device input. */
 internal object PracticeTable {
-    private val reference = Coefficients(2.24,.64,.82,.95,.12)
+    private val reference get() = Coefficients(2.24,.64,.82,.95,.12)
     fun run(start: List<Ball>,shot: Shot) = PoolPhysics.play(start,shot,reference,900)
 
     // A compact renderer for detector calibration and evidence. No captured pixels.
@@ -45,7 +45,7 @@ internal data class Experiment(val scenario: Scenario,val runs: List<Run>,val de
 internal object PoolCourse {
     val lessons = listOf("ตรวจโต๊ะและลูก","แรงกับความเร็ว","ระยะหยุด","ชนลูกเดียว","สะท้อนขอบ",
         "ชนต่อเนื่อง","สปิน","ตำแหน่งสุดท้าย","หลายจังหวะ","ทบทวนข้อผิดพลาด")
-    val baseline = Model("1.0.0",Coefficients())
+    val baseline get() = Model("1.0.0",Coefficients())
     // Use the largest recent error and under-sampled bins to choose the next setup.
     fun select(counts: List<Int>, errors: List<Double>): Int =
         counts.indices.maxBy { if (counts[it]==0) 100.0 else errors[it].coerceAtMost(3.0)+1/sqrt(counts[it].toDouble()) }
@@ -81,8 +81,8 @@ internal object PoolCourse {
             if (stage==9) Shot(rng.nextDouble(-170.0,170.0),.45+.09*bin) else null)
     }
 
-    fun measure(s: Scenario, model: Model): Experiment {
-        val detection=PoolVision.detect(PracticeTable.render(s.balls))
+    fun measure(s: Scenario, model: Model,inspectImage: Boolean=true): Experiment {
+        val detection=if (inspectImage) PoolVision.detect(PracticeTable.render(s.balls)) else null
         val hits=s.balls.count { b -> detection?.known?.singleOrNull { it.id==b.id }?.let {
             (it.p-b.p).length()<b.radius*.65 }==true }
         val predicted=PoolPhysics.play(s.balls,s.shot,model.k)

@@ -33,7 +33,7 @@ jobs:
             cases: generalProfiles profileTransfer poolSwitchAndRecovery
           - suite: overlay
             api: 35
-            cases: overlayPortraitLandscape
+            cases: overlayPortraitLandscape poolObservation
           - suite: capture
             api: 35
             cases: captureWithoutOverlay flowStudioOpens recordingWithGuides

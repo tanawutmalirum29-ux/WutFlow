@@ -102,6 +102,26 @@ class PoolCoreTest {
         assertThrows(IllegalArgumentException::class.java) { parseModel(model.json().put("game_id","hayday")) }
         val bytes=PoolData.batch(examples)
         assertEquals("pool",JSONObject(bytes.decodeToString()).getString("game_id"))
-        File("build/reports/wp").apply { mkdirs() }.resolve("simulator-test.json").writeBytes(bytes)
+        val directory=File("build/reports/wp").apply { mkdirs() }
+        directory.resolve("simulator-test.json").writeBytes(bytes)
+        val trace=PoolData.replayTrace(examples)
+        directory.resolve("replay.json").writeBytes(trace)
+        val frames=ReplayFrames(trace.decodeToString())
+        assertEquals(120,frames.count)
+        val frame=frames.frame(0)
+        assertEquals(ReplayFrames.HEIGHT,frame.h)
+        assertEquals(ReplayFrames.WIDTH,frame.w)
+        assertFalse(frames.frame(48).rgb.contentEquals(frames.frame(59).rgb))
+        System.getenv("WP_RGB")?.let { target ->
+            File(target).outputStream().buffered().use { output ->
+                repeat(frames.count) { n ->
+                    for (pixel in frames.frame(n).rgb) {
+                        output.write(pixel shr 16)
+                        output.write(pixel shr 8)
+                        output.write(pixel)
+                    }
+                }
+            }
+        }
     }
 }

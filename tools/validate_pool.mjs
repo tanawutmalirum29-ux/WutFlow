@@ -1,0 +1,128 @@
+// Pool records have a closed vocabulary. A confirmed crop, arbitrary metadata,
+// credentials, raw device screenshot or video can never become a pool batch.
+const version = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const colors = new Set([0x925b38,0x137f8a,0x101119,0xfafafa,0xf7d12a,0x274abb,
+  0xd42c37,0x803798,0xfa8124,0x249454,0x832e23,0x202020,0xffffff]);
+function check(ok) { if (!ok) throw Error('invalid pool batch'); }
+function fields(o,required,optional='') {
+  check(o && typeof o==='object' && !Array.isArray(o));
+  const keys=required.split(' '), allowed=new Set([...keys,...optional.split(' ').filter(Boolean)]);
+  check(keys.every(k=>Object.hasOwn(o,k)) && Object.keys(o).every(k=>allowed.has(k)));
+}
+function array(a,min,max=min) { check(Array.isArray(a) && a.length>=min && a.length<=max); return a; }
+function num(n,min=0,max=1) { check(Number.isFinite(n) && n>=min && n<=max); }
+function int(n,min,max) { check(Number.isSafeInteger(n)); num(n,min,max); }
+function numbers(a,size,min=0,max=1) { array(a,size).forEach(n=>num(n,min,max)); }
+function optional(o,names,min,max) {
+  for (const key of names.split(' ')) if (Object.hasOwn(o,key)) num(o[key],min,max);
+}
+function point(p) { numbers(p,2,-.12,1.12); }
+function observed(o) {
+  fields(o,'table holes balls confidence','cue_deg aim_deg contact power spin meter');
+  numbers(o.table,4);
+  array(o.holes,4,6).forEach(point);
+  array(o.balls,0,16).forEach(b=>{
+    array(b,5); int(b[0],-1,15); num(b[1]); num(b[2]); num(b[3],.01,.05); num(b[4]);
+  });
+  num(o.confidence);
+  optional(o,'cue_deg aim_deg',0,360);
+  optional(o,'power',0,1);
+  if (Object.hasOwn(o,'contact')) point(o.contact);
+  if (Object.hasOwn(o,'spin')) numbers(o.spin,2,-1,1);
+  if (Object.hasOwn(o,'meter')) numbers(o.meter,4);
+}
+function positions(a) {
+  array(a,1,16).forEach(b=>{
+    array(b,4); int(b[0],0,15); num(b[1],-.05,1.05); num(b[2],-.05,1.05); num(b[3],.01,.05);
+  });
+  check(new Set(a.map(b=>b[0])).size===a.length);
+}
+function path(a) {
+  let t=0;
+  array(a,1,10000).forEach(p=>{
+    array(p,6); int(p[0],t,60000); t=p[0]; int(p[1],0,15);
+    num(p[2],-.05,1.05); num(p[3],-.05,1.05);
+    num(p[4],-2500,2500); num(p[5],-2500,2500);
+  });
+}
+function potted(a) { array(a,0,16).forEach(n=>int(n,0,15)); }
+function trace(t) {
+  fields(t,'path end potted duration_ms stopped events');
+  path(t.path); positions(t.end); potted(t.potted);
+  int(t.duration_ms,0,16000); check(typeof t.stopped==='boolean');
+  array(t.events,0,2048).forEach(e=>{
+    numbers(e,10,-10,16000);
+    int(e[0],0,t.duration_ms); int(e[1],0,2); int(e[2],0,15); int(e[3],0,[15,3,5][e[1]]);
+  });
+}
+function screenshot(a) {
+  array(a,4,50000);
+  check(a[0]===324 && a[1]===180 && a.length%2===0);
+  let pixels=0;
+  for (let i=2;i<a.length;i+=2) {
+    int(a[i],1,58320); check(colors.has(a[i+1])); pixels+=a[i];
+  }
+  check(pixels===58320);
+}
+function report(r) {
+  fields(r,'total usable stage failed recommend_bin',
+    'last_failure detection_accuracy angle_deg power rail_deg final comparison');
+  for (const k of ['total','usable','failed']) int(r[k],0,2147483647);
+  int(r.stage,1,10); int(r.recommend_bin,0,3);
+  if (Object.hasOwn(r,'last_failure')) check(typeof r.last_failure==='string' && uuid.test(r.last_failure));
+  optional(r,'detection_accuracy',0,1);
+  optional(r,'angle_deg power rail_deg final',0,360);
+  if (Object.hasOwn(r,'comparison')) {
+    const c=r.comparison;
+    fields(c,'old new old_error new_error');
+    check([c.old,c.new].every(s=>typeof s==='string' && version.test(s)));
+    num(c.old_error,0,10); num(c.new_error,0,10);
+  }
+}
+function record(o) {
+  const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
+  if (o.source==='observation') {
+    fields(o,base+' potted','actual_results');
+    check(o.usable===false);
+    observed(o.observations);
+    if (Object.hasOwn(o,'actual_results')) observed(o.actual_results);
+    path(o.trajectories); potted(o.potted);
+  } else {
+    check(o.source==='simulator');
+    fields(o,base+' stage bin table holes hits expected screenshots errors passed','training_reports');
+    int(o.stage,1,10); int(o.bin,0,3);
+    numbers(o.table,4); array(o.holes,6).forEach(point);
+    int(o.expected,1,16); int(o.hits,0,o.expected);
+    if (o.observations!==null) observed(o.observations);
+    check(typeof o.passed==='boolean' && typeof o.usable==='boolean');
+    array(o.trajectories,1,2).forEach(s=>{
+      fields(s,'start shot predictions actual_results');
+      positions(s.start); numbers(s.shot,4,-360,360); num(s.shot[1]);
+      num(Math.hypot(s.shot[2],s.shot[3]),0,1.0001);
+      trace(s.predictions); trace(s.actual_results);
+    });
+    array(o.screenshots,2*o.trajectories.length).forEach(screenshot);
+    fields(o.errors,'final speed distance impacts pockets','angle_deg power rail_deg');
+    Object.values(o.errors).forEach(n=>num(n,0,4096));
+    if (Object.hasOwn(o,'training_reports')) report(o.training_reports);
+  }
+  check(['none','lesson','uncertain','events'].includes(o.failed_cases));
+  check(typeof o.id==='string' && uuid.test(o.id));
+  int(o.time_ms,1,9999999999999);
+  array(o.resolution,2).forEach(n=>int(n,1,4096));
+  const m=o.model_versions;
+  fields(m,'game_id schema version coefficients');
+  check(m.game_id==='pool' && m.schema===1 && [m.version,o.app_version].every(s=>typeof s==='string' && version.test(s)));
+  numbers(m.coefficients,5,0,3);
+}
+export function validatePool(raw) {
+  check(raw.length>0 && raw.length<=1_400_000);
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(raw);
+  const batch=JSON.parse(text);
+  fields(batch,'game_id schema confirmed records');
+  check(batch.schema===1 && batch.confirmed===true && batch.game_id==='pool');
+  array(batch.records,1,12).forEach(record);
+  check(new Set(batch.records.map(r=>r.id)).size===batch.records.length);
+  return text;
+}

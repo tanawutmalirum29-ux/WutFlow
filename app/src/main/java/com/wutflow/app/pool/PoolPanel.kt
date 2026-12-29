@@ -50,7 +50,7 @@ internal class PoolObserver(
                     next(when {
                         misses>=25 -> -1L
                         moving -> 55L
-                        d==null -> 175L
+                        d?.ready!=true -> 175L
                         else -> 350L
                     })
                 }, { next(-1L) })
@@ -278,6 +278,8 @@ internal class PoolPanel(
                     note("หลุม ${d.pockets.size}/6 • มั่นใจ ${(d.confidence*100).toInt()}%\n"+
                         d.balls.joinToString("  ") { "${it.number ?: "?"} (${(it.center.x/2).rounded()}, ${it.center.y.rounded()})" })
                     val u=d.ui
+                    if (!d.ready) note("? หมายถึงยังระบุลูกไม่ได้ • รอภาพเพิ่ม")
+                    note("วงสัมผัส ${u.contact?.xy() ?: "–"} • แถบแรง ${if (u.meter!=null || u.power!=null) "พบ" else "–"}")
                     note("คิว ${u.cueAngle ?: "–"}° • เล็ง ${u.aimAngle ?: "–"}°\nแรง ${u.power?.rounded() ?: "–"} • สปิน ${u.spin?.vector() ?: "–"}")
                 }
             }
@@ -310,7 +312,7 @@ internal class PoolPanel(
             Page.HISTORY -> note(history.joinToString("\n").ifEmpty { "ยังไม่มีประวัติ" })
             Page.SEND -> {
                 note(summary)
-                note("ยืนยันส่งเฉพาะข้อมูลตัวเลข เวลาทดลอง และภาพจากสนามจำลองที่มีอยู่ตอนนี้ ไปคลังส่วนตัว WutFlow-Learning ผ่านบริการรับข้อมูล ระบบจะลองใหม่เมื่อออนไลน์ ไม่ส่งภาพหน้าจอจริง")
+                note("ส่งตัวเลข เวลา ภาพจำลอง และคลิปเงียบที่สร้างจากตำแหน่งลูกในชุดนี้ไป WutFlow-Learning ผ่านคิวเดียวกับวิดีโอ Hay Day ลองใหม่เมื่อออนไลน์ ไม่ส่งภาพหน้าจอจริง")
                 action("ยืนยันส่งชุดนี้",confirmReady && lastId>0,true) {
                     val upTo=lastId
                     confirmReady=false

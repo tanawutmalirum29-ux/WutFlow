@@ -33,22 +33,6 @@ internal class ReviewInbox(context: Context) {
             val reply=JSONObject(body)
             reply.getBoolean("accepted") && reply.getString("sha256")==hash && reply.getString("status") in listOf("queued","stored")
         }.getOrDefault(false)
-        internal fun send(body:ByteArray,pool:Boolean=false):Boolean {
-            val hash=body.sha256()
-            val conn=(URL(if(pool) RELAY.removeSuffix("/submit")+"/pool/submit" else RELAY).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects=false;connectTimeout=12_000;readTimeout=15_000;requestMethod="POST"
-                setRequestProperty("User-Agent","WutFlow-review-relay");setRequestProperty("Accept","application/json")
-                setRequestProperty("Content-Type","application/json");setRequestProperty("Idempotency-Key",hash)
-                doOutput=true;setFixedLengthStreamingMode(body.size)
-            }
-            try {
-                conn.outputStream.use{it.write(body)}
-                val code=conn.responseCode
-                val reply=(if(code in 200..299)conn.inputStream else conn.errorStream)?.use{it.limited(4096)}?.decodeToString().orEmpty()
-                check(accepted(hash,code,reply)) { if(code==429)"คลังเต็มโควตาวันนี้ • เก็บในเครื่องไว้" else "คลังยังไม่รับข้อมูล (HTTP $code)" }
-                return true
-            } finally {conn.disconnect()}
-        }
     }
     fun enabled():Boolean=prefs.getBoolean("consent",false)
     fun setEnabled(value:Boolean) = synchronized(gate) { check(prefs.edit().putBoolean("consent",value).commit()) }
@@ -56,6 +40,22 @@ internal class ReviewInbox(context: Context) {
     fun count(rows:List<Personal>):Pair<Int,Int> {
         val approved=rows.filter{it.reviewedPhoto}
         return approved.size to approved.count{prefs.contains(receipt(it))}
+    }
+    private fun send(body:ByteArray):Boolean {
+        val hash=body.sha256()
+        val conn=(URL(RELAY).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects=false;connectTimeout=12_000;readTimeout=15_000;requestMethod="POST"
+            setRequestProperty("User-Agent","WutFlow-review-relay");setRequestProperty("Accept","application/json")
+            setRequestProperty("Content-Type","application/json");setRequestProperty("Idempotency-Key",hash)
+            doOutput=true;setFixedLengthStreamingMode(body.size)
+        }
+        try {
+            conn.outputStream.use{it.write(body)}
+            val code=conn.responseCode
+            val reply=(if(code in 200..299)conn.inputStream else conn.errorStream)?.use{it.limited(4096)}?.decodeToString().orEmpty()
+            check(accepted(hash,code,reply)) { if(code==429)"คลังเต็มโควตาวันนี้ • เก็บในเครื่องไว้" else "คลังยังไม่รับข้อมูล (HTTP $code)" }
+            return true
+        } finally {conn.disconnect()}
     }
     fun sync(rows:List<Personal>,key:ModelKey,version:String):Int = synchronized(gate) {
         if(!enabled())return 0

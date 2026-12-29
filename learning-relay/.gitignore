@@ -2,3 +2,6 @@ wrangler.toml
 .wrangler/
 .dev.vars*
 .env*
+
+/admin-token
+/video-spool/
