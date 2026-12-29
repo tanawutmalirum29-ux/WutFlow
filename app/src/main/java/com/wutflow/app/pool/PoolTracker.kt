@@ -1,0 +1,116 @@
+package com.wutflow.app.pool
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Read-only tracks use only measured positions and frame timestamps.
+ * A disappearing ball is unresolved unless it was seen entering a pocket. */
+internal class PoolTracker(private val app: String, private val model: Model) {
+    private var last: Detection?=null
+    private var lastMs=0L
+    private var stable=0
+    private var firstMs=0L
+    private var previousStable: Detection?=null
+    private var trace=JSONArray()
+    private var potted=mutableSetOf<Int>()
+    private var misses=mutableMapOf<Int,Int>()
+    private var lost=false
+    var moving=false
+        private set
+    var confirmed: Detection?=null
+        private set
+    var status="รอภาพโต๊ะ"
+        private set
+    private var record: JSONObject?=null
+    private var signature: Int?=null
+    private var cached: Detection?=null
+    private var retries=0
+    var evaluations=0
+        private set
+
+    fun feed(f: Pixels,ms: Long,wall: Long): JSONObject? {
+        val key=31*(31*f.w+f.h)+f.rgb.contentHashCode()
+        // Identical frames advance the rest timer without rerunning vision.
+        val d=if (key==signature) cached else PoolVision.detect(f).also {
+            cached=it; signature=key; evaluations++
+        }
+        if (d==null || !d.ready) {
+            confirmed=null
+            stable=0
+            retries++
+            status="หลักฐานไม่พอ • กำลังตรวจเพิ่ม"
+            if (retries>=3) {
+                last=null
+                previousStable=null
+                return finish(true)
+            }
+            return null
+        }
+        retries=0
+        val prior=last
+        val dt=ms-lastMs
+        val oldMs=lastMs
+        lastMs=ms
+        last=d
+        if (prior==null || dt !in 1..2000 || prior.table!=d.table) {
+            stable=0
+            confirmed=null
+            previousStable=null
+            status="กำลังยืนยันโต๊ะ"
+            return finish(true)
+        }
+        val before=prior.known.associateBy { it.id }
+        val current=d.known.associateBy { it.id }
+        val changed=current.any { (id,b) -> before[id]?.let { (it.p-b.p).length()>.005 } ?: true } ||
+            current.keys!=before.keys
+        stable=if (changed) 0 else stable+1
+        confirmed=if (stable>=2 || moving) d else null
+        if (!moving && changed && previousStable!=null) {
+            moving=true
+            firstMs=oldMs
+            val start=requireNotNull(previousStable)
+            record=PoolData.base(app,model,"observation",f.w,f.h,wall-dt)
+                .put("observations",PoolData.detection(start,f.w,f.h))
+            for (b in start.known) trace.put(Sample(0,b.id,b.p,V.ZERO).json())
+        }
+        if (!moving && stable>=2) previousStable=d
+        status=when {
+            moving -> "กำลังติดตาม • ${d.balls.size} ลูก"
+            stable>=2 -> "หยุดนิ่ง • ${d.balls.size} ลูก"
+            else -> "กำลังตรวจซ้ำ"
+        }
+        if (!moving) return null
+        for ((id,b) in before) if (id !in current) {
+            if (d.pockets.any { (it-b.p).length()<=b.radius*2.6 }) misses[id]=1
+            else lost=true
+        }
+        for (id in misses.keys.toList()) {
+            if (id in current) { misses.remove(id); potted.remove(id); lost=true }
+            else if (misses.compute(id) { _,v -> (v ?: 0)+1 }!!>=3) potted+=id
+        }
+        for ((id,b) in current) {
+            val a=before[id] ?: continue
+            val velocity=(b.p-a.p)*(1000.0/dt)
+            trace.put(Sample((ms-firstMs).toInt(),id,b.p,velocity).json())
+        }
+        if (stable>=3 || ms-firstMs>25000 || trace.length()>5000) {
+            record?.put("actual_results",PoolData.detection(d,f.w,f.h))
+            previousStable=if (stable>=3) d else null
+            return finish(stable<3)
+        }
+        return null
+    }
+
+    fun finish(interrupted: Boolean): JSONObject? {
+        val out=record?.put("trajectories",trace)?.put("potted",JSONArray(potted.toList()))
+            ?.put("failed_cases",if (lost || interrupted) "uncertain" else "none")
+            ?.put("usable",false)
+        trace=JSONArray()
+        moving=false
+        lost=false
+        potted.clear()
+        misses.clear()
+        record=null
+        return out
+    }
+}

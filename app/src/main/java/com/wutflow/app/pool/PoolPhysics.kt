@@ -1,0 +1,168 @@
+package com.wutflow.app.pool
+
+import kotlin.math.*
+
+/** Positions are in table heights (2 x 1) so distances and angles are isotropic.
+ * The wire format normalizes x by 2. Angles increase clockwise, +y down. */
+internal data class V(val x: Double, val y: Double) {
+    operator fun plus(b: V) = V(x+b.x, y+b.y)
+    operator fun minus(b: V) = V(x-b.x, y-b.y)
+    operator fun times(k: Double) = V(x*k, y*k)
+    infix fun dot(b: V) = x*b.x + y*b.y
+    fun length() = hypot(x,y)
+    fun unit() = if (length() < 1e-10) ZERO else this * (1/length())
+    fun normal() = V(-y,x)
+    fun degrees() = Math.toDegrees(atan2(y,x))
+    companion object {
+        val ZERO = V(0.0,0.0)
+        fun direction(degrees: Double) = Math.toRadians(degrees).let { V(cos(it),sin(it)) }
+    }
+}
+
+internal data class Ball(val id: Int, val p: V, val radius: Double = .025)
+internal data class Shot(val angle: Double, val power: Double, val spin: V = V.ZERO)
+internal data class Coefficients(
+    val speed: Double = 2.1, val drag: Double = .59, val cushion: Double = .78,
+    val restitution: Double = .91, val spin: Double = .095
+) {
+    fun values() = listOf(speed,drag,cushion,restitution,spin)
+    init {
+        require(speed in 1.0..3.0 && drag in .25..1.2 && cushion in .5..1.0 &&
+            restitution in .65..1.0 && spin in .0..0.25)
+    }
+}
+internal data class Sample(val ms: Int, val id: Int, val p: V, val v: V)
+internal enum class Impact { BALL, CUSHION, POCKET }
+internal data class Event(
+    val ms: Int, val kind: Impact, val id: Int, val other: Int, val contact: V,
+    val incoming: V, val outgoing: V
+)
+internal data class Trace(
+    val path: List<Sample>, val events: List<Event>, val end: List<Ball>,
+    val potted: Set<Int>, val duration: Int, val stopped: Boolean
+)
+
+internal object PoolPhysics {
+    val pockets = listOf(V(0.0,0.0), V(1.0,0.0), V(2.0,0.0), V(0.0,1.0), V(1.0,1.0), V(2.0,1.0))
+
+    fun ghost(cue: Ball, target: Ball, destination: V): V {
+        require((destination-target.p).length() > 0)
+        return target.p - (destination-target.p).unit() * (cue.radius+target.radius)
+    }
+
+    private class Body(val start: Ball) {
+        var p = start.p
+        var v = V.ZERO
+        var spin = V.ZERO
+        var down = false
+    }
+
+    /** A step travels less than half a radius even on a full-power break.
+     * Projection of overlaps prevents repeated impulses on separating pairs. */
+    fun play(initial: List<Ball>, shot: Shot, model: Coefficients,
+             hz: Int = 360, holes: List<V> = pockets): Trace {
+        require(initial.size in 1..16 && initial.map { it.id }.distinct().size == initial.size)
+        require(initial.all { it.id in 0..15 && it.p.x in 0.0..2.0 && it.p.y in 0.0..1.0 && it.radius in .014..0.04 })
+        require(shot.angle.isFinite() && shot.power in 0.0..1.0 && shot.spin.length() <= 1.00001)
+        require(hz in 240..1200 && holes.size == 6)
+        val bodies = initial.map { Body(it) }
+        val cue = bodies.single { it.start.id == 0 }
+        if (shot.power > 0) cue.v = V.direction(shot.angle) * (shot.power * model.speed)
+        cue.spin = shot.spin
+        val rate = max(hz, ceil(model.speed * 2 / initial.minOf { it.radius }).toInt())
+        val dt = 1.0 / rate
+        val path = mutableListOf<Sample>()
+        val events = mutableListOf<Event>()
+        var time = 0
+        fun sample(b: Body) { path += Sample(time,b.start.id,b.p,b.v) }
+        bodies.forEach(::sample)
+        var moving = bodies.any { it.v != V.ZERO }
+        var nextSample = 50
+        var tick = 0
+        while (moving && tick < rate*15) {
+            if (tick % 64 == 0 && Thread.currentThread().isInterrupted) throw InterruptedException()
+            time = (++tick * 1000.0/rate).roundToInt()
+            for (b in bodies) {
+                if (b.down || b.v == V.ZERO) continue
+                val v = b.v
+                val speed = v.length()
+                if (speed < 1e-9) { b.v = V.ZERO; sample(b); continue }
+                val loss = model.drag * (1 - .16*b.spin.y) * dt
+                val next = max(0.0,speed-loss)
+                b.p += v * (dt * (speed+next)/(2*speed))
+                b.v = if (next == 0.0) V.ZERO else
+                    (v + v.normal() * (model.spin*b.spin.x*dt)).unit() * next
+                b.spin *= exp(-1.25*dt)
+                val r = b.start.radius
+                val hole = holes.indexOfFirst {
+                    val d = b.p-it
+                    (d dot d) <= (r*1.92).pow(2)
+                }
+                if (hole >= 0) {
+                    b.down = true
+                    b.v = V.ZERO
+                    events += Event(time,Impact.POCKET,b.start.id,hole,b.p,v,b.v)
+                    sample(b)
+                    continue
+                }
+                fun bounce(n: V, depth: Double, edge: Int) {
+                    if (depth <= 0) return
+                    b.p += n*depth
+                    val before = b.v
+                    val vn = before dot n
+                    if (vn >= 0) return
+                    val tangent = n.normal()
+                    val reflected = before - n*((1+model.cushion)*vn) +
+                        tangent*(b.spin.x * model.spin * abs(vn))
+                    b.v = reflected.unit() * min(reflected.length(),before.length())
+                    b.spin *= .65
+                    events += Event(time,Impact.CUSHION,b.start.id,edge,b.p-n*r,before,b.v)
+                    sample(b)
+                }
+                if (b.p.x < r) bounce(V(1.0,0.0),r-b.p.x,0)
+                if (b.p.x > 2-r) bounce(V(-1.0,0.0),b.p.x+r-2,1)
+                if (b.p.y < r) bounce(V(0.0,1.0),r-b.p.y,2)
+                if (b.p.y > 1-r) bounce(V(0.0,-1.0),b.p.y+r-1,3)
+                if (b.v == V.ZERO) sample(b)
+            }
+            for (i in bodies.indices) {
+                val a = bodies[i]
+                if (a.down) continue
+                for (j in i+1 until bodies.size) {
+                    val b = bodies[j]
+                    if (b.down || (a.v == V.ZERO && b.v == V.ZERO)) continue
+                    val radii = a.start.radius + b.start.radius
+                    if (abs(a.p.x-b.p.x) > radii || abs(a.p.y-b.p.y) > radii) continue
+                    val d = b.p-a.p
+                    val dist = d.length()
+                    if (dist > radii || dist < 1e-10) continue
+                    val n = d * (1/dist)
+                    val separate = n*((radii-dist)*.5)
+                    a.p -= separate
+                    b.p += separate
+                    val closing = (a.v-b.v) dot n
+                    if (closing <= 1e-7) continue
+                    val before = a.v
+                    val impulse = n * ((1+model.restitution)*closing*.5)
+                    a.v -= impulse
+                    b.v += impulse
+                    // Follow/draw consumes remaining spin at object contact.
+                    if (a === cue || b === cue) {
+                        cue.v += n * (if (a === cue) 1.0 else -1.0) * (model.spin*cue.spin.y*closing)
+                        cue.spin *= .35
+                    }
+                    events += Event(time,Impact.BALL,a.start.id,b.start.id,a.p+n*a.start.radius,before,a.v)
+                    sample(a)
+                    sample(b)
+                }
+            }
+            moving = bodies.any { it.v != V.ZERO }
+            if (time >= nextSample) {
+                for (b in bodies) if (!b.down && b.v != V.ZERO) sample(b)
+                nextSample += 50
+            }
+        }
+        return Trace(path,events,bodies.map { it.start.copy(p=it.p) },
+            bodies.filter { it.down }.mapTo(mutableSetOf()) { it.start.id },time,!moving)
+    }
+}

@@ -1,0 +1,147 @@
+package com.wutflow.app.pool
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.wutflow.app.BuildConfig
+import com.wutflow.app.sha256
+import org.json.JSONObject
+
+/** Only a completed simulation advances the seed. Process death during a
+ * calculation leaves the previous checkpoint ready to replay. */
+internal class PoolStore(context: Context) :
+    SQLiteOpenHelper(context.applicationContext,"pool.db",null,1) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE state (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execSQL("""CREATE TABLE records (
+            seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, summary TEXT NOT NULL,
+            payload TEXT NOT NULL, sharing TEXT NOT NULL DEFAULT 'local', batch TEXT)""")
+        db.execSQL("CREATE INDEX waiting ON records(sharing,seq)")
+        db.execSQL("CREATE TABLE outbox (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase,oldVersion: Int,newVersion: Int) =
+        error("Unsupported WP storage version")
+
+    private fun <T> transaction(work: (SQLiteDatabase)->T): T {
+        val db=writableDatabase
+        db.beginTransaction()
+        try { return work(db).also { db.setTransactionSuccessful() } }
+        finally { db.endTransaction() }
+    }
+    private fun read(key: String): JSONObject? =
+        readableDatabase.rawQuery("SELECT value FROM state WHERE name=?",arrayOf(key)).use {
+            if (it.moveToFirst()) JSONObject(it.getString(0)) else null
+        }
+    private fun write(key: String,value: JSONObject) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO state VALUES(?,?)",arrayOf(key,value.toString()))
+    }
+
+    fun model()=read("current")?.let(::parseModel) ?: PoolCourse.baseline
+    fun progress()=Progress(read("progress") ?: JSONObject())
+    fun comparison()=read("comparison")
+    fun history()=readableDatabase.rawQuery(
+        "SELECT summary FROM records ORDER BY seq DESC LIMIT 12",null).use {
+        buildList { while (it.moveToNext()) add(it.getString(0)) }
+    }
+    fun count(status: String)=readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM records WHERE sharing=?",arrayOf(status)).use { it.moveToFirst(); it.getInt(0) }
+
+    private fun add(item: JSONObject,summary: String) {
+        val payload=item.toString()
+        check(payload.toByteArray().size<=1_350_000)
+        writableDatabase.execSQL("INSERT INTO records(id,summary,payload) VALUES(?,?,?)",
+            arrayOf(item.getString("id"),summary,payload))
+    }
+
+    fun saveObserved(record: JSONObject) {
+        add(record,"ภาพจริง • ${record.getJSONArray("trajectories").length()} จุด • "+
+            if (record.getString("failed_cases")=="none") "หยุดแล้ว" else "ข้อมูลไม่ครบ")
+    }
+
+    fun experiment(learn: Boolean): Pair<Experiment,JSONObject> {
+        val model=model()
+        val p=progress()
+        val bin=p.bin()
+        val time=System.currentTimeMillis()
+        val e=PoolCourse.measure(p.scenario(bin),model)
+        val record=PoolData.record(BuildConfig.VERSION_NAME,model,p.stage,bin,e,time)
+        val stage=p.stage
+        p.accept(record)
+        val summary="#${p.total} • ขั้น $stage • Δ ${e.errors.final.rounded()} • "+
+            if (record.getBoolean("passed")) "ผ่าน" else "ทบทวน"
+        val estimate=if (learn && record.getBoolean("usable"))
+            PoolLearning.estimate(e.runs.first(),model.k) else null
+        val next=estimate?.let { Model("1.0.${p.total}",it) }
+        val scores=next?.let { PoolLearning.approve(model,it) }
+        val report=p.report()
+        transaction {
+            check(progress().total+1==p.total && model()==model)
+            if (next!=null && scores!=null) activate(model,next,scores)
+            comparison()?.let { report.put("comparison",it) }
+            record.put("training_reports",report)
+            add(record,summary)
+            write("progress",p.state)
+        }
+        return e to report
+    }
+
+    private fun activate(before: Model,after: Model,scores: Pair<Score,Score>) {
+        write("previous",before.json())
+        write("current",after.json())
+        write("comparison",JSONObject().put("old",before.version).put("new",after.version)
+            .put("old_error",scores.first.final.rounded()).put("new_error",scores.second.final.rounded()))
+    }
+
+    fun install(new: Model): Boolean {
+        val old=model()
+        val scores=PoolLearning.approve(old,new) ?: return false
+        return transaction {
+            if (model()!=old) false else { activate(old,new,scores); true }
+        }
+    }
+
+    fun rollback()=transaction { db ->
+        val previous=read("previous") ?: return@transaction false
+        parseModel(previous)
+        write("current",previous)
+        db.execSQL("DELETE FROM state WHERE name IN ('previous','comparison')")
+        true
+    }
+
+    // One explicit confirmation applies only to records visible at that time.
+    fun lastId()=readableDatabase.rawQuery("SELECT MAX(seq) FROM records",null).use {
+        it.moveToFirst(); it.getLong(0)
+    }
+    fun confirm(upTo: Long) {
+        writableDatabase.execSQL("UPDATE records SET sharing='queued' WHERE sharing='local' AND seq<=?",arrayOf(upTo))
+    }
+
+    /** Freeze exact bytes before opening the socket. Later records cannot
+     * change the idempotency key after a timeout or a process restart. */
+    fun nextBatch(): ByteArray? = transaction { db ->
+        db.rawQuery("SELECT bytes FROM outbox LIMIT 1",null).use {
+            if (it.moveToFirst()) return@transaction it.getBlob(0)
+        }
+        val items=mutableListOf<JSONObject>()
+        var bytes=0
+        db.rawQuery("SELECT payload FROM records WHERE sharing='queued' ORDER BY seq LIMIT 12",null).use {
+            while (it.moveToNext()) {
+                val text=it.getString(0)
+                bytes+=text.toByteArray().size
+                if (bytes>1_360_000) break
+                items+=JSONObject(text)
+            }
+        }
+        if (items.isEmpty()) return@transaction null
+        val payload=PoolData.batch(items)
+        val digest=payload.sha256()
+        db.execSQL("INSERT INTO outbox VALUES(?,?)",arrayOf(digest,payload))
+        for (item in items) db.execSQL("UPDATE records SET batch=? WHERE id=?",arrayOf(digest,item.getString("id")))
+        payload
+    }
+
+    fun received(hash: String)=transaction { db ->
+        db.execSQL("UPDATE records SET sharing='received' WHERE batch=?",arrayOf(hash))
+        db.execSQL("DELETE FROM outbox WHERE digest=?",arrayOf(hash))
+    }
+}

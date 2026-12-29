@@ -258,6 +258,52 @@ class PrototypeDeviceTest {
         } finally { baseline.recycle() }
     }
 
+    @Test fun poolSwitchAndRecovery() {
+        try {
+            device.setOrientationNatural()
+            main(debug=false)
+            assertTrue(eventually(30_000) { VisionBrain.state!=null })
+            click("8 Ball Pool • WP")
+            findText("เปิดหน้าต่าง WP")
+            assertNull(VisionBrain.state)
+            click("เปิดหน้าต่าง WP")
+            requireNotNull(device.wait(Until.findObject(By.descContains("WP เปิดแผงควบคุม")),12_000)).click()
+            click("เปิด AI")
+            click("ทดลองในสนามฝึก")
+            assertTrue(device.wait(Until.hasObject(By.textStartsWith("ฝึก #")),15_000))
+            shot("wp-practice")
+            click("หยุดฝึก")
+            panelHandle().click()
+            assertFalse(ScreenCaptureService.active)
+            click("Hay Day • WF")
+            assertTrue(eventually(30_000) { VisionBrain.state!=null && !FloatingOverlayService.isRunning() })
+            findText("เปิด W และเข้าเกม")
+            click("8 Ball Pool • WP")
+            findText("เปิดหน้าต่าง WP")
+            assertNull(VisionBrain.state)
+            val bytes=com.wutflow.app.pool.PoolStore(context).use { db ->
+                val count=db.progress().total
+                assertTrue(count>0)
+                assertEquals(count,db.count("local"))
+                assertNull(db.nextBatch())
+                db.confirm(db.lastId())
+                requireNotNull(db.nextBatch())
+            }
+            com.wutflow.app.pool.PoolStore(context).use { db ->
+                assertArrayEquals(bytes,db.nextBatch())
+                db.experiment(false)
+                assertArrayEquals(bytes,db.nextBatch())
+                db.received(bytes.sha256())
+                assertEquals(1,db.count("local"))
+                assertNull(db.nextBatch())
+            }
+            shot("wp-home")
+        } finally {
+            instrumentation.runOnMainSync { FloatingOverlayService.stop(context) }
+            device.unfreezeRotation()
+        }
+    }
+
     @Test fun generalProfiles() {
         try {
             verifyUpdateHandoff()

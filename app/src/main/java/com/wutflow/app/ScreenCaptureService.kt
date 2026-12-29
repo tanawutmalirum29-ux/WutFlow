@@ -39,6 +39,7 @@ class CaptureConsentActivity : Activity() {
         private const val WRITE_MOVIE = 419
         const val EXTRA_FROM_OVERLAY = "wutflow.capture.fromOverlay"
         const val EXTRA_TEACH = "wutflow.capture.teach"
+        const val EXTRA_POOL = "wutflow.capture.pool"
         const val EXTRA_HARVEST = "wutflow.capture.harvest"
         const val EXTRA_DEBUG_CAPTURE = "wutflow.capture.debug"
     }
@@ -77,6 +78,12 @@ class CaptureConsentActivity : Activity() {
         val debug = intent.getBooleanExtra(EXTRA_DEBUG_CAPTURE,false)
         val live = intent.getBooleanExtra(EXTRA_HARVEST,false)
         val teaching = intent.getBooleanExtra(EXTRA_TEACH,false)
+        val pool=intent.getBooleanExtra(EXTRA_POOL,false)
+        if (pool && (debug || teaching || live || !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) ||
+                FloatingOverlayService.poolObserver()==null || ScreenCaptureService.active)) {
+            closeConsent()
+            return
+        }
         if (teaching && (debug || live || !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) ||
                 FloatingOverlayService.liveTeacher() == null)) {
             closeConsent()
@@ -93,12 +100,13 @@ class CaptureConsentActivity : Activity() {
             return
         }
         val mode = when {
+            pool -> CaptureMode.POOL
             teaching -> CaptureMode.TEACH
             live -> CaptureMode.HARVEST
             debug -> CaptureMode.DEBUG
             else -> CaptureMode.NORMAL
         }
-        if (!live && ScreenCaptureService.requestShot(this,mode)) {
+        if (!live && !pool && ScreenCaptureService.requestShot(this,mode)) {
             closeConsent()
             return
         }
@@ -205,7 +213,7 @@ class ScreenCaptureService : Service() {
         @Volatile private var sessionReady = false
         val active: Boolean get() = sessionReady
         fun requestShot(context: Context, mode: CaptureMode = CaptureMode.NORMAL): Boolean {
-            if (!sessionReady || mode == CaptureMode.HARVEST) return false
+            if (!sessionReady || mode == CaptureMode.HARVEST || mode == CaptureMode.POOL) return false
             if (mode == CaptureMode.TEACH && FloatingOverlayService.liveTeacher() == null) return false
             val token = lease.reserve(mode)
             if (token == null) {
@@ -254,6 +262,25 @@ class ScreenCaptureService : Service() {
     private var leaseToken = 0L
     private var captureMode = CaptureMode.NORMAL
     private var runner: HarvestRunner? = null
+    private var poolObserver: com.wutflow.app.pool.PoolObserver?=null
+    private val poolTimeout=Runnable { fail("ไม่พบเฟรมใหม่ • หยุดสังเกต") }
+    private val poolFrame=object : Runnable {
+        override fun run() {
+            if (cancelled || destroyed) return
+            if (poolObserver==null || poolObserver!==FloatingOverlayService.poolObserver()) {
+                fail("หยุดสังเกตแล้ว")
+                return
+            }
+            if (FloatingOverlayService.poolPaused()) {
+                main.postDelayed(this,250)
+                return
+            }
+            received=false
+            blankFrames=0
+            main.postDelayed(poolTimeout,4000)
+            beginFrame()
+        }
+    }
     private var teacher: LiveTeacher? = null
     private var teachSequence = 0L
     private var liveRequest: HarvestRequest? = null
@@ -321,6 +348,13 @@ class ScreenCaptureService : Service() {
         }
         leaseToken = token
         captureMode = mode
+        if (mode==CaptureMode.POOL) {
+            poolObserver=FloatingOverlayService.poolObserver()
+            if (poolObserver==null) {
+                fail("ยกเลิกการสังเกตแล้ว")
+                return START_NOT_STICKY
+            }
+        }
         if (mode == CaptureMode.TEACH) {
             teacher = FloatingOverlayService.liveTeacher()
             if (teacher == null) {
@@ -379,7 +413,10 @@ class ScreenCaptureService : Service() {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,null,null)
             check(display != null)
             sessionReady = true
-            if (mode == CaptureMode.TEACH) beginTeaching()
+            if (mode==CaptureMode.POOL) {
+                FloatingOverlayService.restoreAfterCapture(this)
+                main.postDelayed(poolFrame,500)
+            } else if (mode == CaptureMode.TEACH) beginTeaching()
             else if (mode == CaptureMode.HARVEST) {
                 val request = requireNotNull(liveRequest)
                 val live = HarvestRunner(applicationContext,request, {
@@ -455,7 +492,7 @@ class ScreenCaptureService : Service() {
         sourceHeight = d.heightPixels
         val limit = when (captureMode) {
             CaptureMode.HARVEST -> if(liveRequest?.mode==HarvestMode.SCAN)640.0 else 1024.0
-            CaptureMode.TEACH -> 1024.0
+            CaptureMode.POOL, CaptureMode.TEACH -> 1024.0
             else -> 2560.0
         }
         val ratio = min(1.0,limit/max(d.widthPixels,d.heightPixels))
@@ -499,7 +536,7 @@ class ScreenCaptureService : Service() {
         var bitmap: Bitmap? = null
         var readFailed = false
         try {
-            if ((captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH) && image.timestamp > 0) {
+            if ((captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH || captureMode==CaptureMode.POOL) && image.timestamp > 0) {
                 if (image.timestamp <= lastLiveStamp) return
                 lastLiveStamp = image.timestamp
             }
@@ -532,6 +569,30 @@ class ScreenCaptureService : Service() {
         if(cancelled) { frame.recycle(); return }
         received = true
         detachReader()
+        if (captureMode==CaptureMode.POOL) {
+            main.removeCallbacks(poolTimeout)
+            val observer=poolObserver
+            if (observer==null || observer!==FloatingOverlayService.poolObserver()) {
+                frame.recycle()
+                fail("หยุดสังเกตแล้ว")
+            } else if (FloatingOverlayService.poolPaused()) {
+                frame.recycle()
+                main.postDelayed(poolFrame,250)
+            } else {
+                val stamp=if (lastLiveStamp>0) lastLiveStamp/1_000_000 else android.os.SystemClock.elapsedRealtime()
+                observer.receive(frame,stamp) { delay ->
+                    if (!cancelled && !destroyed) {
+                        if (delay<0) fail("อ่านโต๊ะไม่ชัด • หยุดสังเกต")
+                        else {
+                            val warm=Build.VERSION.SDK_INT>=29 &&
+                                (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0)>=PowerManager.THERMAL_STATUS_MODERATE
+                            main.postDelayed(poolFrame,if (warm) delay*3 else delay)
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (captureMode == CaptureMode.TEACH) {
             val owner = teacher
             if (owner != null && owner === FloatingOverlayService.liveTeacher() && owner.awaitingFrame)
@@ -649,6 +710,7 @@ class ScreenCaptureService : Service() {
         val notification = Notification.Builder(this,CHANNEL)
             .setContentTitle("WutFlow • Screen Capture")
             .setContentText(when (captureMode) {
+                CaptureMode.POOL -> "WP • อ่านภาพโต๊ะ • แตะหยุดเพื่อปิด"
                 CaptureMode.TEACH -> "สอน AI สด • อ่านหน้าจอเมื่อสั่งให้ทาย"
                 CaptureMode.HARVEST -> if (liveRequest?.record == true) "● อัดหน้าจอพร้อมกรอบ AI • แตะหยุดเพื่อบันทึก"
                     else "กำลังตรวจภาพแปลง • แตะหยุดเพื่อปิด"
@@ -668,7 +730,7 @@ class ScreenCaptureService : Service() {
     }
     private fun shotFailed(message: String) {
         if(cancelled || leaseToken == 0L || writing) return
-        if (captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH) { fail(message); return }
+        if (captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH || captureMode==CaptureMode.POOL) { fail(message); return }
         CaptureStore.setStatus(this,message)
         Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
         finishShot()
@@ -709,6 +771,8 @@ class ScreenCaptureService : Service() {
         releaseProjection()
         if (lease.releaseActive(leaseToken)) FloatingOverlayService.restoreAfterCapture(this)
         leaseToken = 0L
+        poolObserver?.let { FloatingOverlayService.poolEnded(it,endStatus) }
+        poolObserver=null
         liveRequest?.let { FloatingOverlayService.harvestEnded(it,endStatus) }
         teacher?.let { FloatingOverlayService.teachingEnded(it) }
         teacher = null

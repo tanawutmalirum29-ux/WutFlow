@@ -41,18 +41,34 @@ internal object VisionBrain {
         private set
     private var next = 0L
 
+    fun unload(done: ()->Unit) {
+        worker.execute {
+            try {
+                synchronized(lock) {
+                    val release=state?.release
+                    state=null
+                    next=0L
+                    release?.close()
+                }
+            } finally { done() }
+        }
+    }
+
+    private fun selected(app: Context) = !GameSession.switching && Game.selected(app)==Game.HAYDAY
+
     fun refresh(context: Context) {
         val app = context.applicationContext
-        worker.execute { runCatching { load(app) } }
+        worker.execute { if (selected(app)) runCatching { load(app) } }
     }
 
     fun <T> task(context: Context, work: (Context,VisionState)->T, done: (Result<T>)->Unit) {
         val app = context.applicationContext
-        worker.execute { done(runCatching { work(app,state ?: load(app)) }) }
+        worker.execute { done(runCatching { check(selected(app)); work(app,state ?: load(app)) }) }
     }
 
     fun load(app: Context, rebuild: Boolean = false, version: String? = null,
              download: Boolean = false, remove: Boolean = false): VisionState {
+        check(selected(app))
         val releases = VisionReleases(app)
         val old = state?.release
         val target = version ?: old?.version ?: releases.current
@@ -74,6 +90,7 @@ internal object VisionBrain {
             // If they cannot be allocated, the primary interpreter remains available.
             if(old !== active)active.screenPool
             synchronized(lock) {
+                check(selected(app))
                 state = snapshot
                 if (old !== active) old?.close()
             }

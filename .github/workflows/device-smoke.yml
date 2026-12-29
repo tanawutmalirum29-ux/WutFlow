@@ -30,7 +30,7 @@ jobs:
         include:
           - suite: profiles
             api: 35
-            cases: generalProfiles profileTransfer
+            cases: generalProfiles profileTransfer poolSwitchAndRecovery
           - suite: overlay
             api: 35
             cases: overlayPortraitLandscape
