@@ -86,7 +86,7 @@ class FloatingOverlayService : Service() {
     private fun refreshPlantingButton() {
         val work = harvest ?: return
         val status = work.wakeAt?.let { plantingTime(it - System.currentTimeMillis()) } ?: work.progress.orEmpty()
-        plantingButton?.text = (work.plotNumber?.let { tr("แปลง ", "Plot ") + it } ?: "W") + "\n" + status
+        plantingButton?.text = (if (work.record) "● " else "") + (work.plotNumber?.let { tr("แปลง ", "Plot ") + it } ?: "W") + "\n" + status
     }
     private fun plantingPower(on: Boolean) {
         if (!on) {
@@ -95,7 +95,7 @@ class FloatingOverlayService : Service() {
         }
         val points = VisionBrain.farmTemplate().points.filter { it.field }
         if (!planting.ready || planting.failed || points.none { planting.plan(it).active }) {
-            result = tr("แตะการปลูกแล้วเปิดแปลงที่ต้องการก่อน", "Enable a plot under Planting first")
+            result = tr("เพิ่มพืชและเปิดแปลงที่ต้องการก่อน", "Add crops and enable at least one plot")
             showOverlay()
             return
         }
@@ -597,6 +597,7 @@ class FloatingOverlayService : Service() {
                 showOverlay()
             }
         }.apply {
+            if (harvest?.record == true) text = "● " + text
             textSize = if (running) 13f else 23f
             background = ui.shape(if (running) red else ink, 40,
                 if (running) OverlayPanelViews.CORAL else OverlayPanelViews.ACCENT)
@@ -635,7 +636,8 @@ class FloatingOverlayService : Service() {
         }
         if (result != null) { showOverlay(); return }
         harvest = HarvestRequest(HarvestArea.screen, thai, mode, preferences.getBoolean("wheat_harvest",true),preferences.getBoolean("wheat_plant",true),preferences.getString("wheat_plot",null),
-            if (mode == HarvestMode.PLANTING) planting else null).apply {
+            if (mode == HarvestMode.PLANTING) planting else null,
+            record = !debugMode && preferences.getBoolean("record_game",false)).apply {
             if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin() else progress=tr("หาแปลง","Find bed")
         }
         expanded = false
@@ -693,8 +695,41 @@ class FloatingOverlayService : Service() {
             .withIcon(R.drawable.ic_ai).apply { isEnabled = !aiBusy })
     }
 
+    private fun recordingControls(content: LinearLayout) {
+        if (debugMode || harvest != null) return
+        val checked = preferences.getBoolean("record_game", false)
+        val toggle = android.widget.CheckBox(overlayContext).apply {
+            text = tr("อัดหน้าจอเมื่อเริ่มฟังก์ชัน", "Record screen on start")
+            textSize = 14f
+            minHeight = dp(48)
+            setTextColor(cream)
+            buttonTintList = android.content.res.ColorStateList.valueOf(OverlayPanelViews.ACCENT)
+            isChecked = checked
+            setOnCheckedChangeListener { _, value ->
+                preferences.edit().putBoolean("record_game", value).apply()
+                showOverlay()
+            }
+        }
+        content.line(toggle)
+        if (checked) content.note(tr("อัดทั้งจอพร้อมกรอบสแกน • ไม่มีเสียง • หยุดเมื่อออกจากเกม",
+            "Full screen with AI guides • silent • stops on leaving the game"))
+        GameRecording.last(this)?.let { uri ->
+            content.line(button(tr("แชร์วิดีโอล่าสุด","Share last video"), muted) {
+                try {
+                    contentResolver.openFileDescriptor(uri,"r")?.close() ?: error("Video missing")
+                    expanded = false
+                    showOverlay()
+                    startActivity(GameRecording.chooser(uri, tr("แชร์วิดีโอ WutFlow","Share WutFlow video")))
+                } catch (_: Exception) {
+                    Toast.makeText(this,tr("ไม่พบวิดีโอหรือแอปแชร์","Video or sharing app unavailable"),Toast.LENGTH_LONG).show()
+                }
+            })
+        }
+    }
+
     private fun buildScanPage(content: LinearLayout) {
         scanAction(content)
+        recordingControls(content)
         teachAction(content)
         content.line(button(tr("ผังมาตรฐาน / ส่งออกข้อมูล","Standard layout / export"), muted) {
             openOwn(LayoutMemoryActivity::class.java)
@@ -741,6 +776,7 @@ class FloatingOverlayService : Service() {
                 content.line(button(tr("เริ่ม","Start"),OverlayPanelViews.ACCENT){
                     startHarvest(HarvestMode.WHEAT_LOOP)
                 }.withIcon(R.drawable.ic_play).apply{isEnabled=(reap||sow)&&selected!=null&&harvest==null})
+                recordingControls(content)
                 content.note(tr("กรอบฟ้า = จุดอ้างอิง • เหลือง = แปลงที่พบ • เขียว = แปลงที่เลือก • ลูกศร = ทิศลากจอ","Blue = landmark • Gold = detected bed • Green = selected bed • Arrow = drag direction"))
                 if(!HarvestAccess.connected)content.line(button(tr("ตั้งค่าสิทธิ์","Permissions"),muted){openMain()})
             }
@@ -750,6 +786,7 @@ class FloatingOverlayService : Service() {
                     menu.edit(OverlayEditor.HARVEST)
                     showOverlay()
                 })
+                recordingControls(content)
             }
         }
     }
@@ -1169,11 +1206,17 @@ class FloatingOverlayService : Service() {
             service.result = listOfNotNull(reason ?: service.tr("หยุดแล้ว", "Stopped"), request.focus).joinToString("\n")
             service.showOverlay()
         }
+        internal fun movieSaved() {
+            active?.takeIf { !it.stopping && it.harvest == null && it.expanded && !it.debugMode &&
+                it.menu.editor == null && it.menu.topic in setOf(OverlayTopic.GAME_FEATURES, OverlayTopic.SCAN) }
+                ?.showOverlay()
+        }
+
         internal fun wheatProgress(request:HarvestRequest,message:String){
             active?.takeIf{!it.stopping && it.harvest===request && request.mode!=HarvestMode.SCAN}?.apply{
                 request.progress=message
                 if (request.mode == HarvestMode.PLANTING) refreshPlantingButton()
-                if(!expanded)(currentView as? android.widget.Button)?.text="■\n"+message
+                if(!expanded)(currentView as? android.widget.Button)?.text=(if (request.record) "● " else "")+"■\n"+message
             }
         }
         internal fun wheatFrame(request:HarvestRequest,guide:WheatGuide,fw:Int,fh:Int,dw:Int,dh:Int){

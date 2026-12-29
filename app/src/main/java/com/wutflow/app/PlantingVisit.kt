@@ -105,7 +105,7 @@ internal class PlantingVisit(
         val reading = search.observe(f, mask, matches, beds, picker) { emptyList() }
         when (reading.status) {
             WheatSearch.Status.WRONG_WAY, WheatSearch.Status.PICKER_BLOCKED -> return fail(PlotPhase.LOST, now, true)
-            WheatSearch.Status.LIMIT, WheatSearch.Status.NO_MOTION -> return fail(PlotPhase.LOST, now)
+            WheatSearch.Status.LIMIT, WheatSearch.Status.NO_MOTION -> return fail(PlotPhase.POSITION, now)
             else -> Unit
         }
         if (reading.step != WheatMapNavigator.Step.WaitForCrop) {

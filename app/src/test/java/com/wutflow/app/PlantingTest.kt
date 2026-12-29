@@ -23,8 +23,8 @@ class PlantingTest {
         assertEquals(1, two.completed)
         assertEquals(1, two.empty(126_000).completed)
         val reloaded = PlotCodec.decode(PlotCodec.encode(two))
-        assertEquals(two, reloaded)
-        val next = reloaded.growing(130_500, 130_000).empty(252_000)
+        assertEquals(plan(1).edit(rotation), reloaded)
+        val next = two.growing(130_500, 130_000).empty(252_000)
         assertEquals(2, next.index)
         assertEquals(Crop.CORN, next.crop)
         val reordered = rotation.copy(crops = rotation.crops.reversed())
@@ -33,7 +33,7 @@ class PlantingTest {
         assertEquals("00:00", plantingTime(-1))
     }
 
-    @Test fun editsSurviveRestartAndApplyOnlyAfterVerifiedHarvest() {
+    @Test fun restartTakesLatestSettingsWhileThisSessionHonoursPendingEdits() {
         val original = plan(2, Crop.SOYBEAN).growing(1_000, 900)
         val pending = original.edit(rotation)
         assertEquals(original.crop, pending.crop)
@@ -41,8 +41,8 @@ class PlantingTest {
         assertEquals(Crop.WHEAT, pending.nextCrop)
         val interrupted = pending.mature(1_202_000, .96).copy(phase = PlotPhase.HARVESTING)
         val reloaded = PlotCodec.decode(PlotCodec.encode(interrupted))
-        assertEquals(interrupted, reloaded)
-        val bad = reloaded.failed(PlotPhase.STORAGE, 1_204_000)
+        assertEquals(plan(2).edit(rotation), reloaded)
+        val bad = interrupted.failed(PlotPhase.STORAGE, 1_204_000)
         assertFalse(bad.active)
         assertEquals(Crop.SOYBEAN.inField, bad.current)
         assertEquals(0L, bad.completed)
@@ -79,7 +79,7 @@ class PlantingTest {
                 .growing(5000, 4500).mature(6000, .98, observed)
             assertEquals(0L, p.due)
             assertEquals(wanted, p.nextCrop)
-            val checkpoint = PlotCodec.decode(PlotCodec.encode(p.copy(phase = PlotPhase.HARVESTING)))
+            val checkpoint = p.copy(phase = PlotPhase.HARVESTING)
             assertEquals(observed, checkpoint.current)
             val done = checkpoint.empty(7000)
             assertEquals(wanted, done.crop)
@@ -143,9 +143,33 @@ class PlantingTest {
         assertEquals(7000L, wheat.timed(false, 10_000).reapMs)
     }
 
+    @Test fun blankPlansStayEmptyEvenIfSwitchedOnAndDoNotTakeScreenTime() {
+        val empty = PlotPlan.from(point(1)).copy(enabled = true)
+        assertTrue(empty.rotation.crops.isEmpty())
+        assertFalse(empty.active)
+        assertNull(empty.nextCrop)
+        assertNull(PlantingQueue.choose(100, listOf(empty), fields, null).choice)
+        assertEquals(point(2), PlantingQueue.choose(100, listOf(empty, plan(2)), fields, null).choice?.point)
+        assertEquals(empty, PlotCodec.decode(PlotCodec.encode(empty)))
+        assertEquals(empty, plan(1).growing(100,90).edit(Rotation(emptyList())))
+    }
+
+    @Test fun saveOnlySettingsAndMigrateLegacyRuntimeAndPendingPlans() {
+        val user = plan(7).edit(rotation.copy(repeat = false)).copy(priority = 2)
+        val runtime = user.copy(index = 2, completed = 49).growing(1000, 900)
+        val data = PlotCodec.encode(runtime)
+        val j = org.json.JSONObject(data)
+        assertEquals(setOf("slot", "geometry", "rotation", "priority", "enabled"), j.keys().asSequence().toSet())
+        assertEquals(user, PlotCodec.decode(data))
+        j.put("index", 2).put("due", 100000).put("phase", "GROWING").put("current", "CORN")
+        assertEquals(user, PlotCodec.decode(j.toString()))
+        j.put("pending", org.json.JSONObject(PlotCodec.encode(plan(7, Crop.CARROT))).getJSONObject("rotation"))
+        assertEquals(plan(7, Crop.CARROT).copy(priority = 2), PlotCodec.decode(j.toString()))
+    }
+
     @Test fun noFixedPlotCountOrCropBias() {
         val many = List(128) { point(1).copy(slot = "field-${it + 1}") }.associateBy { it.slot }
-        val plans = many.values.map { PlotPlan.from(it).copy(enabled = true) }
+        val plans = many.values.map { PlotPlan.from(it).edit(rotation).copy(enabled = true) }
         assertEquals("field-128", PlantingQueue.choose(70_000, plans.dropLast(1) + plans.last().copy(wake = 1),
             many, null).choice?.point?.slot)
         for (crop in Crop.entries) assertEquals(6000L, plan(1, crop).sowMs)
@@ -155,7 +179,7 @@ class PlantingTest {
 
     /** Discrete-event soak. Both harvest and replant occupy the only screen.
      * Clocks keep advancing during travel/work. Vision is simulated as successful. */
-    @Test fun sixHoursOnEightPlotsWithRestartAndFiveDifferentDurations() {
+    @Test fun sixHoursOnEightPlotsAndFiveDifferentDurations() {
         val start = 1_000_000L
         var now = start
         var location: LayoutPoint? = null
@@ -165,22 +189,14 @@ class PlantingTest {
             val p = plan(n, Crop.entries[(n - 1) % 5]).empty(start)
             p.slot to p
         }.toMutableMap()
-        var restarted = false
-        var unseen = emptySet<String>()
         while (now - start < 6 * 3600_000L) {
-            if (!restarted && now - start >= 3 * 3600_000L) {
-                queue.replaceAll { _, p -> PlotCodec.decode(PlotCodec.encode(p)) }
-                unseen = queue.keys.toSet()
-                restarted = true
-            }
-            val choice = PlantingQueue.choose(now, queue.values, fields, location, unseen)
+            val choice = PlantingQueue.choose(now, queue.values, fields, location)
             val job = choice.choice
             if (job == null) {
                 now = requireNotNull(choice.wakeAt)
                 continue
             }
             val slot = job.point.slot
-            unseen = unseen - slot
             longest = maxOf(longest, job.waitedMs)
             val p = queue.getValue(slot)
             val cost = (if (location == job.point) 0L else 2300L) +

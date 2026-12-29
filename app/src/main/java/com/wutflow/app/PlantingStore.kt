@@ -9,61 +9,42 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
-/** IDs and list positions are persisted independently. Two successive wheat entries
- * are two steps. No game screenshots, touch coordinates or running flag are saved. */
+/** Only user choices survive a cold start. A pending edit is the latest
+ * user choice. The live index, deadlines and observations are never serialized. */
 internal object PlotCodec {
-    private fun Rotation.json() = JSONObject()
-        .put("crops", JSONArray(crops.map { it.name })).put("repeat", repeat)
-
-    private fun rotation(j: JSONObject): Rotation {
-        val items = j.getJSONArray("crops")
-        return Rotation(List(items.length()) { Crop.valueOf(items.getString(it)) }, j.getBoolean("repeat"))
+    fun encode(p: PlotPlan): String {
+        val value = p.pending ?: p.rotation
+        return JSONObject().put("slot", p.slot).put("geometry", p.geometry)
+            .put("enabled", p.enabled).put("priority", p.priority)
+            .put("rotation", JSONObject().put("repeat", value.repeat)
+                .put("crops", JSONArray(value.crops.map { it.name }))).toString()
     }
 
-    fun encode(p: PlotPlan) = JSONObject().apply {
-        put("slot", p.slot)
-        put("geometry", p.geometry)
-        put("rotation", p.rotation.json())
-        put("enabled", p.enabled)
-        put("priority", p.priority)
-        put("index", p.index)
-        put("pending", p.pending?.json())
-        put("phase", p.phase.name)
-        put("current", p.current?.let { JSONObject().put("id", it.id).put("th", it.th).put("en", it.en) })
-        put("planted", p.plantedAt)
-        put("due", p.due)
-        put("checked", p.checkedAt)
-        put("similarity", p.similarity)
-        put("wake", p.wake)
-        put("failures", p.failures)
-        put("completed", p.completed)
-        put("sowMs", p.sowMs)
-        put("reapMs", p.reapMs)
-    }.toString()
-
     fun decode(data: String): PlotPlan = with(JSONObject(data)) {
-        PlotPlan(getString("slot"), getString("geometry"), rotation(getJSONObject("rotation")),
-            getBoolean("enabled"), getInt("priority"), getInt("index"),
-            optJSONObject("pending")?.let(::rotation), PlotPhase.valueOf(getString("phase")),
-            if (isNull("current")) null else getJSONObject("current").let {
-                FieldCrop(it.getString("id"), it.getString("th"), it.getString("en"))
-            },
-            getLong("planted"), getLong("due"), getLong("checked"),
-            if (isNull("similarity")) null else getDouble("similarity"),
-            getLong("wake"), getInt("failures"), getLong("completed"), getLong("sowMs"), getLong("reapMs"))
+        val value = optJSONObject("pending") ?: getJSONObject("rotation")
+        val items = value.getJSONArray("crops")
+        val order = Rotation(List(items.length()) { Crop.valueOf(items.getString(it)) }, value.getBoolean("repeat"))
+        PlotPlan(getString("slot"), getString("geometry"), order, getBoolean("enabled"), getInt("priority"))
     }
 }
 
-/** Keep the original farm.db and the separate AI training schema untouched. */
 internal class PlantingStore(context: Context, name: String = "planting.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 1) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE plans(slot TEXT PRIMARY KEY, payload TEXT NOT NULL)")
-        db.execSQL("CREATE TABLE events(id INTEGER PRIMARY KEY, slot TEXT NOT NULL, at_ms INTEGER NOT NULL, event TEXT NOT NULL)")
     }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            // Discard 0.10.0 operational history and rewrite only known settings.
+            val plans = read(db)
+            db.execSQL("DROP TABLE IF EXISTS events")
+            db.delete("plans", null, null)
+            plans.values.forEach { write(db, it) }
+        }
+    }
 
-    fun load() = readableDatabase.rawQuery("SELECT slot,payload FROM plans", null).use { rows ->
+    fun load() = read(readableDatabase)
+    private fun read(db: SQLiteDatabase) = db.rawQuery("SELECT slot,payload FROM plans", null).use { rows ->
         buildMap {
             while (rows.moveToNext()) {
                 val slot = rows.getString(0)
@@ -74,27 +55,14 @@ internal class PlantingStore(context: Context, name: String = "planting.db") :
         }
     }
 
-    fun recent() = readableDatabase.rawQuery("SELECT event FROM events ORDER BY id DESC LIMIT 6", null).use { rows ->
-        buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+    private fun write(db: SQLiteDatabase, plan: PlotPlan) {
+        db.execSQL("INSERT OR REPLACE INTO plans VALUES(?,?)", arrayOf(plan.slot, PlotCodec.encode(plan)))
     }
-
-    fun save(plan: PlotPlan, event: String) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.execSQL("INSERT OR REPLACE INTO plans VALUES(?,?)", arrayOf(plan.slot, PlotCodec.encode(plan)))
-            db.execSQL("INSERT INTO events(slot,at_ms,event) VALUES(?,?,?)",
-                arrayOf<Any>(plan.slot, System.currentTimeMillis(), event))
-            db.execSQL("DELETE FROM events WHERE id <= (SELECT MAX(id)-200 FROM events)")
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
-    }
+    fun save(plan: PlotPlan) = write(writableDatabase, plan)
 }
 
-/** All snapshots belong to the main looper. One FIFO writer spans service restarts.
- * Continuations (especially a pre-drag checkpoint) only run after SQLite commit. */
+/** Session snapshots and decisions live only on the main looper.
+ * A single FIFO writer commits explicit settings edits across service restarts. */
 internal class PlantingBook(context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val storeContext = context.applicationContext
@@ -111,11 +79,10 @@ internal class PlantingBook(context: Context) {
 
     fun load(done: () -> Unit) {
         disk.execute {
-            val result = runCatching { store.load() to store.recent() }
+            val result = runCatching { store.load() }
             main.post {
-                result.onSuccess { (plans, logs) ->
+                result.onSuccess { plans ->
                     saved.putAll(plans)
-                    events.addAll(logs)
                     ready = true
                 }.onFailure { failed = true }
                 done()
@@ -136,9 +103,15 @@ internal class PlantingBook(context: Context) {
 
     fun save(plan: PlotPlan, message: String, edit: Boolean = false, committed: (() -> Unit)? = null) {
         if (!ready || failed) return
-        saved[plan.slot] = plan
+        if (!edit) {
+            saved[plan.slot] = plan
+            log(message)
+            committed?.invoke()
+            return
+        }
+        onEdit?.invoke()
         disk.execute {
-            val success = runCatching { store.save(plan, message) }.isSuccess
+            val success = runCatching { store.save(plan) }.isSuccess
             main.post {
                 if (!success) {
                     failed = true
@@ -146,12 +119,12 @@ internal class PlantingBook(context: Context) {
                         "บันทึกแผนไม่ได้ • Could not save plan", android.widget.Toast.LENGTH_LONG).show()
                     else onError?.invoke()
                 } else if (!failed) {
+                    saved[plan.slot] = plan
                     log(message)
                     committed?.invoke()
                 }
             }
         }
-        if (edit) onEdit?.invoke()
     }
 
     fun close() {

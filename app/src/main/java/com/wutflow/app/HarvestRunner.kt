@@ -13,7 +13,7 @@ import kotlin.math.roundToInt
 internal enum class HarvestMode { SCAN, WHEAT_LOOP, PLANTING }
 internal class HarvestRequest(val area: HarvestArea, val thai: Boolean,
                               val mode: HarvestMode, val autoHarvest:Boolean=true, val autoPlant:Boolean=true, val targetSlot:String?=null,
-                              val planting: PlantingBook? = null) {
+                              val planting: PlantingBook? = null, val record: Boolean = false) {
     init {
         // Legacy calibrated and fixed-coordinate profiles must never reach a live session.
         require(area == HarvestArea.screen || area == HarvestArea.center)
@@ -219,6 +219,9 @@ internal class HarvestRunner(
             WheatSearch.Status.SCANNING->tr("กำลังสแกนหาจุดอ้างอิง","Scanning for landmarks")
             WheatSearch.Status.LANDMARKS->tr("กำลังเทียบผัง","Matching layout")
             WheatSearch.Status.NO_GRASS->tr("ยังไม่พบหญ้าว่างให้ลากจอ","No clear grass for a drag")
+            WheatSearch.Status.ZOOM_IN->tr("ซูมเข้า","Zoom in")
+            WheatSearch.Status.ZOOM_OUT->tr("ซูมออก","Zoom out")
+            WheatSearch.Status.RELOCALIZE->tr("กำลังวัดตำแหน่งใหม่","Rechecking pose")
             WheatSearch.Status.SEARCH_PAN->tr("ลากหาจุดอ้างอิง","Dragging to find landmarks")
             WheatSearch.Status.TARGET_PAN->tr("ลากไปหาแปลง","Dragging toward plot")
             WheatSearch.Status.CHECK_PAN->tr("กำลังตรวจว่าจอขยับ","Checking camera movement")
@@ -236,7 +239,10 @@ internal class HarvestRunner(
         }
         val moved=read.motion?.let{tr("จอขยับแล้ว","Pan verified")+" (${it.dx}, ${it.dy})"}
         val fit=if(read.anchors>0)tr("อ้างอิง ","Anchors ")+read.anchors else null
-        return listOfNotNull(moved,action,fit).joinToString("  ·  ")
+        val direction = if (read.step is WheatMapNavigator.Step.Pan) read.goal?.let {
+            tr("กล้อง ","Camera ") + it.arrow() + tr(" ลาก "," Drag ") + it.arrow(true)
+        } else null
+        return listOfNotNull(moved,action,direction,fit).joinToString("  ·  ")
     }
 
     /** Dedicated selected-field action: no legacy grid or map writes. Read-only map registration guides camera navigation.
@@ -326,6 +332,10 @@ internal class HarvestRunner(
                                 FloatingOverlayService.wheatProgress(request,tr("พบแปลง","Found bed"));next(220)
                             }
                         }
+                        is WheatMapNavigator.Step.Zoom->{
+                            lastFound = null
+                            dispatchZoom(nav.pinch,fw,fh,displayWidth,displayHeight)
+                        }
                         is WheatMapNavigator.Step.Pan->{
                             lastFound=null
                             dispatchPan(nav.points,fw,fh,displayWidth,displayHeight)
@@ -356,6 +366,30 @@ internal class HarvestRunner(
                 }
             }
         }
+    }
+
+    private fun dispatchZoom(pinch: Pinch, fw:Int, fh:Int, dw:Int, dh:Int) {
+        val bounds = FloatingOverlayService.bubbleBounds() ?: return end(changed)
+        fun scale(points: List<OverlayPoint>) = points.map {
+            OverlayPoint((it.x.toDouble()*dw/fw).roundToInt(),(it.y.toDouble()*dh/fh).roundToInt())
+        }
+        val gesture = Pinch(scale(pinch.first),scale(pinch.second),pinch.enlarge)
+        if (listOf(gesture.first,gesture.second).any { (a,b) ->
+                a.x !in 1 until dw || b.x !in 1 until dw || a.y !in 1 until dh || b.y !in 1 until dh ||
+                    Rect.intersects(bounds,Rect(minOf(a.x,b.x)-4,minOf(a.y,b.y)-4,maxOf(a.x,b.x)+5,maxOf(a.y,b.y)+5))
+            }) return end(tr("ย้าย W ให้พ้นจุดซูม","Move W away from zoom path"))
+        main.removeCallbacks(timeout)
+        main.postDelayed(timeout,4500)
+        FloatingOverlayService.wheatProgress(request,if(pinch.enlarge)tr("ซูมเข้า","Zoom in") else tr("ซูมออก","Zoom out"))
+        FloatingOverlayService.suspendPerformanceGesture(request,gesture.first+gesture.second)
+        screenScanner.resetCamera()
+        if (!valid() || !HarvestAccess.pinch(gesture) { ok ->
+                FloatingOverlayService.restorePerformance(request)
+                if (valid()) {
+                    if (!ok) end(tr("การซูมถูกยกเลิก","Zoom cancelled"))
+                    else next(540)
+                }
+            }) end(lost)
     }
 
     private fun dispatchPan(points:List<OverlayPoint>,fw:Int,fh:Int,dw:Int,dh:Int,dismiss:Boolean=false){
@@ -535,6 +569,7 @@ internal class HarvestRunner(
                         guide(describe(step.reading), fw, fh, dw, dh, step.reading.takeIf { path.isEmpty() }, path)
                         if (!valid() || visit !== active) return@post
                         when (nav) {
+                            is WheatMapNavigator.Step.Zoom -> dispatchZoom(nav.pinch,fw,fh,dw,dh)
                             is WheatMapNavigator.Step.Pan -> dispatchPan(path, fw, fh, dw, dh)
                             is WheatMapNavigator.Step.Dismiss -> dispatchPan(listOf(nav.point), fw, fh, dw, dh, true)
                             else -> next(200)

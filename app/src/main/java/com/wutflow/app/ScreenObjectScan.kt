@@ -78,6 +78,8 @@ internal class ScreenObjectScan(
     private var displayed = emptyList<ScanMatch>()
     private val plotScan = MappedPlotScan()
     private var lastMask: ScanBox? = null
+    private var refinements = emptyList<ScanBox>()
+    private var stillFrames = 0
     var lastMoving=false
         private set
     var lastChecked = 0
@@ -92,8 +94,30 @@ internal class ScreenObjectScan(
     private var width = 0
     private var height = 0
 
+    /** Invalidate all translation-only trackers after a two-finger zoom. */
+    fun resetCamera() {
+        width = 0
+        registration = null
+        lastMoving = false
+        lastMask = null
+    }
+
     companion object {
         private const val SAMPLE=8
+        /** Retry a bounded number of *visual component* proposals at two
+         * scales. Never create evidence by cropping around a map projection. */
+        internal fun refine(boxes: List<ScanBox>, w: Int, h: Int): List<ScanBox> {
+            val hints = setOf(ScanHint.COW,ScanHint.COOP,ScanHint.SILO,ScanHint.SUGAR,
+                ScanHint.POPCORN,ScanHint.BOARD,ScanHint.BAKERY,ScanHint.DAIRY)
+            return boxes.filter { it.hint in hints && it.fits(w,h) }.take(12).flatMap { b ->
+                listOf(.86,1.16).mapNotNull { factor ->
+                    val bw = (b.w*factor).roundToInt()
+                    val bh = (b.h*factor).roundToInt()
+                    b.copy(x=b.x+(b.w-bw)/2,y=b.y+(b.h-bh)/2,w=bw,h=bh)
+                        .takeIf { it.fits(w,h) }
+                }
+            }.distinct()
+        }
         /** Interleave size bands so small products and large pens receive work;
          * include the right/bottom edges instead of assuming a fixed grid. */
         internal fun windows(width: Int,height: Int): List<ScanBox> {
@@ -312,7 +336,7 @@ internal class ScreenObjectScan(
             .joinToString(";") { m -> listOf(m.label.id,m.box.x/4,m.box.y/4,m.box.w/4,m.box.h/4).joinToString(",") }
         if(key!=registrationKey) {
             registrationKey=key
-            registration=StandardFarmLayout.fit(t,consistent,width,height,registration)
+            registration=StandardFarmLayout.fit(t,consistent.filterNot { it.box.hint == ScanHint.LAYOUT },width,height,registration)
         }
         return StandardFarmLayout.assign(t,consistent,width,height,registration)
     }
@@ -340,7 +364,7 @@ internal class ScreenObjectScan(
         val moved=dirty.size>=maxOf(5,tiles.size/5)
         val settled=wasMoving && pan==null
         if(moved || pan!=null || settled || !annotationsVisible)plotScan.clear()
-        if((moved || settled) && pan==null) { registration=null;registrationKey=null }
+        if(moved && pan==null) { registration=null;registrationKey=null }
         else if(pan!=null) { registration=registration?.moved(pan.dx,pan.dy);registrationKey=null }
         if((moved || settled) && pan==null && annotationsVisible && displayed.isNotEmpty()) {
             tracks=emptyList();displayed=emptyList();scene=emptyList();clean=null
@@ -348,7 +372,7 @@ internal class ScreenObjectScan(
             onTracked(emptyList())
             return emptyList()
         }
-        if((moved || settled) && pan==null)tracks=emptyList()
+        if((moved || settled && annotationsVisible) && pan==null)tracks=emptyList()
         val followed=tracks.mapNotNull { moveTrack(it,frame,pan,mask) }
             .filter { it.visible || tick-it.verified<=6 }
         // Show translated, still supported instances before any expensive model call.
@@ -360,7 +384,16 @@ internal class ScreenObjectScan(
         onTracked(annotate(visual,false))
         if(scene.size!=samples.size || moved || pan!=null || wasMoving) {
             scene=samples
-            carry=emptyList();pending.clear();pending.addAll(propose(frame));pending.addAll(queue)
+            val shapes = propose(frame)
+            stillFrames = 0
+            refinements = if (template()!=null) refine(shapes,width,height) else emptyList()
+            carry=emptyList();pending.clear();pending.addAll(shapes);pending.addAll(queue)
+        } else if (++stillFrames==2 && refinements.isNotEmpty() && registration?.stable!=true) {
+            val rest=pending.toList()
+            pending.clear()
+            pending.addAll(refinements)
+            pending.addAll(rest)
+            refinements=emptyList()
         } else if(dirty.isNotEmpty()) {
             val changed=dirty.map { tiles[it] }
             scene=scene.mapIndexed { i,p -> if(i in dirty) samples[i] else p }
@@ -382,6 +415,16 @@ internal class ScreenObjectScan(
             // A fresh shape anchor is more useful than a guessed old projection
             // immediately after a pan/zoom. Reacquire pen geometry first.
             if(pan!=null || wasMoving)pending.addAll(rest.filter{it.hint in setOf(ScanHint.COW,ScanHint.COOP,ScanHint.BOARD)})
+            // During camera navigation a guessed layout box cannot become an
+            // anchor. Give independent shape proposals near the predicted landmarks
+            // a chance before scanning background products and generic windows.
+            if (!annotationsVisible) {
+                val landmarks = hints.filter { it.expectedId != "crop.*" }
+                pending.addAll(rest.filter { b ->
+                    b.hint !in setOf(ScanHint.LAYOUT, ScanHint.PRODUCT, ScanHint.NONE, ScanHint.FIELD) &&
+                        landmarks.any { b.iou(it) > .17 }
+                }.take(24))
+            }
             pending.addAll(hints);pending.addAll(rest)
         }
         val budget=if(lastMoving)minOf(12,maxChecks) else maxChecks

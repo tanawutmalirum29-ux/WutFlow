@@ -23,9 +23,9 @@ internal enum class Crop(val key: String, val th: String, val en: String, val mi
 }
 
 internal data class Rotation(val crops: List<Crop>, val repeat: Boolean = true) {
-    init { require(crops.isNotEmpty()) }
     val minutes get() = crops.sumOf { it.minutes.toLong() }
     fun next(index: Int): Int? = when {
+        crops.isEmpty() -> null
         index < crops.lastIndex -> index + 1
         repeat -> 0
         else -> null
@@ -44,18 +44,19 @@ internal enum class PlotPhase(val th: String, val en: String, val blocked: Boole
     CONFIRM("ตรวจชนิดพืชหรือสิ่งบังแล้วลองใหม่", "Check crop or obstruction", true),
     SEEDS("ตรวจเมล็ดและจำนวนที่เหลือ", "Check seeds and stock", true),
     STORAGE("ตรวจยุ้งฉางและช่องที่ยังไม่ได้เกี่ยว", "Check silo and remaining tiles", true),
+    POSITION("ตรวจมุมกล้อง • ยังยืนยันแปลงไม่ได้", "Check view • position unconfirmed", true),
     MAP("ผังเปลี่ยน • ยืนยันตำแหน่งใหม่", "Layout changed • confirm slot", true),
     FINISHED("ครบแผนแล้ว", "Plan complete", true);
 
     fun title(thai: Boolean) = if (thai) th else en
 }
 
-/** Wall clock instants survive reboot. A due time can only make an inspection eligible.
+/** Runtime fields exist only for this W session. A due time can only make an inspection eligible.
  * The queue never returns an input gesture. */
 internal data class PlotPlan(
     val slot: String,
     val geometry: String,
-    val rotation: Rotation = Rotation(listOf(Crop.WHEAT)),
+    val rotation: Rotation = Rotation(emptyList()),
     val enabled: Boolean = false,
     val priority: Int = 1,
     val index: Int = 0,
@@ -73,10 +74,11 @@ internal data class PlotPlan(
     val reapMs: Long = 6_000
 ) {
     init {
-        require(slot.isNotBlank() && index in rotation.crops.indices && priority in 0..2)
+        require(slot.isNotBlank() && (index in rotation.crops.indices || (index == 0 && rotation.crops.isEmpty() && current == null)) && priority in 0..2)
         require(similarity == null || similarity in 0.0..1.0)
     }
 
+    val configured get() = rotation.crops.isNotEmpty()
     val crop get() = rotation.crops[index]
     // The player may have planted something else while automation was off.
     // Keep the observed crop separate from the user's planned position.
@@ -84,9 +86,10 @@ internal data class PlotPlan(
     val nextCrop get() = pending?.crops?.first() ?: if (unplanned) crop
         else rotation.next(index)?.let { rotation.crops[it] }
     val occupied get() = current != null || phase == PlotPhase.SOWING || phase == PlotPhase.GROWING
-    val active get() = enabled && !phase.blocked
+    val active get() = configured && enabled && !phase.blocked
 
     fun edit(value: Rotation): PlotPlan = when {
+        value.crops.isEmpty() -> PlotPlan(slot, geometry, value, enabled, priority)
         value == rotation -> copy(pending = null)
         occupied -> copy(pending = value)
         else -> copy(rotation = value, index = 0, pending = null, phase = PlotPhase.CHECK, wake = 0, failures = 0)

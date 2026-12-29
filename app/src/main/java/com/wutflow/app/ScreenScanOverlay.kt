@@ -161,8 +161,9 @@ internal class ScreenScanOverlay(context: Context,private val manager: WindowMan
                 label(bed.summary(thai),b.x*sx,b.y*sy-2*d,color)
             }
         }
-        val route=g.path
-        if(route.isNotEmpty()){
+        val zoom = (search?.step as? WheatMapNavigator.Step.Zoom)?.pinch
+        val routes = if (zoom == null) listOf(g.path) else listOf(zoom.first,zoom.second)
+        for (route in routes) if(route.isNotEmpty()){
             pen.strokeCap=Paint.Cap.ROUND
             for(pass in 0..1){
                 pen.style=Paint.Style.STROKE;pen.color=if(pass==0)ink else gold

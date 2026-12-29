@@ -50,6 +50,26 @@ class HarvestAccess : AccessibilityService() {
                 .getOrDefault(false)
         }
 
+        internal fun pinch(gesture: Pinch, finished: (Boolean) -> Unit): Boolean {
+            val service = instance.get() ?: return false
+            if (!service.inGame()) return false
+            val builder = GestureDescription.Builder()
+            for ((a,b) in listOf(gesture.first,gesture.second)) {
+                if (a == b) return false
+                val path = Path().apply {
+                    moveTo(a.x.toFloat(),a.y.toFloat())
+                    lineTo(b.x.toFloat(),b.y.toFloat())
+                }
+                builder.addStroke(GestureDescription.StrokeDescription(path,0L,640L))
+            }
+            return runCatching {
+                service.dispatchGesture(builder.build(), object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) = finished(true)
+                    override fun onCancelled(gestureDescription: GestureDescription?) = finished(false)
+                }, null)
+            }.getOrDefault(false)
+        }
+
         internal fun perform(points: List<OverlayPoint>, durationMs:Long?=null, finished: (Boolean) -> Unit): Boolean {
             val service = instance.get() ?: return false
             if (points.isEmpty() || points.size > 26 || !service.inGame()) return false

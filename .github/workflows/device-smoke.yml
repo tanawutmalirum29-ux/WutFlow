@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: ${{ fromJSON(github.head_ref == 'fix/capture-return-011' && '["captureWithoutOverlay"]' || github.head_ref == 'feat/hayday-profile-012' && '["overlayPortraitLandscape","captureWithoutOverlay","hayDayFeatureMenu"]' || github.head_ref == 'feat/plot-debug-013' && '["captureWithoutOverlay","plotDebugCapture"]' || github.head_ref == 'feat/persistent-profile-014' && '["captureWithoutOverlay","plotDebugCapture","profileTransfer"]' || '["generalProfiles","overlayPortraitLandscape","captureWithoutOverlay","flowStudioOpens","hayDayFeatureMenu","plotDebugCapture","profileTransfer"]') }}
+        test: ${{ fromJSON(github.head_ref == 'fix/capture-return-011' && '["captureWithoutOverlay"]' || github.head_ref == 'feat/hayday-profile-012' && '["overlayPortraitLandscape","captureWithoutOverlay","hayDayFeatureMenu"]' || github.head_ref == 'feat/plot-debug-013' && '["captureWithoutOverlay","plotDebugCapture"]' || github.head_ref == 'feat/persistent-profile-014' && '["captureWithoutOverlay","plotDebugCapture","profileTransfer"]' || '["generalProfiles","overlayPortraitLandscape","captureWithoutOverlay","flowStudioOpens","hayDayFeatureMenu","plotDebugCapture","profileTransfer","recordingWithGuides"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -111,8 +111,8 @@ jobs:
           assert len(plans) == 1
           saved = plans[0]
           assert saved["enabled"] is True and saved["priority"] == 2
-          assert saved["rotation"] == {"crops": ["WHEAT"], "repeat": True}
-          assert saved["index"] == 0 and "running" not in saved
+          assert saved["rotation"] == {"crops": ["CORN"], "repeat": True}
+          assert set(saved) == {"slot", "geometry", "enabled", "priority", "rotation"}
           print("Saved plot retained and automation stayed off after cold start")
           PY
       - name: Keep on-device evidence and logs

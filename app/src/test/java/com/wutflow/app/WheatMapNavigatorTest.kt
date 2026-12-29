@@ -181,4 +181,119 @@ class WheatMapNavigatorTest {
         start(lost)
         assertEquals(WheatMapNavigator.Step.Inspect,lost.observe(scene(90,-54),null,emptyList(),listOf(bed)){listOf(exact)}.step)
     }
+    @Test fun fromPopcornPotToFieldOneKeepsLookingUpperLeftEvenOnLaterProbes() {
+        val fit=LayoutFit(232.0, 33.0, 94.0,1,0.0)
+        val p=t.points.single { it.number==1 }
+        val pot=hit("popcorn-pot",fit)
+        val hint=requireNotNull(FarmCamera.bearing(t,listOf(pot),f))
+        val goal=CameraGoal.of(f,p,hint)
+        assertEquals("↖",goal.arrow())
+        assertEquals("↘",goal.arrow(true))
+        for(attempt in 0..3) {
+            val step=WheatMapNavigator.explore(f,null,t,p,listOf(pot),emptyList(),attempt)
+            val (a,b)=(step as WheatMapNavigator.Step.Pan).points
+            assertTrue(b.x>a.x && b.y>a.y)
+            assertTrue(CameraGoal.of(f,p,hint.moved(b.x-a.x,b.y-a.y)).remaining < goal.remaining)
+        }
+        assertNull(WheatMapNavigator.readyFit(t,listOf(pot),f))
+        val second=pot.copy(box=pot.box.copy(x=100))
+        assertNull(FarmCamera.bearing(t,listOf(pot,second),f))
+        assertNull(FarmCamera.bearing(t,listOf(pot.copy(box=pot.box.copy(hint=ScanHint.LAYOUT))),f))
+        assertEquals(WheatMapNavigator.Step.Inspect,
+            WheatMapNavigator.explore(f,null,t,p,listOf(hit("coop-1",fit)),emptyList(),1))
+    }
+
+    @Test fun independentMachineAndMeasuredBedRecoverMapButMachineAloneIsNeverAPlot() {
+        val fit=LayoutFit(490.0,120.0,105.0,2,.0,true)
+        val p=t.points.single { it.number==1 }
+        val pot=hit("popcorn-pot",fit)
+        val bed=choice(p,fit)
+        val measured=WheatObservation(bed.field,List(12){WheatTile.RIPE},bed)
+        val pose=WheatMapNavigator.readyFit(t,listOf(pot),f,listOf(measured))
+        assertNotNull(pose)
+        assertSame(measured,WheatMapNavigator.targetBed(listOf(measured),p,pose))
+        assertNull(FarmCamera.corroborate(t,listOf(pot),listOf(measured.copy(tiles=List(12){WheatTile.UNKNOWN})),f))
+        val overPot=fit.copy(ox=fit.x(t.points.single { it.slot=="popcorn-pot" })-p.x*fit.scale,
+            oy=fit.y(t.points.single { it.slot=="popcorn-pot" })-p.y*fit.scale)
+        val wrong=WheatObservation(choice(p,overPot).field,List(12){WheatTile.EMPTY})
+        assertNull(FarmCamera.corroborate(t,listOf(pot),listOf(wrong),f))
+    }
+
+    @Test fun scaleIsReacquiredAfterPinchAndNoBlindZoomIsRepeated() {
+        val p=t.points.single { it.number==1 }
+        val close=LayoutFit(-130.0,-285.0,215.0,1,0.0)
+        val hits=listOf(hit("popcorn-pot",close))
+        val search=WheatSearch(t,p)
+        fun read(list:List<ScanMatch>)=search.observe(f,null,list,emptyList()){emptyList()}
+        assertEquals(WheatMapNavigator.Step.Inspect,read(hits).step)
+        val zoom=read(hits)
+        assertEquals(WheatSearch.Status.ZOOM_OUT,zoom.status)
+        val gesture=(zoom.step as WheatMapNavigator.Step.Zoom).pinch
+        assertFalse(gesture.enlarge)
+        fun gap(i: Int) = kotlin.math.hypot((gesture.first[i].x-gesture.second[i].x).toDouble(),
+            (gesture.first[i].y-gesture.second[i].y).toDouble())
+        assertTrue(gap(1)<gap(0))
+        for (finger in listOf(gesture.first,gesture.second))
+            assertTrue(CameraPanSafety.grass(f,null,hits.map { it.box },finger[0].x,finger[0].y))
+        assertEquals(WheatSearch.Status.RELOCALIZE,read(hits).status)
+        val normal=LayoutFit(92.0,-77.0,138.0,1,0.0)
+        val seen=listOf(hit("popcorn-pot",normal))
+        assertEquals(WheatSearch.Status.RELOCALIZE,read(seen).status)
+        repeat(3){ assertTrue(read(seen).step is WheatMapNavigator.Step.Inspect) }
+        assertEquals(WheatSearch.Status.SEARCH_PAN,read(seen).status)
+        val tiny=LayoutFit(565.0,225.0,55.0,3,.0,true)
+        val wide=listOf("popcorn-pot","sugar-mill","bakery").map { hit(it,tiny) }
+        val near=WheatSearch(t,p)
+        fun readWide()=near.observe(f,null,wide,emptyList()){emptyList()}
+        assertEquals(WheatSearch.Status.RELOCALIZE,readWide().status)
+        assertTrue((readWide().step as WheatMapNavigator.Step.Zoom).pinch.enlarge)
+        repeat(12) { assertEquals(WheatSearch.Status.RELOCALIZE,readWide().status) }
+        assertEquals(WheatSearch.Status.LIMIT,readWide().status)
+        assertNull(FarmCamera.pinch(f,ScanBox(0,0,f.w,f.h),emptyList(),true))
+        assertNull(FarmCamera.pinch(HarvestFrame(f.w,f.h,IntArray(f.w*f.h){0xB55124}),null,emptyList(),false))
+    }
+
+    @Test fun agreeingLandmarksVerifyTravelAndContradictoryPositionDoesNotSendReverseDrag() {
+        val p=t.points.single { it.number==1 }
+        val fit=LayoutFit(310.0,100.0,91.0,2,0.0,true)
+        fun hits(pose:LayoutFit)=listOf("popcorn-pot","sugar-mill").map{hit(it,pose)}
+        assertNull(FarmCamera.translation(t,hits(fit),listOf(hits(fit.moved(110,60))[0]),f.h))
+        val search=WheatSearch(t,p)
+        fun read(pose:LayoutFit)=search.observe(f,null,hits(pose),emptyList()){emptyList()}
+        val first=read(fit).step as WheatMapNavigator.Step.Pan
+        val (a,b)=first.points
+        val translated=fit.moved(b.x-a.x,b.y-a.y)
+        val next=read(translated)
+        assertNotNull(next.motion)
+        assertTrue(next.step !is WheatMapNavigator.Step.Pan ||
+            next.step.points[1].x>next.step.points[0].x)
+    }
+    @Test fun measuredBedWithoutCoordinatesCanOnlySuggestZoomOut() {
+        val p = t.points.single { it.number == 1 }
+        val pose = LayoutFit(710.0,98.0,205.0,1,.0)
+        val bed = WheatObservation(choice(p,pose).field, List(12){WheatTile.EMPTY})
+        val seen = WheatMapNavigator.landmarks(t, emptyList(), listOf(bed))
+        assertNull(FarmCamera.bearing(t,seen,f))
+        assertNotNull(FarmCamera.sceneScale(t,seen,f))
+        val search = WheatSearch(t,p)
+        fun read()=search.observe(f,null,emptyList(),listOf(bed)) { emptyList() }
+        assertEquals(WheatSearch.Status.RELOCALIZE, read().status)
+        val result = read()
+        assertEquals(WheatSearch.Status.ZOOM_OUT, result.status)
+        assertNull(result.goal)
+        assertNull(result.selected)
+        val noFarm = WheatSearch(t,p)
+        repeat(10) {
+            assertEquals(WheatMapNavigator.Step.Inspect,noFarm.observe(f,null,emptyList(),emptyList()){emptyList()}.step)
+        }
+    }
+
+    @Test fun searchScaleVariantsOnlyUseVisibleShapes() {
+        val pot = ScanBox(240,160,105,86,ScanHint.POPCORN)
+        val boxes = ScreenObjectScan.refine(listOf(pot,pot.copy(hint=ScanHint.LAYOUT),
+            pot.copy(hint=ScanHint.PRODUCT), pot.copy(hint=ScanHint.NONE)),f.w,f.h)
+        assertEquals(2,boxes.size)
+        assertTrue(boxes.all { it.hint==ScanHint.POPCORN && it.fits(f.w,f.h) })
+        assertTrue(boxes[0].w<pot.w && boxes[1].w>pot.w)
+    }
 }
