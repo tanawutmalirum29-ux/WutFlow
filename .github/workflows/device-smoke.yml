@@ -15,7 +15,6 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      max-parallel: 3
       matrix:
         test: ${{ fromJSON(github.head_ref == 'fix/capture-return-011' && '["captureWithoutOverlay"]' || github.head_ref == 'feat/hayday-profile-012' && '["overlayPortraitLandscape","captureWithoutOverlay","hayDayFeatureMenu"]' || github.head_ref == 'feat/plot-debug-013' && '["captureWithoutOverlay","plotDebugCapture"]' || github.head_ref == 'feat/persistent-profile-014' && '["captureWithoutOverlay","plotDebugCapture","profileTransfer"]' || '["generalProfiles","overlayPortraitLandscape","captureWithoutOverlay","flowStudioOpens","hayDayFeatureMenu","plotDebugCapture","profileTransfer"]') }}
     steps:
