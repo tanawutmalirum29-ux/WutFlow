@@ -24,6 +24,28 @@ class VisionDeviceTest {
         }
     }
 
+    @Test fun parallelScreenInferenceMatchesSerialAndDoesNotReuseChangedPixels() {
+        val repo=VisionReleases(app)
+        repo.open(repo.original).use { release ->
+            val frame=HarvestFrame(128,64,IntArray(128*64){i->(i*64513) and 0xffffff})
+            val boxes=listOf(ScanBox(0,0,64,64),ScanBox(64,0,64,64))
+            val expected=boxes.map { release.engine.extract(frame,it.crop()) }
+            ScreenInferencePool(release.engine,2,4*1024*1024).use { pool ->
+                assertEquals(2,pool.parallelism)
+                val actual=pool.classify(frame,boxes){_,vector->vector}
+                actual.forEachIndexed { i,v -> assertEquals(1.0,expected[i].dot(requireNotNull(v)),.001) }
+                val cached=pool.classify(frame,boxes){_,vector->vector}
+                cached.forEachIndexed { i,v -> assertSame(actual[i],v) }
+                val changed=frame.copy(rgb=IntArray(frame.rgb.size){i->frame.rgb[i] xor 0x00ffffff})
+                val output=pool.classify(changed,boxes){_,vector->vector}
+                output.forEachIndexed { i,v ->
+                    assertNotSame(actual[i],v)
+                    assertEquals(1.0,release.engine.extract(changed,boxes[i].crop()).dot(requireNotNull(v)),.001)
+                }
+            }
+        }
+    }
+
     @Test fun teachAndExport() {
         assumeTrue(args.getString("phase") == "A")
         val name = "qa-vision.db"

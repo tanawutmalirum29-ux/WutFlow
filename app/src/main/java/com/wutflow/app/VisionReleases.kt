@@ -14,8 +14,14 @@ import org.json.JSONObject
 internal class VisionRelease(val version: String, val database: String, val key: ModelKey,
                             val global: Knowledge, val thresholds: Thresholds, val bytes: Int,
                             val engine: Embedder, val reviewed:List<VectorSample>?=null,
-                            val proposals:ProposalWeights?=null,val layout:FarmLayoutTemplate?=null) : AutoCloseable {
-    override fun close() = engine.close()
+                            val proposals:ProposalWeights?=null,val layout:FarmLayoutTemplate?=null,
+                            private val scanWorkers:Int=1, private val scanCacheBytes:Int=8*1024*1024) : AutoCloseable {
+    private val scanEngine=lazy { ScreenInferencePool(engine,scanWorkers,scanCacheBytes) }
+    val screenPool get()=scanEngine.value
+    override fun close() {
+        if(scanEngine.isInitialized())screenPool.close()
+        engine.close()
+    }
 }
 
 /** Only the signed manifest can choose the content hashes. GitHub supplies no URLs or code paths. */
@@ -157,7 +163,13 @@ internal class VisionReleases(private val context: Context,
         try {
             // Reject corrupted/incompatible model before swapping the live interpreter.
             engine.extract(HarvestFrame(32,32,IntArray(32*32) { i -> (i*64513) and 0xffffff }))
-            return VisionRelease(version,database,key,knowledge,thresholds,model.size,engine,reviewed,proposals,layout)
+            val am=context.getSystemService(android.app.ActivityManager::class.java)
+            val info=android.app.ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(info)
+            val heap=Runtime.getRuntime().maxMemory()
+            val workers=ScanCapacity.workers(Runtime.getRuntime().availableProcessors(),heap,info.availMem,am?.isLowRamDevice==true)
+            val cache=ScanCapacity.cacheBytes(heap,info.availMem)
+            return VisionRelease(version,database,key,knowledge,thresholds,model.size,engine,reviewed,proposals,layout,workers,cache)
         } catch(e:Exception) { engine.close();throw e }
     }
 

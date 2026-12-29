@@ -42,7 +42,7 @@ internal data class ScanMatch(val box: ScanBox,val label: Identity,val score: Do
         val number=point?.number
         val name=when {
             label.id=="crop.field_empty" || label.category=="crop" && label.state=="soil" -> if(thai)"ว่าง" else "empty"
-            label.category=="crop" && label.state!="ripe" -> if(thai)"ปลูกแล้ว" else "planted"
+            label.category=="crop" && label.state !in setOf("ripe","recognized") -> if(thai)"ปลูกแล้ว" else "planted"
             else -> label.name(thai)
         }
         return when {
@@ -175,12 +175,12 @@ internal class ScreenObjectScan(
             }
 
         private fun detail(pixels: IntArray): Int {
-            var result=0
-            for (shift in listOf(16,8,0)) {
-                val colors=pixels.map { it shr shift and 255 }
-                result=maxOf(result,colors.maxOrNull()!!-colors.minOrNull()!!)
+            var r0=255;var r1=0;var g0=255;var g1=0;var b0=255;var b1=0
+            for(p in pixels) {
+                val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+                r0=minOf(r0,r);r1=maxOf(r1,r);g0=minOf(g0,g);g1=maxOf(g1,g);b0=minOf(b0,b);b1=maxOf(b1,b)
             }
-            return result
+            return maxOf(r1-r0,g1-g0,b1-b0)
         }
 
         private fun similarity(a: IntArray,b: IntArray): Double {

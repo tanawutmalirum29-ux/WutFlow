@@ -62,16 +62,23 @@ internal data class Neighbors(val choices: List<Candidate>, val best: Identity?)
 
 internal class VectorIndex(val key: ModelKey, val samples: List<VectorSample>, val thresholds: Thresholds) {
     val labels = samples.map { it.label }.distinctBy { it.id }
+    private val groups=samples.groupBy { it.label.id }.values
     fun search(model: ModelKey, query: FloatArray, ground: Boolean? = null): Neighbors {
         require(model == key && query.size == DIM && abs(query.dot(query)-1) < .001)
-        val top = mutableMapOf<String,Candidate>()
-        for (sample in samples) {
-            val label = sample.label
-            if (ground != null && label.ground != ground) continue
-            val score = sample.vector.dot(query).coerceIn(-1.0,1.0)
-            if (score > (top[label.id]?.cosine ?: -2.0)) top[label.id] = Candidate(label,score)
+        val top = ArrayList<Candidate>(groups.size)
+        // One Candidate per label, rather than one allocation at every improving
+        // example. Keep the same order, winning sample identity and tie policy.
+        for (group in groups) {
+            var best:VectorSample?=null
+            var score=-2.0
+            for(sample in group) {
+                if(ground!=null && sample.label.ground!=ground)continue
+                val cosine=sample.vector.dot(query).coerceIn(-1.0,1.0)
+                if(cosine>score){score=cosine;best=sample}
+            }
+            best?.let { top+=Candidate(it.label,score) }
         }
-        return rank(top.values,thresholds)
+        return rank(top,thresholds)
     }
 
     companion object {
@@ -88,8 +95,11 @@ internal class VectorIndex(val key: ModelKey, val samples: List<VectorSample>, v
 internal val Identity.ground get() = kind.plot || kind == Place.ROAD || kind == Place.WATER
 
 /** Raw object pixels only. The converted graph contains the ImageNet rescaling layer. */
-internal class Embedder(model: ByteBuffer) : AutoCloseable {
-    private val engine = Interpreter(model,Interpreter.Options().setNumThreads((Runtime.getRuntime().availableProcessors()/2).coerceIn(1,4)))
+internal class Embedder(private val model: ByteBuffer,
+    threads:Int=(Runtime.getRuntime().availableProcessors()/2).coerceIn(1,4)) : AutoCloseable {
+    private val engine = Interpreter(model.duplicate().order(ByteOrder.nativeOrder()),Interpreter.Options().setNumThreads(threads))
+    // Read-only model bytes are shared, but each worker owns its tensor buffers.
+    fun fork(threads:Int=1)=Embedder(model,threads)
     private val input = ByteBuffer.allocateDirect(224*224*3*4).order(ByteOrder.nativeOrder())
     private val output = arrayOf(FloatArray(DIM))
     var elapsedMs = 0.0
