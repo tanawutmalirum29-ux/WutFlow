@@ -1,0 +1,96 @@
+"""Validate an approved AI request and create an immutable signed OTA snapshot.
+
+Only the main-branch release workflow supplies the existing private key.
+No private key enters the checkout, generated package, or log.
+"""
+import argparse
+import json
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from knowledge import (ROOT, add_label, check, encode, load, merge, pack,
+                       validate_layout, validate_proposals, version, write_zip)
+
+def verify(path, public):
+    subprocess.run(["openssl", "dgst", "-sha256", "-keyform", "DER", "-verify",
+                    str(public), "-signature", str(path / "manifest.sig"),
+                    str(path / "manifest.json")], check=True)
+    return load(path)
+
+def request(root):
+    data=json.loads((root/"tools/ai-release-request.json").read_text())
+    check(set(data)=={"version","base_version","min_app_version_code","database_version","reviewed"},
+          "invalid release request")
+    target=version(data["version"]); base=version(data["base_version"])
+    version(data["database_version"])
+    check(tuple(map(int,target.split(".")))>tuple(map(int,base.split("."))), "release must advance")
+    check(isinstance(data["min_app_version_code"],int) and data["min_app_version_code"]>=21,
+          "invalid minimum app code")
+    names=data["reviewed"]
+    check(isinstance(names,list) and len(names)==len(set(names)) and 1<=len(names)<=30
+          and all(isinstance(n,str) and re.fullmatch(r"[a-z0-9_-]+\.wfai",n) for n in names),
+          "invalid reviewed pack list")
+    return data
+
+def prepare(root, key=None):
+    req=request(root)
+    vision=root/"wutflow-vision"; public=vision/"release-public-v2.der"
+    latest=vision/"latest-v3.json"
+    channel=json.loads(latest.read_text())
+    target=req["version"]; base=req["base_version"]
+    dest=vision/"releases"/target
+    if channel["version"]==target:
+        verify(dest,public)
+        check(not key or dest.is_dir(),"missing release")
+        print("Already published:",target);return False
+    check(channel["schema"]==3 and channel["version"]==base,"base is no longer latest; rebase request")
+    check(not dest.exists(),"target already exists")
+    old=vision/"releases"/base
+    spec, labels, samples, vectors=verify(old,public)
+    oldmanifest=json.loads((old/"manifest.json").read_text())
+    check(req["min_app_version_code"]>=oldmanifest["min_app_version_code"],"minimum app code regression")
+    candidate=root/"tools/ai-candidates"/target
+    reviewed=[candidate/name for name in req["reviewed"]]
+    layout=(candidate/"layout.json").read_bytes();l=json.loads(layout)
+    validate_layout(l);check(l["version"]==target,"layout version mismatch")
+    proposals=(old/"proposals.json").read_bytes();validate_proposals(json.loads(proposals))
+    rs,rl,records,rv=merge([old/"reviewed.wfai",*reviewed])
+    check(rs==spec and records and all(x["state"]!="preview" for x in records),"invalid reviewed data")
+    # Preserve original action-authorizing samples exactly; add only catalog
+    # metadata from approved read-only review files, never their vectors.
+    catalog={x["id"]:x for x in labels}
+    for path in reviewed:
+        _, names, _, _=load(path)
+        for name in names:add_label(catalog,name)
+    print("Candidate",target,len(records),"reviewed vectors",len(rl),"classes")
+    if key is None:return False
+    # Verify signer matches trust anchor before signing any content.
+    actual=subprocess.check_output(["openssl","pkey","-in",str(key),"-pubout","-outform","DER"])
+    check(actual==public.read_bytes(),"existing signing key does not match pinned public key")
+    with tempfile.TemporaryDirectory(dir=vision/"releases") as tmp:
+        stage=Path(tmp)/"snapshot";stage.mkdir()
+        review=Path(tmp)/"reviewed.wfai";write_zip(review,pack(spec,rl,records,rv))
+        extras={name:(old/name).read_bytes() for name in
+                ["model.tflite","preprocessing.json","thresholds.json","LICENSE","proposals.json"]}
+        extras.update({"reviewed.wfai":review.read_bytes(),"layout.json":layout})
+        files=pack(spec,list(catalog.values()),samples,vectors,extras,
+                   ai_version=target,database_version=req["database_version"],
+                   min_app_version_code=req["min_app_version_code"])
+        for name,data in files.items():(stage/name).write_bytes(data)
+        subprocess.run(["openssl","dgst","-sha256","-sign",str(key),"-out",
+                        str(stage/"manifest.sig"),str(stage/"manifest.json")],check=True)
+        verify(stage,public)
+        check(load(stage/"reviewed.wfai")[0]==spec,"review model mismatch")
+        # Only now move a complete verified version into the release tree.
+        stage.rename(dest)
+    latest.write_bytes(encode({"schema":3,"version":target,"min_app_version_code":req["min_app_version_code"]}))
+    print("Signed and verified",target)
+    return True
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root",type=Path,default=ROOT)
+    parser.add_argument("--key",type=Path)
+    args=parser.parse_args()
+    prepare(args.root.resolve(),args.key)
