@@ -38,12 +38,12 @@ class PrototypeDeviceTest {
         } while (SystemClock.elapsedRealtime() < end)
         return false
     }
+    // Older Android versions append the localized on/off state to Switch text.
+    private fun textSelector(text: String) = if (android.os.Build.VERSION.SDK_INT<30 &&
+        text in setOf("เก็บเกี่ยวอัตโนมัติ","ปลูกอัตโนมัติ","หน้าต่างประสิทธิภาพ"))
+        By.clazz("android.widget.Switch").textStartsWith(text) else By.text(text)
     private fun findText(text: String): UiObject2 {
-        // Older Android versions append the localized on/off state to Switch text.
-        val selector = if (android.os.Build.VERSION.SDK_INT<30 &&
-            text in setOf("เก็บเกี่ยวอัตโนมัติ","ปลูกอัตโนมัติ","หน้าต่างประสิทธิภาพ"))
-            By.clazz("android.widget.Switch").textStartsWith(text) else By.text(text)
-        return device.wait(Until.findObject(selector), 20_000) ?: run {
+        return device.wait(Until.findObject(textSelector(text)), 20_000) ?: run {
             device.dumpWindowHierarchy(File(evidence, "missing-ui.xml"))
             error("Missing visible UI: " + text)
         }
@@ -83,7 +83,27 @@ class PrototypeDeviceTest {
         .lineSequence().any{it.contains("Window{") && it.contains("WutFlow Performance")}
     private fun performanceHandle():UiObject2 = requireNotNull(device.wait(
         Until.findObject(By.desc("หน้าต่างประสิทธิภาพ ลากเพื่อย้าย")),12_000))
-    private fun click(text: String) { findText(text).click(); device.waitForIdle(1_000) }
+    private fun click(text: String) {
+        // An editor redraw can invalidate the accessibility node after lookup.
+        // Retry only a stale/missing node for the exact same visible control.
+        // The caller must still assert the resulting state after the click.
+        val selector = textSelector(text)
+        if (!eventually(20_000) {
+            if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+            try {
+                val current = device.findObject(selector) ?: return@eventually false
+                current.click()
+                true
+            } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                false
+            }
+        }) {
+            shot("missing-click")
+            device.dumpWindowHierarchy(File(evidence, "missing-click.xml"))
+            error("Missing/could not click visible UI: $text")
+        }
+        device.waitForIdle(1_000)
+    }
     private fun main(debug: Boolean = true) {
         context.startActivity(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
