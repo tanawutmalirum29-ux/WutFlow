@@ -101,8 +101,8 @@ internal class PlantingBook(context: Context) {
         if (events.size > 6) events.removeLast()
     }
 
-    fun save(plan: PlotPlan, message: String, edit: Boolean = false, committed: (() -> Unit)? = null) {
-        if (!ready || failed) return
+    fun save(plan: PlotPlan, message: String, edit: Boolean = false, failedEdit: (() -> Unit)? = null, committed: (() -> Unit)? = null) {
+        if (!ready || failed) { failedEdit?.invoke(); return }
         if (!edit) {
             saved[plan.slot] = plan
             log(message)
@@ -115,6 +115,7 @@ internal class PlantingBook(context: Context) {
             main.post {
                 if (!success) {
                     failed = true
+                    failedEdit?.invoke()
                     if (onError == null) android.widget.Toast.makeText(storeContext,
                         "บันทึกแผนไม่ได้ • Could not save plan", android.widget.Toast.LENGTH_LONG).show()
                     else onError?.invoke()
@@ -122,7 +123,7 @@ internal class PlantingBook(context: Context) {
                     saved[plan.slot] = plan
                     log(message)
                     committed?.invoke()
-                }
+                } else failedEdit?.invoke()
             }
         }
     }

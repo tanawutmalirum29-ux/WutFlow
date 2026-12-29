@@ -115,6 +115,66 @@ class FloatingOverlayService : Service() {
     }
     private val panelTitle get() = overlayTitle(preferences.getString("panel_title", null).orEmpty())
     private var titleField: EditText? = null
+    // Page-local scroll state belongs to the mounted view, not to the menu
+    // (which may already have changed when the redraw is requested).
+    private val scrollMemory=mutableMapOf<String,Int>()
+    private var panelScroll:android.widget.ScrollView?=null
+    private var scrollPage:String?=null
+    private fun rememberScroll() {
+        val key=scrollPage
+        val scroll=panelScroll
+        if(key!=null && scroll!=null && scroll.isLaidOut)scrollMemory[key]=scroll.scrollY
+        panelScroll=null
+        scrollPage=null
+    }
+    private val videoGate=RecordingOfferGate<HarvestRequest,RecordedClip>()
+    private var videoOffer:RecordedClip?=null
+    private var videoCancel:java.util.concurrent.atomic.AtomicBoolean?=null
+    private var videoProgress:TextView?=null
+    private var videoPercent=0
+    private var videoError=false
+    private var videoQuotaFull=false
+    private val videoWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private fun offerVideo(clip:RecordedClip?) {
+        if(clip==null || stopping || debugMode || harvest!=null)return
+        videoOffer=clip;videoPercent=0;videoError=false;videoQuotaFull=false;expanded=true
+    }
+    private fun sendVideo(clip:RecordedClip) {
+        if(videoCancel!=null || clip!==videoOffer)return
+        val cancel=java.util.concurrent.atomic.AtomicBoolean(false)
+        videoCancel=cancel;videoPercent=0;videoError=false;videoQuotaFull=false;showOverlay()
+        videoWorker.execute {
+            val transfer=runCatching{VideoInbox(applicationContext).submit(clip,cancel){percent->
+                handler.post{if(videoCancel===cancel){videoPercent=percent;videoProgress?.text=videoStatus()}}
+            }}
+            handler.post {
+                if(stopping||videoCancel!==cancel)return@post
+                videoCancel=null
+                if(transfer.isSuccess){videoOffer=null;result=tr("ส่งคลิปเข้าคิวคลังส่วนตัวแล้ว","Video queued for private review")}
+                else if(cancel.get()){videoOffer=null;result=tr("หยุดส่ง • คลิปยังอยู่ในแกลเลอรี","Upload stopped • clip retained")}
+                else {videoError=true;videoQuotaFull=(transfer.exceptionOrNull() as? VideoInbox.Rejected)?.code==429}
+                showOverlay()
+            }
+        }
+    }
+    private fun videoStatus()=when {
+        videoCancel!=null -> tr("กำลังส่ง $videoPercent%","Uploading $videoPercent%")
+        videoQuotaFull -> tr("คลังพักหรือโควตาเต็ม • คลิปยังอยู่ในเครื่อง","Staging capacity or quota full • clip retained")
+        videoError -> tr("ส่งไม่สำเร็จ • คลิปยังอยู่ในเครื่อง","Upload failed • clip retained")
+        else -> tr("เลือกส่งเฉพาะคลิปที่เพิ่งบันทึก","Send only this finished clip")
+    }
+    private fun videoPanel(content:LinearLayout,clip:RecordedClip) {
+        content.note(tr("บันทึกวิดีโอสำเร็จแล้ว","Video saved"),true)
+        content.note(tr("ระยะเวลา ","Duration ")+plantingTime(clip.duration)+" • "+"%.1f".format(clip.bytes/1048576.0)+" MB")
+        content.note(tr("ส่งคลิปนี้พร้อมการตั้งค่าและบันทึกการตรวจ/คำสั่ง AI ไปคลัง GitHub ส่วนตัวหรือไม่? ไม่มีการส่งเอง","Send this clip, settings and AI decision log to the private GitHub library? Nothing is sent automatically."))
+        content.line(ui.note(videoStatus()).also{videoProgress=it})
+        if(videoCancel!=null) {
+            content.line(button(tr("หยุดส่ง","Cancel upload"),muted){videoCancel?.set(true)})
+        }else{
+            content.line(button(tr("ส่งคลิปนี้","Send this clip"),OverlayPanelViews.ACCENT){sendVideo(clip)})
+            content.line(button(tr("ไม่ส่ง","Don't send"),muted){videoOffer=null;showOverlay()})
+        }
+    }
     private var params: WindowManager.LayoutParams? = null
     private var geometry: OverlayBounds? = null
     private val displays by lazy { getSystemService(DISPLAY_SERVICE) as DisplayManager }
@@ -247,7 +307,17 @@ class FloatingOverlayService : Service() {
             if (!debugMode) {
                 menu.select(OverlayTopic.GAME_FEATURES)
                 planting.load {
-                    if (!stopping && expanded && menu.topic == OverlayTopic.GAME_FEATURES) showOverlay()
+                    if (!stopping && expanded && menu.topic == OverlayTopic.GAME_FEATURES) {
+                        // The async database startup must not replace a user's live
+                        // tab strip while they are navigating. Home's status and AI
+                        // toggle can be updated in place; only pages whose rows
+                        // depend on the loaded plans need to be rebuilt.
+                        when (menu.editor) {
+                            null -> plantingUi.tick()
+                            OverlayEditor.PLANS, OverlayEditor.LIVE -> showOverlay()
+                            else -> Unit
+                        }
+                    }
                 }
             }
             if (intent == null || debugMode != appPrefs.getBoolean(DEBUG_MODE, false)) {
@@ -312,6 +382,9 @@ class FloatingOverlayService : Service() {
             active = null
             notifyState()
         }
+        videoCancel?.set(true)
+        videoWorker.shutdown()
+        videoGate.start(null,false)
         handler.removeCallbacksAndMessages(null)
         detachWindow()
         performanceHud.close()
@@ -336,6 +409,8 @@ class FloatingOverlayService : Service() {
     private fun emergencyStop() {
         if (stopping) return
         stopping = true
+        videoCancel?.set(true)
+        videoGate.start(null,false)
         ScanLayoutJournal.clear()
         handler.removeCallbacksAndMessages(null)
         detachWindow()
@@ -350,7 +425,9 @@ class FloatingOverlayService : Service() {
         teacher = null
         harvest?.takeIf{it.mode==HarvestMode.SCAN}?.let{ScanLayoutJournal.seal(it.scanJournalToken)}
         clearAnnotations()
+        val ended=harvest
         harvest = null
+        if(!stopping && ended!=null)offerVideo(videoGate.stopped(ended))
         captureGate.invalidateConsent()
         runCatching { ScreenCaptureService.cancelPendingConsent(this) }
         try {
@@ -467,9 +544,11 @@ class FloatingOverlayService : Service() {
     }
 
     private fun resetBindings() {
+        rememberScroll()
         titleField = null
         liveButton = null
         liveDetails = null
+        videoProgress=null
         handler.removeCallbacks(updatePlanting)
         if (!debugMode) plantingUi.detach()
     }
@@ -522,11 +601,13 @@ class FloatingOverlayService : Service() {
             live.layout(screenWidth,screenHeight)
             // Only PAN leaves the game touchable. Drawing never forwards or simulates input.
             val height = if (live.panning) min(screenHeight,live.barHeight) else screenHeight
-            val layout = WindowManager.LayoutParams(screenWidth,height,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            val width = if (live.panning) live.barWidth(screenWidth) else screenWidth
+            val layout = WindowManager.LayoutParams(width,height,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 (if (live.typing) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT).apply {
                 title = "WutFlow Floating"
                 gravity = Gravity.TOP or Gravity.LEFT
+                x = (screenWidth-width)/2
                 y = if (live.atTop) 0 else screenHeight-height
             }
             mountWindow(live.root,layout,null)
@@ -620,6 +701,7 @@ class FloatingOverlayService : Service() {
         result = if(scan==null) reason else reason+"\n"+
             tr("อ่าน ${scan.scanFrames} เฟรม • ตรวจ ${scan.scanChecks} พื้นที่",
                 "${scan.scanFrames} frames • ${scan.scanChecks} regions checked")
+        harvest?.let { it.trace.event("stop",it.plotNumber,org.json.JSONObject().put("reason",reason)) }
         expanded = true
         stopCapture()
         if (plantingActive) menu.select(OverlayTopic.GAME_FEATURES)
@@ -645,6 +727,8 @@ class FloatingOverlayService : Service() {
             record = !debugMode && preferences.getBoolean("record_game",false)).apply {
             if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin() else progress=tr("หาแปลง","Find bed")
         }
+        videoOffer=null
+        videoGate.start(harvest,harvest?.record==true)
         expanded = false
         openOwn(CaptureConsentActivity::class.java, live = true)
         if (!captureHidden) {
@@ -990,8 +1074,10 @@ class FloatingOverlayService : Service() {
         val content = column()
         val selected = menu.topic
         val work = harvest
-        val topics = if (work != null) emptyList() else menu.topics
+        val offer=videoOffer.takeIf{work==null}
+        val topics = if (work != null || offer!=null) emptyList() else menu.topics
         when {
+            offer!=null -> videoPanel(content,offer)
             work != null && work.mode != HarvestMode.PLANTING -> {
                 content.line(ui.note("", true).also { liveDetails = it })
                 content.line(button(tr("หยุดการทำงาน", "Stop task"), red) {
@@ -1010,6 +1096,9 @@ class FloatingOverlayService : Service() {
                 OverlayTopic.SETTINGS -> buildSettings(content)
             }
         }
+        val page=if(offer!=null)"video-offer" else if(work!=null && work.mode!=HarvestMode.PLANTING) "task:${work.mode}" else
+            "${selected.name}:${menu.editor?.name.orEmpty()}"+
+                (if(menu.editor==OverlayEditor.ROTATION) ":${plantingUi.targetSlot.orEmpty()}" else "")
         return ui.panel(panelTitle, topics, selected, minimize = {
             expanded = false
             menu.dismissEditor()
@@ -1020,7 +1109,8 @@ class FloatingOverlayService : Service() {
                 result = null
                 showOverlay()
             }
-        }, body = content)
+        }, body = content, initialScroll=scrollMemory[page] ?: 0,
+            bindScroll={ scroll -> panelScroll=scroll; scrollPage=page })
     }
 
     private fun disablePerformanceHud(){
@@ -1210,6 +1300,7 @@ class FloatingOverlayService : Service() {
             if (service.stopping || service.harvest !== request) return
             service.clearAnnotations()
             service.harvest = null
+            service.offerVideo(service.videoGate.stopped(request))
             service.expanded = true
             if (request.mode == HarvestMode.PLANTING) {
                 service.menu.select(OverlayTopic.GAME_FEATURES)
@@ -1219,15 +1310,19 @@ class FloatingOverlayService : Service() {
             service.result = listOfNotNull(reason ?: service.tr("หยุดแล้ว", "Stopped"), request.focus).joinToString("\n")
             service.showOverlay()
         }
-        internal fun movieSaved() {
-            active?.takeIf { !it.stopping && it.harvest == null && it.expanded && !it.debugMode &&
-                it.menu.editor == null && it.menu.topic in setOf(OverlayTopic.GAME_FEATURES, OverlayTopic.SCAN) }
-                ?.showOverlay()
+        internal fun movieFinished(request:HarvestRequest,clip:RecordedClip?) {
+            val service=active?.takeUnless{it.stopping} ?: return
+            val offer=service.videoGate.published(request,clip)
+            if(offer!=null){
+                service.offerVideo(offer)
+                service.showOverlay()
+            }
         }
 
         internal fun wheatProgress(request:HarvestRequest,message:String){
             active?.takeIf{!it.stopping && it.harvest===request && request.mode!=HarvestMode.SCAN}?.apply{
                 request.progress=message
+                if(request.record)request.trace.event("progress",request.plotNumber,org.json.JSONObject().put("status",message),sample=true)
                 refreshLiveButton()
             }
         }

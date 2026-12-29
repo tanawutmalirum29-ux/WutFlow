@@ -9,7 +9,9 @@ internal class PlantingVisit(
     val point: LayoutPoint,
     initial: PlotPlan,
     private val scan: (HarvestFrame, ScanBox?, OverlayPoint?) -> List<ScanMatch>,
-    private val classify: (HarvestFrame, List<ScanBox>) -> List<Pair<ScanBox, Candidate>> = VisionBrain::plantingHints
+    private val classify: (HarvestFrame, List<ScanBox>) -> List<Pair<ScanBox, Candidate>> = VisionBrain::plantingHints,
+    private val trace:(PlantingVision.Observation,VisibleWheatField)->Unit={_,_->},
+    private val traceCheck:((String,Boolean,Int?,Int)->Unit)?=null
 ) {
     sealed interface Step {
         data class Navigate(val reading: WheatSearch.Reading) : Step
@@ -62,6 +64,7 @@ internal class PlantingVisit(
             else VisibleWheatVision.empty(f, field, mask) == field.tileCount
             confirmed = if (verified && previous?.stable(field) != false) confirmed + 1 else if (verified) 1 else 0
             previous = field
+            traceCheck?.invoke(if(sow)"verify_sow" else "verify_harvest",verified,null,confirmed)
             if (confirmed >= 2) {
                 val next = if (sow) plan.growing(now, completedAt) else plan.empty(now)
                 return Step.End(next.timed(sow, elapsed - actionStarted), true)
@@ -79,6 +82,7 @@ internal class PlantingVisit(
         lastTool = tool
         val steady = previous?.stable(field) == true
         previous = field
+        traceCheck?.invoke(if(sow)"seed_check" else "sickle_check",tool!=null&&steady,tool?.stock,attempts)
         if (tool == null || prior == null || !steady || tool.stock != prior.stock ||
             abs(tool.point.x - prior.point.x) + abs(tool.point.y - prior.point.y) > maxOf(5, f.h / 72)) {
             if (++attempts >= 8) return fail(if (sow) PlotPhase.SEEDS else PlotPhase.CONFIRM, now)
@@ -122,6 +126,7 @@ internal class PlantingVisit(
         }
         // The rotation decides what to sow, never which ripe crop to collect.
         val result = PlantingVision.inspect(f, field, mask, classify)
+        trace(result,field)
         val stable = previous?.stable(field) == true && lastState?.state == result.state &&
             lastState?.crop == result.crop
         lastState = result

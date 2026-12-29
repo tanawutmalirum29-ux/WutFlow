@@ -608,6 +608,7 @@ class ScreenCaptureService : Service() {
             val movie = recording ?: GameRecording(applicationContext,width,height).also { video ->
                 video.start { main.post { if (recording === video) fail("หยุดอัดวิดีโอ • ตรวจพื้นที่ว่าง") } }
                 recording = video
+                liveRequest?.trace?.recordingStarted()
                 main.post(movieGuard)
             }
             requireNotNull(display).surface = movie.surface
@@ -623,16 +624,19 @@ class ScreenCaptureService : Service() {
         recording = null
         main.removeCallbacks(movieGuard)
         val app = applicationContext
-        val thai = liveRequest?.thai != false
+        val request=liveRequest
+        request?.let{it.trace.event("recording_finished",it.plotNumber)}
+        val thai = request?.thai != false
         writer.execute {
             val uri = movie.finish()
             if (uri != null) GameRecording.remember(app,uri)
+            val clip=uri?.let { RecordedClip.inspect(app,it,request?.trace?.snapshot().orEmpty()) }
             val msg = if (uri != null) {
                 if (thai) "บันทึกลงแกลเลอรี • อัลบั้ม WutFlow แล้ว" else "Saved to gallery • WutFlow album"
             } else if (thai) "บันทึกวิดีโอไม่ได้หรือคลิปสั้นเกินไป" else "Video unavailable or too short"
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(app,msg,Toast.LENGTH_LONG).show()
-                if (uri != null) FloatingOverlayService.movieSaved()
+                if(request!=null)FloatingOverlayService.movieFinished(request,clip)
             }
         }
     }

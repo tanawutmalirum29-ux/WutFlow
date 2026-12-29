@@ -118,11 +118,16 @@ jobs:
           import json, os, sqlite3
           with sqlite3.connect(os.path.join(os.environ["RUNNER_TEMP"], "planting.db")) as db:
               plans = [json.loads(row[0]) for row in db.execute("SELECT payload FROM plans")]
-          assert len(plans) == 1
-          saved = plans[0]
+          by_slot = {plan["slot"]: plan for plan in plans}
+          assert len(plans) == len(by_slot) and set(by_slot) == {"field-01", "field-07", "field-08"}
+          saved = by_slot["field-01"]
           assert saved["enabled"] is True and saved["priority"] == 2
           assert saved["rotation"] == {"crops": ["CORN"], "repeat": True}
-          assert set(saved) == {"slot", "geometry", "enabled", "priority", "rotation"}
+          for slot in ("field-07", "field-08"):
+              assert by_slot[slot]["enabled"] is False
+              assert by_slot[slot]["priority"] == 1
+              assert by_slot[slot]["rotation"] == {"crops": [], "repeat": True}
+          assert all(set(plan) == {"slot", "geometry", "enabled", "priority", "rotation"} for plan in plans)
           print("Saved plot retained and automation stayed off after cold start")
           PY
       - name: Keep on-device evidence and logs

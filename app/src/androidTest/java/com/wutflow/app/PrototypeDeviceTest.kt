@@ -38,26 +38,72 @@ class PrototypeDeviceTest {
         } while (SystemClock.elapsedRealtime() < end)
         return false
     }
+    // Older Android versions append the localized on/off state to Switch text.
+    private fun textSelector(text: String) = if (android.os.Build.VERSION.SDK_INT<30 &&
+        text in setOf("เก็บเกี่ยวอัตโนมัติ","ปลูกอัตโนมัติ","หน้าต่างประสิทธิภาพ"))
+        By.clazz("android.widget.Switch").textStartsWith(text) else By.text(text)
     private fun findText(text: String): UiObject2 {
-        // Older Android versions append the localized on/off state to Switch text.
-        val selector = if (android.os.Build.VERSION.SDK_INT<30 &&
-            text in setOf("เก็บเกี่ยวอัตโนมัติ","ปลูกอัตโนมัติ","หน้าต่างประสิทธิภาพ"))
-            By.clazz("android.widget.Switch").textStartsWith(text) else By.text(text)
-        return device.wait(Until.findObject(selector), 20_000) ?: run {
+        return device.wait(Until.findObject(textSelector(text)), 20_000) ?: run {
             device.dumpWindowHierarchy(File(evidence, "missing-ui.xml"))
             error("Missing visible UI: " + text)
         }
     }
-    private fun findTab(label:String):UiObject2 =
-        requireNotNull(device.wait(Until.findObject(By.desc(label).clazz("android.widget.ImageButton")),20_000)){
-            "Missing icon tab: $label"
-        }
-    private fun clickTab(label:String){findTab(label).click();device.waitForIdle(1_000)}
+    private fun currentTab(label: String): UiObject2? {
+        // Window child replacement leaves UiAutomation's cached overlay tree
+        // stale on API 34+. Read the current tree, not a previous panel snapshot.
+        if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+        return device.findObject(By.desc(label).clazz("android.widget.ImageButton"))
+    }
+    private fun missingTab(label: String): Nothing {
+        shot("missing-icon-tab")
+        device.dumpWindowHierarchy(File(evidence, "missing-icon-tab.xml"))
+        error("Missing/could not click icon tab: $label")
+    }
+    private fun findTab(label: String): UiObject2 {
+        var current: UiObject2? = null
+        if (!eventually(20_000) {
+            current = currentTab(label)
+            current != null
+        }) missingTab(label)
+        return requireNotNull(current)
+    }
+    private fun clickTab(label: String) {
+        if (!eventually(20_000) {
+            val tab = currentTab(label) ?: return@eventually false
+            try {
+                tab.click()
+                true
+            } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                false
+            }
+        }) missingTab(label)
+        device.waitForIdle(1_000)
+    }
     private fun performanceWindow():Boolean = device.executeShellCommand("dumpsys window windows")
         .lineSequence().any{it.contains("Window{") && it.contains("WutFlow Performance")}
     private fun performanceHandle():UiObject2 = requireNotNull(device.wait(
         Until.findObject(By.desc("หน้าต่างประสิทธิภาพ ลากเพื่อย้าย")),12_000))
-    private fun click(text: String) { findText(text).click(); device.waitForIdle(1_000) }
+    private fun click(text: String) {
+        // An editor redraw can invalidate the accessibility node after lookup.
+        // Retry only a stale/missing node for the exact same visible control.
+        // The caller must still assert the resulting state after the click.
+        val selector = textSelector(text)
+        if (!eventually(20_000) {
+            if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+            try {
+                val current = device.findObject(selector) ?: return@eventually false
+                current.click()
+                true
+            } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                false
+            }
+        }) {
+            shot("missing-click")
+            device.dumpWindowHierarchy(File(evidence, "missing-click.xml"))
+            error("Missing/could not click visible UI: $text")
+        }
+        device.waitForIdle(1_000)
+    }
     private fun main(debug: Boolean = true) {
         context.startActivity(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
@@ -308,6 +354,38 @@ class PrototypeDeviceTest {
             findText("ความสำคัญ  สูง  ›")
             shot("00-planting-rotation")
             click("บันทึก")
+            // Scroll to the lower plots, then edit two adjacent rows. Their
+            // switches and the viewport must stay put after disk commits.
+            val list=requireNotNull(device.wait(Until.findObject(By.clazz("android.widget.ScrollView")
+                .hasDescendant(By.desc("เปิดใช้งาน แปลง 1"))),8_000))
+            fun lowerSwitch(n:Int)=By.desc("เปิดใช้งาน แปลง $n")
+            repeat(5) {
+                if(!device.hasObject(lowerSwitch(8))) list.scroll(androidx.test.uiautomator.Direction.DOWN,.85f)
+            }
+            val seven=requireNotNull(device.wait(Until.findObject(lowerSwitch(7)),8_000))
+            val eight=requireNotNull(device.wait(Until.findObject(lowerSwitch(8)),8_000))
+            val beforeY=seven.visibleBounds.centerY()
+            fun change(n:Int,checked:Boolean) {
+                requireNotNull(device.findObject(lowerSwitch(n))).click()
+                assertTrue("One plot saved without remounting the list",eventually(8_000) {
+                    device.findObject(lowerSwitch(n))?.let{it.isEnabled&&it.isChecked==checked}==true
+                })
+            }
+            val old7=seven.isChecked; val old8=eight.isChecked
+            change(7,!old7)
+            assertTrue("Plot 8 is still visible",device.hasObject(lowerSwitch(8)))
+            change(8,!old8)
+            assertTrue(kotlin.math.abs(requireNotNull(device.findObject(lowerSwitch(7))).visibleBounds.centerY()-beforeY)<=5)
+            click("แปลง 7")
+            click("‹ แปลง 7")
+            val restored=requireNotNull(device.wait(Until.findObject(lowerSwitch(7)),8_000))
+            assertTrue("Returning to the plot list retains the viewport",kotlin.math.abs(restored.visibleBounds.centerY()-beforeY)<=5)
+            change(7,old7);change(8,old8)
+            val restoredList=requireNotNull(device.findObject(By.clazz("android.widget.ScrollView")
+                .hasDescendant(lowerSwitch(7))))
+            repeat(5) {
+                if(!device.hasObject(By.text("ดูสถานะ"))) restoredList.scroll(androidx.test.uiautomator.Direction.UP,.85f)
+            }
             click("ดูสถานะ")
             findText("ตั้งค่าแปลง")
             shot("00-planting-status")
@@ -610,6 +688,11 @@ class PrototypeDeviceTest {
         click("สอน AI สด")
         consent()
         findText("วาดกรอบ")
+        val drawButton=requireNotNull(device.findObject(By.text("วาดกรอบ")))
+        val closeButton=requireNotNull(device.findObject(By.desc("ปิดโหมดสอน AI และกลับแผง W")))
+        val density=context.resources.displayMetrics.density
+        assertTrue("Compact teaching strip",closeButton.visibleBounds.right-drawButton.visibleBounds.left<=421*density)
+        assertTrue("Compact control height",drawButton.visibleBounds.height()<=44*density)
         val window = controlWindow()
         val canvas = By.desc("พื้นที่สอน AI สด")
         assertTrue(device.hasObject(canvas))
@@ -627,6 +710,8 @@ class PrototypeDeviceTest {
         findText("แก้ชื่อ")
         shot("00-live-guess")
         click("แก้ชื่อ")
+        findText("แปลงปลูกแล้ว")
+        findText("แปลงว่าง")
         val field = requireNotNull(device.wait(Until.findObject(By.desc("ชื่อวัตถุสด")),8_000))
         field.text = "Sample barn"
         click("ใช้ชื่อ")
@@ -866,6 +951,16 @@ class PrototypeDeviceTest {
             val uri = requireNotNull(movie.finish())
             saved = uri
             assertNull(movie.finish())
+            val verifiedClip=requireNotNull(RecordedClip.inspect(context,uri))
+            assertTrue(verifiedClip.duration>0 && verifiedClip.bytes>0)
+            val gate=RecordingOfferGate<Any,RecordedClip>()
+            val recorded=Any();val unrecorded=Any()
+            gate.start(recorded,true)
+            assertNull("No offer until stop",gate.published(recorded,verifiedClip))
+            assertEquals(verifiedClip,gate.stopped(recorded))
+            gate.start(unrecorded,false)
+            assertNull("A subsequent unrecorded session never offers an old movie",gate.published(recorded,verifiedClip))
+            assertNull(gate.stopped(unrecorded))
             assertEquals("media", uri.authority)
             val videos = android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             val columns = mutableListOf("_display_name", "mime_type", "_size", "bucket_display_name")
@@ -1415,6 +1510,11 @@ class PrototypeDeviceTest {
             clickTab("อัปเดต AI")
             click("สอน AI สด")
             findText("วาดกรอบ")
+            val drawButton=requireNotNull(device.findObject(By.text("วาดกรอบ")))
+            val closeButton=requireNotNull(device.findObject(By.desc("ปิดโหมดสอน AI และกลับแผง W")))
+            val stripWidth=closeButton.visibleBounds.right-drawButton.visibleBounds.left
+            assertTrue("Landscape strip does not fill the game",stripWidth<=421*context.resources.displayMetrics.density)
+            assertTrue("Landscape strip remains shorter than display",stripWidth<device.displayWidth)
             val live = controlWindow()
             shot("11-live-landscape")
             click("ให้ AI ทาย")

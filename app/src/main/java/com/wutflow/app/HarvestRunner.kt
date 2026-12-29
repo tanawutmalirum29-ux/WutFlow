@@ -8,6 +8,8 @@ import android.os.SystemClock
 import android.widget.Toast
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
+import org.json.JSONObject
+import org.json.JSONArray
 
 internal enum class HarvestMode { SCAN, WHEAT_LOOP, PLANTING }
 internal class HarvestRequest(val area: HarvestArea, val thai: Boolean,
@@ -18,10 +20,12 @@ internal class HarvestRequest(val area: HarvestArea, val thai: Boolean,
         require(area == HarvestArea.screen || area == HarvestArea.center)
     }
 
+    val trace=RecordingTrace(record)
     var paused = false
         set(value) {
             if (field == value) return
             field = value
+            if(record)trace.event("pause",plotNumber,JSONObject().put("paused",value))
             planting?.onEdit?.invoke()
         }
     var plotNumber: Int? = null
@@ -69,6 +73,7 @@ internal class HarvestRunner(
     private val timeout = Runnable { end(tr("หยุดแล้ว • ไม่ได้รับภาพหรือผลการแตะ", "No frame or gesture response. Stopped.")) }
     private fun end(message: String) {
         if (closed) return
+        request.trace.event("stop",request.plotNumber,JSONObject().put("reason",message))
         close()
         stop(message)
     }
@@ -86,6 +91,7 @@ internal class HarvestRunner(
     }
 
     fun start() {
+        if(request.record)request.trace.settings(request.traceSettings())
         request.planting?.let { book ->
             book.onError = { end(tr("บันทึกแผนไม่ได้ • หยุดแล้ว", "Could not save plan. Stopped.")) }
             book.onEdit = {
@@ -222,6 +228,13 @@ internal class HarvestRunner(
                 request.scanFrames++
                 request.scanChecks+=screenScanner.lastChecked
                 request.scanCount=matches.size
+                if(request.record)request.trace.event("scan",null,JSONObject()
+                    .put("frame",request.scanFrames).put("checked",screenScanner.lastChecked)
+                    .put("matches",JSONArray(matches.take(30).map{m->JSONObject().put("id",m.label.id)
+                        .put("state",m.label.state).put("slot",m.layoutPoint?.slot ?: JSONObject.NULL)
+                        .put("score",(m.score*1000).roundToInt()/1000.0)
+                        .put("box",JSONArray(listOf(m.box.x,m.box.y,m.box.w,m.box.h)))}))
+                    .put("width",fw).put("height",fh),sample=true)
                 FloatingOverlayService.scanFrame(request,matches,fw,fh,displayWidth,displayHeight)
                 next(if(screenScanner.lastMoving) 35 else 80)
             }
@@ -230,6 +243,7 @@ internal class HarvestRunner(
 
     private fun guide(message:String,fw:Int,fh:Int,dw:Int,dh:Int,
                       reading:WheatSearch.Reading?=null,path:List<OverlayPoint> = emptyList()){
+        if(request.record && reading!=null)request.trace.event("navigation",request.plotNumber,ReadingTrace(reading),sample=true)
         val name=tr("แปลง","Plot")+" "+(request.plotNumber ?: target?.number?:"–")
         val status="$name  ·  #${request.scanFrames}  ·  $message"
         FloatingOverlayService.wheatFrame(request,WheatGuide(status,reading,path),fw,fh,dw,dh)
@@ -436,15 +450,20 @@ internal class HarvestRunner(
         main.removeCallbacks(timeout)
         main.postDelayed(timeout,4500)
         FloatingOverlayService.wheatProgress(request,if(pinch.enlarge)tr("ซูมเข้า","Zoom in") else tr("ซูมออก","Zoom out"))
+        if(request.record)request.trace.event("zoom",request.plotNumber,
+            pathTrace(gesture.first,dw,dh).put("second",JSONArray(gesture.second.map{JSONArray(listOf(it.x,it.y))})).put("enlarge",pinch.enlarge))
         FloatingOverlayService.suspendPerformanceGesture(request,gesture.first+gesture.second)
         screenScanner.resetCamera()
         if (!valid() || !HarvestAccess.pinch(gesture) { ok ->
-                FloatingOverlayService.restorePerformance(request)
-                if (valid()) {
-                    if (!ok) end(tr("การซูมถูกยกเลิก","Zoom cancelled"))
-                    else next(540)
-                }
-            }) end(lost)
+            if (request.record) {
+                request.trace.event("gesture_result",request.plotNumber,JSONObject().put("action","zoom").put("ok",ok))
+            }
+            FloatingOverlayService.restorePerformance(request)
+            if (valid()) {
+                if (!ok) end(tr("การซูมถูกยกเลิก","Zoom cancelled"))
+                else next(540)
+            }
+        }) end(lost)
     }
 
     private fun dispatchPan(points:List<OverlayPoint>,fw:Int,fh:Int,dw:Int,dh:Int,dismiss:Boolean=false){
@@ -454,8 +473,10 @@ internal class HarvestRunner(
         if (waitForControls(listOf(path))) return
         main.removeCallbacks(timeout);main.postDelayed(timeout,4500)
         FloatingOverlayService.wheatProgress(request,if(dismiss)tr("ปิดเมนู","Close menu") else tr("เลื่อน","Pan"))
+        if(request.record)request.trace.event(if(dismiss)"dismiss_picker" else "pan",request.plotNumber,pathTrace(path,dw,dh))
         FloatingOverlayService.suspendPerformanceGesture(request,path)
         if(!valid()||!HarvestAccess.perform(path,durationMs=650L){ok->
+            if(request.record)request.trace.event("gesture_result",request.plotNumber,JSONObject().put("action",if(dismiss)"dismiss_picker" else "pan").put("ok",ok))
             FloatingOverlayService.restorePerformance(request)
             if(valid()){
                 if(ok){
@@ -492,8 +513,11 @@ internal class HarvestRunner(
         val message=if(tap)tr("เปิดเครื่องมือ","Open tool") else if(sowing)tr("ลากปลูก","Sowing") else tr("ลากเกี่ยว","Harvesting")
         FloatingOverlayService.wheatProgress(request,message)
         guide(message,fw,fh,dw,dh,path=points)
+        val action=if(tap)"open_tool" else if(sowing)"sow" else "harvest"
+        if(request.record)request.trace.event(action,request.plotNumber,pathTrace(path,dw,dh).put("sowing",sowing))
         FloatingOverlayService.suspendPerformanceGesture(request,path)
         if(!valid() || !HarvestAccess.perform(path,durationMs=2000L){ok->
+            if(request.record)request.trace.event("gesture_result",request.plotNumber,JSONObject().put("action",action).put("ok",ok))
             FloatingOverlayService.restorePerformance(request)
             if(valid()){if(ok){
                 if (request.mode == HarvestMode.PLANTING) {
@@ -555,10 +579,19 @@ internal class HarvestRunner(
         book.log(tr("เลือกแปลง ", "Selected plot ") + point.number + " • " + reason)
         unseen.remove(point.slot)
         request.plotNumber = point.number
+        if(request.record)request.trace.event("select_plot",point.number,JSONObject().put("slot",point.slot).put("reason",reason)
+            .put("phase",plan.phase.name).put("planned_crop",plan.crop.key))
         dragCompletedAt = 0
         visit = PlantingVisit(template, point, plan, scan = { frame, mask, delta ->
             screenScanner.observe(frame, mask, expectedDrag = delta)
-        })
+        }, trace={observation,field->
+            if(request.record)request.trace.event("crop_observation",point.number,JSONObject()
+                .put("state",observation.state.name).put("crop",observation.crop?.id ?: JSONObject.NULL)
+                .put("score",observation.score ?: JSONObject.NULL).put("tile_count",field.tileCount),sample=true)
+        },traceCheck=if(request.record) { type,ok,stock,votes ->
+            request.trace.event(type,point.number,JSONObject().put("ok",ok).put("stock",stock ?: JSONObject.NULL)
+                .put("count",votes),sample=true)
+        } else null)
         FloatingOverlayService.wheatProgress(request, tr("หาแปลง", "Find"))
         return true
     }
@@ -588,6 +621,9 @@ internal class HarvestRunner(
                     val plan = outcome.plan
                     visit = null
                     location = active.point.takeIf { outcome.reached }
+                    if(request.record)request.trace.event("plot_result",active.point.number,JSONObject()
+                        .put("phase",plan.phase.name).put("crop",plan.current?.id ?: JSONObject.NULL)
+                        .put("score",plan.similarity ?: JSONObject.NULL).put("halt",outcome.halt).put("reached",outcome.reached))
                     val message = name + plan.phase.title(request.thai)
                     if (plan.phase.blocked && plan.phase != PlotPhase.FINISHED)
                         Toast.makeText(context, message, Toast.LENGTH_LONG).show()

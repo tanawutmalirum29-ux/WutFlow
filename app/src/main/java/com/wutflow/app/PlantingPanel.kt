@@ -27,6 +27,9 @@ internal class PlantingPanel(
     private fun name(p: LayoutPoint) = if (thai) p.name else "Plot " + (p.number ?: p.slot)
     private fun dp(n: Int) = (context.resources.displayMetrics.density * n + .5f).toInt()
     private var target: LayoutPoint? = null
+    val targetSlot get()=target?.slot
+    private val pendingSlots=mutableSetOf<String>()
+    private val planRows=mutableMapOf<String,()->Unit>()
     private var draft = Rotation(emptyList())
     private var priority = 1
     private var enabled = false
@@ -34,12 +37,16 @@ internal class PlantingPanel(
     private val live = mutableListOf<Pair<TextView, () -> String>>()
     private val clock = DateFormat.getTimeInstance(DateFormat.MEDIUM)
 
+    private var homePower: View? = null
     private var screen = 0L
     fun detach() {
         screen++
         live.clear()
+        planRows.clear()
+        homePower = null
     }
     fun tick() {
+        homePower?.let { it.isEnabled = book.ready && !book.failed }
         for ((view, value) in live) {
             val next = value()
             if (view.text.toString() != next) view.text = next
@@ -97,6 +104,7 @@ internal class PlantingPanel(
         }.withIcon(R.drawable.ic_profiles) to 0, toggle("AI", running, power).apply {
             contentDescription = tr("เปิดหรือหยุดการปลูก", "Start or stop planting")
             isEnabled = book.ready && !book.failed
+            homePower = this
         } to 92)
         status {
             val active = slots.map(book::plan).filter { it.enabled && it.configured }
@@ -119,6 +127,7 @@ internal class PlantingPanel(
         val origin = screen
         // Do not acknowledge Save or leave the editor until the SQLite commit.
         book.save(plan, name(point) + tr(" • บันทึกแผน", " • Plan saved"), edit = true) {
+            request()?.takeIf{it.record}?.let{it.trace.settings(it.traceSettings())}
             if (screen == origin) navigate(OverlayEditor.PLANS)
         }
     }
@@ -135,19 +144,42 @@ internal class PlantingPanel(
             val plan = book.plan(p)
             val title = name(p)
             val pick = button(title, if (plan.enabled) OverlayPanelViews.PRIMARY else OverlayPanelViews.SURFACE) {
+                val current=book.plan(p)
                 target = p
-                draft = plan.pending ?: plan.rotation
-                priority = plan.priority
-                enabled = plan.enabled
+                draft = current.pending ?: current.rotation
+                priority = current.priority
+                enabled = current.enabled
                 navigate(OverlayEditor.ROTATION)
             }
-            row(pick to 0, toggle("", plan.enabled) {
-                val updated = if (it) plan.retry() else plan
-                save(p, updated.copy(enabled = it))
-            }.apply {
-                contentDescription = tr("เปิดใช้งาน ", "Enable ") + name(p)
-                isEnabled = plan.phase != PlotPhase.MAP
-            } to 72)
+            var binding=false
+            val sw=toggle("",plan.enabled) { value ->
+                if(!binding && !book.failed && pendingSlots.add(p.slot)) {
+                    planRows[p.slot]?.invoke()
+                    val current=book.plan(p)
+                    val updated=if(value)current.retry() else current
+                    fun settled() {
+                        pendingSlots.remove(p.slot)
+                        if(book.failed)planRows.values.toList().forEach{it()} else planRows[p.slot]?.invoke()
+                    }
+                    // Commit this one row, without remounting the scroll view.
+                    book.save(updated.copy(enabled=value),name(p)+tr(" • บันทึกแผน"," • Plan saved"),
+                        edit=true,failedEdit=::settled,committed={request()?.takeIf{it.record}?.let{it.trace.settings(it.traceSettings())};settled()})
+                }
+            } as android.widget.Switch
+            sw.contentDescription = tr("เปิดใช้งาน ", "Enable ") + name(p)
+            fun refresh() {
+                val current=book.plan(p)
+                val pending=p.slot in pendingSlots
+                binding=true
+                if(!pending)sw.isChecked=current.enabled
+                binding=false
+                pick.isEnabled=!pending && !book.failed
+                sw.isEnabled=!pending && !book.failed && current.phase!=PlotPhase.MAP
+                ui.recolor(pick,if(current.enabled)OverlayPanelViews.PRIMARY else OverlayPanelViews.SURFACE)
+            }
+            planRows[p.slot]=::refresh
+            refresh()
+            row(pick to 0,sw to 72)
         }
     }
 

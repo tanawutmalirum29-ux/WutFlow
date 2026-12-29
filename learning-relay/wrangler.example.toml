@@ -10,3 +10,7 @@ enabled = false
 binding = "DB"
 database_name = "wutflow-learning-inbox"
 database_id = "YOUR_DATABASE_ID"
+
+[[r2_buckets]]
+binding = "VIDEO_BUCKET"
+bucket_name = "wutflow-video-staging"
