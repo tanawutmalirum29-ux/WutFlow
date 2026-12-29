@@ -1,0 +1,24 @@
+{
+  "action_scope": "read-only landmark, no new gameplay action",
+  "added_review_vectors": 42,
+  "base_ai_version": "1.7.5",
+  "candidate_ai_version": "1.7.6",
+  "existing_review_vectors_stolen": 0,
+  "geometry_source": "three camera views with popcorn, L-shaped plot 7 and salad bar fixed points",
+  "held_out_pass": 28,
+  "held_out_regions": 28,
+  "minimum_margin": 0.1044,
+  "minimum_similarity": 0.9089,
+  "negative_false_accepts": 0,
+  "negative_regions": 26,
+  "source": "five user-confirmed real game images: three training at different zooms, two actual held out",
+  "sushi_slot": {
+    "h": 0.9,
+    "id": "machine.sushi_bar",
+    "name": "ซูชิบาร์",
+    "slot": "sushi-bar",
+    "w": 1.03,
+    "x": 4.56,
+    "y": 2.37
+  }
+}
