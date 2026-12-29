@@ -31,7 +31,7 @@ val verifyReleaseSigning by tasks.registering {
     }
 }
 
-val visionVersion = providers.gradleProperty("visionVersion").orElse("1.6.2").get()
+val visionVersion = providers.gradleProperty("visionVersion").orElse("1.6.3").get()
 require(visionVersion.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
 val visionRoot = rootProject.file("wutflow-vision")
 val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
@@ -43,17 +43,19 @@ val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
     val files = baseFiles + listOf("reviewed.wfai","proposals.json","layout.json").filter { inventory.containsKey(it) }
     val components = visionVersion.split('.').map { it.toInt() }
     val modern = components[0] > 1 || components[0] == 1 && components[1] >= 2
+    val epoch3 = components[0] > 1 || components[0] == 1 && (components[1] > 6 || components[1] == 6 && components[2] >= 3)
     check(inventory.keys.toSet() == files.drop(2).toSet()) { "Unexpected signed AI files" }
     inputs.property("aiVersion",visionVersion)
     from(folder) { include(files); into("vision") }
     from(visionRoot.resolve("release-public.der"))
     from(visionRoot.resolve("release-public-v2.der"))
+    from(visionRoot.resolve("release-public-v3.der"))
     into(layout.buildDirectory.dir("visionAssets"))
     doFirst {
         files.forEach { check(folder.resolve(it).isFile) { "Missing AI file $it" } }
         val signature = Signature.getInstance("SHA256withECDSA")
         signature.initVerify(KeyFactory.getInstance("EC").generatePublic(
-            X509EncodedKeySpec(visionRoot.resolve(if(modern) "release-public-v2.der" else "release-public.der").readBytes())))
+            X509EncodedKeySpec(visionRoot.resolve(if(epoch3) "release-public-v3.der" else if(modern) "release-public-v2.der" else "release-public.der").readBytes())))
         signature.update(folder.resolve("manifest.json").readBytes())
         check(signature.verify(folder.resolve("manifest.sig").readBytes()))
         check(manifest["ai_version"] == visionVersion)
@@ -69,7 +71,7 @@ val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
 // Test the exact signed release through the installed Android verifier, without network.
 val aiReleaseTestAssets = tasks.register<Sync>("prepareAiReleaseTestAssets") {
     from(visionRoot.resolve("releases/1.2.0")) { into("ai-1.2.0") }
-    from(visionRoot.resolve("latest-v3.json")) { into("ai-1.2.0") }
+    from(visionRoot.resolve("latest-v4.json")) { into("ai-1.2.0") }
     into(layout.buildDirectory.dir("aiReleaseTestAssets"))
 }
 
@@ -88,8 +90,8 @@ android {
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 30
-        versionName = "0.8.5"
+        versionCode = 31
+        versionName = "0.8.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

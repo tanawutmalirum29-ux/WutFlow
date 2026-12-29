@@ -154,4 +154,20 @@ class MappedWheatVisionTest {
             assertTrue(step is WheatMapNavigator.Step.Pan)
         }
     }
+    @Test fun mixedPlotOneIsDisplayedOnlyAfterTwoFramesAndNoActionEvidence() {
+        val width=800
+        val f=scene(width)
+        val marks=anchors(width)
+        val fit=requireNotNull(WheatMapNavigator.readyFit(map,marks,f))
+        val scan=MappedPlotScan()
+        fun observe(frame:HarvestFrame)=scan.annotate(frame,null,map,fit,marks,true)
+            .filter{it.layoutPoint==one}
+        assertTrue(observe(f).isEmpty())
+        val mixed=observe(f).single()
+        assertEquals("plot.field",mixed.label.id)
+        assertTrue(mixed.title(true).contains("ข้าวสาลีสุกบางส่วน"))
+        assertTrue(WheatMapNavigator.landmarks(map,listOf(mixed),emptyList()).isEmpty())
+        val blank=HarvestFrame(width,f.h,IntArray(width*f.h){0x77AD3A})
+        assertTrue(observe(blank).isEmpty())
+    }
 }

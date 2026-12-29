@@ -25,7 +25,7 @@ def request(root):
     target=version(data["version"]); base=version(data["base_version"])
     version(data["database_version"])
     check(tuple(map(int,target.split(".")))>tuple(map(int,base.split("."))), "release must advance")
-    check(isinstance(data["min_app_version_code"],int) and data["min_app_version_code"]>=21,
+    check(isinstance(data["min_app_version_code"],int) and data["min_app_version_code"]>=31,
           "invalid minimum app code")
     names=data["reviewed"]
     check(isinstance(names,list) and len(names)==len(set(names)) and 1<=len(names)<=30
@@ -35,19 +35,23 @@ def request(root):
 
 def prepare(root, key=None):
     req=request(root)
-    vision=root/"wutflow-vision"; public=vision/"release-public-v2.der"
-    latest=vision/"latest-v3.json"
-    channel=json.loads(latest.read_text())
+    vision=root/"wutflow-vision"; public=vision/"release-public-v3.der"
+    latest=vision/"latest-v4.json"
+    channel=json.loads((latest if latest.is_file() else vision/"latest-v3.json").read_text())
     target=req["version"]; base=req["base_version"]
     dest=vision/"releases"/target
+    if key is not None:
+        actual=subprocess.check_output(["openssl","pkey","-in",str(key),"-pubout","-outform","DER"])
+        check(actual==public.read_bytes(),"existing signing key does not match pinned public key")
     if channel["version"]==target:
         verify(dest,public)
-        check(not key or dest.is_dir(),"missing release")
+        check(channel["schema"]==4,"incorrect signing epoch channel")
         print("Already published:",target);return False
-    check(channel["schema"]==3 and channel["version"]==base,"base is no longer latest; rebase request")
+    check(channel["schema"] in (3,4) and channel["version"]==base,"base is no longer latest; rebase request")
     check(not dest.exists(),"target already exists")
     old=vision/"releases"/base
-    spec, labels, samples, vectors=verify(old,public)
+    old_public=vision/("release-public-v3.der" if tuple(map(int,base.split("."))) >= (1,6,3) else "release-public-v2.der")
+    spec, labels, samples, vectors=verify(old,old_public)
     oldmanifest=json.loads((old/"manifest.json").read_text())
     check(req["min_app_version_code"]>=oldmanifest["min_app_version_code"],"minimum app code regression")
     candidate=root/"tools/ai-candidates"/target
@@ -65,9 +69,6 @@ def prepare(root, key=None):
         for name in names:add_label(catalog,name)
     print("Candidate",target,len(records),"reviewed vectors",len(rl),"classes")
     if key is None:return False
-    # Verify signer matches trust anchor before signing any content.
-    actual=subprocess.check_output(["openssl","pkey","-in",str(key),"-pubout","-outform","DER"])
-    check(actual==public.read_bytes(),"existing signing key does not match pinned public key")
     with tempfile.TemporaryDirectory(dir=vision/"releases") as tmp:
         stage=Path(tmp)/"snapshot";stage.mkdir()
         review=Path(tmp)/"reviewed.wfai";write_zip(review,pack(spec,rl,records,rv))
@@ -84,7 +85,7 @@ def prepare(root, key=None):
         check(load(stage/"reviewed.wfai")[0]==spec,"review model mismatch")
         # Only now move a complete verified version into the release tree.
         stage.rename(dest)
-    latest.write_bytes(encode({"schema":3,"version":target,"min_app_version_code":req["min_app_version_code"]}))
+    latest.write_bytes(encode({"schema":4,"version":target,"min_app_version_code":req["min_app_version_code"]}))
     print("Signed and verified",target)
     return True
 

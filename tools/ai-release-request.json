@@ -1,7 +1,7 @@
 {
   "version": "1.6.3",
   "base_version": "1.6.2",
-  "min_app_version_code": 21,
+  "min_app_version_code": 31,
   "database_version": "1.6.3",
   "reviewed": [
     "salad-popcorn-reviewed.wfai",

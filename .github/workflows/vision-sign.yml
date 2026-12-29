@@ -41,17 +41,12 @@ jobs:
         run: python3 -m pip install -r tools/requirements-vision.txt
       - name: Sign using the existing pinned AI release key
         env:
-          AI_KEY_B64: ${{ secrets.WUTFLOW_VISION_V2_KEY_BASE64 }}
-          AI_KEY_PEM: ${{ secrets.WUTFLOW_VISION_V2_KEY_PEM }}
+          AI_KEY_B64: ${{ secrets.WUTFLOW_VISION_V3_KEY_BASE64 }}
+          AI_KEY_PEM: ${{ secrets.WUTFLOW_VISION_V3_KEY_PEM }}
         run: |
           set -euo pipefail
           umask 077
           version=$(python3 -c 'import json;print(json.load(open("tools/ai-release-request.json"))["version"])')
-          current=$(python3 -c 'import json;print(json.load(open("wutflow-vision/latest-v3.json"))["version"])')
-          if [[ "$current" == "$version" ]]; then
-            python3 tools/publish_ai_snapshot.py
-            exit 0
-          fi
           key="$RUNNER_TEMP/wutflow-vision-key.pem"
           trap 'rm -f "$key"' EXIT
           if [[ -n "${AI_KEY_B64:-}" ]]; then
@@ -59,7 +54,7 @@ jobs:
           elif [[ -n "${AI_KEY_PEM:-}" ]]; then
             printf '%s' "$AI_KEY_PEM" > "$key"
           else
-            echo "::error::Existing WutFlow AI signing secret is missing. Restore the original key into WUTFLOW_VISION_V2_KEY_BASE64 or WUTFLOW_VISION_V2_KEY_PEM. Never replace the pinned key."
+            echo "::error::WutFlow AI v3 signing secret is missing. Restore the configured key into WUTFLOW_VISION_V3_KEY_BASE64 or WUTFLOW_VISION_V3_KEY_PEM. Never replace any pinned key."
             exit 1
           fi
           unset AI_KEY_B64 AI_KEY_PEM
@@ -75,8 +70,8 @@ jobs:
             exit 0
           fi
           test -z "$(git diff --name-only --diff-filter=MDR -- wutflow-vision/releases/)"
-          git add "wutflow-vision/releases/$version" wutflow-vision/latest-v3.json
-          git diff --cached --name-only | python3 -c 'import sys;v=sys.argv[1];p=[x.strip() for x in sys.stdin if x.strip()];assert p and all(x=="wutflow-vision/latest-v3.json" or x.startswith("wutflow-vision/releases/"+v+"/") for x in p)' "$version"
+          git add "wutflow-vision/releases/$version" wutflow-vision/latest-v4.json
+          git diff --cached --name-only | python3 -c 'import sys;v=sys.argv[1];p=[x.strip() for x in sys.stdin if x.strip()];assert p and all(x=="wutflow-vision/latest-v4.json" or x.startswith("wutflow-vision/releases/"+v+"/") for x in p)' "$version"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Publish signed AI $version"

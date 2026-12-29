@@ -247,7 +247,7 @@ class PrototypeDeviceTest {
             val firstWindow = controlWindow()
             val handleBounds = panelHandle().visibleBounds
             click("อัปเดต AI")
-            findText("AI ที่ใช้อยู่ 1.6.2")
+            findText("AI ที่ใช้อยู่ 1.6.3")
             assertTrue(findText("ตรวจอัปเดต AI").isEnabled)
             shot("00-floating-ai-update")
             assertEquals(firstWindow, controlWindow())
@@ -841,10 +841,15 @@ class PrototypeDeviceTest {
     private fun checkAiUpdateTransaction() {
         assertEquals("release-public.der",VisionReleases.signerAsset("1.1.0"))
         assertEquals("release-public-v2.der",VisionReleases.signerAsset("1.2.0"))
-        assertEquals("release-public-v2.der",VisionReleases.signerAsset("2.0.0"))
+        assertEquals("release-public-v3.der",VisionReleases.signerAsset("1.6.3"))
+        assertEquals("release-public-v3.der",VisionReleases.signerAsset("2.0.0"))
+        assertEquals("release-public-v2.der",VisionReleases.signerAsset("1.6.2"))
         val oldPin=context.assets.open("release-public.der").use { it.readBytes() }
         val newPin=context.assets.open("release-public-v2.der").use { it.readBytes() }
         assertFalse(oldPin.contentEquals(newPin))
+        val epoch3=context.assets.open("release-public-v3.der").use { it.readBytes() }
+        assertFalse(epoch3.contentEquals(oldPin))
+        assertFalse(epoch3.contentEquals(newPin))
         val key=java.security.KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
         val original=context.assets.open("vision/manifest.json").use { org.json.JSONObject(it.readBytes().decodeToString()) }
         val inventory=original.getJSONObject("files")
@@ -875,7 +880,7 @@ class PrototypeDeviceTest {
         val repo=VisionReleases(context,fetch={url,offset,consume->
             val name=url.substringAfterLast('/')
             val bytes=when(name) {
-                "latest-v3.json" -> """{"schema":3,"version":"9.0.0","min_app_version_code":18}""".toByteArray()
+                "latest-v4.json" -> """{"schema":4,"version":"9.0.0","min_app_version_code":31}""".toByteArray()
                 "manifest.json" -> manifest
                 "manifest.sig" -> sig
                 "reviewed.wfai" -> if(corrupt) sample.copyOf().apply { this[0]=(this[0].toInt() xor 1).toByte() } else sample
@@ -913,11 +918,12 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         })
         try {
-            assertEquals("1.6.2",repo.latest())
-            repo.open("1.6.2").use {
-                assertEquals(693,it.reviewed?.size)
-                assertEquals(27,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
-                assertEquals(FarmLayoutTemplate.starter,it.layout)
+            assertEquals("1.6.3",repo.latest())
+            repo.open("1.6.3").use {
+                assertEquals(777,it.reviewed?.size)
+                assertEquals(28,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
+                assertEquals(3,it.layout?.points?.count { p -> p.id=="animal.cow" })
+                assertTrue(it.layout?.points?.any { p -> p.id=="machine.salad_bar" }==true)
             }
             repo.open("1.2.0",true).use { assertEquals(223,it.reviewed?.size) }
             repo.activate("1.2.0")
@@ -932,18 +938,20 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main()
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
-                VisionBrain.state?.bundledReview?.size == 693
+                VisionBrain.state?.bundledReview?.size == 777
             })
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
             assertFalse(memory.live.labels.any { it.id == "machine.bakery" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.wheat" && it.state == "ripe" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.tomato" && it.state == "ripe" })
-            assertEquals(27,memory.bundledReview.map { it.label.id }.distinct().size)
+            assertEquals(28,memory.bundledReview.map { it.label.id }.distinct().size)
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.field_empty" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.sugar_mill" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.popcorn_pot" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.dairy" })
+            assertTrue(memory.reviewLive.labels.any { it.id=="machine.salad_bar" })
+            assertTrue(memory.reviewLive.labels.any { it.id=="animal.cow" })
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.corn" && it.state=="ripe" })
             checkAiUpdateTransaction()
             checkProductionAiRelease()
@@ -951,7 +959,8 @@ class PrototypeDeviceTest {
             val scanToken=ScanLayoutJournal.begin()
             try {
                 val soil=memory.reviewLive.labels.first { it.id=="crop.field_empty" }
-                val t=FarmLayoutTemplate.starter
+                val t=requireNotNull(memory.release.layout)
+                assertEquals(20,t.points.size)
                 val beds=t.points.filter{it.field && (it.number?:99)<=6}.map { p ->
                     val w=(p.w*80).toInt();val h=(p.h*80).toInt()
                     ScanMatch(ScanBox((355+p.x*80-w*.5).toInt(),(18+p.y*80-h*.5).toInt(),w,h,ScanHint.FIELD),soil,.88)
@@ -964,7 +973,7 @@ class PrototypeDeviceTest {
                 context.startActivity(Intent(context,LayoutMemoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 findText("ผังฟาร์มมาตรฐาน")
                 scrollTo("ผังที่ AI พบจริงในรอบนี้")
-                scrollTo("ยืนยันพิกัด 1/1 มุม • 6/16 จุดอ้างอิงที่พบจริง")
+                scrollTo("ยืนยันพิกัด 1/1 มุม • 6/${t.points.size} จุดอ้างอิงที่พบจริง")
                 scrollTo("ดูรายการและคะแนนมุมนี้")
                 click("ดูรายการและคะแนนมุมนี้")
                 scrollTo("ซ่อนรายการมุมนี้")

@@ -74,7 +74,7 @@ internal object StandardFarmLayout {
         val bounds=if(p.field) .63..1.50 else .52..1.75
         return wr in bounds && hr in bounds
     }
-    private val fixedMachines=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","machine.dairy","building.silo")
+    private val fixedMachines=setOf("machine.bakery","machine.sugar_mill","machine.popcorn_pot","machine.dairy","building.silo","machine.salad_bar")
     /**
      * A fixed object at a clearly impossible relative angle/distance/scale
      * cannot become a second anchor. Use only a stronger, fully visible,
@@ -224,6 +224,13 @@ internal object StandardFarmLayout {
         val singletonIds=fixedMachines
         return matches.mapIndexedNotNull { i,m ->
             val point=byMatch[i]
+            // The fixed layout has exactly three chicken coops and three cow pens.
+            // Once all slots of a repeated family have independent assignments,
+            // any extra box is a duplicate/false match, not a fourth animal pen.
+            val repeated=template.points.filter { it.id==m.label.id }
+            if(point==null && m.label.category=="animal" && repeated.size>1 && fit.stable &&
+                fit.anchors>=repeated.size && fit.residual<=.20 &&
+                byMatch.values.count { it.id==m.label.id }==repeated.size) return@mapIndexedNotNull null
             // A crop classifier may see a roof or wooden machine base as soil.
             // With multiple anchors, the observed box must not occupy a known
             // machine/pen location better than any actual plot location.

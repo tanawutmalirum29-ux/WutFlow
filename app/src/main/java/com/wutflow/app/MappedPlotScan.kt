@@ -21,6 +21,7 @@ internal class MappedPlotScan {
     }
 
     companion object {
+        private val mixed = Identity("plot.field","ข้าวสาลีสุกบางส่วน","Partly ripe wheat","plot",Place.PLOT)
         private val soil = Identity("plot.field","เห็นร่องดินบางส่วน","Visible furrows","plot",Place.PLOT)
 
         fun fragments(f: HarvestFrame, mask: ScanBox?, template: FarmLayoutTemplate, fit: LayoutFit?,
@@ -33,6 +34,27 @@ internal class MappedPlotScan {
                 val cx = fit.x(target)
                 val cy = fit.y(target)
                 if (w < 84 || h < 40 || cx !in 0.0..f.w.toDouble() || cy !in 0.0..f.h.toDouble()) return@mapNotNull null
+                // A mixed ripe/empty bed is not homogeneous soil or wheat.
+                // Use the stable map to limit the search, then recover its real
+                // footprint and positive crop/soil pixels. Read-only display only.
+                val roi=MappedWheatVision.projection(target,fit,f)
+                if(roi!=null && roi.x>=f.w*.10 && roi.right<=f.w*.90 &&
+                    roi.y>=f.h*.12 && roi.bottom<=f.h*.84 && mask?.overlaps(roi)!=true) {
+                    val local=WheatSurvey.local(f,mask,roi)
+                    if(local!=null && WheatTile.RIPE in local.tiles &&
+                        WheatTile.EMPTY in local.tiles && local.tiles.count{it!=WheatTile.UNKNOWN}>=9) {
+                        val b=local.box.copy(hint=ScanHint.LAYOUT)
+                        if(b.fits(f.w,f.h) && mask?.overlaps(b)!=true &&
+                            hits.none{it.layoutPoint?.slot==target.slot || it.box.sameObject(b)})
+                            return@mapNotNull ScanMatch(b,mixed,local.tiles.count{it!=WheatTile.UNKNOWN}/12.0,layoutPoint=target)
+                    }
+                    // At some zooms the crop canopy obscures a near rim. A
+                    // spatially separate gold + soil observation is sufficient
+                    // to mark the number, never to claim a complete action route.
+                    val crop=HarvestFrame(roi.w,roi.h,IntArray(roi.w*roi.h){i->f.rgb[(roi.y+i/roi.w)*f.w+roi.x+i%roi.w]})
+                    if(WheatSurvey.mixedCrop(crop) && hits.none{it.box.sameObject(roi)})
+                        return@mapNotNull ScanMatch(roi,mixed,.86,layoutPoint=target)
+                }
                 val sw = (w * .25).roundToInt()
                 val sh = (h * .24).roundToInt()
                 val samples = mutableListOf<OverlayPoint>()
