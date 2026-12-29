@@ -3,8 +3,8 @@ package com.wutflow.app
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Observation and eligibility are separate. A partially growing bed is useful for
- * localization and feedback, but cannot open a tool or supply a drag route. */
+/** Occupancy is separate from species recognition. Tile evidence is retained
+ * internally for the verified sow/harvest route, not exposed as species guesses. */
 internal enum class WheatTile(val th:String,val en:String) {
     EMPTY("ว่าง","empty"), SHOOT("ปลูกแล้ว","planted"), GREEN("ปลูกแล้ว","planted"),
     RIPE("สุก","ripe"), UNKNOWN("ไม่ชัด","unclear")
@@ -14,9 +14,18 @@ internal data class WheatObservation(
     val field:VisibleWheatField, val tiles:List<WheatTile>, val choice:WheatBedChoice? = null
 ) {
     val box = field.bounds()
-    fun summary(thai:Boolean) = tiles.map{if(it==WheatTile.SHOOT)WheatTile.GREEN else it}
-        .groupingBy{it}.eachCount().entries.sortedBy{it.key.ordinal}
-        .joinToString(" · "){(tile,n)->(if(thai)tile.th else tile.en)+" "+n}
+    fun summary(thai:Boolean):String {
+        val empty=tiles.count{it==WheatTile.EMPTY}
+        val unknown=tiles.count{it==WheatTile.UNKNOWN}
+        val planted=tiles.any{it==WheatTile.SHOOT || it==WheatTile.GREEN || it==WheatTile.RIPE}
+        return when {
+            empty==tiles.size -> if(thai)"ว่าง $empty ช่อง" else "$empty empty"
+            planted && empty>0 -> if(thai)"ปลูกแล้ว • ว่าง $empty ช่อง" else "Planted • $empty empty"
+            planted -> if(thai)"ปลูกแล้ว" else "Planted"
+            unknown>0 -> if(thai)"ไม่ชัด" else "Unclear"
+            else -> if(thai)"ว่าง" else "Empty"
+        }
+    }
 }
 
 internal object WheatSurvey {
@@ -130,25 +139,4 @@ internal object WheatSurvey {
         return beds
     }
 
-    /** Manual crops can omit the corners of a bed. Look for spatially separate
-     * regions, including one small ripe corner. Never label the entire crop empty. */
-    fun mixedCrop(f:HarvestFrame):Boolean {
-        if(f.w<84 || f.h<42 || f.w.toDouble()/f.h !in 1.1..2.9)return false
-        val w=(f.w/4.0).roundToInt();val h=w/2
-        val regions=mutableListOf<Pair<OverlayPoint,WheatTile>>()
-        // Include the first and last fully visible sample. Skipping an
-        // incomplete outer column can miss a single ripe corner.
-        val mx=w/2+1;val my=h/2+1
-        for(j in 0..10)for(i in 0..12){
-            val p=OverlayPoint(mx+i*(f.w-2*mx-1)/12,my+j*(f.h-2*my-1)/10)
-            val t=tile(f,p,w,h,reviewOnly=true)
-            if(t!=WheatTile.UNKNOWN)regions+=p to t
-        }
-        if(regions.size<9)return false
-        val gold=regions.filter{it.second==WheatTile.RIPE}
-        val rest=regions.filter{it.second!=WheatTile.RIPE}
-        return gold.size>=3 && rest.size>=5 && gold.any{(p,_)->
-            rest.count{(q,_)->abs(p.x-q.x)+2*abs(p.y-q.y)>w}>=5
-        }
-    }
 }

@@ -25,6 +25,7 @@ import kotlin.math.abs
 @RunWith(AndroidJUnit4::class)
 class PrototypeDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val bundledAiVersion by lazy { VisionReleases(context).original }
     private val context = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
     private val evidence = File(context.filesDir, "qa-device").apply { mkdirs() }
@@ -40,13 +41,22 @@ class PrototypeDeviceTest {
     private fun findText(text: String): UiObject2 {
         // Older Android versions append the localized on/off state to Switch text.
         val selector = if (android.os.Build.VERSION.SDK_INT<30 &&
-            text in setOf("เก็บเกี่ยวอัตโนมัติ","ปลูกอัตโนมัติ"))
+            text in setOf("เก็บเกี่ยวอัตโนมัติ","ปลูกอัตโนมัติ","หน้าต่างประสิทธิภาพ"))
             By.clazz("android.widget.Switch").textStartsWith(text) else By.text(text)
         return device.wait(Until.findObject(selector), 20_000) ?: run {
             device.dumpWindowHierarchy(File(evidence, "missing-ui.xml"))
             error("Missing visible UI: " + text)
         }
     }
+    private fun findTab(label:String):UiObject2 =
+        requireNotNull(device.wait(Until.findObject(By.desc(label).clazz("android.widget.ImageButton")),20_000)){
+            "Missing icon tab: $label"
+        }
+    private fun clickTab(label:String){findTab(label).click();device.waitForIdle(1_000)}
+    private fun performanceWindow():Boolean = device.executeShellCommand("dumpsys window windows")
+        .lineSequence().any{it.contains("Window{") && it.contains("WutFlow Performance")}
+    private fun performanceHandle():UiObject2 = requireNotNull(device.wait(
+        Until.findObject(By.desc("หน้าต่างประสิทธิภาพ ลากเพื่อย้าย")),12_000))
     private fun click(text: String) { findText(text).click(); device.waitForIdle(1_000) }
     private fun main(debug: Boolean = true) {
         context.startActivity(Intent(context, MainActivity::class.java)
@@ -243,16 +253,16 @@ class PrototypeDeviceTest {
             assertFalse(HarvestAccess.foreground())
             device.waitForIdle(2_500)
             openBubble()
-            findText("สแกน")
+            findTab("สแกน")
             val firstWindow = controlWindow()
             val handleBounds = panelHandle().visibleBounds
-            click("อัปเดต AI")
-            findText("AI ที่ใช้อยู่ 1.6.5")
+            clickTab("อัปเดต AI")
+            findText("AI ที่ใช้อยู่ $bundledAiVersion")
             assertTrue(findText("ตรวจอัปเดต AI").isEnabled)
             shot("00-floating-ai-update")
             assertEquals(firstWindow, controlWindow())
             assertEquals(handleBounds, panelHandle().visibleBounds)
-            click("สแกน")
+            clickTab("สแกน")
             findText("สแกนทั้งจอ • อ่านภาพ")
             assertFalse(device.hasObject(By.text("ตรวจอัปเดต AI")))
             assertEquals(firstWindow, controlWindow())
@@ -265,7 +275,7 @@ class PrototypeDeviceTest {
             findText("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")
             assertFalse(ScreenCaptureService.active)
             assertEquals(firstWindow, controlWindow())
-            click("ฟังก์ชันหลักเกม")
+            clickTab("ฟังก์ชันหลักเกม")
             assertFalse(device.hasObject(By.text("โปรไฟล์")))
             assertFalse(device.hasObject(By.text("เก็บเกี่ยวอัตโนมัติ")))
             assertFalse(device.hasObject(By.text("เก็บต่อเนื่อง")))
@@ -606,7 +616,8 @@ class PrototypeDeviceTest {
             main(debug = false)
             findText("เปิด W และเข้าเกม")
             context.getSharedPreferences("floating_overlay", android.content.Context.MODE_PRIVATE)
-                .edit().putBoolean("resume_farm", true).putInt("grid_opacity", 70).apply()
+                .edit().putBoolean("resume_farm", true).putInt("grid_opacity", 70)
+                .putBoolean("metrics",false).remove("performance_portrait_x").remove("performance_portrait_y").apply()
             assertNoGrid()
             val heroTitle = findText("Hay Day").visibleBounds
             assertTrue("Full game title fits beside illustration", heroTitle.width() > heroTitle.height() * 2)
@@ -614,13 +625,38 @@ class PrototypeDeviceTest {
             click("เปิด W และเข้าเกม")
             assertTrue("General W visible", eventually { visibleOverlay() })
             openBubble()
-            findText("สแกน")
+            findTab("สแกน")
             assertNoGrid()
             shot("00-general-panel")
             val windowId = controlWindow()
-            click("ตั้งค่า")
+            clickTab("ตั้งค่า")
             findText("เปลี่ยนหัวข้อ")
             shot("00-settings")
+            click("หน้าต่างประสิทธิภาพ")
+            assertTrue("Independent performance window",eventually{performanceWindow()})
+            assertTrue("No visible text on tab",findTab("ตั้งค่า").text.isNullOrEmpty())
+            val startHud=performanceHandle().visibleBounds
+            assertTrue("Default near top right",startHud.centerX()>device.displayWidth/2 && startHud.top<device.displayHeight/4)
+            assertTrue("Real process metrics and device RAM",eventually{
+                device.hasObject(By.textStartsWith("W: CPU")) &&
+                    device.hasObject(By.textContains("RAM เครื่อง"))
+            })
+            device.swipe(startHud.centerX(),startHud.centerY(),device.displayWidth/3,
+                (device.displayHeight*.82).toInt(),25)
+            assertTrue("Performance window moves independently",eventually{
+                abs(performanceHandle().visibleBounds.centerX()-startHud.centerX())>20
+            })
+            val movedHud=performanceHandle().visibleBounds
+            panelHandle().click()
+            bubble()
+            assertTrue("HUD remains with W minimized",performanceWindow())
+            assertEquals(movedHud,performanceHandle().visibleBounds)
+            shot("00-performance-hud")
+            openBubble()
+            val closeHud=requireNotNull(device.wait(Until.findObject(By.desc("ปิดหน้าต่างประสิทธิภาพ")),8_000))
+            closeHud.click()
+            assertTrue("HUD closes independently",eventually{!performanceWindow()})
+            assertEquals(windowId,controlWindow())
             click("เปลี่ยนหัวข้อ")
             val title = requireNotNull(device.wait(Until.findObject(By.desc("ชื่อหัวแผง")), 8_000))
             title.text = "Farm 01"
@@ -639,7 +675,7 @@ class PrototypeDeviceTest {
             click("คืนชื่อ WutFlow")
             assertEquals("WutFlow", panelHandle().text)
             assertEquals(windowId, controlWindow())
-            click("สแกน")
+            clickTab("สแกน")
             teachOnScreen()
             panelHandle().click()
             bubble()
@@ -690,15 +726,15 @@ class PrototypeDeviceTest {
             val debugId = controlWindow()
             assertNoGrid()
             shot("02b-capture-landscape")
-            click("เครื่องมือ")
+            clickTab("เครื่องมือ")
             findText("เลือกแอปเป้าหมาย")
             assertNoGrid()
             assertEquals(debugId,controlWindow())
             click("เลือกแอปเป้าหมาย")
-            click("ตั้งค่า")
+            clickTab("ตั้งค่า")
             findText("เปลี่ยนหัวข้อ")
             assertEquals(debugId,controlWindow())
-            click("จับภาพ")
+            clickTab("จับภาพ")
             click("สแกนทั้งจอ • อ่านภาพ")
             findText("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")
             assertFalse(ScreenCaptureService.active)
@@ -722,10 +758,14 @@ class PrototypeDeviceTest {
             device.waitForIdle(1_000)
             openBubble()
             val debugWindow = controlWindow()
-            click("เครื่องมือ")
+            clickTab("ตั้งค่า")
+            if(!findText("หน้าต่างประสิทธิภาพ").isChecked)click("หน้าต่างประสิทธิภาพ")
+            assertTrue(eventually{performanceWindow()})
+            val hudRect=Rect(performanceHandle().visibleBounds)
+            clickTab("เครื่องมือ")
             findText("เลือกแอปเป้าหมาย")
             shot("03-debug-tools")
-            click("จับภาพ")
+            clickTab("จับภาพ")
             assertEquals(debugWindow, controlWindow())
             val capture = findText("แคปปกติ • ซ่อน W")
             val header = panelHandle()
@@ -738,7 +778,7 @@ class PrototypeDeviceTest {
             assertTrue("One saved screen capture", eventually(18_000) {
                 store.captureFiles().size == before + 1
             })
-            assertTrue("Overlay restored", eventually { visibleOverlay() })
+            assertTrue("Both overlays restored", eventually { visibleOverlay() && performanceWindow() })
             assertTrue("Capture returns to external launcher, not WutFlow main", eventually {
                 device.currentPackageName != context.packageName
             })
@@ -756,6 +796,10 @@ class PrototypeDeviceTest {
                     "Target reference vs capture MAE: $targetDifference\nOverlay visible vs capture MAE: $overlayDifference\n")
                 assertTrue("Capture must resemble underlying target not overlay ($targetDifference vs $overlayDifference)",
                     targetDifference < overlayDifference && overlayDifference >= 8)
+                val hudTarget=meanDifference(back,cap,hudRect)
+                val hudRendered=meanDifference(over,cap,hudRect)
+                assertTrue("Capture excludes independent HUD ($hudTarget vs $hudRendered)",
+                    hudTarget<hudRendered && hudRendered>=8)
             } finally { back.recycle(); over.recycle(); cap.recycle() }
             // Projection must remain alive after the first frame. Request a
             // second frame from the same actual overlay UI without consent.
@@ -918,10 +962,12 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         })
         try {
-            assertEquals("1.6.5",repo.latest())
-            repo.open("1.6.5").use {
-                assertEquals(941,it.reviewed?.size)
-                assertEquals(40,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
+            assertEquals(repo.original,repo.latest())
+            repo.open(repo.original).use {
+                val labels = requireNotNull(it.reviewed).map { s -> s.label }
+                assertTrue("Signed package contains usable reviewed knowledge", labels.isNotEmpty())
+                for (id in listOf("machine.bakery", "building.silo", "crop.wheat", "crop.corn", "crop.soybean", "crop.carrot", "crop.sugarcane"))
+                    assertTrue("Required knowledge $id", labels.any { label -> label.id == id })
                 assertEquals(3,it.layout?.points?.count { p -> p.id=="animal.cow" })
                 assertTrue(it.layout?.points?.any { p -> p.id=="machine.salad_bar" }==true)
                 assertTrue(it.layout?.points?.any { p -> p.id=="building.board" }==true)
@@ -961,14 +1007,13 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main()
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
-                VisionBrain.state?.bundledReview?.size == 941
+                VisionBrain.state?.let { it.release.version == bundledAiVersion && it.bundledReview.isNotEmpty() } == true
             })
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
             assertFalse(memory.live.labels.any { it.id == "machine.bakery" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.wheat" && it.state == "ripe" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.tomato" && it.state == "ripe" })
-            assertEquals(40,memory.bundledReview.map { it.label.id }.distinct().size)
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.field_empty" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.sugar_mill" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.popcorn_pot" })
@@ -982,7 +1027,8 @@ class PrototypeDeviceTest {
             assertFalse(memory.live.labels.any{it.id in menuLabels})
             assertTrue(memory.reviewLive.labels.any{it.id=="building.silo" && it.name(true)=="ยุ้งฉาง"})
             assertEquals("ยุ้งฉาง",memory.release.layout?.points?.single{it.id=="building.silo"}?.name)
-            assertTrue(memory.reviewLive.labels.any { it.id=="crop.corn" && it.state=="ripe" })
+            for(id in listOf("crop.corn","crop.soybean","crop.carrot","crop.sugarcane"))
+                assertTrue("Ripe crop $id",memory.reviewLive.labels.any { it.id==id && it.state=="ripe" })
             checkAiUpdateTransaction()
             checkProductionAiRelease()
             checkLocalScanSuggestionTray()
@@ -1081,12 +1127,12 @@ class PrototypeDeviceTest {
             click("เปิดหน้าต่างลอย")
             assertTrue(eventually { visibleOverlay() })
             openBubble()
-            click("เครื่องมือ")
+            clickTab("เครื่องมือ")
             assertNoGrid()
             requireNotNull(device.wait(Until.findObject(By.textStartsWith("กลับแอป")), 8_000)).click()
             assertTrue("External fixture app visible", eventually { device.currentPackageName == target })
             openBubble()
-            click("จับภาพ")
+            clickTab("จับภาพ")
             assertNoGrid()
             shot("09-debug-on-target")
             click("แคป Debug • ติด W")
@@ -1102,7 +1148,7 @@ class PrototypeDeviceTest {
             // Enter teaching from a previous projection, then return to the same tab over a real app.
             device.setOrientationLeft()
             assertTrue(eventually { device.displayWidth > device.displayHeight })
-            click("อัปเดต AI")
+            clickTab("อัปเดต AI")
             click("สอน AI สด")
             findText("วาดกรอบ")
             val live = controlWindow()

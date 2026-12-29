@@ -57,7 +57,15 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 bed.choice==null && recoveredKnown>=bed.tiles.count{it!=WheatTile.UNKNOWN}}+recovered
         }
         val selected=WheatMapNavigator.targetBed(visible,target,fit)
-        val choices=choose(visible)
+        // Known mature non-wheat on this same visible bed vetoes wheat
+        // harvest, even when yellow canopy fooled the tile-color heuristic.
+        val choices=choose(visible).filterNot{choice->
+            !choice.sowing && matches.any{m->
+                m.label.category=="crop" && m.label.state=="ripe" && m.label.id!="crop.wheat" &&
+                    m.score>=.90 && (m.layoutPoint?.slot==target.slot ||
+                    m.box.sameObject(choice.field.bounds()))
+            }
+        }
         var step=WheatMapNavigator.decide(f,mask,target,fit,choices,matches,visible)
         if(fit!=null)missed=0 else if(++missed>=4 && seen.isNotEmpty()){
             step=WheatMapNavigator.explore(f,mask,template,target,matches,beds,probes)

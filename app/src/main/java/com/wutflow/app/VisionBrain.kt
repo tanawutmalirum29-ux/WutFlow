@@ -9,7 +9,13 @@ internal data class VisionState(val release: VisionRelease, val personal: List<P
     val index = VectorIndex(release.key, personal.filterNot { it.reviewedPhoto }.map { it.sample } + release.global.samples,release.thresholds)
     // APK-bundled training is supplemental evidence for read-only review only.
     // It must not authorize automatic farm actions or change personal memory.
-    val reviewIndex = VectorIndex(release.key,index.samples + personal.filter { it.reviewedPhoto }.map { it.sample } + bundledReview,release.thresholds)
+    // Suppress obsolete heuristic mixed-plot suggestions without deleting
+    // any user's confirmed local records or altering old signed snapshots.
+    private fun legacyMixed(label:Identity)=label.category=="review" &&
+        (label.th in setOf("แปลงผสม","ข้าวสาลีสุกบางส่วน","สุกบางส่วน") ||
+            label.en in setOf("Mixed plot","Partly ripe wheat"))
+    val reviewIndex = VectorIndex(release.key,(index.samples + personal.filter { it.reviewedPhoto }.map { it.sample } + bundledReview)
+        .filterNot { legacyMixed(it.label) },release.thresholds)
     // Seed-picker examples are a separate read-only context, not farm
     // landmarks or action-authorizing samples. Explicit crop review can see them.
     val reviewLive = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" || it.label.category in setOf("picker","inventory") },release.thresholds)
