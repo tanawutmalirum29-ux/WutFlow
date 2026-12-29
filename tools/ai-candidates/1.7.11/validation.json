@@ -1,0 +1,24 @@
+{
+  "added_review_vectors": 54,
+  "base": "1.7.10",
+  "classes": 54,
+  "existing_margin_regressions": 0,
+  "heldout_pass": 36,
+  "heldout_total": 36,
+  "heldout_views": 2,
+  "layout_anchors": "3 fixed cow pens in each of two wide-angle screenshots",
+  "layout_point": {
+    "h": 1.27,
+    "id": "building.shop",
+    "name": "ร้านค้าริมทาง",
+    "slot": "roadside-shop",
+    "w": 1.24,
+    "x": -5.03,
+    "y": 0.47
+  },
+  "negative_false_accepts": 0,
+  "neighbor_negative_total": 14,
+  "source": "four owner labeled real screenshots; two training viewpoints, two entirely held-out",
+  "target": "1.7.11",
+  "total_review_vectors": 1938
+}
