@@ -15,7 +15,8 @@ import kotlin.math.hypot
 internal data class WheatGuide(
     val status:String,
     val search:WheatSearch.Reading?=null,
-    val path:List<OverlayPoint> = emptyList()
+    val path:List<OverlayPoint> = emptyList(),
+    val showStatus:Boolean = true
 )
 
 /** Non-interactive, transient annotations. No click-through coordinates are exported. */
@@ -179,6 +180,6 @@ internal class ScreenScanOverlay(context: Context,private val manager: WindowMan
             }
             pen.strokeCap=Paint.Cap.BUTT
         }
-        label(g.status,left+width*.5f,top+27*d,Color.WHITE,center=true)
+        if(g.showStatus)label(g.status,left+width*.5f,top+27*d,Color.WHITE,center=true)
     }
 }

@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.widget.Toast
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 import org.json.JSONObject
@@ -64,6 +63,12 @@ internal class HarvestRunner(
     private var startupPolls = 0
     private var lateScanFrames=0
     private var journalToken:Int?=null
+    // Snapshot the actual W bounds before requesting a frame. A drag during
+    // acquisition invalidates the image; the previous mask is also excluded
+    // for the first frame after a move so old W pixels cannot look like motion.
+    private var sampledBounds: android.graphics.Rect? = null
+    private var previousBounds: android.graphics.Rect? = null
+    private var frameMask: android.graphics.Rect? = null
     private var width = 0
     private var height = 0
     private fun tr(th: String, en: String) = if (request.thai) th else en
@@ -154,8 +159,8 @@ internal class HarvestRunner(
         main.postDelayed(pending,delay)
     }
 
-    // A sample only starts after W rendered a transparent frame. Keep its
-    // live bounds separately for planning touch paths, never as a vision mask.
+    // W remains visible: its measured bounds are excluded from every vision
+    // and tool check. It is never treated as the underlying game pixels.
     private val sampleExpiry = Runnable {
         end(tr("อ่านภาพใต้ W ไม่สำเร็จ • หยุดแล้ว", "Clean frame timed out. Stopped."))
     }
@@ -173,14 +178,18 @@ internal class HarvestRunner(
             else if (FloatingOverlayService.controlsBusy(request) || request.mode == HarvestMode.PLANTING && visit == null) {
                 main.removeCallbacks(sampleExpiry)
                 retry()
-            } else capture()
+            } else {
+                val bounds=FloatingOverlayService.bubbleBounds()
+                if(bounds==null) { main.removeCallbacks(sampleExpiry);retry() }
+                else { sampledBounds=android.graphics.Rect(bounds);capture() }
+            }
         }
         if (accepted) main.postDelayed(sampleExpiry, 800L)
         else retry()
     }
 
     private fun controlsInFrame(fw:Int,fh:Int,dw:Int,dh:Int): ScanBox? {
-        val r = FloatingOverlayService.bubbleBounds() ?: return null
+        val r = frameMask ?: return null
         val x = (r.left.toDouble()*fw/dw).toInt()
         val y = (r.top.toDouble()*fh/dh).toInt()
         return ScanBox(x, y, (r.right.toDouble()*fw/dw).toInt()-x+2,
@@ -190,11 +199,12 @@ internal class HarvestRunner(
     /** Explicit separate path: no farm tracker, planner or gesture injection. */
     private fun receiveScan(bitmap: Bitmap,displayWidth: Int,displayHeight: Int,taken: Long) {
         val fw=bitmap.width;val fh=bitmap.height
+        val mask=controlsInFrame(fw,fh,displayWidth,displayHeight)
         worker.execute {
             val result=runCatching {
                 val pixels=IntArray(fw*fh)
                 bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
-                screenScanner.observe(HarvestFrame(fw,fh,pixels),null,annotationsVisible=true) { tracked ->
+                screenScanner.observe(HarvestFrame(fw,fh,pixels),mask,annotationsVisible=true) { tracked ->
                     main.post {
                         if(valid() && request.mode==HarvestMode.SCAN && HarvestAccess.foreground() &&
                             SystemClock.elapsedRealtime()-taken<600L) {
@@ -204,7 +214,7 @@ internal class HarvestRunner(
                     }
                 }.also { matches ->
                     val current=VisionBrain.state
-                    runCatching{ScanLearningCollector.consider(context,screenScanner,matches,null,fw,fh)}
+                    runCatching{ScanLearningCollector.consider(context,screenScanner,matches,mask,fw,fh)}
                     runCatching{ReviewSyncScheduler.request(context,current)}
                     ScanLayoutJournal.record(matches,fw,fh,current?.release?.version,current?.release?.key,VisionBrain.farmTemplate(),journalToken,screenScanner.registration)
                 }
@@ -246,7 +256,8 @@ internal class HarvestRunner(
         if(request.record && reading!=null)request.trace.event("navigation",request.plotNumber,ReadingTrace(reading),sample=true)
         val name=tr("แปลง","Plot")+" "+(request.plotNumber ?: target?.number?:"–")
         val status="$name  ·  #${request.scanFrames}  ·  $message"
-        FloatingOverlayService.wheatFrame(request,WheatGuide(status,reading,path),fw,fh,dw,dh)
+        FloatingOverlayService.wheatProgress(request,message)
+        FloatingOverlayService.wheatFrame(request,WheatGuide(status,reading,path,showStatus=false),fw,fh,dw,dh)
     }
 
     private fun describe(read:WheatSearch.Reading):String {
@@ -293,19 +304,19 @@ internal class HarvestRunner(
                 val pixels=IntArray(fw*fh);bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
                 val f=HarvestFrame(fw,fh,pixels)
                 if(navigating){
-                    val picker=CameraPanSafety.picker(f,null)
-                    val matches=if(picker==null)screenScanner.observe(f,null,expectedDrag=search?.expectedDrag) else emptyList()
+                    val picker=CameraPanSafety.picker(f,controls)
+                    val matches=if(picker==null)screenScanner.observe(f,controls,expectedDrag=search?.expectedDrag) else emptyList()
                     // Never train from an opened picker while navigating.
                     if(picker==null){
-                        runCatching{ScanLearningCollector.consider(context,screenScanner,matches,null,fw,fh)}
+                        runCatching{ScanLearningCollector.consider(context,screenScanner,matches,controls,fw,fh)}
                         runCatching{ReviewSyncScheduler.request(context)}
                     }
-                    val beds=if(picker==null)WheatSurvey.read(f,null) else emptyList()
-                    val reading=requireNotNull(search).observe(f,null,matches,beds,picker,controls){ visible ->
-                        production.choices(f,null,visible)
+                    val beds=if(picker==null)WheatSurvey.read(f,controls) else emptyList()
+                    val reading=requireNotNull(search).observe(f,controls,matches,beds,picker,controls){ visible ->
+                        production.choices(f,controls,visible)
                     }
                     Analysis(f,reading,null)
-                }else Analysis(f,null,production.inspect(f,null,SystemClock.elapsedRealtime()))
+                }else Analysis(f,null,production.inspect(f,controls,SystemClock.elapsedRealtime()))
             }
             bitmap.recycle()
             main.post{
@@ -345,7 +356,7 @@ internal class HarvestRunner(
                         }
                         WheatMapNavigator.Step.Inspect->{
                             lastFound=null
-                            FloatingOverlayService.wheatProgress(request,tr("สแกน","Scan"))
+                            FloatingOverlayService.wheatProgress(request,status)
                             if(++navigationFrames>=32){
                                 if(report.status==WheatSearch.Status.NO_GRASS)end(status)
                                 else end(tr("จุดอ้างอิงไม่พอ • ให้เห็นแปลงและเล้าไก่หรือเครื่องผลิตในจอ","Show plots and coops or machines together."))
@@ -402,7 +413,7 @@ internal class HarvestRunner(
         OverlayPoint((it.x.toDouble()*dw/fw).roundToInt(),(it.y.toDouble()*dh/fh).roundToInt())
     }
 
-    /** Vision can see behind W. A real touch never goes through it. If a
+    /** Vision and touches both exclude W's visible bounds. If a
      * finger or W is in the way, discard the unsent action and reacquire the
      * field and tool on fresh frames after the user moves or minimizes W. */
     private fun waitForControls(paths: List<List<OverlayPoint>>): Boolean {
@@ -430,7 +441,7 @@ internal class HarvestRunner(
             cropWaitStarted = 0L
         }
         FloatingOverlayService.hideScanAnnotations(request)
-        FloatingOverlayService.wheatProgress(request,tr("ย้ายหรือย่อ W", "Move or minimize W"))
+        FloatingOverlayService.wheatProgress(request,tr("ย้าย W", "Move W"))
         fun reconsider() {
             if (!valid() || !HarvestAccess.foreground()) end(lost)
             else if (!request.paused && blocked()) main.postDelayed({ reconsider() }, 250)
@@ -609,7 +620,7 @@ internal class HarvestRunner(
             val result = runCatching {
                 val pixels = IntArray(fw * fh)
                 bitmap.getPixels(pixels, 0, fw, 0, 0, fw, fh)
-                active.inspect(HarvestFrame(fw, fh, pixels), null, System.currentTimeMillis(), taken, completed, controls)
+                active.inspect(HarvestFrame(fw, fh, pixels), controls, System.currentTimeMillis(), taken, completed, controls)
             }
             bitmap.recycle()
             main.post {
@@ -625,8 +636,6 @@ internal class HarvestRunner(
                         .put("phase",plan.phase.name).put("crop",plan.current?.id ?: JSONObject.NULL)
                         .put("score",plan.similarity ?: JSONObject.NULL).put("halt",outcome.halt).put("reached",outcome.reached))
                     val message = name + plan.phase.title(request.thai)
-                    if (plan.phase.blocked && plan.phase != PlotPhase.FINISHED)
-                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                     book.save(plan, message) {
                         if (!valid()) return@save
                         if (outcome.halt) end(message + tr(" • ตรวจหน้าจอเกม", " • Check game screen"))
@@ -688,6 +697,13 @@ internal class HarvestRunner(
         if (displayWidth <= displayHeight || (width > 0 && (width != displayWidth || height != displayHeight))) {
             bitmap.recycle();end(tr("เปิดเกมแนวนอน","Use landscape."));return
         }
+        val bounds=sampledBounds
+        sampledBounds=null
+        if(bounds==null || bounds!=FloatingOverlayService.bubbleBounds() || FloatingOverlayService.controlsBusy(request)) {
+            bitmap.recycle();next(140);return
+        }
+        frameMask=android.graphics.Rect(bounds).apply { previousBounds?.let { union(it) } }
+        previousBounds=android.graphics.Rect(bounds)
         width=displayWidth;height=displayHeight
         val taken=SystemClock.elapsedRealtime()
         if(request.mode==HarvestMode.SCAN)receiveScan(bitmap,displayWidth,displayHeight,taken)

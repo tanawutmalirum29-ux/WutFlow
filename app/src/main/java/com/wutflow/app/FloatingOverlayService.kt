@@ -75,7 +75,7 @@ class FloatingOverlayService : Service() {
                 showOverlay()
             }, ::plantingPower, ::toggle)
     }
-    private var liveButton: Button? = null
+    private var liveButton: TextView? = null
     private var liveDetails: TextView? = null
     private val updatePlanting = object : Runnable {
         override fun run() {
@@ -88,10 +88,14 @@ class FloatingOverlayService : Service() {
         val work = harvest ?: return
         val status = work.wakeAt?.let { plantingTime(it - System.currentTimeMillis()) } ?: work.progress.orEmpty()
         val scan = work.mode == HarvestMode.SCAN
-        val first = work.plotNumber?.let { tr("แปลง ", "Plot ") + it } ?: "W"
-        val second = if (scan) tr("สแกน ", "Scan ") + work.scanCount else status
+        val first = work.plotNumber?.let { tr("แปลง ", "Plot ") + it } ?: if (scan) tr("สแกน", "Scan") else "W"
+        val second = if (scan) "${work.scanCount} " + tr("รายการ", "items") else status.substringBefore("  ·  ")
         val dot = if (work.record) "● " else ""
-        liveButton?.text = dot + first + "\n" + second
+        val value = dot + first + "\n" + second
+        liveButton?.let {
+            if (it.text.toString()!=value) it.text=value
+            it.contentDescription=tr("สถานะ AI ", "AI status ")+value+tr(" • ลากเพื่อย้าย", " • drag to move")
+        }
         liveDetails?.text = dot + (if (scan) tr("กำลังสแกน", "Scanning") else tr("ข้าวสาลี", "Wheat")) +
             "\n" + second + "  ·  " + work.scanFrames + tr(" เฟรม", " frames")
     }
@@ -593,6 +597,9 @@ class FloatingOverlayService : Service() {
 
     @SuppressLint("RtlHardcoded")
     private fun renderWindow() {
+        // A running task owns a movable circle; taps cannot reopen a panel
+        // and accidentally obstruct the screen while a gesture is planned.
+        if (harvest != null) expanded = false
         val typing = expanded && menu.editor == OverlayEditor.TITLE
         val pendingTitle = if (typing) titleField?.text?.toString() else null
         resetBindings()
@@ -614,9 +621,8 @@ class FloatingOverlayService : Service() {
             return
         }
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
-        val bubble = listOf(48, 56, 64)[scale]
-        val collapsedWidth = if (harvest != null) bubble + 84 else bubble
-        val width = min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else collapsedWidth))
+        val bubble = if (harvest != null) listOf(72, 80, 88)[scale] else listOf(48, 56, 64)[scale]
+        val width = min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
         val height = min(screenHeight, dp(if (expanded) listOf(382, 416, 456)[scale] else bubble))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
         var p = position(bounds.orientationKey)
@@ -661,25 +667,31 @@ class FloatingOverlayService : Service() {
 
     private fun buildBubble(): View {
         val work = harvest
-        if (work != null) return LinearLayout(overlayContext).apply {
-            val monitor = button("W", ink) {
-                expanded = true
-                if (work.mode == HarvestMode.PLANTING) {
-                    menu.select(OverlayTopic.GAME_FEATURES)
-                    menu.edit(OverlayEditor.LIVE)
-                }
-                showOverlay()
-            }.apply {
-                textSize = 12f
-                maxLines = 2
-                contentDescription = tr("WutFlow เปิดสถานะ • ลากเพื่อย้าย", "WutFlow open status • drag to move")
+        if (work != null) return FrameLayout(overlayContext).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(ink)
+                setStroke(dp(2), OverlayPanelViews.ACCENT)
+            }
+            clipToOutline = true
+            val monitor = text("W", 11f, cream).apply {
+                gravity = Gravity.CENTER
+                maxLines = 3
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(dp(8), dp(2), dp(8), 0)
+                setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                setOnClickListener { /* Status only. The menu opens after stop. */ }
                 dragHandle(this)
             }
             liveButton = monitor
-            addView(monitor, LinearLayout.LayoutParams(0, -1, 1f))
-            addView(button("■", red) { stopHarvest(tr("หยุดแล้ว", "Stopped")) }.apply {
+            addView(monitor, FrameLayout.LayoutParams(-1, -1).apply { topMargin=dp(6);bottomMargin=dp(26) })
+            val stop = text("■", 16f, Color.WHITE).apply {
+                gravity = Gravity.CENTER
+                background = ui.shape(red, 20)
                 contentDescription = tr("หยุดการทำงาน", "Stop task")
-            }, LinearLayout.LayoutParams(dp(48), -1))
+                setOnClickListener { stopHarvest(tr("หยุดแล้ว", "Stopped")) }
+            }
+            addView(stop, FrameLayout.LayoutParams(dp(34), dp(23), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin=dp(4) })
         }
         return button("W", ink) {
             expanded = true
@@ -1119,7 +1131,7 @@ class FloatingOverlayService : Service() {
         showOverlay()
     }
     private fun syncPerformanceHud(){
-        if(!preferences.getBoolean("metrics",false) || stopping || !foreground ||
+        if(!preferences.getBoolean("metrics",false) || harvest!=null || stopping || !foreground ||
             captureHidden || debugCaptureVisible || teacher!=null){
             performanceHud.detach();return
         }
@@ -1337,7 +1349,7 @@ class FloatingOverlayService : Service() {
             !it.stopping && !it.captureHidden && it.harvest === request
         }?.controlWindow
         internal fun prepareVisionFrame(request: HarvestRequest, ready: () -> Unit) =
-            controls(request)?.sample(ready) == true
+            controls(request)?.sampleVisible(ready) == true
         internal fun restoreVisionFrame(request: HarvestRequest) { controls(request)?.restore() }
         internal fun controlsBusy(request: HarvestRequest) = controls(request)?.busy != false
 
@@ -1352,8 +1364,9 @@ class FloatingOverlayService : Service() {
             active?.takeIf{!it.stopping && it.harvest===request}?.performanceHud?.suspendForGesture(points)==true
 
         internal fun restorePerformance(request:HarvestRequest){
-            active?.takeIf{!it.stopping && it.harvest===request && !it.captureHidden &&
-                it.preferences.getBoolean("metrics",false)}?.performanceHud?.restore()
+            // The performance popup stays closed during a task. The saved
+            // preference is applied again by showOverlay after the task ends.
+            active?.takeIf{!it.stopping && it.harvest===request}?.performanceHud?.detach()
         }
 
         internal fun hideScanAnnotations(request: HarvestRequest) {
