@@ -29,7 +29,7 @@ internal data class VisionState(val release: VisionRelease, val personal: List<P
     val live = VectorIndex(release.key,index.samples.filterNot { it.label.state == "preview" },release.thresholds)
 }
 
-/** One process-wide CPU interpreter. Serialized maintenance never runs on the UI or gesture thread. */
+/** One active release with independent read-only inference workers. Serialized maintenance never runs on the UI or gesture thread. */
 internal object VisionBrain {
     private val worker = Executors.newSingleThreadExecutor()
     private val lock = Any()
@@ -66,6 +66,9 @@ internal object VisionBrain {
                 VisionState(active,store.list(active.key),active.reviewed ?: BundledBakeryKnowledge.load(app,active.key))
             }
             if (version != null || active.version != releases.current) releases.activate(active.version,remove)
+            // Warm independent read-only workers off the UI thread before making the new release visible.
+            // If they cannot be allocated, the primary interpreter remains available.
+            if(old !== active)active.screenPool
             synchronized(lock) {
                 state = snapshot
                 if (old !== active) old?.close()
@@ -112,27 +115,34 @@ internal object VisionBrain {
         val current=state ?: return ScanBatch(0,emptyList())
         val index=current.reviewLive
         if(index.samples.isEmpty()) return ScanBatch(boxes.size,emptyList())
-        val deadline=SystemClock.elapsedRealtime()+240
+        val deadline=SystemClock.elapsedRealtime()+320
+        val pool=current.release.screenPool
         val matches=mutableListOf<ScanMatch>()
         var checked=0
-        for(box in boxes.take(64)) {
-            if(checked>0 && SystemClock.elapsedRealtime()>=deadline) break
-            checked++
-            if(!box.fits(frame.w,frame.h)) continue
-            val vector=current.release.engine.extract(frame,box.crop())
-            val search=if(box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId=="crop.*")index else current.reviewUnmapped
-            val initial=search.search(search.key,vector)
-            val result=if(box.hint==ScanHint.PRODUCT && initial.choices.size>=2 &&
-                initial.choices.take(2).all { it.label.id.endsWith("_muffin") }) {
-                val pixels=IntArray(box.w*box.h) { i -> frame.rgb[(box.y+i/box.w)*frame.w+box.x+i%box.w] }
-                MuffinColorReview.review(HarvestFrame(box.w,box.h,pixels),initial,index.labels.map { it.id }.toSet(),index.thresholds).neighbors
-            } else initial
-            val soil=box.hint==ScanHint.LAYOUT && box.expectedId=="crop.*" && box.strongLayout &&
-                PlantVision.isVisibleBed(frame,OverlayPoint(box.x+box.w/2,box.y+box.h/2),box.w,box.h)
-            val verified=ScanEvidencePolicy.verify(box,result,index.thresholds,soil) ?: continue
-            if(verified.label.id==BakeryEvidence.ID && !BakeryEvidence.visible(frame,box))continue
-            if(verified.label.id==OrderBoardEvidence.ID && !OrderBoardEvidence.visible(frame,box))continue
-            matches+=ScanMatch(box,verified.label,verified.cosine,vector)
+        // Commit only complete ordered waves. A newer screen will always be sampled
+        // before rechecking carried candidates; parallelism never bypasses evidence.
+        while(checked<boxes.size && (checked==0 || SystemClock.elapsedRealtime()<deadline)) {
+            val wave=boxes.subList(checked,minOf(boxes.size,checked+pool.parallelism))
+            val results=pool.classify(frame,wave) { box,vector ->
+                val search=if(box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId=="crop.*")index else current.reviewUnmapped
+                val initial=search.search(search.key,vector)
+                val result=if(box.hint==ScanHint.PRODUCT && initial.choices.size>=2 &&
+                    initial.choices.take(2).all { it.label.id.endsWith("_muffin") }) {
+                    val pixels=IntArray(box.w*box.h) { i -> frame.rgb[(box.y+i/box.w)*frame.w+box.x+i%box.w] }
+                    MuffinColorReview.review(HarvestFrame(box.w,box.h,pixels),initial,index.labels.map { it.id }.toSet(),index.thresholds).neighbors
+                } else initial
+                val soil=box.hint==ScanHint.LAYOUT && box.expectedId=="crop.*" && box.strongLayout &&
+                    PlantVision.isVisibleBed(frame,OverlayPoint(box.x+box.w/2,box.y+box.h/2),box.w,box.h)
+                val verified=ScanEvidencePolicy.verify(box,result,index.thresholds,soil)
+                when {
+                    verified==null -> null
+                    verified.label.id==BakeryEvidence.ID && !BakeryEvidence.visible(frame,box) -> null
+                    verified.label.id==OrderBoardEvidence.ID && !OrderBoardEvidence.visible(frame,box) -> null
+                    else -> ScanMatch(box,verified.label,verified.cosine,vector)
+                }
+            }
+            matches+=results.filterNotNull()
+            checked+=wave.size
         }
         ScanBatch(checked,matches)
     }

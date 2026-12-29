@@ -16,7 +16,7 @@ internal data class ReviewHit(
         if(type==BakeryEvidence.ID)return if(thai)Place.BAKERY.th else Place.BAKERY.en
         val name=when {
             type=="crop.field_empty" || type.startsWith("crop.") && state=="soil" -> if(thai)"ว่าง" else "empty"
-            type.startsWith("crop.") && state!="ripe" -> if(thai)"ปลูกแล้ว" else "planted"
+            type.startsWith("crop.") && state !in setOf("ripe","recognized") -> if(thai)"ปลูกแล้ว" else "planted"
             else -> names[type] ?: type
         }
         val base=if(slotName!=null && type.startsWith("crop.")) "$slotName • $name" else slotName ?: name

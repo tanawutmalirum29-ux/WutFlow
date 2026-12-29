@@ -1380,6 +1380,8 @@ class PrototypeDeviceTest {
                 }
             } finally { context.deleteDatabase(dbName) }
             val memory = requireNotNull(VisionBrain.state)
+            // Run the native TFLite test in the existing independent device job.
+            VisionDeviceTest().parallelScreenInferenceMatchesSerialAndDoesNotReuseChangedPixels()
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
             assertFalse(memory.live.labels.any { it.id == "machine.bakery" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.wheat" && it.state == "ripe" })

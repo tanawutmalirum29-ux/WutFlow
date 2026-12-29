@@ -246,7 +246,7 @@ internal class HarvestRunner(
                         .put("box",JSONArray(listOf(m.box.x,m.box.y,m.box.w,m.box.h)))}))
                     .put("width",fw).put("height",fh),sample=true)
                 FloatingOverlayService.scanFrame(request,matches,fw,fh,displayWidth,displayHeight)
-                next(if(screenScanner.lastMoving) 35 else 80)
+                next(if(screenScanner.lastMoving || screenScanner.remaining>0) 35 else 80)
             }
         }
     }

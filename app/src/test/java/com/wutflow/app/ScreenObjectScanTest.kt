@@ -29,6 +29,8 @@ class ScreenObjectScanTest {
         assertEquals("แปลง 1 • ปลูกแล้ว",title(""))
         assertEquals("แปลง 1 • ว่าง",title("soil"))
         assertEquals("แปลง 1 • ข้าวสาลี",title("ripe"))
+        val indigo=crop.copy(id="crop.indigo",th="คราม",en="Indigo",state="recognized",states=listOf("recognized"))
+        assertEquals("แปลง 1 • คราม",ScanMatch(start,indigo,.95,layoutPoint=slot).title(true))
     }
 
     @Test fun coverageIncludesAllFourEdgesAndMultipleSizes() {
