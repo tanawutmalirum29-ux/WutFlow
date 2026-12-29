@@ -2,13 +2,28 @@ name: WutFlow AI package checks
 on:
   pull_request:
     branches: [main]
-    paths: ['wutflow-vision/**','tools/knowledge.py','tools/build_ai_release.py','tools/validate_knowledge.py','tools/proposals-baseline.json','tools/layout-starter.json','tools/review_layout_observations.py','tools/import_review_inbox.py','tools/test_review_inbox.py','.github/workflows/vision-release.yml']
+    paths: &vision
+      - 'wutflow-vision/**'
+      - 'tools/knowledge.py'
+      - 'tools/test_knowledge.py'
+      - 'tools/requirements-vision.txt'
+      - 'tools/build_ai_release.py'
+      - 'tools/validate_knowledge.py'
+      - 'tools/proposals-baseline.json'
+      - 'tools/layout-starter.json'
+      - 'tools/review_layout_observations.py'
+      - 'tools/import_review_inbox.py'
+      - 'tools/test_review_inbox.py'
+      - '.github/workflows/vision-release.yml'
   push:
     branches: [main]
-    paths: ['wutflow-vision/**','tools/knowledge.py','tools/build_ai_release.py','tools/validate_knowledge.py','tools/proposals-baseline.json','tools/layout-starter.json','tools/review_layout_observations.py','tools/import_review_inbox.py','tools/test_review_inbox.py','.github/workflows/vision-release.yml']
+    paths: *vision
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: wutflow-vision-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   validate:
     runs-on: ubuntu-24.04

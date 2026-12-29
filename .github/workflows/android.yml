@@ -2,10 +2,30 @@ name: WutFlow Android APK
 on:
   pull_request:
     branches: [main]
-    paths-ignore: ['wutflow-vision/releases/**','wutflow-vision/latest.json','wutflow-vision/latest-v2.json','wutflow-vision/latest-v3.json','wutflow-vision/latest-v4.json','wutflow-vision/latest-v5.json','tools/ai-candidates/**','tools/ai-release-request.json','tools/publish_ai_snapshot.py','tools/test_publish_ai_snapshot.py']
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - 'gradlew*'
+      - 'gradle.properties'
+      - '*.gradle.kts'
+      - 'signing/sha256.txt'
+      - 'wutflow-vision/*.der'
+      - 'vision-library/**'
+      - '.github/workflows/android.yml'
   push:
     branches: [main]
-    paths-ignore: ['wutflow-vision/releases/**','wutflow-vision/latest.json','wutflow-vision/latest-v2.json','wutflow-vision/latest-v3.json','wutflow-vision/latest-v4.json','wutflow-vision/latest-v5.json','tools/ai-candidates/**','tools/ai-release-request.json','tools/publish_ai_snapshot.py','tools/test_publish_ai_snapshot.py']
+    # Only changes to the shipped app need a second verification and signing.
+    paths:
+      - 'app/**'
+      - '!app/src/test/**'
+      - '!app/src/androidTest/**'
+      - '!app/src/sharedTest/**'
+      - 'gradle/**'
+      - 'gradlew*'
+      - 'gradle.properties'
+      - '*.gradle.kts'
+      - 'signing/sha256.txt'
+      - 'wutflow-vision/*.der'
   workflow_dispatch:
 
 permissions:
@@ -13,12 +33,16 @@ permissions:
 
 concurrency:
   group: wutflow-android-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit, lint]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -27,19 +51,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
-        with:
-          packages: platform-tools
       - name: Install Android platform and build tools
-        run: sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0'
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
-      - name: Run unit tests and lint without packaging a debug app
         run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon --console=plain :app:testDebugUnitTest :app:lintDebug :app:compileDebugAndroidTestKotlin
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.2' 'build-tools;37.0.0'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+      # Some tests read signed snapshots and vision-library fixtures outside Gradle's input tree.
+      - name: Run all unit tests and compile instrumentation
+        if: matrix.suite == 'unit'
+        run: ./gradlew --no-daemon --console=plain --build-cache --continue :app:testDebugUnitTest --rerun :app:compileDebugAndroidTestKotlin
+      - name: Run Android lint
+        if: matrix.suite == 'lint'
+        run: ./gradlew --no-daemon --console=plain --build-cache :app:lintDebug
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
         with:
-          name: WutFlow-reports-${{ github.sha }}
+          name: WutFlow-${{ matrix.suite }}-reports-${{ github.sha }}
           if-no-files-found: error
           retention-days: 14
           path: |
@@ -145,6 +171,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: WutFlow-signed-${{ github.sha }}
+          compression-level: 0
           if-no-files-found: error
           retention-days: 30
           path: distribution/

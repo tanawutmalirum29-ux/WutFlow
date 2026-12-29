@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Each case runs in a new shell, so failures and EXIT diagnostics are independent.
+set -euo pipefail
+name=$1
+out="device-evidence/$name"
+mkdir -p "$out"
+
+save_evidence() {
+  timeout 15 adb logcat -d -t 2500 > "$out/logcat.txt" || true
+  timeout 15 adb exec-out screencap -p > "$out/last-screen.png" || true
+  timeout 15 adb exec-out run-as com.wutflow.app tar -cf - -C files qa-device 2>/dev/null |
+    tar -xf - -C "$out" --wildcards 'qa-device/*.png' 'qa-device/*.xml' 'qa-device/*.txt' 2>/dev/null || true
+}
+trap save_evidence EXIT
+
+# Never let a previous process, plot database or permission grant determine the next result.
+for package in com.wutflow.app com.wutflow.app.test; do
+  timeout 15 adb shell pm clear "$package" | tr -d '\r' | grep -x Success
+done
+adb logcat -c
+adb shell appops set com.wutflow.app SYSTEM_ALERT_WINDOW allow
+if [[ "$API" == 28 ]]; then
+  adb shell pm grant com.wutflow.app android.permission.READ_EXTERNAL_STORAGE
+  adb shell pm grant com.wutflow.app android.permission.WRITE_EXTERNAL_STORAGE
+else
+  adb shell pm grant com.wutflow.app android.permission.POST_NOTIFICATIONS
+fi
+
+if [[ "$name" == profileTransfer ]]; then
+  test_class=com.wutflow.app.CaptureTransferStoreTest
+else
+  test_class="com.wutflow.app.PrototypeDeviceTest#$name"
+fi
+timeout 150 adb shell am instrument -w -r -e class "$test_class" com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner |
+  tee "$out/instrumentation.txt"
+grep -Eq 'OK \(1 test\)' "$out/instrumentation.txt"
+
+# Verify the saved plot before the next pm clear. The database stays on the runner.
+[[ "$name" == generalProfiles ]] || exit 0
+adb shell am force-stop com.wutflow.app
+test -z "$(adb shell pidof com.wutflow.app | tr -d '\r' || true)"
+adb shell am start -W -n com.wutflow.app/.MainActivity
+adb shell pidof com.wutflow.app
+adb shell dumpsys activity services com.wutflow.app > "$RUNNER_TEMP/after-restart.txt"
+if grep -Eq 'ServiceRecord.*(ScreenCaptureService|FloatingOverlayService)' "$RUNNER_TEMP/after-restart.txt"; then
+  echo "::error::Capture or overlay started without user input"
+  exit 1
+fi
+adb exec-out run-as com.wutflow.app cat databases/planting.db > "$RUNNER_TEMP/planting.db"
+python3 - <<'PY'
+import json, os, sqlite3
+with sqlite3.connect(os.path.join(os.environ["RUNNER_TEMP"], "planting.db")) as db:
+    plans = [json.loads(row[0]) for row in db.execute("SELECT payload FROM plans")]
+by_slot = {plan["slot"]: plan for plan in plans}
+assert len(plans) == len(by_slot) and set(by_slot) == {"field-01", "field-07", "field-08"}
+saved = by_slot["field-01"]
+assert saved["enabled"] is True and saved["priority"] == 2
+assert saved["rotation"] == {"crops": ["CORN"], "repeat": True}
+for slot in ("field-07", "field-08"):
+    assert by_slot[slot]["enabled"] is False
+    assert by_slot[slot]["priority"] == 1
+    assert by_slot[slot]["rotation"] == {"crops": [], "repeat": True}
+assert all(set(plan) == {"slot", "geometry", "enabled", "priority", "rotation"} for plan in plans)
+print("Saved plot retained and automation stayed off after cold start")
+PY
