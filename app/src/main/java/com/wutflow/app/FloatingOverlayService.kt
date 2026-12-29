@@ -65,6 +65,47 @@ class FloatingOverlayService : Service() {
     private val currentView get() = controlWindow?.getChildAt(0)
     private val ui by lazy { OverlayPanelViews(overlayContext) { thai } }
     private val menu by lazy { OverlayMenu(debugMode) }
+    private val planting by lazy { PlantingBook(applicationContext) }
+    private val plantingUi by lazy {
+        PlantingPanel(overlayContext, ui, planting, { thai },
+            { harvest?.takeIf { it.mode == HarvestMode.PLANTING } },
+            { page ->
+                if (page == null) menu.dismissEditor() else menu.edit(page)
+                result = null
+                showOverlay()
+            }, ::plantingPower, ::toggle)
+    }
+    private var plantingButton: Button? = null
+    private val updatePlanting = object : Runnable {
+        override fun run() {
+            if (stopping || captureHidden) return
+            if (expanded) plantingUi.tick() else refreshPlantingButton()
+            if (expanded || harvest?.mode == HarvestMode.PLANTING) handler.postDelayed(this, 1000)
+        }
+    }
+    private fun refreshPlantingButton() {
+        val work = harvest ?: return
+        val status = work.wakeAt?.let { plantingTime(it - System.currentTimeMillis()) } ?: work.progress.orEmpty()
+        plantingButton?.text = (work.plotNumber?.let { tr("แปลง ", "Plot ") + it } ?: "W") + "\n" + status
+    }
+    private fun plantingPower(on: Boolean) {
+        if (!on) {
+            stopHarvest(tr("หยุดแล้ว • บันทึกแผนและเวลาไว้", "Stopped • plans and times retained"))
+            return
+        }
+        val points = VisionBrain.farmTemplate().points.filter { it.field }
+        if (!planting.ready || planting.failed || points.none { planting.plan(it).active }) {
+            result = tr("แตะการปลูกแล้วเปิดแปลงที่ต้องการก่อน", "Enable a plot under Planting first")
+            showOverlay()
+            return
+        }
+        if (VisionBrain.state?.release?.reviewed.isNullOrEmpty()) {
+            result = tr("รอ AI พร้อม หรือตรวจชุดอัปเดต AI", "Wait for AI or check for an update")
+            showOverlay()
+            return
+        }
+        startHarvest(HarvestMode.PLANTING)
+    }
     private val panelTitle get() = overlayTitle(preferences.getString("panel_title", null).orEmpty())
     private var titleField: EditText? = null
     private var params: WindowManager.LayoutParams? = null
@@ -196,6 +237,12 @@ class FloatingOverlayService : Service() {
                 return START_NOT_STICKY
             }
             debugMode = intent?.getBooleanExtra(DEBUG_MODE, false) == true
+            if (!debugMode) {
+                menu.select(OverlayTopic.GAME_FEATURES)
+                planting.load {
+                    if (!stopping && expanded && menu.topic == OverlayTopic.GAME_FEATURES) showOverlay()
+                }
+            }
             if (intent == null || debugMode != appPrefs.getBoolean(DEBUG_MODE, false)) {
                 emergencyStop()
                 return START_NOT_STICKY
@@ -243,6 +290,14 @@ class FloatingOverlayService : Service() {
         if (!stopping && !captureHidden) showOverlay()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Swiping the main task may leave a foreground service alive. Never
+        // confuse this with our isolated, self-closing screen consent task.
+        if (!debugMode && rootIntent?.component?.className != CaptureConsentActivity::class.java.name)
+            emergencyStop()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         stopping = true
         if (active === this) {
@@ -253,6 +308,7 @@ class FloatingOverlayService : Service() {
         handler.removeCallbacksAndMessages(null)
         detachWindow()
         performanceHud.close()
+        if (!debugMode) planting.close()
         stopCapture()
         if (registered) {
             displays.unregisterDisplayListener(displayListener)
@@ -404,6 +460,9 @@ class FloatingOverlayService : Service() {
 
     private fun resetBindings() {
         titleField = null
+        plantingButton = null
+        handler.removeCallbacks(updatePlanting)
+        if (!debugMode) plantingUi.detach()
     }
 
     private fun clearAnnotations() {
@@ -466,7 +525,8 @@ class FloatingOverlayService : Service() {
         }
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
         val bubble = listOf(48, 56, 64)[scale]
-        val width = min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
+        val collapsedWidth = if (harvest?.mode == HarvestMode.PLANTING) bubble + 84 else bubble
+        val width = min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else collapsedWidth))
         val height = min(screenHeight, dp(if (expanded) listOf(382, 416, 456)[scale] else bubble))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
         var p = position(bounds.orientationKey)
@@ -488,6 +548,8 @@ class FloatingOverlayService : Service() {
         // Only capture and teardown remove the window.
         val view = if (expanded) buildPanel(pendingTitle) else buildBubble()
         mountWindow(view, layout, bounds)
+        if (!debugMode && (harvest?.mode == HarvestMode.PLANTING ||
+                expanded && menu.topic == OverlayTopic.GAME_FEATURES)) handler.post(updatePlanting)
     }
 
     private fun mountWindow(view: View, layout: WindowManager.LayoutParams, bounds: OverlayBounds?) {
@@ -507,6 +569,24 @@ class FloatingOverlayService : Service() {
     }
 
     private fun buildBubble(): View {
+        if (harvest?.mode == HarvestMode.PLANTING) return LinearLayout(overlayContext).apply {
+            val monitor = button("W", ink) {
+                expanded = true
+                menu.select(OverlayTopic.GAME_FEATURES)
+                menu.edit(OverlayEditor.LIVE)
+                showOverlay()
+            }.apply {
+                textSize = 12f
+                maxLines = 2
+                contentDescription = tr("สถานะการปลูก • ลากเพื่อย้าย", "Planting status • drag to move")
+                dragHandle(this)
+            }
+            plantingButton = monitor
+            addView(monitor, LinearLayout.LayoutParams(0, -1, 1f))
+            addView(button("■", red) { plantingPower(false) }.apply {
+                contentDescription = tr("หยุดการปลูก", "Stop planting")
+            }, LinearLayout.LayoutParams(dp(48), -1))
+        }
         val running = harvest != null
         val scanningScreen = harvest?.mode == HarvestMode.SCAN
         return button(if (scanningScreen) tr("■\nสแกน "+(harvest?.scanCount ?: 0),"■\nScan "+(harvest?.scanCount ?: 0)) else if (running) "■\n"+(harvest?.progress?:tr("หาแปลง","Find bed")) else "W", if (running) red else ink) {
@@ -528,6 +608,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun stopHarvest(reason: String) {
+        val plantingActive = harvest?.mode == HarvestMode.PLANTING
         val isWheat=harvest?.mode==HarvestMode.WHEAT_LOOP
         val scan=harvest?.takeIf { it.mode==HarvestMode.SCAN }
         result = if(scan==null) reason else reason+"\n"+
@@ -535,6 +616,7 @@ class FloatingOverlayService : Service() {
                 "${scan.scanFrames} frames • ${scan.scanChecks} regions checked")
         expanded = true
         stopCapture()
+        if (plantingActive) menu.select(OverlayTopic.GAME_FEATURES)
         if(isWheat){menu.select(OverlayTopic.GAME_FEATURES);menu.edit(OverlayEditor.WHEAT)}
         showOverlay()
     }
@@ -552,7 +634,8 @@ class FloatingOverlayService : Service() {
             else -> null
         }
         if (result != null) { showOverlay(); return }
-        harvest = HarvestRequest(HarvestArea.screen, thai, mode, preferences.getBoolean("wheat_harvest",true),preferences.getBoolean("wheat_plant",true),preferences.getString("wheat_plot",null)).apply {
+        harvest = HarvestRequest(HarvestArea.screen, thai, mode, preferences.getBoolean("wheat_harvest",true),preferences.getBoolean("wheat_plant",true),preferences.getString("wheat_plot",null),
+            if (mode == HarvestMode.PLANTING) planting else null).apply {
             if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin() else progress=tr("หาแปลง","Find bed")
         }
         expanded = false
@@ -631,6 +714,9 @@ class FloatingOverlayService : Service() {
     private fun buildGameFeatures(content:LinearLayout){
         result?.let{content.note(it,true)}
         when(menu.editor){
+            OverlayEditor.PLANS -> plantingUi.plans(content)
+            OverlayEditor.ROTATION -> plantingUi.editor(content)
+            OverlayEditor.LIVE -> plantingUi.monitor(content)
             OverlayEditor.HARVEST->{
                 content.line(button(tr("‹ ฟังก์ชันหลักเกม","‹ Game functions"),muted){menu.dismissEditor();showOverlay()})
                 content.line(button(tr("ข้าวสาลี","Wheat"),OverlayPanelViews.ACCENT){menu.edit(OverlayEditor.WHEAT);showOverlay()})
@@ -658,7 +744,13 @@ class FloatingOverlayService : Service() {
                 content.note(tr("กรอบฟ้า = จุดอ้างอิง • เหลือง = แปลงที่พบ • เขียว = แปลงที่เลือก • ลูกศร = ทิศลากจอ","Blue = landmark • Gold = detected bed • Green = selected bed • Arrow = drag direction"))
                 if(!HarvestAccess.connected)content.line(button(tr("ตั้งค่าสิทธิ์","Permissions"),muted){openMain()})
             }
-            else-> content.line(button(tr("เก็บเกี่ยวผลผลิต","Harvest crops"),OverlayPanelViews.ACCENT){menu.edit(OverlayEditor.HARVEST);showOverlay()})
+            else -> {
+                plantingUi.home(content)
+                if (harvest == null) content.line(button(tr("เก็บเกี่ยวผลผลิต","Harvest crops"), muted) {
+                    menu.edit(OverlayEditor.HARVEST)
+                    showOverlay()
+                })
+            }
         }
     }
 
@@ -855,7 +947,7 @@ class FloatingOverlayService : Service() {
     private fun buildPanel(pendingTitle: String?): View {
         val content = column()
         val selected = menu.topic
-        val topics = menu.topics
+        val topics = if (harvest?.mode == HarvestMode.PLANTING) emptyList() else menu.topics
         when {
             menu.editor == OverlayEditor.TITLE -> buildTitleEditor(content, pendingTitle)
             menu.editor == OverlayEditor.TARGET -> buildTargetPicker(content)
@@ -1069,6 +1161,10 @@ class FloatingOverlayService : Service() {
             service.clearAnnotations()
             service.harvest = null
             service.expanded = true
+            if (request.mode == HarvestMode.PLANTING) {
+                service.menu.select(OverlayTopic.GAME_FEATURES)
+                service.menu.edit(OverlayEditor.LIVE)
+            }
             if(request.mode==HarvestMode.WHEAT_LOOP){service.menu.select(OverlayTopic.GAME_FEATURES);service.menu.edit(OverlayEditor.WHEAT)}
             service.result = listOfNotNull(reason ?: service.tr("หยุดแล้ว", "Stopped"), request.focus).joinToString("\n")
             service.showOverlay()
@@ -1076,18 +1172,19 @@ class FloatingOverlayService : Service() {
         internal fun wheatProgress(request:HarvestRequest,message:String){
             active?.takeIf{!it.stopping && it.harvest===request && request.mode!=HarvestMode.SCAN}?.apply{
                 request.progress=message
+                if (request.mode == HarvestMode.PLANTING) refreshPlantingButton()
                 if(!expanded)(currentView as? android.widget.Button)?.text="■\n"+message
             }
         }
         internal fun wheatFrame(request:HarvestRequest,guide:WheatGuide,fw:Int,fh:Int,dw:Int,dh:Int){
-            active?.takeIf{!it.stopping && it.harvest===request && request.mode==HarvestMode.WHEAT_LOOP}?.apply {
+            active?.takeIf{!it.stopping && it.harvest===request && request.mode!=HarvestMode.SCAN}?.apply {
                 if(captureHidden || !HarvestAccess.foreground()){scanOverlay?.hide();return}
                 val view=scanOverlay ?: ScreenScanOverlay(overlayContext,windowManager,thai).also{scanOverlay=it}
                 try { view.showWheat(guide,fw,fh,dw,dh) } catch (_:RuntimeException){emergencyStop()}
             }
         }
         internal fun prepareWheatCapture(request:HarvestRequest):Boolean =
-            active?.takeIf{!it.stopping && it.harvest===request && request.mode==HarvestMode.WHEAT_LOOP}
+            active?.takeIf{!it.stopping && it.harvest===request && request.mode!=HarvestMode.SCAN}
                 ?.scanOverlay?.beforeWheatCapture()==true
 
         internal fun suspendPerformance(request:HarvestRequest):Boolean =

@@ -279,6 +279,25 @@ class PrototypeDeviceTest {
             assertFalse(device.hasObject(By.text("โปรไฟล์")))
             assertFalse(device.hasObject(By.text("เก็บเกี่ยวอัตโนมัติ")))
             assertFalse(device.hasObject(By.text("เก็บต่อเนื่อง")))
+            findText("การปลูก")
+            assertFalse(requireNotNull(device.wait(Until.findObject(By.desc("เปิดหรือหยุดการปลูก")), 5000)).isChecked)
+            shot("00-planting-home")
+            click("การปลูก")
+            findText("แปลง 1 · 12 ช่อง")
+            shot("00-planting-plots")
+            click("แปลง 1 · 12 ช่อง")
+            assertFalse(findText("เปิดใช้งาน · 12 ช่อง").isChecked)
+            click("เปิดใช้งาน · 12 ช่อง")
+            click("ความสำคัญ  ปกติ  ›")
+            assertTrue(findText("เปิดใช้งาน · 12 ช่อง").isChecked)
+            findText("ความสำคัญ  สูง  ›")
+            shot("00-planting-rotation")
+            click("บันทึก")
+            click("ดูสถานะ")
+            findText("ตั้งค่าแปลง")
+            shot("00-planting-status")
+            click("‹ การปลูก")
+            assertFalse(ScreenCaptureService.active)
             click("เก็บเกี่ยวผลผลิต")
             click("ข้าวสาลี")
             val beforeReap=findText("เก็บเกี่ยวอัตโนมัติ").isChecked
@@ -308,9 +327,27 @@ class PrototypeDeviceTest {
             findText("เลือกแปลง • แปลง 1")
             if(!beforeReap)click("เก็บเกี่ยวอัตโนมัติ")
             if(!beforeSow)click("ปลูกอัตโนมัติ")
+            // Remove our main task while the overlay is on another app.
+            val manager = context.getSystemService(android.app.ActivityManager::class.java)
+            val task = manager.appTasks.first { it.taskInfo?.baseIntent?.component?.className == MainActivity::class.java.name }
+            task.finishAndRemoveTask()
+            assertTrue("Removing WutFlow stops W", eventually { !visibleOverlay() && !FloatingOverlayService.isRunning() })
+            device.setOrientationNatural()
+            main(debug = false)
+            click("เปิด W และเข้าเกม")
+            assertTrue(eventually { visibleOverlay() })
+            openBubble()
+            findText("1 แปลง · 1 ชนิดพืช  •  ปิด AI")
+            assertFalse(requireNotNull(device.wait(Until.findObject(By.desc("เปิดหรือหยุดการปลูก")), 5000)).isChecked)
+            assertNull(FloatingOverlayService.harvestRequest())
+            assertFalse(ScreenCaptureService.active)
+            shot("00-planting-restored")
+            click("การปลูก")
+            click("แปลง 1 · 12 ช่อง")
+            assertTrue(findText("เปิดใช้งาน · 12 ช่อง").isChecked)
+            findText("ความสำคัญ  สูง  ›")
             click("ปิด W")
             assertTrue(eventually { !visibleOverlay() })
-            device.setOrientationNatural()
             main(debug = false)
             click("ความจำ AI")
             findText("พร้อมใช้ออฟไลน์")
@@ -1010,6 +1047,18 @@ class PrototypeDeviceTest {
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
                 VisionBrain.state?.let { it.release.version == bundledAiVersion && it.bundledReview.isNotEmpty() } == true
             })
+            val dbName = "qa-planting.db"
+            val point = FarmLayoutTemplate.starter.points.single { it.number == 7 }
+            val original = PlotPlan.from(point).copy(enabled = true,
+                rotation = Rotation(listOf(Crop.CORN, Crop.CORN, Crop.SOYBEAN)), index = 1)
+                .growing(10_000, 9_800).edit(Rotation(listOf(Crop.SUGARCANE)))
+            try {
+                PlantingStore(context, dbName).use { it.save(original, "sown") }
+                PlantingStore(context, dbName).use {
+                    assertEquals(original, it.load()[point.slot])
+                    assertEquals(listOf("sown"), it.recent())
+                }
+            } finally { context.deleteDatabase(dbName) }
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
             assertFalse(memory.live.labels.any { it.id == "machine.bakery" })

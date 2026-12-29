@@ -171,6 +171,168 @@ class VisibleWheatTaskTest {
         assertEquals(VisibleWheatCycle.Step.Stop("seed"),empty.inspect(farm()))
     }
 
+    /** Use the same rendered tools for both paths. Inject only landmark and
+     * classifier outputs. Geometry, tool, route and result checks run for real. */
+    private fun visit(ripe: Boolean = false, setup: (PlotPlan) -> PlotPlan = { it }): PlantingVisit {
+        val bed = VisibleWheatVision.fields(farm()).single().bounds()
+        val target = LayoutPoint("field-01", "plot.field", "Plot", 0.0, 0.0, bed.w / 140.0, bed.h / 140.0)
+        val bakery = LayoutPoint("bakery", "machine.bakery", "Bakery", -1.6, -.65, .8, .8)
+        val silo = LayoutPoint("silo", "building.silo", "Silo", 1.45, .55, .6, 1.0)
+        val anchors = listOf(bakery, silo).map { p ->
+            val w = (140 * p.w).toInt()
+            val h = (140 * p.h).toInt()
+            val box = ScanBox(bed.x + bed.w / 2 + (140 * p.x).toInt() - w / 2,
+                bed.y + bed.h / 2 + (140 * p.y).toInt() - h / 2, w, h)
+            ScanMatch(box, Identity(p.id, p.name, p.name, "machine", Place.MACHINE), .99)
+        }
+        val plan = PlotPlan.from(target).copy(enabled = true, rotation = Rotation(listOf(Crop.WHEAT, Crop.CORN)))
+        return PlantingVisit(FarmLayoutTemplate("1.7.1", listOf(target, bakery, silo)), target, setup(plan),
+            scan = { _, _, _ -> anchors },
+            classify = { _, boxes ->
+                if (ripe) listOf(boxes.first() to Candidate(Identity("crop.wheat", "ข้าวสาลี", "Wheat", "crop",
+                    Place.PLOT, listOf("ripe"), "ripe"), .97)) else emptyList()
+            })
+    }
+
+    @Test fun alreadyGrowingOnReturn() {
+        for (kind in listOf("saved", "unknown", "afterDrag", "overdue")) {
+            val work = visit { plan ->
+                val state = when (kind) {
+                    "saved" -> plan.growing(12000, 10000)
+                    "afterDrag" -> plan.copy(phase = PlotPhase.SOWING)
+                    "overdue" -> plan.growing(2100, 2000)
+                    else -> plan
+                }
+                PlotCodec.decode(PlotCodec.encode(state))
+            }
+            fun check() = work.inspect(farm(true), null, 124000, 9000, 0)
+            assertTrue(check() is PlantingVisit.Step.Navigate)
+            val result = check()
+            assertTrue("$kind $result", result is PlantingVisit.Step.End)
+            val p = (result as PlantingVisit.Step.End).plan
+            assertEquals(PlotPhase.GROWING, p.phase)
+            assertEquals(0, p.index)
+            assertEquals(0L, p.completed)
+            when (kind) {
+                "saved" -> { assertEquals(Crop.WHEAT.inField, p.current); assertEquals(130000L, p.wake) }
+                "overdue" -> { assertEquals(Crop.WHEAT.inField, p.current); assertEquals(134000L, p.wake) }
+                else -> { assertNull(p.current); assertEquals(154000L, p.wake) }
+            }
+        }
+    }
+
+    @Test fun alreadyMatureOnReturnOverridesTheTimerAndThePlannedSeed() {
+        for (kind in listOf("early", "noHistory", "other", "interrupted")) {
+            val work = visit(ripe = true) { plan ->
+                val state = when (kind) {
+                    "early" -> plan.growing(118_000, 117_000)
+                    "other" -> plan.copy(index = 1)
+                    "interrupted" -> plan.mature(110_000, .99).copy(phase = PlotPhase.HARVESTING)
+                    else -> plan
+                }
+                PlotCodec.decode(PlotCodec.encode(state))
+            }
+            fun check(f: HarvestFrame) = work.inspect(f, null, 120_000, 9000, 119_000)
+            assertTrue(check(ripeFarm()) is PlantingVisit.Step.Navigate)
+            val opened = check(ripeFarm()) as PlantingVisit.Step.Open
+            assertFalse(opened.sow)
+            assertEquals(Crop.WHEAT.inField, opened.plan.current)
+            assertEquals(PlantingVisit.Step.Again, check(sicklePicker()))
+            val drag = check(sicklePicker()) as PlantingVisit.Step.Drag
+            assertFalse(drag.sow)
+            assertEquals(0L, drag.checkpoint.completed)
+            assertEquals(PlantingVisit.Step.Again, check(farm()))
+            val done = (check(farm()) as PlantingVisit.Step.End).plan
+            assertEquals(Crop.CORN, done.crop)
+            assertEquals(1, done.index)
+            assertEquals(1L, done.completed)
+        }
+    }
+
+    @Test fun alreadyManuallyHarvestedOnReturn() {
+        val work = visit { plan ->
+            PlotCodec.decode(PlotCodec.encode(plan.growing(12000, 10000)))
+        }
+        fun check() = work.inspect(farm(), null, 248000, 9000, 0)
+        assertTrue(check() is PlantingVisit.Step.Navigate)
+        val result = (check() as PlantingVisit.Step.End).plan
+        assertEquals(1, result.index)
+        assertEquals(Crop.CORN, result.crop)
+        assertEquals(1L, result.completed)
+        assertNull(result.current)
+    }
+
+    private fun countedPicker(count: String = "22"): HarvestFrame {
+        val f = picker()
+        val p = VisibleWheatVision.fields(farm()).single().points[8]
+        val x = p.x - 36 - 45
+        val y = p.y - 72 - 18
+        for (j in 0..18) for (i in 0..29) f.rgb[(y + j) * f.w + x + i] = 0xfffce2
+        for ((n, value) in count.withIndex()) {
+            val pattern = if (value == '2') "111001111100111" else "111101101101111"
+            for (j in 0..14) for (i in 0..8) if (pattern[j / 3 * 3 + i / 3] == '1')
+                f.rgb[(y + 2 + j) * f.w + x + 4 + n * 12 + i] = 0x191919
+        }
+        return f
+    }
+
+    @Test fun queueDoesNotDragWithTooFewSeedsOrUncertainStock() {
+        for (f in listOf(countedPicker("02"), picker())) {
+            val work = visit()
+            fun check(frame: HarvestFrame) = work.inspect(frame, null, 100_000, 9000, 0)
+            check(farm())
+            assertTrue(check(farm()) is PlantingVisit.Step.Open)
+            assertEquals(PlantingVisit.Step.Again, check(f))
+            val blocked = check(f) as PlantingVisit.Step.End
+            assertEquals(PlotPhase.SEEDS, blocked.plan.phase)
+            assertEquals(0L, blocked.plan.completed)
+        }
+    }
+
+    @Test fun newQueueOpensOnePickerAndReleasesScreenAfterVerifiedSowing() {
+        val work = visit()
+        fun check(f: HarvestFrame, completion: Long = 0) = work.inspect(f, null, 100_000, 9000, completion)
+        assertTrue(check(farm()) is PlantingVisit.Step.Navigate)
+        val opened = check(farm())
+        assertTrue(opened.toString(), opened is PlantingVisit.Step.Open)
+        assertEquals(PlantingVisit.Step.Again, check(countedPicker()))
+        val drag = check(countedPicker())
+        assertTrue(drag.toString(), drag is PlantingVisit.Step.Drag)
+        assertEquals(13, (drag as PlantingVisit.Step.Drag).route.size)
+        assertEquals(PlotPhase.SOWING, drag.checkpoint.phase)
+        assertEquals(PlantingVisit.Step.Again, check(farm(true), 99_000))
+        val done = check(farm(true), 99_000) as PlantingVisit.Step.End
+        assertEquals(219_000L, done.plan.due)
+        assertEquals(Crop.WHEAT.inField, done.plan.current)
+        assertEquals(0, done.plan.index)
+    }
+
+    @Test fun newQueueCannotAdvanceOnUnchangedHarvestOrOneSoilFrame() {
+        for (success in listOf(true, false)) {
+            val work = visit(ripe = true)
+            fun check(f: HarvestFrame) = work.inspect(f, null, 120_000, 9000, 119_000)
+            assertTrue(check(ripeFarm()) is PlantingVisit.Step.Navigate)
+            val opened = check(ripeFarm())
+            assertTrue(opened.toString(), opened is PlantingVisit.Step.Open)
+            assertEquals(PlantingVisit.Step.Again, check(sicklePicker()))
+            val drag = check(sicklePicker())
+            assertTrue(drag.toString(), drag is PlantingVisit.Step.Drag)
+            assertFalse((drag as PlantingVisit.Step.Drag).sow)
+            assertEquals(PlantingVisit.Step.Again, check(farm()))
+            if (success) {
+                val done = check(farm()) as PlantingVisit.Step.End
+                assertEquals(1, done.plan.index)
+                assertEquals(Crop.CORN, done.plan.crop)
+            } else {
+                repeat(8) { assertEquals(PlantingVisit.Step.Again, check(ripeFarm())) }
+                val blocked = check(ripeFarm()) as PlantingVisit.Step.End
+                assertFalse(blocked.plan.active)
+                assertEquals(0, blocked.plan.index)
+                assertEquals(0L, blocked.plan.completed)
+            }
+        }
+    }
+
     @Test fun productionSelectsOneBedHarvestsSowsAndWaitsFromLastSeed(){
         val ripe=ripeFarm();val empty=farm();val cycle=WheatProductionCycle()
         val choice=cycle.choices(ripe,null).single();assertFalse(choice.sowing);cycle.select(choice,ripe)
