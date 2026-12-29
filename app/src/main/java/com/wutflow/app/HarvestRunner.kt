@@ -182,6 +182,9 @@ internal class HarvestRunner(
             WheatSearch.Status.SEARCH_PAN->tr("ลากหาจุดอ้างอิง","Dragging to find landmarks")
             WheatSearch.Status.TARGET_PAN->tr("ลากไปหาแปลง","Dragging toward plot")
             WheatSearch.Status.CHECK_PAN->tr("กำลังตรวจว่าจอขยับ","Checking camera movement")
+            WheatSearch.Status.DISMISS_PICKER->tr("ปิดเมนูเมล็ดที่เปิดค้าง","Dismiss open seed menu")
+            WheatSearch.Status.CHECK_PICKER->tr("ตรวจว่าเมนูปิดแล้ว","Checking picker closed")
+            WheatSearch.Status.PICKER_BLOCKED->tr("เมนูปิดไม่ได้อย่างปลอดภัย • หยุดแล้ว","Picker cannot be closed safely. Stopped.")
             WheatSearch.Status.NO_MOTION->tr("ลากแล้วแต่ไม่พบการเลื่อนจอ • หยุดแล้ว","No camera movement detected. Stopped.")
             WheatSearch.Status.WRONG_WAY->tr("จอขยับไม่ตรงกับที่ลาก • หยุดแล้ว","Unexpected camera movement. Stopped.")
             WheatSearch.Status.LIMIT->tr("เลื่อนถึงขีดจำกัด • ยังยืนยันแปลงไม่ได้","Search limit reached. Plot unconfirmed.")
@@ -214,12 +217,15 @@ internal class HarvestRunner(
                 val pixels=IntArray(fw*fh);bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
                 val f=HarvestFrame(fw,fh,pixels)
                 if(navigating){
-                    val matches=screenScanner.observe(f,mask,expectedDrag=search?.expectedDrag)
-                    // Navigation captures are clean scans; no suggestions from picker/gesture frames.
-                    runCatching{ScanLearningCollector.consider(context,screenScanner,matches,mask,fw,fh)}
-                    runCatching{ReviewSyncScheduler.request(context)}
-                    val beds=WheatSurvey.read(f,mask)
-                    val reading=requireNotNull(search).observe(f,mask,matches,beds){ visible ->
+                    val picker=CameraPanSafety.picker(f,mask)
+                    val matches=if(picker==null)screenScanner.observe(f,mask,expectedDrag=search?.expectedDrag) else emptyList()
+                    // Never train from an opened picker while navigating.
+                    if(picker==null){
+                        runCatching{ScanLearningCollector.consider(context,screenScanner,matches,mask,fw,fh)}
+                        runCatching{ReviewSyncScheduler.request(context)}
+                    }
+                    val beds=if(picker==null)WheatSurvey.read(f,mask) else emptyList()
+                    val reading=requireNotNull(search).observe(f,mask,matches,beds,picker){ visible ->
                         production.choices(f,mask,visible)
                     }
                     Analysis(f,reading,null)
@@ -239,7 +245,7 @@ internal class HarvestRunner(
                     guide(status,fw,fh,displayWidth,displayHeight,report.takeIf{path.isEmpty()},path)
                     if(!valid())return@post
                     when(report.status){
-                        WheatSearch.Status.NO_MOTION,WheatSearch.Status.WRONG_WAY,WheatSearch.Status.LIMIT->{
+                        WheatSearch.Status.NO_MOTION,WheatSearch.Status.WRONG_WAY,WheatSearch.Status.LIMIT,WheatSearch.Status.PICKER_BLOCKED->{
                             end(status);return@post
                         }
                         else->Unit
@@ -284,6 +290,10 @@ internal class HarvestRunner(
                             lastFound=null
                             dispatchPan(nav.points,fw,fh,displayWidth,displayHeight)
                         }
+                        is WheatMapNavigator.Step.Dismiss->{
+                            lastFound=null
+                            dispatchPan(listOf(nav.point),fw,fh,displayWidth,displayHeight,dismiss=true)
+                        }
                     }
                     return@post
                 }
@@ -308,21 +318,21 @@ internal class HarvestRunner(
         }
     }
 
-    private fun dispatchPan(points:List<OverlayPoint>,fw:Int,fh:Int,dw:Int,dh:Int){
+    private fun dispatchPan(points:List<OverlayPoint>,fw:Int,fh:Int,dw:Int,dh:Int,dismiss:Boolean=false){
         val path=points.map{p->OverlayPoint((p.x.toDouble()*dw/fw).roundToInt(),(p.y.toDouble()*dh/fh).roundToInt())}
         val controls=FloatingOverlayService.bubbleBounds()
-        if(path.size!=2||controls==null||path.any{it.x !in 1 until dw||it.y !in 1 until dh||controls.contains(it.x,it.y)}||
-            Rect.intersects(controls,Rect(minOf(path[0].x,path[1].x),minOf(path[0].y,path[1].y),maxOf(path[0].x,path[1].x)+1,maxOf(path[0].y,path[1].y)+1))){
+        if(path.size!=(if(dismiss)1 else 2)||controls==null||path.any{it.x !in 1 until dw||it.y !in 1 until dh||controls.contains(it.x,it.y)}||
+            path.zipWithNext().any{(a,b)->Rect.intersects(controls,Rect(minOf(a.x,b.x),minOf(a.y,b.y),maxOf(a.x,b.x)+1,maxOf(a.y,b.y)+1))}){
             end(tr("W บังเส้นทางเลื่อนกล้อง","Move W clear of camera path"));return
         }
         main.removeCallbacks(timeout);main.postDelayed(timeout,4500)
-        FloatingOverlayService.wheatProgress(request,tr("เลื่อน","Pan"))
+        FloatingOverlayService.wheatProgress(request,if(dismiss)tr("ปิดเมนู","Close menu") else tr("เลื่อน","Pan"))
         FloatingOverlayService.suspendPerformanceGesture(request,path)
         if(!valid()||!HarvestAccess.perform(path,durationMs=650L){ok->
             FloatingOverlayService.restorePerformance(request)
             if(valid()){
                 if(ok){
-                    guide(tr("ตรวจภาพหลังลาก","Checking after drag"),fw,fh,dw,dh)
+                    guide(if(dismiss)tr("ตรวจว่าเมนูปิดแล้ว","Checking picker closed") else tr("ตรวจภาพหลังลาก","Checking after drag"),fw,fh,dw,dh)
                     next(500)
                 }else end(tr("เลื่อนกล้องถูกยกเลิก","Camera drag cancelled"))
             }

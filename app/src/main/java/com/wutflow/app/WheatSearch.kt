@@ -6,7 +6,7 @@ import kotlin.math.hypot
  * prove movement. Compare clean frames before planning another gesture. */
 internal class WheatSearch(private val template:FarmLayoutTemplate,private val target:LayoutPoint) {
     enum class Status { SCANNING, LANDMARKS, NO_GRASS, SEARCH_PAN, TARGET_PAN, CHECK_PAN,
-        NO_MOTION, WRONG_WAY, LIMIT, VERIFY_BED, NOT_READY, UNREADABLE }
+        NO_MOTION, WRONG_WAY, LIMIT, VERIFY_BED, NOT_READY, UNREADABLE, DISMISS_PICKER, CHECK_PICKER, PICKER_BLOCKED }
 
     data class Reading(
         val step:WheatMapNavigator.Step, val status:Status,
@@ -16,7 +16,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         val anchors:Int=0, val motion:ScreenPan?=null, val projected:ScanBox?=null
     )
 
-    private data class Pending(val frame:HarvestFrame,val delta:OverlayPoint,val fit:LayoutFit?)
+    private data class Pending(val frame:HarvestFrame,val delta:OverlayPoint,val fit:LayoutFit?,val start:OverlayPoint,val searching:Boolean)
     private var pending:Pending?=null
     val expectedDrag get()=pending?.delta
     private var stationary=0
@@ -24,21 +24,58 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
     private var pans=0
     private var missed=0
     private var registration:LayoutFit?=null
+    private var failedPans=0
+    private val avoid=mutableListOf<ScanBox>()
+    private val dismissAvoid=mutableListOf<ScanBox>()
+    private var dismissals=0
+    private var menuWait=0
+    private var menuClearFrames=0
 
     fun observe(f:HarvestFrame,mask:ScanBox?,matches:List<ScanMatch>,beds:List<WheatObservation>,
+                picker:ScanBox?=CameraPanSafety.picker(f,mask),
                 choose:(List<WheatObservation>)->List<WheatBedChoice>):Reading {
+        // A confirmed tool picker can consume the gesture and make landmarks
+        // disappear. Close it only by tapping verified bare grass outside it.
+        if(picker!=null){
+            menuClearFrames=0
+            pending?.let{avoid+=CameraPanSafety.failedStart(f,it.start)}
+            pending=null;stationary=0
+            if(dismissals>0 && menuWait++<3)
+                return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PICKER)
+            if(dismissals>=2)return Reading(WheatMapNavigator.Step.Inspect,Status.PICKER_BLOCKED)
+            val obstacles=matches.map{it.box}+beds.map{it.box}+avoid+dismissAvoid+
+                CameraPanSafety.mappedObstacles(template,registration,f)
+            val point=CameraPanSafety.dismissPoint(f,mask,obstacles,picker)
+                ?:return Reading(WheatMapNavigator.Step.Inspect,Status.PICKER_BLOCKED)
+            dismissals++;menuWait=0
+            dismissAvoid+=CameraPanSafety.failedStart(f,point)
+            registration=null
+            return Reading(WheatMapNavigator.Step.Dismiss(point),Status.DISMISS_PICKER)
+        }
+        if(dismissals>0){
+            if(++menuClearFrames<2)return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PICKER)
+            dismissals=0;menuWait=0;menuClearFrames=0;missed=0;dismissAvoid.clear()
+        }
         val previous=pending
         var motion:ScreenPan?=null
         if(previous!=null){
             motion=ScreenCameraMotion.estimate(previous.frame,f,mask,previous.delta)
             if(motion==null){
-                val status=if(++stationary>=5)Status.NO_MOTION else Status.CHECK_PAN
-                return Reading(WheatMapNavigator.Step.Inspect,status)
+                if(++stationary<5)return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PAN)
+                if(failedPans>=2 || !ScreenCameraMotion.stationary(previous.frame,f,mask))
+                    return Reading(WheatMapNavigator.Step.Inspect,Status.NO_MOTION)
+                // Replan from a different verified ground patch, not another
+                // drag on the same screen coordinates.
+                failedPans++
+                avoid+=CameraPanSafety.failedStart(f,previous.start)
+                registration=previous.fit
+                if(previous.searching)probes=(probes-1).coerceAtLeast(0)
+                pending=null;stationary=0
+            }else{
+                if(!aligned(previous.delta,motion))return Reading(WheatMapNavigator.Step.Inspect,Status.WRONG_WAY)
+                registration=previous.fit?.moved(motion.dx,motion.dy)
+                pending=null;stationary=0;failedPans=0;avoid.clear()
             }
-            if(!aligned(previous.delta,motion))return Reading(WheatMapNavigator.Step.Inspect,Status.WRONG_WAY)
-            registration=previous.fit?.moved(motion.dx,motion.dy)
-            pending=null
-            stationary=0
         }
         val seen=WheatMapNavigator.landmarks(template,matches,beds)
         val fit=WheatMapNavigator.readyFit(template,matches,f,beds,registration)
@@ -66,9 +103,10 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                     m.box.sameObject(choice.field.bounds()))
             }
         }
-        var step=WheatMapNavigator.decide(f,mask,target,fit,choices,matches,visible)
+        var step=WheatMapNavigator.decide(f,mask,target,fit,choices,matches,visible,
+            avoid+CameraPanSafety.mappedObstacles(template,fit,f))
         if(fit!=null)missed=0 else if(++missed>=4 && seen.isNotEmpty()){
-            step=WheatMapNavigator.explore(f,mask,template,target,matches,beds,probes)
+            step=WheatMapNavigator.explore(f,mask,template,target,matches,beds,probes,avoid)
         }
         val status=when(step){
             WheatMapNavigator.Step.Inspect->when {
@@ -80,12 +118,13 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             }
             WheatMapNavigator.Step.WaitForCrop->if(selected==null || WheatTile.UNKNOWN in selected.tiles)Status.UNREADABLE else Status.NOT_READY
             is WheatMapNavigator.Step.Found->Status.VERIFY_BED
+            is WheatMapNavigator.Step.Dismiss->Status.DISMISS_PICKER
             is WheatMapNavigator.Step.Pan->{
                 if(pans>=8)return Reading(WheatMapNavigator.Step.Inspect,Status.LIMIT)
                 pans++
                 missed=0
                 val a=step.points.first();val b=step.points.last()
-                pending=Pending(f,OverlayPoint(b.x-a.x,b.y-a.y),fit)
+                pending=Pending(f,OverlayPoint(b.x-a.x,b.y-a.y),fit,a,step.searching)
                 if(step.searching){probes++;Status.SEARCH_PAN}else Status.TARGET_PAN
             }
         }

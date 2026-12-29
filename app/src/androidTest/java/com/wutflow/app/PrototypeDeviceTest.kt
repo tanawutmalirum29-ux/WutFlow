@@ -968,7 +968,8 @@ class PrototypeDeviceTest {
                 assertTrue("Signed package contains usable reviewed knowledge", labels.isNotEmpty())
                 for (id in listOf("machine.bakery", "building.silo", "crop.wheat", "crop.corn", "crop.soybean", "crop.carrot", "crop.sugarcane"))
                     assertTrue("Required knowledge $id", labels.any { label -> label.id == id })
-                assertEquals(3,it.layout?.points?.count { p -> p.id=="animal.cow" })
+                val cowSlots=requireNotNull(it.layout).points.filter { p -> p.id=="animal.cow" }.map { p -> p.slot }.toSet()
+                assertTrue("Established cow slots preserved",(1..3).all { n -> "cow-$n" in cowSlots })
                 assertTrue(it.layout?.points?.any { p -> p.id=="machine.salad_bar" }==true)
                 assertTrue(it.layout?.points?.any { p -> p.id=="building.board" }==true)
             }
@@ -1037,7 +1038,12 @@ class PrototypeDeviceTest {
             try {
                 val soil=memory.reviewLive.labels.first { it.id=="crop.field_empty" }
                 val t=requireNotNull(memory.release.layout)
-                assertEquals(21,t.points.size)
+                // A signed AI update may add or refine any number of reference
+                // landmarks. Assert required identities, not mutable counts.
+                val requiredSlots=(1..8).map{"field-%02d".format(it)}+
+                    listOf("coop-1","coop-2","coop-3","bakery","silo","sugar-mill","popcorn-pot","dairy","salad-bar","order-board")
+                assertTrue("Established landmark and field slots exist",t.points.map{it.slot}.containsAll(requiredSlots))
+                assertEquals("Template follows bundled channel",memory.release.version,t.version)
                 val beds=t.points.filter{it.field && (it.number?:99)<=6}.map { p ->
                     val w=(p.w*80).toInt();val h=(p.h*80).toInt()
                     ScanMatch(ScanBox((355+p.x*80-w*.5).toInt(),(18+p.y*80-h*.5).toInt(),w,h,ScanHint.FIELD),soil,.88)

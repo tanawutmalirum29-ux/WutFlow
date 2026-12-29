@@ -31,9 +31,17 @@ val verifyReleaseSigning by tasks.registering {
     }
 }
 
-val visionVersion = providers.gradleProperty("visionVersion").orElse("1.6.9").get()
-require(visionVersion.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
 val visionRoot = rootProject.file("wutflow-vision")
+// Each official APK bundles the current signed compatible channel automatically.
+// Explicit legacy overrides are for local debug experiments only.
+val visionChannel = JsonSlurper().parse(visionRoot.resolve("latest-v5.json")) as Map<*,*>
+check(visionChannel["schema"] == 5) { "Unexpected AI update channel" }
+val latestVisionVersion = visionChannel["version"] as String
+val visionVersion = providers.gradleProperty("visionVersion").orElse(latestVisionVersion).get()
+require(visionVersion.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
+verifyReleaseSigning.configure {
+    doFirst { check(visionVersion == latestVisionVersion) { "Official APK must include the latest signed AI snapshot" } }
+}
 val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
     val folder = visionRoot.resolve("releases/$visionVersion")
     val baseFiles = listOf("manifest.json", "manifest.sig", "model.tflite", "labels.json", "objects.json",
@@ -90,8 +98,8 @@ android {
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 36
-        versionName = "0.9.0"
+        versionCode = 37
+        versionName = "0.9.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
