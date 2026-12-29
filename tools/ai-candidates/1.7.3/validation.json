@@ -1,0 +1,19 @@
+{
+  "action_scope": "Recognition only; crop states recognized, non-ripe action eligibility unchanged, seed product MENU not in action picker whitelist; action vectors unchanged",
+  "added_review_vectors": 180,
+  "existing_review_vectors_stolen": 0,
+  "held_out_correct": 32,
+  "held_out_regions": 32,
+  "independent_held_out_screens": 2,
+  "menu_icon_same_image_correct": 16,
+  "menu_icon_same_image_total": 16,
+  "menu_icon_source_screens": 1,
+  "minimum_held_out_margin": 0.0747,
+  "negative_false_accepts": 0,
+  "negative_regions": 16,
+  "scope_limit": "Bounded region recognition only; independent full-screen detection not established",
+  "source": "User-confirmed five real crop screenshots and one real native picker screenshot; no raw media",
+  "total_review_classes": 51,
+  "total_review_vectors": 1752,
+  "training_crop_screens": 3
+}
