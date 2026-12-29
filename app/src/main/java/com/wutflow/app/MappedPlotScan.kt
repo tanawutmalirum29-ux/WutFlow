@@ -24,26 +24,23 @@ internal class MappedPlotScan {
     }
 
     companion object {
-        private val mixed = Identity("plot.field","ข้าวสาลีสุกบางส่วน","Partly ripe wheat","plot",Place.PLOT)
         private val soil = Identity("plot.field","เห็นร่องดินบางส่วน","Visible furrows","plot",Place.PLOT)
         private val occupied=Identity("plot.field","ปลูกแล้ว","Planted","plot",Place.PLOT)
         private val vacant=Identity("plot.field","ว่าง","Empty","plot",Place.PLOT)
-        private val ripe=Identity("plot.field","ข้าวสาลี • โตเต็มที่","Fully ripe wheat","plot",Place.PLOT)
 
         fun fragments(f: HarvestFrame, mask: ScanBox?, template: FarmLayoutTemplate, fit: LayoutFit?,
                       hits: List<ScanMatch>): List<ScanMatch> {
             if (fit == null || !fit.stable || fit.anchors < 2 || fit.residual > .20) return emptyList()
-            // Only invoked if a coarse mixed-colour observation conflicts
-            // with a possible whole ripe canopy. Measure once per call.
-            val fullRipe by lazy {
-                VisibleRipeWheatVision.fields(f,mask,allowPartial=false).filter{
-                    VisibleRipeWheatVision.ripe(f,it,mask)==it.tileCount
-                }
+            // A complete foliage footprint can establish occupancy, not
+            // a crop species. Only the visual classifier supplies names.
+            val canopy by lazy {
+                VisibleRipeWheatVision.fields(f,mask,allowPartial=false).map{it.bounds()}
             }
             return template.points.mapNotNull { target ->
                 if (!target.field) return@mapNotNull null
                 val existing=hits.firstOrNull { it.layoutPoint?.slot == target.slot }
-                if(existing!=null && existing.label.id !in setOf("crop.wheat","crop.field_empty")) return@mapNotNull null
+                if(existing!=null && (existing.label.id !in setOf("crop.wheat","crop.field_empty") ||
+                    existing.label.category=="crop" && existing.label.state=="ripe")) return@mapNotNull null
                 val w = target.w * fit.scale
                 val h = target.h * fit.scale
                 val cx = fit.x(target)
@@ -58,51 +55,28 @@ internal class MappedPlotScan {
                 if(roi!=null && roi.x>=f.w*(if(edgeSafe).05 else .10) && roi.right<=f.w*(if(edgeSafe).98 else .90) &&
                     roi.y>=f.h*(if(edgeSafe).08 else .12) && roi.bottom<=f.h*(if(edgeSafe).91 else .84) && mask?.overlaps(roi)!=true) {
                     val local=WheatSurvey.local(f,mask,roi,target.wheatShape)
-                    // The small L is a real four-cell bed, not a rectangular
-                    // field with hidden tiles. Read-only labels still need two
-                    // distinct frame votes from annotate().
-                    if(local!=null && existing?.label?.state!="ripe" &&
-                        local.tiles.all{it==WheatTile.SHOOT || it==WheatTile.GREEN || it==WheatTile.EMPTY} &&
+                    // A measured bed can establish empty/occupied status,
+                    // but a golden/green pixel is not a crop species. Do not
+                    // manufacture names or partial-ripe labels from colors.
+                    if(local!=null && local.tiles.count{it!=WheatTile.UNKNOWN}>=(local.field.tileCount*3+3)/4 &&
                         hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(local.box)}) {
                         val empty=local.tiles.count{it==WheatTile.EMPTY}
-                        val tag=when(empty){
-                            local.field.tileCount -> if(target.wheatShape==WheatFieldShape.L4)
+                        val planted=local.tiles.any{it==WheatTile.SHOOT || it==WheatTile.GREEN || it==WheatTile.RIPE}
+                        val tag=when {
+                            empty==local.field.tileCount -> if(target.wheatShape==WheatFieldShape.L4)
                                 Identity("plot.field","ว่าง $empty ช่อง","$empty empty","plot",Place.PLOT) else vacant
-                            0 -> occupied
-                            else -> Identity("plot.field","ปลูกแล้ว • ว่าง $empty ช่อง","Planted • $empty empty","plot",Place.PLOT)
+                            planted -> if(empty>0) Identity("plot.field","ปลูกแล้ว • ว่าง $empty ช่อง","Planted • $empty empty","plot",Place.PLOT) else occupied
+                            else -> null
                         }
-                        return@mapNotNull ScanMatch(local.box.copy(hint=ScanHint.LAYOUT),tag,1.0,layoutPoint=target)
+                        if(tag!=null)return@mapNotNull ScanMatch(local.box.copy(hint=ScanHint.LAYOUT),tag,1.0,layoutPoint=target)
                     }
-                    if(target.wheatShape==WheatFieldShape.L4 && local!=null &&
-                        local.tiles.none{it==WheatTile.UNKNOWN} && hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(local.box)}) {
-                        val b=local.box.copy(hint=ScanHint.LAYOUT)
-                        val tag=Identity("plot.field",local.summary(true),local.summary(false),"plot",Place.PLOT)
-                        return@mapNotNull ScanMatch(b,tag,1.0,layoutPoint=target)
-                    }
-                    if(local!=null && WheatTile.RIPE in local.tiles &&
-                        WheatTile.EMPTY in local.tiles && local.tiles.count{it!=WheatTile.UNKNOWN}>=(local.field.tileCount*3+3)/4) {
-                        val b=local.box.copy(hint=ScanHint.LAYOUT)
-                        if(b.fits(f.w,f.h) && mask?.overlaps(b)!=true &&
-                            hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(b)})
-                            return@mapNotNull ScanMatch(b,mixed,local.tiles.count{it!=WheatTile.UNKNOWN}/local.field.tileCount.toDouble(),layoutPoint=target)
-                    }
-                    // At some zooms the crop canopy obscures a near rim. A
-                    // spatially separate gold + soil observation is sufficient
-                    // to mark the number, never to claim a complete action route.
                     if(target.wheatShape==WheatFieldShape.L4)return@mapNotNull null
-                    val crop=HarvestFrame(roi.w,roi.h,IntArray(roi.w*roi.h){i->f.rgb[(roi.y+i/roi.w)*f.w+roi.x+i%roi.w]})
-                    if(WheatSurvey.mixedCrop(crop) && hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(roi)}){
-                        // Prefer an independently measured full ripe bed over
-                        // brown road/furrow pixels outside the diamond inside a
-                        // rectangular ROI. Never infer ripe from color alone.
-                        val whole=fullRipe.map{it.bounds()}.filter{b->
-                            b.iou(roi)>=.55 && b.w/roi.w.toDouble() in .75..1.25 &&
-                                b.h/roi.h.toDouble() in .75..1.25 &&
-                                hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(b)}
-                        }.maxByOrNull{it.iou(roi)}
-                        if(whole!=null)return@mapNotNull ScanMatch(whole.copy(hint=ScanHint.LAYOUT),ripe,1.0,layoutPoint=target)
-                        return@mapNotNull ScanMatch(roi,mixed,.86,layoutPoint=target)
-                    }
+                    val whole=canopy.filter{b->
+                        b.iou(roi)>=.55 && b.w/roi.w.toDouble() in .75..1.25 &&
+                            b.h/roi.h.toDouble() in .60..1.65 &&
+                            hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(b)}
+                    }.maxByOrNull{it.iou(roi)}
+                    if(whole!=null)return@mapNotNull ScanMatch(whole.copy(hint=ScanHint.LAYOUT),occupied,1.0,layoutPoint=target)
                 }
                 if(existing!=null || target.wheatShape==WheatFieldShape.L4)return@mapNotNull null
                 val sw = (w * .25).roundToInt()

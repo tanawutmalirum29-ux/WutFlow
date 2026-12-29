@@ -190,6 +190,22 @@ class MappedWheatVisionTest {
         assertTrue(second.single().box.w>part.box.w)
     }
 
+    @Test fun verifiedOtherCropCannotBeOverwrittenByGoldenColorOrHarvestedAsWheat(){
+        val width=800;val f=scene(width,"RRRRRRRRRRRR")
+        val marks=anchors(width);val fit=requireNotNull(WheatMapNavigator.readyFit(map,marks,f))
+        val roi=requireNotNull(MappedWheatVision.projection(one,fit,f))
+        val corn=Identity("crop.corn","ข้าวโพด","Corn","crop",Place.PLOT,listOf("ripe"),"ripe")
+        val hit=ScanMatch(roi.copy(hint=ScanHint.LAYOUT),corn,.96,layoutPoint=one)
+        val scan=MappedPlotScan()
+        repeat(3){
+            val result=scan.annotate(f,null,map,fit,marks+hit,true).filter{it.layoutPoint==one}
+            assertEquals(listOf(hit),result)
+        }
+        val search=WheatSearch(map,one)
+        val read=search.observe(f,null,marks+hit,WheatSurvey.read(f,null)){it.mapNotNull{b->b.choice}}
+        assertFalse(read.step is WheatMapNavigator.Step.Found && !(read.step as WheatMapNavigator.Step.Found).choice.sowing)
+    }
+
     @Test fun fullyRipeCanopyDoesNotBecomeMixedBecauseOfRoadPixels(){
         val w=800;val f=scene(w,"RRRRRRRRRRRR");val hits=anchors(w)
         val fit=requireNotNull(WheatMapNavigator.readyFit(map,hits,f))
@@ -202,7 +218,7 @@ class MappedWheatVisionTest {
         assertFalse(result.any{it.layoutPoint==one && it.label.th.contains("สุกบางส่วน")})
     }
 
-    @Test fun mixedPlotOneIsDisplayedOnlyAfterTwoFramesAndNoActionEvidence() {
+    @Test fun occupiedPlotOneIsDisplayedOnlyAfterTwoFramesAndNoSpeciesGuess() {
         val width=800
         val f=scene(width)
         val marks=anchors(width)
@@ -213,7 +229,8 @@ class MappedWheatVisionTest {
         assertTrue(observe(f).isEmpty())
         val mixed=observe(f).single()
         assertEquals("plot.field",mixed.label.id)
-        assertTrue(mixed.title(true).contains("ข้าวสาลีสุกบางส่วน"))
+        assertTrue(mixed.label.th.startsWith("ปลูกแล้ว"))
+        assertFalse(mixed.label.th.contains("สุก"))
         assertTrue(WheatMapNavigator.landmarks(map,listOf(mixed),emptyList()).isEmpty())
         val blank=HarvestFrame(width,f.h,IntArray(width*f.h){0x77AD3A})
         assertTrue(observe(blank).isEmpty())

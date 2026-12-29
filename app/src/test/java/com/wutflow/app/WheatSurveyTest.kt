@@ -38,9 +38,7 @@ class WheatSurveyTest {
             assertEquals("dx=$dx",WheatTile.RIPE,bed.tiles[3])
             assertEquals(11,bed.tiles.count{it==WheatTile.GREEN})
             assertNull(bed.choice)
-            // A manually drawn crop can leave out the far left corner.
-            val crop=ReviewImageScan.crop(f,CropRegion(364,240,244,150))
-            assertTrue("crop dx=$dx",WheatSurvey.mixedCrop(crop))
+            assertEquals("Planted",bed.summary(false))
         }
     }
 
@@ -70,8 +68,8 @@ class WheatSurveyTest {
             assertEquals(pattern,false,bed.choice?.sowing)
             assertTrue(WheatProductionCycle(false,true).choices(f,null).all{it.sowing})
             assertEquals(VisibleWheatCycle.Step.Wait,VisibleWheatCycle(true).inspect(f))
-            val crop=ReviewImageScan.crop(f,bed.box.crop())
-            assertTrue("$w $pattern",WheatSurvey.mixedCrop(crop))
+            assertTrue(bed.summary(false).startsWith("Planted"))
+            assertFalse(bed.summary(false).contains("ripe",ignoreCase=true))
         }
     }
 
@@ -79,9 +77,8 @@ class WheatSurveyTest {
         for(color in listOf(0x6CAA39,0xB55124,0xFFDE28,0xA7B62D)) {
             val f=HarvestFrame(640,360,IntArray(640*360){color})
             assertTrue(WheatSurvey.read(f,null).isEmpty())
-            assertFalse(WheatSurvey.mixedCrop(f))
         }
-        assertFalse(WheatSurvey.mixedCrop(farm("EEEEEEEEEEEE")))
-        assertFalse(WheatSurvey.mixedCrop(farm("RRRRRRRRRRRR")))
+        assertTrue(WheatSurvey.read(farm("EEEEEEEEEEEE"),null).single().summary(false).contains("empty"))
+        assertEquals("Planted",WheatSurvey.read(farm("RRRRRRRRRRRR"),null).single().summary(false))
     }
 }
