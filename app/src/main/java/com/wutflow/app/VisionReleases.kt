@@ -47,8 +47,8 @@ internal class VisionReleases(private val context: Context,
         return requireNotNull(data)
     }
     fun latest():String {
-        val info=JSONObject(remote("latest-v4.json",1024).decodeToString())
-        require(info.getInt("schema")==4 && info.getInt("min_app_version_code") in 31..BuildConfig.VERSION_CODE)
+        val info=JSONObject(remote("latest-v5.json",1024).decodeToString())
+        require(info.getInt("schema")==5 && info.getInt("min_app_version_code") in 34..BuildConfig.VERSION_CODE)
         return info.getString("version").also { require(it.matches(VERSION) && signerAsset(it)=="release-public-v3.der") }
     }
 
@@ -126,7 +126,8 @@ internal class VisionReleases(private val context: Context,
         val knowledge = Knowledge.decode(manifest,files)
         val reviewed=files["reviewed.wfai"]?.let { data -> Knowledge.read(data.inputStream(),key).also {
             require(it.isNotEmpty() && it.all { sample -> sample.label.state!="preview" &&
-                sample.label.category in setOf("animal","machine","building","crop","product") })
+                (sample.label.category in setOf("animal","machine","building","crop","product") ||
+                    manifest.getInt("min_app_version_code")>=34 && (SeedPickerKnowledge.isLabel(sample.label) || InventoryKnowledge.isLabel(sample.label))) })
         } }
         val proposals=files["proposals.json"]?.let { ProposalWeights.decode(it) }
         val layout=files["layout.json"]?.let { FarmLayoutTemplate.decode(it) }

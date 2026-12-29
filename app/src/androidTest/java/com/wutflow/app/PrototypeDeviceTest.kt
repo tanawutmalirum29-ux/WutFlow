@@ -247,7 +247,7 @@ class PrototypeDeviceTest {
             val firstWindow = controlWindow()
             val handleBounds = panelHandle().visibleBounds
             click("อัปเดต AI")
-            findText("AI ที่ใช้อยู่ 1.6.4")
+            findText("AI ที่ใช้อยู่ 1.6.5")
             assertTrue(findText("ตรวจอัปเดต AI").isEnabled)
             shot("00-floating-ai-update")
             assertEquals(firstWindow, controlWindow())
@@ -880,7 +880,7 @@ class PrototypeDeviceTest {
         val repo=VisionReleases(context,fetch={url,offset,consume->
             val name=url.substringAfterLast('/')
             val bytes=when(name) {
-                "latest-v4.json" -> """{"schema":4,"version":"9.0.0","min_app_version_code":31}""".toByteArray()
+                "latest-v5.json" -> """{"schema":5,"version":"9.0.0","min_app_version_code":34}""".toByteArray()
                 "manifest.json" -> manifest
                 "manifest.sig" -> sig
                 "reviewed.wfai" -> if(corrupt) sample.copyOf().apply { this[0]=(this[0].toInt() xor 1).toByte() } else sample
@@ -918,10 +918,10 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         })
         try {
-            assertEquals("1.6.4",repo.latest())
-            repo.open("1.6.4").use {
-                assertEquals(809,it.reviewed?.size)
-                assertEquals(29,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
+            assertEquals("1.6.5",repo.latest())
+            repo.open("1.6.5").use {
+                assertEquals(941,it.reviewed?.size)
+                assertEquals(40,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
                 assertEquals(3,it.layout?.points?.count { p -> p.id=="animal.cow" })
                 assertTrue(it.layout?.points?.any { p -> p.id=="machine.salad_bar" }==true)
                 assertTrue(it.layout?.points?.any { p -> p.id=="building.board" }==true)
@@ -961,14 +961,14 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main()
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
-                VisionBrain.state?.bundledReview?.size == 809
+                VisionBrain.state?.bundledReview?.size == 941
             })
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
             assertFalse(memory.live.labels.any { it.id == "machine.bakery" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.wheat" && it.state == "ripe" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.tomato" && it.state == "ripe" })
-            assertEquals(29,memory.bundledReview.map { it.label.id }.distinct().size)
+            assertEquals(40,memory.bundledReview.map { it.label.id }.distinct().size)
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.field_empty" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.sugar_mill" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.popcorn_pot" })
@@ -976,6 +976,12 @@ class PrototypeDeviceTest {
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.salad_bar" })
             assertTrue(memory.reviewLive.labels.any { it.id=="animal.cow" })
             assertTrue(memory.reviewLive.labels.any { it.id=="building.board" })
+            val menuLabels=SeedPickerKnowledge.ids+InventoryKnowledge.ids
+            assertTrue(memory.explicitReview.labels.map{it.id}.containsAll(menuLabels))
+            assertFalse(memory.reviewLive.labels.any{it.id in menuLabels})
+            assertFalse(memory.live.labels.any{it.id in menuLabels})
+            assertTrue(memory.reviewLive.labels.any{it.id=="building.silo" && it.name(true)=="ยุ้งฉาง"})
+            assertEquals("ยุ้งฉาง",memory.release.layout?.points?.single{it.id=="building.silo"}?.name)
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.corn" && it.state=="ripe" })
             checkAiUpdateTransaction()
             checkProductionAiRelease()

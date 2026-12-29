@@ -33,7 +33,7 @@ internal data class FarmLayoutTemplate(val version:String,val points:List<Layout
             LayoutPoint("coop-2","animal.chicken","เล้าไก่ 2",.89,.47,1.48,1.27),
             LayoutPoint("coop-3","animal.chicken","เล้าไก่ 3",1.78,.94,1.48,1.27),
             LayoutPoint("bakery",BakeryEvidence.ID,Place.BAKERY.th,2.15,-.18,1.27,1.10),
-            LayoutPoint("silo","building.silo","ไซโล",3.76,-1.02,.70,1.40),
+            LayoutPoint("silo","building.silo","ยุ้งฉาง",3.76,-1.02,.70,1.40),
             LayoutPoint("sugar-mill","machine.sugar_mill","เครื่องคั้นอ้อย",0.37,1.45,0.73,0.9),
             LayoutPoint("popcorn-pot","machine.popcorn_pot","เตาป๊อปคอน",3.05,2.7,1.13,0.93),
             LayoutPoint("dairy","machine.dairy","โรงผลิตนม",3.62,1.56,2.02,1.55),
@@ -55,7 +55,7 @@ internal data class FarmLayoutTemplate(val version:String,val points:List<Layout
                 require(p.keys().asSequence().toSet()==setOf("slot","id","name","x","y","w","h"))
                 val id=p.getString("id")
                 val name=p.getString("name")
-                LayoutPoint(p.getString("slot"),id,if(id==BakeryEvidence.ID)Place.BAKERY.th else name,
+                LayoutPoint(p.getString("slot"),id,when(id){BakeryEvidence.ID->Place.BAKERY.th;"building.silo"->Place.SILO.th;else->name},
                     p.getDouble("x"),p.getDouble("y"),p.getDouble("w"),p.getDouble("h"))
             })
         }

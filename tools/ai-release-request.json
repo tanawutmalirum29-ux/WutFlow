@@ -1,7 +1,10 @@
 {
-  "version": "1.6.4",
-  "base_version": "1.6.3",
-  "min_app_version_code": 32,
-  "database_version": "1.6.4",
-  "reviewed": ["order-board-reviewed.wfai"]
+  "version": "1.6.5",
+  "base_version": "1.6.4",
+  "min_app_version_code": 34,
+  "database_version": "1.6.5",
+  "reviewed": [
+    "seed-picker-reviewed.wfai",
+    "inventory-reviewed.wfai"
+  ]
 }

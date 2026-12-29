@@ -31,7 +31,7 @@ val verifyReleaseSigning by tasks.registering {
     }
 }
 
-val visionVersion = providers.gradleProperty("visionVersion").orElse("1.6.4").get()
+val visionVersion = providers.gradleProperty("visionVersion").orElse("1.6.5").get()
 require(visionVersion.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
 val visionRoot = rootProject.file("wutflow-vision")
 val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
@@ -71,7 +71,7 @@ val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
 // Test the exact signed release through the installed Android verifier, without network.
 val aiReleaseTestAssets = tasks.register<Sync>("prepareAiReleaseTestAssets") {
     from(visionRoot.resolve("releases/1.2.0")) { into("ai-1.2.0") }
-    from(visionRoot.resolve("latest-v4.json")) { into("ai-1.2.0") }
+    from(visionRoot.resolve("latest-v5.json")) { into("ai-1.2.0") }
     into(layout.buildDirectory.dir("aiReleaseTestAssets"))
 }
 
@@ -90,8 +90,8 @@ android {
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 33
-        versionName = "0.8.8"
+        versionCode = 34
+        versionName = "0.8.9"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

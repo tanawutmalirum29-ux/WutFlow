@@ -160,8 +160,27 @@ internal object VisibleWheatVision {
     }
     internal fun inside(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int,mask:ScanBox?)=p.x-w/2>=1 && p.x+w/2<f.w-1 &&
         p.y-h/2>=1 && p.y+h/2<f.h-1 && (mask==null || !mask.overlaps(ScanBox(p.x-w/2,p.y-h/2,w,h)))
-    fun inspect(f:HarvestFrame,mask:ScanBox?=null,local:VisibleWheatField?=null):VisibleWheatReading {
-        val fields=if(local==null)fields(f,mask) else listOf(local).filter{empty(f,it,mask)==it.tileCount}
+    /** After a positively verified empty bed has been opened, a translucent
+     * cloud can hide the central sample. Check separated small furrow samples
+     * inside the same diamond, never the adjoining tile or a hidden crop. */
+    internal fun pickerSoil(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int):Boolean {
+        if(PlantVision.isSoil(f,p,w,h))return true
+        if(WheatSurvey.shoots(f,p,w,h) || VisibleRipeWheatVision.ripeTile(f,p,w,h))return false
+        val sw=w*2/3;val sh=h*2/3
+        val offsets=listOf(-.12 to -.12, -.12 to .12, .12 to -.12, .12 to .12, 0.0 to 0.0)
+        val good=offsets.filter{(dx,dy)->
+            val q=OverlayPoint((p.x+w*dx).roundToInt(),(p.y+h*dy).roundToInt())
+            PlantVision.isSoil(f,q,sw,sh)
+        }
+        return good.any{a->good.any{b->abs(a.first-b.first)+abs(a.second-b.second)>=.23}}
+    }
+    fun inspect(f:HarvestFrame,mask:ScanBox?=null,local:VisibleWheatField?=null,
+                openedBed:Boolean=false):VisibleWheatReading {
+        val fields=if(local==null)fields(f,mask) else listOf(local).filter{bed->
+            val strict=empty(f,bed,mask)
+            strict==bed.tileCount || openedBed && strict>=bed.tileCount-maxOf(1,bed.tileCount/6) &&
+                bed.points.all{inside(f,it,bed.tileW,bed.tileH,mask) && pickerSoil(f,it,bed.tileW,bed.tileH)}
+        }
         val selected=fields.flatMap{field->field.points.indices.filter{i->
             inside(f,field.points[i],(field.tileW*1.08).roundToInt(),(field.tileH*1.12).roundToInt(),mask) &&
                 PlantVision.selected(f,field.points[i],(field.tileW*1.08).roundToInt(),(field.tileH*1.12).roundToInt())}.map{field to it}}
@@ -444,9 +463,23 @@ internal class VisibleWheatCycle(private val harvesting:Boolean=false,private va
             val near=if(pan==null)locked.field else locked.field.translated(pan.dx,pan.dy)
             MappedWheatVision.locate(f,mask,near.bounds(),near.shape,near)?.takeIf{sameBed(locked.field,it,locked.frame,f,mask)}
         }
-        val read=if(harvesting)VisibleRipeWheatVision.inspect(f,mask,local) else VisibleWheatVision.inspect(f,mask,local)
-        val selection=read.selection?.takeIf{lock==null || sameBed(lock.field,it.field,lock.frame,f,mask)}
+        var read=if(harvesting)VisibleRipeWheatVision.inspect(f,mask,local) else VisibleWheatVision.inspect(f,mask,local)
         val original=opened
+        // Picker only: the previously tapped field had every real cell
+        // verified empty. Re-measure the same geometry on the current frame
+        // and verify positive furrows per cell even if a cloud partly covers it.
+        // A guessed map location alone never enters this fallback.
+        if(!harvesting && original!=null && read.selection==null){
+            val ref=requireNotNull(openFrame)
+            if(VisibleWheatVision.empty(ref,original,mask)==original.tileCount){
+                val pan=ScreenCameraMotion.estimate(ref,f,mask)
+                val near=if(pan==null)original else original.translated(pan.dx,pan.dy)
+                val recovered=MappedWheatVision.locate(f,mask,near.bounds(),near.shape,near)
+                    ?.takeIf{sameBed(original,it,ref,f,mask)}
+                if(recovered!=null)read=VisibleWheatVision.inspect(f,mask,recovered,openedBed=true)
+            }
+        }
+        val selection=read.selection?.takeIf{lock==null || sameBed(lock.field,it.field,lock.frame,f,mask)}
         if(selection!=null){
             if(original!=null && !sameBed(original,selection.field,requireNotNull(openFrame),f,mask)){
                 last=null;if(++attempts>=10)return stop("changed");return Step.Wait

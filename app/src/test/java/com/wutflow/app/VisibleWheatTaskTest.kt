@@ -66,6 +66,23 @@ class VisibleWheatTaskTest {
         assertEquals(VisibleWheatCycle.Step.Stop("planted",12),cycle.inspect(farm(true)))
         assertEquals(VisibleWheatCycle.Step.Stop("planted",12),cycle.inspect(f))
     }
+    @Test fun verifiedPickerCanReadSoilShouldersUnderACloudWithoutGuessing(){
+        val base=farm();val field=VisibleWheatVision.fields(base).single()
+        val clouded=picker()
+        val p=field.points[0]
+        for(y in p.y-field.tileH/2..p.y+field.tileH/2)
+            for(x in p.x+maxOf(3,field.tileW/10)..p.x+field.tileW/2)
+                clouded.rgb[y*clouded.w+x]=0xE9E1CB
+        assertFalse(PlantVision.isSoil(clouded,p,field.tileW,field.tileH))
+        assertTrue(VisibleWheatVision.pickerSoil(clouded,p,field.tileW,field.tileH))
+        assertNull(VisibleWheatVision.inspect(clouded,null,field).selection)
+        assertNotNull(VisibleWheatVision.inspect(clouded,null,field,openedBed=true).selection)
+        val grown=farm(true)
+        assertFalse(VisibleWheatVision.pickerSoil(grown,p,field.tileW,field.tileH))
+        val solid=HarvestFrame(clouded.w,clouded.h,IntArray(clouded.w*clouded.h){0xE9E1CB})
+        assertFalse(VisibleWheatVision.pickerSoil(solid,p,field.tileW,field.tileH))
+    }
+
     private fun ripeFarm(corn:Boolean=false):HarvestFrame {
         val w=640;val h=360
         return HarvestFrame(w,h,IntArray(w*h){i->

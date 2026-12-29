@@ -185,6 +185,18 @@ class MappedWheatVisionTest {
         assertTrue(second.single().box.w>part.box.w)
     }
 
+    @Test fun fullyRipeCanopyDoesNotBecomeMixedBecauseOfRoadPixels(){
+        val w=800;val f=scene(w,"RRRRRRRRRRRR");val hits=anchors(w)
+        val fit=requireNotNull(WheatMapNavigator.readyFit(map,hits,f))
+        assertTrue(VisibleRipeWheatVision.fields(f,allowPartial=false).any{
+            VisibleRipeWheatVision.ripe(f,it,null)==it.tileCount
+        })
+        val scan=MappedPlotScan()
+        scan.annotate(f,null,map,fit,hits,true)
+        val result=scan.annotate(f,null,map,fit,hits,true)
+        assertFalse(result.any{it.layoutPoint==one && it.label.th.contains("สุกบางส่วน")})
+    }
+
     @Test fun mixedPlotOneIsDisplayedOnlyAfterTwoFramesAndNoActionEvidence() {
         val width=800
         val f=scene(width)
