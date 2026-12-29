@@ -38,7 +38,8 @@ internal class MappedPlotScan {
                 val h = target.h * fit.scale
                 val cx = fit.x(target)
                 val cy = fit.y(target)
-                if (w < 84 || h < 40 || cx !in 0.0..f.w.toDouble() || cy !in 0.0..f.h.toDouble()) return@mapNotNull null
+                if (w < (if(target.wheatShape==WheatFieldShape.L4)65 else 84) ||
+                    h < (if(target.wheatShape==WheatFieldShape.L4)26 else 40) || cx !in 0.0..f.w.toDouble() || cy !in 0.0..f.h.toDouble()) return@mapNotNull null
                 // A mixed ripe/empty bed is not homogeneous soil or wheat.
                 // Use the stable map to limit the search, then recover its real
                 // footprint and positive crop/soil pixels. Read-only display only.
@@ -46,22 +47,32 @@ internal class MappedPlotScan {
                 val edgeSafe=existing!=null || fit.anchors>=3 && fit.residual<=.10
                 if(roi!=null && roi.x>=f.w*(if(edgeSafe).05 else .10) && roi.right<=f.w*(if(edgeSafe).98 else .90) &&
                     roi.y>=f.h*(if(edgeSafe).08 else .12) && roi.bottom<=f.h*(if(edgeSafe).91 else .84) && mask?.overlaps(roi)!=true) {
-                    val local=WheatSurvey.local(f,mask,roi)
+                    val local=WheatSurvey.local(f,mask,roi,target.wheatShape)
+                    // The small L is a real four-cell bed, not a rectangular
+                    // field with hidden tiles. Read-only labels still need two
+                    // distinct frame votes from annotate().
+                    if(target.wheatShape==WheatFieldShape.L4 && local!=null &&
+                        local.tiles.none{it==WheatTile.UNKNOWN} && hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(local.box)}) {
+                        val b=local.box.copy(hint=ScanHint.LAYOUT)
+                        val tag=Identity("plot.field",local.summary(true),local.summary(false),"plot",Place.PLOT)
+                        return@mapNotNull ScanMatch(b,tag,1.0,layoutPoint=target)
+                    }
                     if(local!=null && WheatTile.RIPE in local.tiles &&
-                        WheatTile.EMPTY in local.tiles && local.tiles.count{it!=WheatTile.UNKNOWN}>=9) {
+                        WheatTile.EMPTY in local.tiles && local.tiles.count{it!=WheatTile.UNKNOWN}>=(local.field.tileCount*3+3)/4) {
                         val b=local.box.copy(hint=ScanHint.LAYOUT)
                         if(b.fits(f.w,f.h) && mask?.overlaps(b)!=true &&
                             hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(b)})
-                            return@mapNotNull ScanMatch(b,mixed,local.tiles.count{it!=WheatTile.UNKNOWN}/12.0,layoutPoint=target)
+                            return@mapNotNull ScanMatch(b,mixed,local.tiles.count{it!=WheatTile.UNKNOWN}/local.field.tileCount.toDouble(),layoutPoint=target)
                     }
                     // At some zooms the crop canopy obscures a near rim. A
                     // spatially separate gold + soil observation is sufficient
                     // to mark the number, never to claim a complete action route.
+                    if(target.wheatShape==WheatFieldShape.L4)return@mapNotNull null
                     val crop=HarvestFrame(roi.w,roi.h,IntArray(roi.w*roi.h){i->f.rgb[(roi.y+i/roi.w)*f.w+roi.x+i%roi.w]})
                     if(WheatSurvey.mixedCrop(crop) && hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(roi)})
                         return@mapNotNull ScanMatch(roi,mixed,.86,layoutPoint=target)
                 }
-                if(existing!=null)return@mapNotNull null
+                if(existing!=null || target.wheatShape==WheatFieldShape.L4)return@mapNotNull null
                 val sw = (w * .25).roundToInt()
                 val sh = (h * .24).roundToInt()
                 val samples = mutableListOf<OverlayPoint>()

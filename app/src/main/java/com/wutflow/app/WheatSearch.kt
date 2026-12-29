@@ -48,12 +48,12 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         val projected=fit?.let{MappedWheatVision.projection(target,it,f)}
         val initial=WheatMapNavigator.targetBed(beds,target,fit)
         // A detected crop fragment may overlap the mapped area but not
-        // establish all 12 cells. It must not prevent local edge recovery.
+        // establish all cells. It must not prevent local edge recovery.
         val recovered=if(projected!=null && (initial==null || initial.choice==null))
-            WheatSurvey.local(f,mask,projected) else null
-        val visible=if(recovered==null || beds.any{it.choice!=null && it.box.sameObject(recovered.box)})beds else {
+            WheatSurvey.local(f,mask,projected,target.wheatShape) else null
+        val visible=if(recovered==null || beds.any{it.choice!=null && it.field.shape==recovered.field.shape && it.box.sameObject(recovered.box)})beds else {
             val recoveredKnown=recovered.tiles.count{it!=WheatTile.UNKNOWN}
-            beds.filterNot{bed -> bed.box.sameObject(recovered.box) &&
+            beds.filterNot{bed -> bed.field.shape==recovered.field.shape && bed.box.sameObject(recovered.box) &&
                 bed.choice==null && recoveredKnown>=bed.tiles.count{it!=WheatTile.UNKNOWN}}+recovered
         }
         val selected=WheatMapNavigator.targetBed(visible,target,fit)
