@@ -1,0 +1,3 @@
+# AI 1.6.7: ripe sugarcane
+
+55 reviewed vectors from the two user-confirmed ripe sugarcane screenshots, including full field, interior, and 640/800 viewport-scale crops. Only `crop.sugarcane` state `ripe`, no screenshots or private data. Leave-one-frame-out top1 55/55, 31/55 >=0.90; both full fields 0.953–0.970 with margin >=0.129. Seven earlier tall-plant crops scored at most 0.853 against new sugarcane; eleven other negative crops also stayed below 0.90. At 640px generic scan window replay, best correct scores 0.943 and 0.949 (training source images, not independent). No action vectors, thresholds, model or map geometry change. Recognition does not authorize sugarcane gestures.
