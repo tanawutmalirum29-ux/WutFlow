@@ -110,6 +110,44 @@ internal object ScreenCameraMotion {
         return false
     }
 
+    /** Prove an action-induced recenter using independent textured farm
+     * pixels in at least two quadrants. The old tool fan, changed plants,
+     * result panel and rewards are unrelated to the camera transform and
+     * are excluded in their respective coordinate systems. */
+    fun registeredOutsideRegions(old:HarvestFrame,now:HarvestFrame,oldRegions:List<ScanBox>,
+                                 newRegions:List<ScanBox>,shift:ScreenPan,jitter:Int=4):Boolean {
+        if(old.w!=now.w || old.h!=now.h || jitter<0)return false
+        if((shift.dx!=0 || shift.dy!=0) && shift.score<.45)return false
+        fun blocked(regions:List<ScanBox>,x:Int,y:Int)=regions.any{x in it.x until it.right && y in it.y until it.bottom}
+        val a=reduced(old)
+        val points=ArrayList<Int>()
+        for(y in 12 until 78 step 3)for(x in 18 until 142 step 3){
+            val i=y*W+x;val px=x*old.w/W;val py=y*old.h/H
+            if(!blocked(oldRegions,px,py) && difference(a[i],a[i+1])+difference(a[i],a[i+W])>=35)points+=i
+        }
+        val offsets=(listOf(0)+(-jitter..jitter step 2)).distinct()
+        for(oy in offsets)for(ox in offsets){
+            val n=IntArray(4);val good=IntArray(4)
+            for(i in points){
+                val px=(i%W)*old.w/W;val py=(i/W)*old.h/H
+                val x=px+shift.dx+ox;val y=py+shift.dy+oy
+                if(x !in now.w/12 until now.w*11/12 || y !in now.h/12 until now.h*11/12 ||
+                    blocked(newRegions,x,y))continue
+                val q=(if(x>=now.w/2)1 else 0)+(if(y>=now.h/2)2 else 0)
+                n[q]++;if(difference(old.rgb[py*old.w+px],now.rgb[y*now.w+x])<=65)good[q]++
+            }
+            if(n.indices.count{n[it]>=28 && good[it]>=n[it]*.72}>=2)return true
+            // A wide native fan plus the new result panel can leave one
+            // large region and two small separated regions. Require stronger
+            // consensus in ALL three and enough total texture; do not accept
+            // a single moving truck or a result-overlay match as camera motion.
+            if(n.indices.any{n[it]>=40 && good[it]>=n[it]*.72} &&
+                n.indices.count{n[it]>=12 && good[it]>=n[it]*.82}>=2 &&
+                n.indices.count{n[it]>=12 && good[it]>=n[it]*.72}>=3 &&
+                good.sum()>=80)return true
+        }
+        return false
+    }
     /** A recovery pinch can start without a recognized landmark. Verify a
      * coherent reduction in photographed texture, not a gesture callback or
      * generic change in pixels. The expected pinch center bounds the search. */

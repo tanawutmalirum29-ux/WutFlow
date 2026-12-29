@@ -211,7 +211,7 @@ class HayDayProfileActivity : Activity() {
             block(statusView!!)
             controls(this,button(tr("วิเคราะห์ 6 แปลง","Analyze six plots"),true,!busy){analyze()},
                 button(tr("หยุด","Stop"),enabled=busy){stop(tr("ยกเลิกการวิเคราะห์","Analysis cancelled"))})
-            block(label(tr("คะแนนคือความคล้ายภาพ ไม่ใช่ความน่าจะเป็น ภาพเก่า มุมหรือซูมเปลี่ยนควรจับภาพใหม่ และตรวจคลัง/เมล็ดเองเสมอ","Scores are visual similarity, not probabilities. Recapture if angle/zoom/layout changed and always verify storage and seed yourself."),12f,subtle))
+            block(label(tr("คะแนนคือความคล้ายภาพ ไม่ใช่ความน่าจะเป็น ภาพเก่า มุมหรือซูมเปลี่ยนควรจับภาพใหม่ และตรวจเครื่องมือจากภาพปัจจุบัน","Scores are visual similarity, not probabilities. Recapture if angle/zoom/layout changed and verify the actual tool in the current view."),12f,subtle))
             analyses?.forEachIndexed{i,a->
                 block(label(tr("แปลง ","Plot ")+(i+1)+" · "+visualName(a.state),15f,if(a.state==WheatVisualState.UNKNOWN)subtle else green,true),2)
                 block(label(a.reason?.let(::unknownName)?:adviceName(a.recommendation),13f),2)
@@ -273,7 +273,7 @@ class HayDayProfileActivity : Activity() {
         WheatVisualState.UNKNOWN->tr("ไม่ทราบ","Unknown")
     }
     private fun adviceName(a:WheatRecommendation)=when(a){
-        WheatRecommendation.CHECK_STORAGE_AND_HARVEST_REPLANT->tr("ตรวจคลัง แล้วเก็บเกี่ยวและปลูกใหม่ด้วยตัวเอง","Verify storage, then manually harvest and replant")
+        WheatRecommendation.HARVEST_REPLANT->tr("เมื่อพบเคียว ให้เก็บเกี่ยวและปลูกใหม่ด้วยตัวเอง","When the sickle appears, manually harvest and replant")
         WheatRecommendation.WAIT->tr("รอพืชโต ไม่ต้องแตะ","Wait; leave the growing crop alone")
         WheatRecommendation.CHECK_SEED_AND_PLANT->tr("ตรวจเมล็ด แล้วปลูกด้วยตัวเอง","Verify seed, then manually plant")
         WheatRecommendation.OBSERVE_AGAIN->tr("ตรวจภาพใหม่ ยังไม่ควรทำงาน","Observe again; do not act yet")

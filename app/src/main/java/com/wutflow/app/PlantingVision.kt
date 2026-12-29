@@ -157,7 +157,10 @@ internal object PlantingVision {
             upper.fits(frame.w, frame.h) && mask?.overlaps(upper) != true &&
                 matureCornTile(frame, p, w, h)
         }
-        val tallCorn = cornTiles == field.tileCount
+        // A natural passing cloud can obscure one or two canopy bands.
+        // Require a complete occupied bed plus two independent signed
+        // ripe-corn probes; never infer ripeness from yellow alone.
+        val tallCorn = cornTiles >= (field.tileCount*5+5)/6
         if (sprouts == field.tileCount && !tallCorn) {
             // A largely tall canopy with one missing/obscured tile is not a
             // proven seedling bed either. Recheck, don't harvest or sow.
@@ -181,6 +184,8 @@ internal object PlantingVision {
             return Observation(State.MATURE, match.cosine, crop)
         }
         if (hints.any { it.label.category == "crop" && it.label.state == "ripe" } || tallCorn) return unclear
+        // An established bed with positive occupancy and no recognized
+        // mature crop is a growing bed; there is no seedling species class.
         return Observation(State.GROWING)
     }
 

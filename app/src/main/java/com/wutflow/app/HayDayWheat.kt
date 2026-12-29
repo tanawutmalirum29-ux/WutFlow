@@ -5,7 +5,7 @@ package com.wutflow.app
  */
 enum class WheatVisualState { READY, GROWING, EMPTY, UNKNOWN }
 enum class WheatUnknownReason { MISSING_TEMPLATE, DUPLICATE_TEMPLATE, INVALID_ROI, DIFFERENT_PROFILE, OVERLAPPING_PLOTS, NO_IMAGE, MATCH_UNAVAILABLE, NO_MATCH, CONFLICT, LOW_MARGIN }
-enum class WheatRecommendation { CHECK_STORAGE_AND_HARVEST_REPLANT, WAIT, CHECK_SEED_AND_PLANT, OBSERVE_AGAIN }
+enum class WheatRecommendation { HARVEST_REPLANT, WAIT, CHECK_SEED_AND_PLANT, OBSERVE_AGAIN }
 data class WheatTemplateInfo(val id: String, val profile: String, val threshold: Double, val roi: NormalizedRoi)
 data class WheatTemplateSet(val ready: String? = null, val growing: String? = null, val empty: String? = null) {
     fun idFor(state: WheatVisualState): String? = when(state) {
@@ -82,7 +82,7 @@ object HayDayWheatInspector {
         val runnerUp=evidence.filter{it.state!=winner.state}.maxOf{it.score}
         if(winner.score-runnerUp<MIN_MARGIN)return unknown(WheatUnknownReason.LOW_MARGIN,evidence)
         val recommendation=when(winner.state){
-            WheatVisualState.READY->WheatRecommendation.CHECK_STORAGE_AND_HARVEST_REPLANT
+            WheatVisualState.READY->WheatRecommendation.HARVEST_REPLANT
             WheatVisualState.GROWING->WheatRecommendation.WAIT
             WheatVisualState.EMPTY->WheatRecommendation.CHECK_SEED_AND_PLANT
             WheatVisualState.UNKNOWN->WheatRecommendation.OBSERVE_AGAIN

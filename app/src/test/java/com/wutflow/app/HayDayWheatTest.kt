@@ -29,7 +29,7 @@ class HayDayWheatTest {
     @Test fun readyGivesManualConditionalRecommendation(){
         val result=HayDayWheatInspector.classify(evidence(.91,.65,.7))
         assertEquals(WheatVisualState.READY,result.state)
-        assertEquals(WheatRecommendation.CHECK_STORAGE_AND_HARVEST_REPLANT,result.recommendation)
+        assertEquals(WheatRecommendation.HARVEST_REPLANT,result.recommendation)
         assertNull(result.reason)
     }
     @Test fun growingAndEmptyHaveDistinctAdvice(){

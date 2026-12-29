@@ -42,8 +42,9 @@ class PlantingTest {
         val interrupted = pending.mature(1_202_000, .96).copy(phase = PlotPhase.HARVESTING)
         val reloaded = PlotCodec.decode(PlotCodec.encode(interrupted))
         assertEquals(plan(2).edit(rotation), reloaded)
-        val bad = interrupted.failed(PlotPhase.STORAGE, 1_204_000)
-        assertFalse(bad.active)
+        val bad = interrupted.awaitHarvestCheck(1_204_000)
+        assertTrue(bad.active)
+        assertEquals(PlotPhase.HARVESTING,bad.phase)
         assertEquals(Crop.SOYBEAN.inField, bad.current)
         assertEquals(0L, bad.completed)
         val recovered = bad.retry().empty(1_220_000)
@@ -130,7 +131,7 @@ class PlantingTest {
         val result = PlantingQueue.choose(now, listOf(wheat, cane), fields, point(1))
         assertTrue(requireNotNull(result.choice).urgent)
         assertEquals(point(8), result.choice?.point)
-        for (reason in listOf(PlotPhase.STORAGE, PlotPhase.SEEDS, PlotPhase.CONFIRM, PlotPhase.MAP)) {
+        for (reason in listOf(PlotPhase.SEEDS, PlotPhase.CONFIRM, PlotPhase.MAP)) {
             val bad = cane.failed(reason, now)
             assertEquals(point(1), PlantingQueue.choose(now, listOf(bad, wheat), fields, point(8)).choice?.point)
             assertNull(PlantingQueue.choose(now, listOf(bad), fields, null).wakeAt)
