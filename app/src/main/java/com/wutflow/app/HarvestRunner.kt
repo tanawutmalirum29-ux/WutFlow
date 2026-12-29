@@ -239,7 +239,7 @@ internal class HarvestRunner(
                             lastFound=null
                             if(report.status==WheatSearch.Status.UNREADABLE){
                                 if(++navigationFrames>=40)end(tr("ยังอ่านแปลงไม่ครบ • ตรวจขนาดและสิ่งบัง","Check zoom and obstructions. Plot unclear."))
-                                else next(480)
+                                else next(220)
                             }else{
                                 if(cropWaitStarted==0L)cropWaitStarted=SystemClock.elapsedRealtime()
                                 if(SystemClock.elapsedRealtime()-cropWaitStarted>180_000L)end(tr("แปลงที่เลือกยังไม่พร้อม • ไม่ลงมือผิดพืช","Selected bed not ready. No crop gesture."))
@@ -252,17 +252,17 @@ internal class HarvestRunner(
                             if(++navigationFrames>=32){
                                 if(report.status==WheatSearch.Status.NO_GRASS)end(status)
                                 else end(tr("จุดอ้างอิงไม่พอ • ให้เห็นแปลงและเล้าไก่หรือเครื่องผลิตในจอ","Show plots and coops or machines together."))
-                            }else next(400)
+                            }else next(180)
                         }
                         is WheatMapNavigator.Step.Found->{
                             val prior=lastFound;lastFound=nav.choice
                             if(prior==null||prior.sowing!=nav.choice.sowing||!prior.field.stable(nav.choice.field)){
-                                if(++navigationFrames>=40)end(changed)else next(480)
+                                if(++navigationFrames>=40)end(changed)else next(220)
                             }else{
                                 if(!selectedBed){production.select(nav.choice,read.frame);selectedBed=true}
                                 else production.returnToBed(nav.choice,read.frame,SystemClock.elapsedRealtime())
                                 navigating=false;navigationFrames=0;lastFound=null;cropWaitStarted=0L
-                                FloatingOverlayService.wheatProgress(request,tr("พบแปลง","Found bed"));next(480)
+                                FloatingOverlayService.wheatProgress(request,tr("พบแปลง","Found bed"));next(220)
                             }
                         }
                         is WheatMapNavigator.Step.Pan->{

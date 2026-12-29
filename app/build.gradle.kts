@@ -31,7 +31,7 @@ val verifyReleaseSigning by tasks.registering {
     }
 }
 
-val visionVersion = providers.gradleProperty("visionVersion").orElse("1.6.3").get()
+val visionVersion = providers.gradleProperty("visionVersion").orElse("1.6.4").get()
 require(visionVersion.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
 val visionRoot = rootProject.file("wutflow-vision")
 val visionAssets = tasks.register<Sync>("prepareVisionAssets") {
@@ -90,8 +90,8 @@ android {
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "0.8.6"
+        versionCode = 32
+        versionName = "0.8.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

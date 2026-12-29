@@ -97,6 +97,7 @@ internal object VisionBrain {
                 PlantVision.isVisibleBed(frame,OverlayPoint(box.x+box.w/2,box.y+box.h/2),box.w,box.h)
             val verified=ScanEvidencePolicy.verify(box,result,index.thresholds,soil) ?: continue
             if(verified.label.id==BakeryEvidence.ID && !BakeryEvidence.visible(frame,box))continue
+            if(verified.label.id==OrderBoardEvidence.ID && !OrderBoardEvidence.visible(frame,box))continue
             matches+=ScanMatch(box,verified.label,verified.cosine,vector)
         }
         ScanBatch(checked,matches)

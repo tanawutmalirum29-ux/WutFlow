@@ -166,8 +166,30 @@ internal object WheatSickleFingerprint {
         val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
         return b>171 && g>166 && r>156 && r-b<26 && abs(r-g)<42
     }
+    private fun white(c:Int)=(c shr 16 and 255)>=228 && (c shr 8 and 255)>=225 && (c and 255)>=205
+    /** At a different camera zoom the picker has a fixed UI size but its
+     * distance to the selected tile changes. The tile's real white edge is
+     * independent confirmation, rather than a fixed offset from the arrow. */
+    private fun selectedEdge(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int):Boolean {
+        val radius=maxOf(2,(h*.07).roundToInt())
+        for(shift in listOf(0.0,.08,.16)){
+            var points=0
+            for(i in 0..6){
+                val q=.05+.90*i/6
+                val x=(p.x-w*.5+q*w*.5).roundToInt()
+                val y=(p.y+q*h*.5+shift*h).roundToInt()
+                var hit=false
+                for(yy in maxOf(0,y-radius)..minOf(f.h-1,y+radius))
+                    for(xx in maxOf(0,x-radius)..minOf(f.w-1,x+radius))if(white(f.rgb[yy*f.w+xx]))hit=true
+                if(hit)points++
+            }
+            if(points>=5)return true
+        }
+        return false
+    }
     fun find(f:HarvestFrame,field:VisibleWheatField):HarvestVision.SickleEvidence? {
         val p=field.points;val w=field.tileW;val h=field.tileH
+        val highlighted=p.map{selectedEdge(f,it,w,h)}
         var best=0;var evidence:HarvestVision.SickleEvidence?=null
         for(rad in maxOf(9,f.h/32)..minOf(f.h/9,f.w/10)){
             val step=maxOf(1,rad/15)
@@ -185,11 +207,17 @@ internal object WheatSickleFingerprint {
                 val o=count(opening){!silver(it)};if(o<4)continue
                 val m=count(handle){c->val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255;r in 95..220 && g in 70..190 && b<g-18 && r-g<68};if(m<2)continue
                 val a=count(arrow){c->val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255;r>=220 && g>=172 && b in 67..179 && g-b>=37 && r-g<=74};if(a<5)continue
-                val t=count(outline){c->(c shr 16 and 255)>=228 && (c shr 8 and 255)>=225 && (c and 255)>=205};if(t<2)continue
+                val t=count(outline,::white)
                 val target=OverlayPoint(x+(rad*2.7).roundToInt(),y+(rad*1.7).roundToInt())
-                val distance=p.minOf{abs(it.x-target.x).toDouble()/w+abs(it.y-target.y).toDouble()/h}
+                val index=p.indices.minByOrNull{i->abs(p[i].x-target.x).toDouble()/w+abs(p[i].y-target.y).toDouble()/h} ?: continue
+                val distance=abs(p[index].x-target.x).toDouble()/w+abs(p[index].y-target.y).toDouble()/h
                 if(distance>.85)continue
-                val score=s+o+m+a+t
+                // Retain the original fingerprint. If the UI-to-field gap
+                // differs, demand an even stronger blade/arrow shape and the
+                // selected diamond's actual continuous white border.
+                val edge=t<2 && s>=8 && o>=5 && m>=2 && a>=6 && highlighted[index]
+                if(t<2 && !edge)continue
+                val score=s+o+m+a+if(edge)3 else t
                 if(score>best){best=score;evidence=HarvestVision.SickleEvidence(OverlayPoint(x-rad/6,y+rad/2),target)}
             }
         }
@@ -298,6 +326,26 @@ internal object VisibleRipeWheatVision {
     }
 }
 
+/** Positive, per-cell post-sowing evidence can survive a temporary cloud.
+ * Each of the same bed's twelve cells needs two fresh observations. Clear
+ * bare soil contradicts earlier evidence; a changed camera geometry resets
+ * the partial votes. No input or tool selection is performed here. */
+internal class PostPlantEvidence {
+    private val votes=IntArray(12)
+    private var previous:VisibleWheatField?=null
+    fun observe(field:VisibleWheatField,sprouts:Set<Int>,bare:Set<Int>):Int {
+        if(previous?.stable(field)==false)votes.fill(0)
+        previous=field
+        for(i in votes.indices){
+            when {
+                i in bare -> votes[i]=0
+                i in sprouts -> votes[i]=minOf(2,votes[i]+1)
+            }
+        }
+        return votes.count{it>=2}
+    }
+}
+
 /** One deliberate sow or harvest command. Locate one visible bed, open its menu
  * with a verified tap when necessary, then confirm the actual tool on that same bed.
  * Never guess a hidden icon, tap another bed after selecting, or retry a drag. */
@@ -320,6 +368,7 @@ internal class VisibleWheatCycle(private val harvesting:Boolean=false,private va
     private var reference:HarvestFrame?=null
     private var confirmed=0
     private var postFrames=0
+    private val postPlant=PostPlantEvidence()
     private var terminal:Step.Stop?=null
     private fun stop(reason:String,count:Int=0)=Step.Stop(reason,count).also{terminal=it}
     private fun sameBed(old:VisibleWheatField,new:VisibleWheatField,ref:HarvestFrame,now:HarvestFrame,mask:ScanBox?):Boolean {
@@ -337,11 +386,30 @@ internal class VisibleWheatCycle(private val harvesting:Boolean=false,private va
             if(ref.w!=f.w || ref.h!=f.h)return stop("changed")
             val pan=ScreenCameraMotion.estimate(ref,f,mask)
             val current=if(pan==null)before else before.translated(pan.dx,pan.dy)
-            val planted=if(harvesting)VisibleWheatVision.empty(f,current,mask) else VisibleWheatVision.sprouts(f,current,mask)
-            if(planted==12){if(++confirmed>=2){verifiedBed=WheatBedLock(current,f,lock?.local==true);return stop(if(harvesting)"harvested" else "planted",12)}}else confirmed=0
-            if(++postFrames>=12){
+            var observed=0
+            val planted=if(harvesting)VisibleWheatVision.empty(f,current,mask) else {
+                val sprouts=mutableSetOf<Int>();val bare=mutableSetOf<Int>()
+                for((i,p) in current.points.withIndex()){
+                    if(!VisibleWheatVision.inside(f,p,current.tileW,current.tileH,mask))continue
+                    if(PlantVision.isSprouting(f,p,current.tileW,current.tileH))sprouts+=i
+                    else if(PlantVision.isSoil(f,p,current.tileW,current.tileH))bare+=i
+                }
+                observed=sprouts.size
+                postPlant.observe(current,sprouts,bare)
+            }
+            // Harvest retains its original simultaneous two-frame test.
+            // Sowing can confirm a temporarily covered cell on another frame,
+            // but needs most cells visible now and every cell verified twice.
+            if(harvesting){
+                if(planted==12){if(++confirmed>=2){verifiedBed=WheatBedLock(current,f,lock?.local==true);return stop("harvested",12)}}else confirmed=0
+            }else if(planted==12 && observed>=9){
+                verifiedBed=WheatBedLock(current,f,lock?.local==true);return stop("planted",12)
+            }
+            val limit=if(!harvesting && planted>=6)24 else 12
+            if(++postFrames>=limit){
                 val unchanged=if(harvesting)VisibleRipeWheatVision.ripe(f,current,mask)==12 else VisibleWheatVision.empty(f,current,mask)==12
-                return stop(if(planted==0 && unchanged)"unchanged" else if(harvesting)"harvest_unverified" else "unverified",planted)
+                val verified=if(harvesting)planted else maxOf(observed,planted)
+                return stop(if(verified==0 && unchanged)"unchanged" else if(harvesting)"harvest_unverified" else "unverified",verified)
             }
             return Step.Wait
         }

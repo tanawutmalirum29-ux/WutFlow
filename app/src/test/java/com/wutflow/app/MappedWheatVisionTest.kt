@@ -87,6 +87,22 @@ class MappedWheatVisionTest {
         }
     }
 
+    @Test fun incompleteOverlappingBedCannotBlockFreshLocalVerification(){
+        val w=800
+        val f=scene(w)
+        val marks=anchors(w)
+        val fit=requireNotNull(WheatMapNavigator.readyFit(map,marks,f))
+        val real=requireNotNull(WheatSurvey.local(f,null,requireNotNull(MappedWheatVision.projection(one,fit,f))))
+        val incomplete=real.copy(tiles=List(12){if(it<5)WheatTile.RIPE else WheatTile.UNKNOWN},choice=null)
+        val cycle=WheatProductionCycle()
+        val r=WheatSearch(map,one).observe(f,null,marks,listOf(incomplete)){cycle.choices(f,null,it)}
+        assertEquals(WheatSearch.Status.VERIFY_BED,r.status)
+        assertEquals(12,r.selected?.tiles?.count{it!=WheatTile.UNKNOWN})
+        assertEquals(1,r.beds.count{it.box.sameObject(real.box)})
+        val blank=HarvestFrame(w,f.h,IntArray(w*f.h){0x77AD3A})
+        assertFalse(WheatSearch(map,one).observe(blank,null,marks,listOf(incomplete)){cycle.choices(blank,null,it)}.step is WheatMapNavigator.Step.Found)
+    }
+
     @Test fun separatedPatchesRequireTheCorrectSickleAndOneDragOnTheSameBed(){
         val w=800
         val f=scene(w)
@@ -154,6 +170,21 @@ class MappedWheatVisionTest {
             assertTrue(step is WheatMapNavigator.Step.Pan)
         }
     }
+    @Test fun confirmedMixedOutlineReplacesRatherThanDuplicatesPartialWheatBox(){
+        val w=800;val f=scene(w);val marks=anchors(w)
+        val fit=requireNotNull(WheatMapNavigator.readyFit(map,marks,f))
+        val roi=requireNotNull(MappedWheatVision.projection(one,fit,f))
+        val crop=Identity("crop.wheat","ข้าวสาลี","Wheat","crop",Place.PLOT)
+        val part=ScanMatch(roi.copy(w=roi.w/2,h=roi.h/2,hint=ScanHint.FIELD),crop,.92,layoutPoint=one)
+        val scan=MappedPlotScan()
+        val first=scan.annotate(f,null,map,fit,marks+part,true).filter{it.layoutPoint==one}
+        assertEquals(listOf(part),first)
+        val second=scan.annotate(f,null,map,fit,marks+part,true).filter{it.layoutPoint==one}
+        assertEquals(1,second.size)
+        assertEquals("plot.field",second.single().label.id)
+        assertTrue(second.single().box.w>part.box.w)
+    }
+
     @Test fun mixedPlotOneIsDisplayedOnlyAfterTwoFramesAndNoActionEvidence() {
         val width=800
         val f=scene(width)

@@ -17,7 +17,10 @@ internal class MappedPlotScan {
             previous.any { it.layoutPoint == hit.layoutPoint && it.box.iou(hit.box) >= .60 }
         }
         if (commit) previous = current
-        return hits + confirmed
+        // A classifier can see just the ripe cluster within a mixed bed.
+        // A verified larger footprint replaces that fragment, not a second label.
+        val expanded=confirmed.mapNotNull{it.layoutPoint?.slot}.toSet()
+        return hits.filterNot{it.layoutPoint?.slot in expanded} + confirmed
     }
 
     companion object {
@@ -28,7 +31,9 @@ internal class MappedPlotScan {
                       hits: List<ScanMatch>): List<ScanMatch> {
             if (fit == null || !fit.stable || fit.anchors < 2 || fit.residual > .20) return emptyList()
             return template.points.mapNotNull { target ->
-                if (!target.field || hits.any { it.layoutPoint?.slot == target.slot }) return@mapNotNull null
+                if (!target.field) return@mapNotNull null
+                val existing=hits.firstOrNull { it.layoutPoint?.slot == target.slot }
+                if(existing!=null && existing.label.id !in setOf("crop.wheat","crop.field_empty")) return@mapNotNull null
                 val w = target.w * fit.scale
                 val h = target.h * fit.scale
                 val cx = fit.x(target)
@@ -38,23 +43,25 @@ internal class MappedPlotScan {
                 // Use the stable map to limit the search, then recover its real
                 // footprint and positive crop/soil pixels. Read-only display only.
                 val roi=MappedWheatVision.projection(target,fit,f)
-                if(roi!=null && roi.x>=f.w*.10 && roi.right<=f.w*.90 &&
-                    roi.y>=f.h*.12 && roi.bottom<=f.h*.84 && mask?.overlaps(roi)!=true) {
+                val edgeSafe=existing!=null || fit.anchors>=3 && fit.residual<=.10
+                if(roi!=null && roi.x>=f.w*(if(edgeSafe).05 else .10) && roi.right<=f.w*(if(edgeSafe).98 else .90) &&
+                    roi.y>=f.h*(if(edgeSafe).08 else .12) && roi.bottom<=f.h*(if(edgeSafe).91 else .84) && mask?.overlaps(roi)!=true) {
                     val local=WheatSurvey.local(f,mask,roi)
                     if(local!=null && WheatTile.RIPE in local.tiles &&
                         WheatTile.EMPTY in local.tiles && local.tiles.count{it!=WheatTile.UNKNOWN}>=9) {
                         val b=local.box.copy(hint=ScanHint.LAYOUT)
                         if(b.fits(f.w,f.h) && mask?.overlaps(b)!=true &&
-                            hits.none{it.layoutPoint?.slot==target.slot || it.box.sameObject(b)})
+                            hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(b)})
                             return@mapNotNull ScanMatch(b,mixed,local.tiles.count{it!=WheatTile.UNKNOWN}/12.0,layoutPoint=target)
                     }
                     // At some zooms the crop canopy obscures a near rim. A
                     // spatially separate gold + soil observation is sufficient
                     // to mark the number, never to claim a complete action route.
                     val crop=HarvestFrame(roi.w,roi.h,IntArray(roi.w*roi.h){i->f.rgb[(roi.y+i/roi.w)*f.w+roi.x+i%roi.w]})
-                    if(WheatSurvey.mixedCrop(crop) && hits.none{it.box.sameObject(roi)})
+                    if(WheatSurvey.mixedCrop(crop) && hits.none{it.layoutPoint?.slot!=target.slot && it.box.sameObject(roi)})
                         return@mapNotNull ScanMatch(roi,mixed,.86,layoutPoint=target)
                 }
+                if(existing!=null)return@mapNotNull null
                 val sw = (w * .25).roundToInt()
                 val sh = (h * .24).roundToInt()
                 val samples = mutableListOf<OverlayPoint>()

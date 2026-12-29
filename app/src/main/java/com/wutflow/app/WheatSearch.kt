@@ -47,10 +47,16 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         // A map-guided detection must never become an anchor for its own fit.
         val projected=fit?.let{MappedWheatVision.projection(target,it,f)}
         val initial=WheatMapNavigator.targetBed(beds,target,fit)
-        val recovered=if(projected!=null && initial==null && beds.none{it.box.sameObject(projected)})
+        // A detected crop fragment may overlap the mapped area but not
+        // establish all 12 cells. It must not prevent local edge recovery.
+        val recovered=if(projected!=null && (initial==null || initial.choice==null))
             WheatSurvey.local(f,mask,projected) else null
-        val visible=if(recovered==null)beds else beds+recovered
-        val selected=initial ?: WheatMapNavigator.targetBed(visible,target,fit)
+        val visible=if(recovered==null || beds.any{it.choice!=null && it.box.sameObject(recovered.box)})beds else {
+            val recoveredKnown=recovered.tiles.count{it!=WheatTile.UNKNOWN}
+            beds.filterNot{bed -> bed.box.sameObject(recovered.box) &&
+                bed.choice==null && recoveredKnown>=bed.tiles.count{it!=WheatTile.UNKNOWN}}+recovered
+        }
+        val selected=WheatMapNavigator.targetBed(visible,target,fit)
         val choices=choose(visible)
         var step=WheatMapNavigator.decide(f,mask,target,fit,choices,matches,visible)
         if(fit!=null)missed=0 else if(++missed>=4 && seen.isNotEmpty()){

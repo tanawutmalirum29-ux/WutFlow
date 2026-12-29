@@ -10,6 +10,10 @@ internal object ScanEvidencePolicy {
         if(box.hint==ScanHint.LAYOUT && box.expectedId!=best.id &&
             !(box.expectedId=="crop.*" && best.category=="crop"))return null
         if(box.hint==ScanHint.COOP && best.id!="animal.chicken")return null
+        if(box.hint==ScanHint.COW && best.id!="animal.cow")return null
+        if(best.id=="building.truck")return null
+        if(box.hint==ScanHint.BOARD && best.id!=OrderBoardEvidence.ID)return null
+        if(best.id==OrderBoardEvidence.ID && box.hint !in setOf(ScanHint.BOARD,ScanHint.LAYOUT))return null
         if(box.hint==ScanHint.BAKERY && best.id!="machine.bakery")return null
         if(box.hint==ScanHint.SILO && best.id!="building.silo")return null
         if(box.hint==ScanHint.SUGAR && best.id!="machine.sugar_mill")return null
@@ -25,7 +29,7 @@ internal object ScanEvidencePolicy {
         if(best.id=="machine.sugar_mill" && box.hint!=ScanHint.SUGAR &&
             !(box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId==best.id))return null
         if(best.id=="machine.dairy" && box.hint!=ScanHint.DAIRY && !(box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId==best.id))return null
-        val independent=box.hint in setOf(ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY) ||
+        val independent=box.hint in setOf(ScanHint.COOP,ScanHint.COW,ScanHint.BOARD,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY) ||
             (box.hint==ScanHint.LAYOUT && box.strongLayout && (box.expectedId==best.id ||
                 box.expectedId=="crop.*" && best.id=="crop.field_empty" && fieldStructure)) ||
             (box.hint==ScanHint.FIELD && box.expectedId==best.id)

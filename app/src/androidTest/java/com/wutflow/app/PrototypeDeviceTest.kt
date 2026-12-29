@@ -247,7 +247,7 @@ class PrototypeDeviceTest {
             val firstWindow = controlWindow()
             val handleBounds = panelHandle().visibleBounds
             click("อัปเดต AI")
-            findText("AI ที่ใช้อยู่ 1.6.3")
+            findText("AI ที่ใช้อยู่ 1.6.4")
             assertTrue(findText("ตรวจอัปเดต AI").isEnabled)
             shot("00-floating-ai-update")
             assertEquals(firstWindow, controlWindow())
@@ -918,12 +918,13 @@ class PrototypeDeviceTest {
             consume(bytes.copyOfRange(offset,bytes.size).inputStream(),offset>0)
         })
         try {
-            assertEquals("1.6.3",repo.latest())
-            repo.open("1.6.3").use {
-                assertEquals(777,it.reviewed?.size)
-                assertEquals(28,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
+            assertEquals("1.6.4",repo.latest())
+            repo.open("1.6.4").use {
+                assertEquals(809,it.reviewed?.size)
+                assertEquals(29,it.reviewed?.map { s -> s.label.id }?.distinct()?.size)
                 assertEquals(3,it.layout?.points?.count { p -> p.id=="animal.cow" })
                 assertTrue(it.layout?.points?.any { p -> p.id=="machine.salad_bar" }==true)
+                assertTrue(it.layout?.points?.any { p -> p.id=="building.board" }==true)
             }
             repo.open("1.2.0",true).use { assertEquals(223,it.reviewed?.size) }
             repo.activate("1.2.0")
@@ -938,20 +939,21 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main()
             assertTrue("Bundled farm and bakery knowledge loaded from installed APK", eventually(30_000) {
-                VisionBrain.state?.bundledReview?.size == 777
+                VisionBrain.state?.bundledReview?.size == 809
             })
             val memory = requireNotNull(VisionBrain.state)
             assertTrue(memory.reviewLive.labels.any { it.id == "machine.bakery" })
             assertFalse(memory.live.labels.any { it.id == "machine.bakery" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.wheat" && it.state == "ripe" })
             assertTrue(memory.reviewLive.labels.any { it.id == "crop.tomato" && it.state == "ripe" })
-            assertEquals(28,memory.bundledReview.map { it.label.id }.distinct().size)
+            assertEquals(29,memory.bundledReview.map { it.label.id }.distinct().size)
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.field_empty" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.sugar_mill" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.popcorn_pot" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.dairy" })
             assertTrue(memory.reviewLive.labels.any { it.id=="machine.salad_bar" })
             assertTrue(memory.reviewLive.labels.any { it.id=="animal.cow" })
+            assertTrue(memory.reviewLive.labels.any { it.id=="building.board" })
             assertTrue(memory.reviewLive.labels.any { it.id=="crop.corn" && it.state=="ripe" })
             checkAiUpdateTransaction()
             checkProductionAiRelease()
@@ -960,7 +962,7 @@ class PrototypeDeviceTest {
             try {
                 val soil=memory.reviewLive.labels.first { it.id=="crop.field_empty" }
                 val t=requireNotNull(memory.release.layout)
-                assertEquals(20,t.points.size)
+                assertEquals(21,t.points.size)
                 val beds=t.points.filter{it.field && (it.number?:99)<=6}.map { p ->
                     val w=(p.w*80).toInt();val h=(p.h*80).toInt()
                     ScanMatch(ScanBox((355+p.x*80-w*.5).toInt(),(18+p.y*80-h*.5).toInt(),w,h,ScanHint.FIELD),soil,.88)

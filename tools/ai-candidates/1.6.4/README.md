@@ -1,0 +1,1 @@
+Order-board review vectors from owner-confirmed board-only and board-with-truck crops. The persistent layout point represents the stationary board only; the truck is not a permanent point and is never an independent authorization to show the board. No raw screenshots are published.
