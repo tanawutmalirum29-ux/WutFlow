@@ -61,6 +61,29 @@ class PlantingVisionTest {
         assertNull(PlantingVision.uniqueSeed(Crop.CORN, hits, emptyMap()))
     }
 
+    @Test fun confirmedFirstPageFindsAllPaleBadgesWithoutReadingNumbers() {
+        val f=HarvestFrame(640,360,IntArray(640*360){0x6caa39})
+        // Two native badge-like localization cues, one deliberately unreadable.
+        for(y in 105..121)for(x in 140..170)f.rgb[y*f.w+x]=0xfffce2
+        for(y in 105..121)for(x in 235..265)f.rgb[y*f.w+x]=0xfffce2
+        for(y in 108..118)for(x in 145..149)f.rgb[y*f.w+x]=0x191919
+        val p=OverlayPoint(340,225)
+        val page=SeedMenuPager.Page(OverlayPoint(120,245),1,ScanBox(75,50,360,240),40)
+        val probes=PlantingVision.pageIconProbes(f,p,page,null)
+        assertEquals(2,probes.values.distinct().size)
+        assertNotEquals(probes.values.elementAt(0),probes.values.elementAt(1))
+        assertTrue(probes.values.all{it.stock==null})
+        val wheat=probes.entries.first{it.value.cx<220}
+        val corn=probes.entries.first{it.value.cx>220}
+        assertNotNull(PlantingVision.uniqueSeed(Crop.WHEAT,listOf(wheat.key to seed(Crop.WHEAT),
+            corn.key to seed(Crop.CORN)),probes))
+        assertNull(PlantingVision.uniqueSeed(Crop.WHEAT,listOf(wheat.key to seed(Crop.WHEAT),
+            corn.key to seed(Crop.WHEAT)),probes))
+        assertTrue(PlantingVision.pageIconProbes(f,p,page.copy(page=2),null).isEmpty())
+        assertTrue(PlantingVision.pageIconProbes(f,p,page,ScanBox(0,0,f.w,f.h)).isEmpty())
+        assertEquals(1,SeedBadge.find(f,p,20,null,readStock=false).size)
+    }
+
     private fun synthetic(tile: (Int, Int) -> Int) = HarvestFrame(640, 360, IntArray(640 * 360) { i ->
         val x = i % 640
         val y = i / 640

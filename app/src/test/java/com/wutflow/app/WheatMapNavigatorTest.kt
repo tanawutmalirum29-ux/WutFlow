@@ -36,6 +36,23 @@ class WheatMapNavigatorTest {
         assertEquals(WheatMapNavigator.Step.WaitForCrop,WheatMapNavigator.decide(f,null,p,fit,listOf(choice(wrong,fit)),emptyList()))
         assertEquals(WheatMapNavigator.Step.Found(exact),WheatMapNavigator.decide(f,null,p,fit,listOf(exact,choice(wrong,fit)),emptyList()))
     }
+    @Test fun unreadableBedCanRecenterEarlierWithoutOpeningIt() {
+        val p=t.points.single{it.number==1}
+        val scale=120.0
+        val fit=LayoutFit(f.w*.62-p.x*scale,f.h*.48-p.y*scale,scale,4,.0,true)
+        assertEquals(WheatMapNavigator.Step.WaitForCrop,WheatMapNavigator.decide(f,null,p,fit,emptyList(),emptyList()))
+        val n=WheatMapNavigator.recenterUnreadable(f,null,p,fit,emptyList(),emptyList(),emptyList(),emptyList())
+        assertNotNull(n)
+        val (a,b)=n!!.points
+        assertTrue(b.x<a.x)
+        val before=CameraGoal.of(f,p,fit)
+        assertTrue(CameraGoal.of(f,p,fit.moved(b.x-a.x,b.y-a.y)).remaining < before.remaining)
+        assertNull(WheatMapNavigator.recenterUnreadable(f,ScanBox(0,0,f.w,f.h),p,fit,emptyList(),emptyList(),emptyList(),emptyList()))
+        assertNull(WheatMapNavigator.recenterUnreadable(f,null,p,fit.copy(anchors=1),emptyList(),emptyList(),emptyList(),emptyList()))
+        val centered=fit.moved((-f.w*.12).toInt(),0)
+        assertNull(WheatMapNavigator.recenterUnreadable(f,null,p,centered,emptyList(),emptyList(),emptyList(),emptyList()))
+    }
+
     @Test fun offscreenPlotMovesCameraTowardTargetButNeverFromUnknownGround(){
         val fit=LayoutFit(60.0,220.0,150.0,3,.0,true)
         val p=t.points.single{it.slot=="field-02"}

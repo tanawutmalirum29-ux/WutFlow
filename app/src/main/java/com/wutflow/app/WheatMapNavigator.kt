@@ -82,6 +82,19 @@ internal object WheatMapNavigator {
             Step.Found(ranked.first().first) else Step.WaitForCrop
     }
 
+    /** Once a map-confirmed bed has repeatedly been unreadable, tighten the
+     * normal centering tolerance instead of inspecting the identical edge
+     * view until LOST. It is still only camera navigation, never plot identity. */
+    fun recenterUnreadable(f:HarvestFrame,mask:ScanBox?,target:LayoutPoint,fit:LayoutFit?,
+                           matches:List<ScanMatch>,beds:List<WheatObservation>,avoid:List<ScanBox>,
+                           obstacles:List<ScanBox>):Step.Pan? {
+        if(fit==null || !fit.stable || fit.anchors<2 || fit.residual>.20)return null
+        val dx=f.w*.5-fit.x(target);val dy=f.h*.48-fit.y(target)
+        if(abs(dx)<f.w*.075 && abs(dy)<f.h*.075)return null
+        return cameraDrag(f,mask,matches.map{it.box}+beds.map{it.box}+obstacles,
+            avoid,matches,beds,dx,dy)?.let{Step.Pan(it)}
+    }
+
     /** A single landmark may suggest which part of the farm to reveal, never a
      * field number. Small search movements require visual farm evidence. */
     fun explore(f:HarvestFrame,mask:ScanBox?,template:FarmLayoutTemplate,target:LayoutPoint,

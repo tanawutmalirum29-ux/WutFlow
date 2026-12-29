@@ -618,7 +618,7 @@ internal class HarvestRunner(
                 .put("score",observation.score ?: JSONObject.NULL).put("tile_count",field.tileCount),sample=true)
         },traceCheck=if(request.record) { type,ok,page,votes ->
             val details=JSONObject().put("ok",ok).put("count",votes)
-            if(type=="seed_page_check" && page!=null)details.put("page",page)
+            if(type.startsWith("seed_") && page!=null)details.put("page",page)
             request.trace.event(type,point.number,details,sample=true)
         } else null)
         FloatingOverlayService.wheatProgress(request, tr("หาแปลง", "Find"))

@@ -87,15 +87,20 @@ internal object VisionBrain {
         val active = state ?: return emptyList()
         val index = active.plantingReview
         if (index.samples.isEmpty()) return emptyList()
-        val deadline = SystemClock.elapsedRealtime() + 450L
+        // Candidate batches are ordered by icon before alternative scale.
+        // Use the same parallel, signed negative-aware review as screen scan.
+        // Do not silently starve the later icons behind a fixed 24-crop cutoff.
+        val pool=active.release.screenPool
+        val valid=boxes.distinct().filter{it.fits(frame.w,frame.h)}
         buildList {
-            for (box in boxes.take(24)) {
-                if (SystemClock.elapsedRealtime() > deadline) break
-                if (!box.fits(frame.w, frame.h)) continue
-                val result = index.search(index.key, active.release.engine.extract(frame, box.crop()))
-                val candidate = result.choices.firstOrNull() ?: continue
-                if (candidate.label == result.best && candidate.cosine >= .90 &&
-                    candidate.cosine - (result.choices.getOrNull(1)?.cosine ?: 1.0) >= .07) add(box to candidate)
+            for(wave in valid.chunked(pool.parallelism)){
+                addAll(pool.classify(frame,wave){box,vector->
+                    val result=index.search(index.key,vector)
+                    val candidate=result.choices.firstOrNull()
+                    if(candidate!=null && candidate.label==result.best && candidate.cosine>=.90 &&
+                        candidate.cosine-(result.choices.getOrNull(1)?.cosine?:1.0)>=.07)
+                        box to candidate else null
+                }.filterNotNull())
             }
         }
     }
