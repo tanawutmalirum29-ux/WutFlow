@@ -12,6 +12,10 @@ internal object ScanEvidencePolicy {
         if(box.hint==ScanHint.COOP && best.id!="animal.chicken")return null
         if(box.hint==ScanHint.COW && best.id!="animal.cow")return null
         if(best.id=="building.truck")return null
+        // A manually taught generic planted state is read-only and may only
+        // corroborate an already registered bed, never identify a plant or tool.
+        if(best.id=="crop.field_planted" &&
+            !(box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId=="crop.*"))return null
         if(box.hint==ScanHint.BOARD && best.id!=OrderBoardEvidence.ID)return null
         if(best.id==OrderBoardEvidence.ID && box.hint !in setOf(ScanHint.BOARD,ScanHint.LAYOUT))return null
         if(box.hint==ScanHint.BAKERY && best.id!="machine.bakery")return null

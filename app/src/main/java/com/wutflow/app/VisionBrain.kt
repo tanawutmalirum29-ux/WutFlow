@@ -22,6 +22,7 @@ internal data class VisionState(val release: VisionRelease, val personal: List<P
     // Seed-picker examples are a separate read-only context, not farm
     // landmarks or action-authorizing samples. Explicit crop review can see them.
     val reviewLive = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" || it.label.category in setOf("picker","inventory") },release.thresholds)
+    val reviewUnmapped by lazy { VectorIndex(release.key,reviewLive.samples.filterNot { it.label.id=="crop.field_planted" },release.thresholds) }
     val explicitReview = VectorIndex(release.key,reviewIndex.samples.filterNot { it.label.state == "preview" },release.thresholds)
     // Empty layout previews can suggest a type. They must never authorize an action.
     val previews = VectorIndex(release.key,index.samples.filter { it.label.state == "preview" },release.thresholds)
@@ -119,7 +120,8 @@ internal object VisionBrain {
             checked++
             if(!box.fits(frame.w,frame.h)) continue
             val vector=current.release.engine.extract(frame,box.crop())
-            val initial=index.search(index.key,vector)
+            val search=if(box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId=="crop.*")index else current.reviewUnmapped
+            val initial=search.search(search.key,vector)
             val result=if(box.hint==ScanHint.PRODUCT && initial.choices.size>=2 &&
                 initial.choices.take(2).all { it.label.id.endsWith("_muffin") }) {
                 val pixels=IntArray(box.w*box.h) { i -> frame.rgb[(box.y+i/box.w)*frame.w+box.x+i%box.w] }

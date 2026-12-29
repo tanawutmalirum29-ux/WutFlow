@@ -47,7 +47,7 @@ internal object ReviewImageScan {
     fun guess(frame:HarvestFrame,current:VisionState):Neighbors {
         val initial=current.explicitReview.search(current.release.key,current.release.engine.extract(frame))
         val result=MuffinColorReview.review(frame,initial,current.explicitReview.labels.map { it.id }.toSet(),current.explicitReview.thresholds)
-        return BakeryEvidence.review(frame,result.neighbors)
+        return TeachingLabels.nameNeighbors(BakeryEvidence.review(frame,result.neighbors),current.explicitReview.thresholds)
     }
     // Explicit corrections only. They become review examples after confirmation
     // and cannot alias the bakery's permanent machine ID.

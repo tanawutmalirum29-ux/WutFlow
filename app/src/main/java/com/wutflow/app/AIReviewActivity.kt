@@ -193,7 +193,7 @@ class AIReviewActivity : Activity() {
         busy=true;guess=null;controls();status.text="AI กำลังทายกรอบที่เลือก…";val id=++generation
         VisionBrain.task(this,{_,state->ReviewImageScan.guess(crop,state)}){ result->runOnUiThread{
             if(dead || id!=generation)return@runOnUiThread
-            busy=false;result.onSuccess{n->guess=n.best ?: n.choices.firstOrNull()?.label
+            busy=false;result.onSuccess{n->guess=(n.best ?: n.choices.firstOrNull()?.label)?.let(TeachingLabels::normalize)
                 val top=n.choices.firstOrNull();status.text=if(top==null)"AI ยังไม่รู้จัก • บอกชื่อที่ถูกต้องได้" else
                     "${if(n.best==null)"AI ไม่แน่ใจ" else "AI ทาย"}: ${top.label.name(true)} · ${String.format(Locale.US,"%.3f",top.cosine)}\nตรวจชื่อและกรอบก่อนยืนยัน"
             }.onFailure{status.text="ทายไม่สำเร็จ • เลือกชื่อเองได้"};controls()
@@ -201,11 +201,16 @@ class AIReviewActivity : Activity() {
     }
     private fun chooseLabel(){
         if(busy || image?.box()==null)return
-        val labels=(VisionBrain.state?.reviewIndex?.samples.orEmpty().map{it.label}+ReviewImageScan.ovenCorrections).filter{it.state!="preview"}
-            .distinctBy{it.id to it.state}.sortedBy{it.name(true)}
-        val options=labels.map{it.name(true)+(if(it.state.isNotBlank())" • ${it.state}" else "")}.toMutableList().apply{add("+ ชื่อใหม่ (เฉพาะที่รู้จริง)")}
+        val labels=TeachingLabels.options((VisionBrain.state?.reviewIndex?.samples.orEmpty().map{it.label}+ReviewImageScan.ovenCorrections).sortedBy{it.name(true)},listOfNotNull(guess))
+        val options=labels.map{TeachingLabels.optionName(it,true)}.toMutableList().apply{add("+ ชื่อใหม่ (เฉพาะที่รู้จริง)")}
         AlertDialog.Builder(this).setTitle("เลือกชื่อที่ถูกต้อง").setItems(options.toTypedArray()){_,i->
-            if(i<labels.size)save(labels[i]) else {
+            if(i<labels.size) {
+                val label=labels[i]
+                if(TeachingLabels.hasContext(label)) AlertDialog.Builder(this).setTitle(TeachingLabels.canonicalName(label,true))
+                    .setItems(arrayOf("ผลโตในแปลง","ไอคอนสินค้า")){_,which -> save(TeachingLabels.context(label,which==1))}
+                    .setNegativeButton("ยกเลิก",null).show()
+                else save(label)
+            } else {
                 val input=EditText(this).apply{hint="ชื่อวัตถุ";setSingleLine()}
                 AlertDialog.Builder(this).setTitle("สอนชื่อใหม่").setView(input).setNegativeButton("ยกเลิก",null).setPositiveButton("ยืนยัน"){_,_->
                     runCatching{ReviewImageScan.custom(input.text.toString())}.onSuccess(::save).onFailure{status.text="กรุณาใส่ชื่อที่ถูกต้อง (1–70 ตัวอักษร)"}

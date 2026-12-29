@@ -308,6 +308,38 @@ class PrototypeDeviceTest {
             findText("ความสำคัญ  สูง  ›")
             shot("00-planting-rotation")
             click("บันทึก")
+            // Scroll to the lower plots, then edit two adjacent rows. Their
+            // switches and the viewport must stay put after disk commits.
+            val list=requireNotNull(device.wait(Until.findObject(By.clazz("android.widget.ScrollView")
+                .hasDescendant(By.desc("เปิดใช้งาน แปลง 1"))),8_000))
+            fun lowerSwitch(n:Int)=By.desc("เปิดใช้งาน แปลง $n")
+            repeat(5) {
+                if(!device.hasObject(lowerSwitch(8))) list.scroll(androidx.test.uiautomator.Direction.DOWN,.85f)
+            }
+            val seven=requireNotNull(device.wait(Until.findObject(lowerSwitch(7)),8_000))
+            val eight=requireNotNull(device.wait(Until.findObject(lowerSwitch(8)),8_000))
+            val beforeY=seven.visibleBounds.centerY()
+            fun change(n:Int,checked:Boolean) {
+                requireNotNull(device.findObject(lowerSwitch(n))).click()
+                assertTrue("One plot saved without remounting the list",eventually(8_000) {
+                    device.findObject(lowerSwitch(n))?.let{it.isEnabled&&it.isChecked==checked}==true
+                })
+            }
+            val old7=seven.isChecked; val old8=eight.isChecked
+            change(7,!old7)
+            assertTrue("Plot 8 is still visible",device.hasObject(lowerSwitch(8)))
+            change(8,!old8)
+            assertTrue(kotlin.math.abs(requireNotNull(device.findObject(lowerSwitch(7))).visibleBounds.centerY()-beforeY)<=5)
+            click("แปลง 7")
+            click("‹ แปลง 7")
+            val restored=requireNotNull(device.wait(Until.findObject(lowerSwitch(7)),8_000))
+            assertTrue("Returning to the plot list retains the viewport",kotlin.math.abs(restored.visibleBounds.centerY()-beforeY)<=5)
+            change(7,old7);change(8,old8)
+            val restoredList=requireNotNull(device.findObject(By.clazz("android.widget.ScrollView")
+                .hasDescendant(lowerSwitch(7))))
+            repeat(5) {
+                if(!device.hasObject(By.text("ดูสถานะ"))) restoredList.scroll(androidx.test.uiautomator.Direction.UP,.85f)
+            }
             click("ดูสถานะ")
             findText("ตั้งค่าแปลง")
             shot("00-planting-status")
@@ -610,6 +642,11 @@ class PrototypeDeviceTest {
         click("สอน AI สด")
         consent()
         findText("วาดกรอบ")
+        val drawButton=requireNotNull(device.findObject(By.text("วาดกรอบ")))
+        val closeButton=requireNotNull(device.findObject(By.desc("ปิดโหมดสอน AI และกลับแผง W")))
+        val density=context.resources.displayMetrics.density
+        assertTrue("Compact teaching strip",closeButton.visibleBounds.right-drawButton.visibleBounds.left<=421*density)
+        assertTrue("Compact control height",drawButton.visibleBounds.height()<=44*density)
         val window = controlWindow()
         val canvas = By.desc("พื้นที่สอน AI สด")
         assertTrue(device.hasObject(canvas))
@@ -627,6 +664,8 @@ class PrototypeDeviceTest {
         findText("แก้ชื่อ")
         shot("00-live-guess")
         click("แก้ชื่อ")
+        findText("แปลงปลูกแล้ว")
+        findText("แปลงว่าง")
         val field = requireNotNull(device.wait(Until.findObject(By.desc("ชื่อวัตถุสด")),8_000))
         field.text = "Sample barn"
         click("ใช้ชื่อ")
@@ -1415,6 +1454,11 @@ class PrototypeDeviceTest {
             clickTab("อัปเดต AI")
             click("สอน AI สด")
             findText("วาดกรอบ")
+            val drawButton=requireNotNull(device.findObject(By.text("วาดกรอบ")))
+            val closeButton=requireNotNull(device.findObject(By.desc("ปิดโหมดสอน AI และกลับแผง W")))
+            val stripWidth=closeButton.visibleBounds.right-drawButton.visibleBounds.left
+            assertTrue("Landscape strip does not fill the game",stripWidth<=421*context.resources.displayMetrics.density)
+            assertTrue("Landscape strip remains shorter than display",stripWidth<device.displayWidth)
             val live = controlWindow()
             shot("11-live-landscape")
             click("ให้ AI ทาย")

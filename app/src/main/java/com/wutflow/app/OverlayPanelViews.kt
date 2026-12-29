@@ -54,6 +54,10 @@ internal class OverlayPanelViews(private val context: Context, private val isTha
         setOnClickListener { action() }
     }
 
+    fun recolor(button:Button,fill:Int) {
+        button.background=touch(fill,11,if(fill==SURFACE)LINE else Color.TRANSPARENT)
+    }
+
     fun note(message: String, emphasized: Boolean = false) = TextView(context).apply {
         text = message
         textSize = 13f
@@ -125,12 +129,22 @@ internal class OverlayPanelViews(private val context: Context, private val isTha
 
     fun panel(title: String, topics: List<OverlayTopic>, selected: OverlayTopic,
               minimize: () -> Unit, stop: () -> Unit, drag: (View) -> Unit,
-              choose: (OverlayTopic) -> Unit, body: LinearLayout): View = line(vertical = true).apply {
+              choose: (OverlayTopic) -> Unit, body: LinearLayout,
+              initialScroll:Int = 0, bindScroll:(ScrollView)->Unit = {}): View = line(vertical = true).apply {
         background = shape(INK, 20, LINE)
         setPadding(dp(10), dp(3), dp(10), dp(10))
         addView(header(title, minimize, stop, drag), LinearLayout.LayoutParams(-1, dp(48)))
         if (topics.isNotEmpty()) addView(tabs(topics, selected, choose), LinearLayout.LayoutParams(-1, -2))
-        val scroll = ScrollView(context).apply {
+        val scroll = object:ScrollView(context) {
+            private var restore=true
+            override fun onLayout(changed:Boolean,left:Int,top:Int,right:Int,bottom:Int) {
+                super.onLayout(changed,left,top,right,bottom)
+                if(restore) {
+                    restore=false
+                    scrollTo(0,initialScroll)
+                }
+            }
+        }.apply {
             isFillViewport = false
             isScrollbarFadingEnabled = false
             clipToPadding = false
@@ -138,6 +152,7 @@ internal class OverlayPanelViews(private val context: Context, private val isTha
             addView(body, android.widget.FrameLayout.LayoutParams(-1, -2))
         }
         addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        bindScroll(scroll)
     }
 
     companion object {

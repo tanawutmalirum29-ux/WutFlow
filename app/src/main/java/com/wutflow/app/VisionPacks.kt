@@ -16,6 +16,7 @@ private fun String.shortText() = apply { require(length in 1..70 && none(Char::i
 // Signed packs and older personal samples keep their original names on disk.
 private fun displayName(id:String,th:String,en:String,thai:Boolean) = when {
     id == BakeryEvidence.ID -> if(thai) Place.BAKERY.th else Place.BAKERY.en
+    id.startsWith("review.inventory_") -> if(thai) th.removeSuffix("ในยุ้งฉาง") else en.removePrefix("Inventory ").replaceFirstChar { it.uppercase() }
     !thai -> en
     id == "machine.sugar_mill" -> "เครื่องคั้นอ้อย"
     id == "machine.dairy" -> "โรงผลิตนม"

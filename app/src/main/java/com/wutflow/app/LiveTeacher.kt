@@ -72,7 +72,8 @@ internal class LiveTeacher(
     val typing get() = editing
     val atTop get() = dockTop
     val panning get() = selection.panning
-    val barHeight get() = dp(64)
+    val barHeight get() = dp(44)
+    fun barWidth(width:Int)=minOf(width,dp(420))
 
     fun bind(request: () -> Unit) {
         check(!closed && requestFrame == null)
@@ -118,7 +119,12 @@ internal class LiveTeacher(
         setPadding(dp(6),dp(3),dp(6),dp(3))
     }
     private fun button(value: String, fill: Int = SURFACE, action: () -> Unit) =
-        ui.button(value,fill,action).apply { isEnabled = !busy }
+        ui.button(value,fill,action).apply {
+            isEnabled = !busy
+            minHeight = 0; minimumHeight = 0
+            textSize = 12f
+            setPadding(dp(3),dp(2),dp(3),dp(2))
+        }
     private fun LinearLayout.cell(v: View, weight: Float = 1f) {
         addView(v, LinearLayout.LayoutParams(0,-1,weight).apply {
             if (childCount > 0) marginStart = dp(4)
@@ -137,16 +143,16 @@ internal class LiveTeacher(
     }
 
     private fun toolbar() = row().apply {
-        background = ui.shape(INK, 14, LINE)
-        setPadding(dp(5),dp(4),dp(5),dp(4))
+        background = ui.shape(INK, 10, LINE)
+        setPadding(dp(3),dp(2),dp(3),dp(2))
         fun tool(value: String, icon: Int, active: Boolean = false, available: Boolean = true,
                  fill: Int = if (active) PRIMARY else SURFACE, action: () -> Unit): Button {
             val v = button(value,fill,action).apply {
                 isSelected = active
                 isEnabled = available && !busy
-                textSize = if (wide) 13f else 11f
-                setPadding(dp(2),dp(3),dp(2),dp(2))
-                symbol(icon,currentTextColor,18,top = !wide)
+                textSize = if (wide) 11f else 10f
+                setPadding(dp(1),dp(1),dp(1),dp(1))
+                symbol(icon,currentTextColor,14,top = !wide)
                 if (!wide) compoundDrawablePadding = 0
                 maxLines = 2
                 if (!isEnabled) alpha = .55f
@@ -178,9 +184,9 @@ internal class LiveTeacher(
     }
 
     private fun notice() = row().apply {
-        background = ui.shape(INK,14,LINE)
-        setPadding(dp(5),0,dp(4),0)
-        addView(text(prompt,if (busy) ACCENT else Color.WHITE).apply {
+        background = ui.shape(INK,9,LINE)
+        setPadding(dp(3),0,dp(3),0)
+        addView(text(prompt,if (busy) ACCENT else Color.WHITE,11f).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -192,30 +198,42 @@ internal class LiveTeacher(
         })
         addView(button(tr("สลับขอบ","Flip")) { dockTop = !dockTop; redraw() }.apply {
             setTextColor(SECONDARY)
-        }, LinearLayout.LayoutParams(-2,-2).apply { marginStart = dp(4) })
+        }, LinearLayout.LayoutParams(dp(58),dp(30)).apply { marginStart = dp(4) })
     }
 
     /** Keep the picture and the label together until the user explicitly confirms them. */
     private fun review() = col().apply {
-        background = ui.shape(INK,16,LINE)
-        setPadding(dp(8),dp(6),dp(8),dp(7))
+        background = ui.shape(INK,10,LINE)
+        setPadding(dp(5),dp(4),dp(5),dp(4))
         val header = row()
         header.addView(ImageView(context).apply {
             setImageBitmap(preview)
             background = ui.shape(OverlayPanelViews.INSET)
             clipToOutline = true
             contentDescription = tr("ภาพตัดที่จะบันทึก","Crop to be saved")
-        },dp(62),dp(62))
+        },dp(42),dp(42))
         val result = col()
-        result.addView(text(prompt,ACCENT,14f).apply {
+        result.addView(text(prompt,ACCENT,12f).apply {
             typeface = Typeface.DEFAULT_BOLD
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         })
         result.addView(text(if (ReviewInbox(context).enabled())
-            tr("ยืนยันแล้วเข้าคิวส่งเฉพาะภาพตัด","Confirmed crops enter the sync queue")
-        else tr("เก็บเฉพาะภาพตัดเมื่อยืนยัน","Only confirmed crops are saved"),SECONDARY,12f))
+            tr("ส่งเฉพาะภาพตัดที่ยืนยัน","Sync confirmed crops")
+        else tr("เก็บภาพตัดในเครื่อง","Save crop locally"),SECONDARY,10f))
         header.addView(result,LinearLayout.LayoutParams(0,-2,1f))
         addView(header,-1,-2)
+        // Keep one crop name; the representation is a separate, visible
+        // choice so a clear inventory icon cannot become ripe-bed evidence.
+        chosen?.takeIf(TeachingLabels::hasContext)?.let { label ->
+            addView(row().apply {
+                cell(button(tr("ผลโตในแปลง","Ripe in field"),if(!TeachingLabels.inventory(label))PRIMARY else SURFACE) {
+                    chosen=TeachingLabels.context(label,false); redraw()
+                }.apply { isSelected=!TeachingLabels.inventory(label) })
+                cell(button(tr("ไอคอนสินค้า","Item icon"),if(TeachingLabels.inventory(label))PRIMARY else SURFACE) {
+                    chosen=TeachingLabels.context(label,true); redraw()
+                }.apply { isSelected=TeachingLabels.inventory(label) })
+            },-1,dp(31))
+        }
         addView(row().apply {
             cell(button(tr("บันทึก","Save"),PRIMARY) { chosen?.let(::save) }.apply {
                 isEnabled = chosen != null && !busy
@@ -227,28 +245,28 @@ internal class LiveTeacher(
                 prompt = tr("ทิ้งแล้ว • ไม่ได้บันทึก","Discarded without saving")
                 redraw()
             }.apply { setTextColor(CORAL) })
-        }, LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin = dp(5) })
+        }, LinearLayout.LayoutParams(-1,dp(36)).apply { topMargin = dp(3) })
     }
 
     private fun names(height: Int) = col().apply {
-        background = ui.shape(INK,16,LINE)
-        setPadding(dp(9),dp(8),dp(9),dp(8))
+        background = ui.shape(INK,10,LINE)
+        setPadding(dp(5),dp(4),dp(5),dp(4))
         val known = VisionBrain.state?.explicitReview?.samples.orEmpty().map { it.label }
             .distinctBy { it.id to it.state }.sortedBy { it.name(thai) }
-        val names = (suggestions + ReviewImageScan.ovenCorrections + known).distinctBy { it.id to it.state }
-        val title = text(tr("เลือกชื่อ หรือเพิ่มชื่อใหม่","Choose or add a name"),ACCENT,14f)
+        val names = TeachingLabels.options(ReviewImageScan.ovenCorrections + known,suggestions)
+        val title = text(tr("เลือกชื่อ หรือเพิ่มชื่อใหม่","Choose or add a name"),ACCENT,12f)
         addView(row().apply {
             addView(title,LinearLayout.LayoutParams(0,-2,1f))
-            addView(button(tr("ปิด","Close"),0xFF80304A.toInt()) { close() })
+            addView(button(tr("ปิด","Close"),0xFF80304A.toInt()) { close() },dp(50),dp(30))
         })
         fun pick(label: Identity) {
-            chosen = label
-            prompt = tr("ชื่อที่เลือก • ","Selected • ") + label.name(thai)
+            chosen = TeachingLabels.choose(label,chosen)
+            prompt = tr("ชื่อที่เลือก • ","Selected • ") + TeachingLabels.canonicalName(label,thai)
             hideKeyboard()
             redraw()
         }
         fun chooseText() {
-            val match = names.firstOrNull { it.name(thai).equals(typed.trim(),true) }
+            val match = names.firstOrNull { TeachingLabels.canonicalName(it,thai).equals(typed.trim(),true) }
             runCatching { match ?: ReviewImageScan.custom(typed) }.onSuccess(::pick)
                 .onFailure { title.text = tr("กรอกชื่อวัตถุ 1–70 ตัวอักษร","Enter a name of 1–70 characters") }
         }
@@ -260,9 +278,10 @@ internal class LiveTeacher(
             override fun getItemId(position: Int) = position.toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val label = getItem(position)
-                val value = label.name(thai) + if (label.state.isBlank()) "" else " • " + label.state
+                val value = TeachingLabels.optionName(label,thai)
                 return ((convertView as? Button) ?: button("") {}).apply {
                     text = value
+                    layoutParams=android.widget.AbsListView.LayoutParams(-1,dp(34))
                     setOnClickListener { pick(label) }
                 }
             }
@@ -270,7 +289,7 @@ internal class LiveTeacher(
         val list = ListView(context).apply { adapter = matches; dividerHeight = dp(3) }
         fun filter() {
             val query = typed.trim()
-            matches.items = names.filter { it.name(thai).contains(query,ignoreCase = true) }
+            matches.items = names.filter { TeachingLabels.optionName(it,thai).contains(query,ignoreCase = true) }
             matches.notifyDataSetChanged()
             list.setSelection(0)
         }
@@ -282,7 +301,7 @@ internal class LiveTeacher(
             setHintTextColor(SECONDARY)
             background = ui.shape(OverlayPanelViews.INSET,12,LINE)
             setPadding(dp(10),0,dp(8),0)
-            textSize = 15f
+            textSize = 13f
             filters = arrayOf(InputFilter.LengthFilter(70))
             setText(typed)
             imeOptions = EditorInfo.IME_ACTION_DONE
@@ -302,14 +321,14 @@ internal class LiveTeacher(
             cell(field,2f)
             cell(button(tr("ใช้ชื่อ","Use"),PRIMARY) { chooseText() })
             cell(button(tr("กลับ","Back")) { hideKeyboard(); redraw() })
-        },-1,dp(48))
+        },-1,dp(36))
         filter()
-        addView(list,-1,minOf(dp(170),height/3))
+        addView(list,-1,minOf(dp(135),height/4))
     }
 
     fun layout(width: Int, height: Int) {
         if (closed || pending != null) return
-        wide = width >= dp(620)
+        wide = width >= dp(400)
         root.removeAllViews()
         val topEdge = if (dockTop) Gravity.TOP else Gravity.BOTTOM
         val farEdge = if (dockTop) Gravity.BOTTOM else Gravity.TOP
@@ -322,14 +341,14 @@ internal class LiveTeacher(
             surface.contentDescription = tr("พื้นที่สอน AI สด","Live teaching canvas")
             root.addView(surface,-1,-1)
             val edge = if (sample != null) review() else notice()
-            root.addView(edge,FrameLayout.LayoutParams(minOf(width,dp(470)),-2,farEdge or Gravity.CENTER_HORIZONTAL))
+            root.addView(edge,FrameLayout.LayoutParams(minOf(width,dp(if(sample!=null)300 else 290)),-2,farEdge or Gravity.CENTER_HORIZONTAL))
         }
-        root.addView(toolbar(),FrameLayout.LayoutParams(-1,barHeight,topEdge))
+        root.addView(toolbar(),FrameLayout.LayoutParams(barWidth(width),barHeight,topEdge or Gravity.CENTER_HORIZONTAL))
         if (editing) {
             val shield = FrameLayout(context).apply {
                 isClickable = true
-                setBackgroundColor(0x80202036.toInt())
-                addView(names(height),FrameLayout.LayoutParams(minOf(width,dp(460)),-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+                setBackgroundColor(Color.TRANSPARENT)
+                addView(names(height),FrameLayout.LayoutParams(minOf(width,dp(320)),-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL))
             }
             root.addView(shield,-1,-1)
         } else if (busy) {
@@ -408,11 +427,11 @@ internal class LiveTeacher(
                     sample = crop
                     preview = Bitmap.createBitmap(crop.rgb,crop.w,crop.h,Bitmap.Config.ARGB_8888)
                     suggestions = prediction.choices.map { it.label }
-                    chosen = prediction.best ?: suggestions.firstOrNull()
+                    chosen = (prediction.best ?: suggestions.firstOrNull())?.let(TeachingLabels::normalize)
                     prompt = when {
                         chosen == null -> tr("ยังไม่รู้จัก • เลือกแก้ชื่อ","Unknown • edit name")
-                        prediction.best == null -> tr("ไม่แน่ใจ • ","Uncertain • ") + chosen?.name(thai)
-                        else -> tr("AI ทายว่า ","AI suggests ") + prediction.best.name(thai)
+                        prediction.best == null -> tr("ไม่แน่ใจ • ","Uncertain • ") + chosen?.let { TeachingLabels.canonicalName(it,thai) }
+                        else -> tr("AI ทายว่า ","AI suggests ") + TeachingLabels.canonicalName(requireNotNull(chosen),thai)
                     }
                 }.onFailure { prompt = tr("ทายไม่ได้ • ลองปรับกรอบ","Guess failed • adjust the box") }
                 redraw()

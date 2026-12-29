@@ -115,6 +115,18 @@ class FloatingOverlayService : Service() {
     }
     private val panelTitle get() = overlayTitle(preferences.getString("panel_title", null).orEmpty())
     private var titleField: EditText? = null
+    // Page-local scroll state belongs to the mounted view, not to the menu
+    // (which may already have changed when the redraw is requested).
+    private val scrollMemory=mutableMapOf<String,Int>()
+    private var panelScroll:android.widget.ScrollView?=null
+    private var scrollPage:String?=null
+    private fun rememberScroll() {
+        val key=scrollPage
+        val scroll=panelScroll
+        if(key!=null && scroll!=null && scroll.isLaidOut)scrollMemory[key]=scroll.scrollY
+        panelScroll=null
+        scrollPage=null
+    }
     private var params: WindowManager.LayoutParams? = null
     private var geometry: OverlayBounds? = null
     private val displays by lazy { getSystemService(DISPLAY_SERVICE) as DisplayManager }
@@ -467,6 +479,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun resetBindings() {
+        rememberScroll()
         titleField = null
         liveButton = null
         liveDetails = null
@@ -522,11 +535,13 @@ class FloatingOverlayService : Service() {
             live.layout(screenWidth,screenHeight)
             // Only PAN leaves the game touchable. Drawing never forwards or simulates input.
             val height = if (live.panning) min(screenHeight,live.barHeight) else screenHeight
-            val layout = WindowManager.LayoutParams(screenWidth,height,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            val width = if (live.panning) live.barWidth(screenWidth) else screenWidth
+            val layout = WindowManager.LayoutParams(width,height,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 (if (live.typing) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT).apply {
                 title = "WutFlow Floating"
                 gravity = Gravity.TOP or Gravity.LEFT
+                x = (screenWidth-width)/2
                 y = if (live.atTop) 0 else screenHeight-height
             }
             mountWindow(live.root,layout,null)
@@ -1010,6 +1025,9 @@ class FloatingOverlayService : Service() {
                 OverlayTopic.SETTINGS -> buildSettings(content)
             }
         }
+        val page=if(work!=null && work.mode!=HarvestMode.PLANTING) "task:${work.mode}" else
+            "${selected.name}:${menu.editor?.name.orEmpty()}"+
+                (if(menu.editor==OverlayEditor.ROTATION) ":${plantingUi.targetSlot.orEmpty()}" else "")
         return ui.panel(panelTitle, topics, selected, minimize = {
             expanded = false
             menu.dismissEditor()
@@ -1020,7 +1038,8 @@ class FloatingOverlayService : Service() {
                 result = null
                 showOverlay()
             }
-        }, body = content)
+        }, body = content, initialScroll=scrollMemory[page] ?: 0,
+            bindScroll={ scroll -> panelScroll=scroll; scrollPage=page })
     }
 
     private fun disablePerformanceHud(){
