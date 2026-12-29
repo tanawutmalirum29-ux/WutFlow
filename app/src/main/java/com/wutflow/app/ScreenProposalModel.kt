@@ -183,6 +183,7 @@ internal object ScreenProposalModel {
         }
         val roof=BooleanArray(pixels.size)
         val houseRoof=BooleanArray(pixels.size)
+        val shopPink=BooleanArray(pixels.size)
         val cottonBlossom=BooleanArray(pixels.size)
         val pumpkins=BooleanArray(pixels.size)
         val stallWood=BooleanArray(pixels.size)
@@ -202,6 +203,7 @@ internal object ScreenProposalModel {
             val p=pixels[i];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
             val mx=maxOf(r,g,b);val mn=minOf(r,g,b)
             roof[i]=mx<120 && mx-mn<42
+            shopPink[i]=r>=175 && g in 65..205 && b>=g+12 && r-g>=35 && r-b>=25 && b>=90
             houseRoof[i]=r in 125..240 && g>=120 && g>=r*.88 && g<=r*1.15 && g-b>=65 && b<115
             cottonBlossom[i]=r>=208 && g>=190 && b>=145 && r-g<=40 && g-b<=60
             pumpkins[i]=r>=210 && g in 120..205 && r-g>=35 && g-b>=65 && b<=95
@@ -370,6 +372,30 @@ internal object ScreenProposalModel {
                 // Roof may be cropped by the screen top; retain entire visible wall/base.
                 if(c.y<=3)workBox(c.x-.50*c.w,0.0,1.66*c.w,maxOf(c.w.toDouble(),1.72*c.h),ScanHint.DAIRY,frame)else null)
         }.take(20)
+        // Roadside shop: its pink/yellow striped awning is a cheap direct image
+        // proposal even when no complete cow-pen group is in view. Closing only
+        // pink pixels joins its stripes without attaching a nearby golden field.
+        // The signed embedding must still independently verify the exact label.
+        val shopRoofs=components(close(shopPink,5)) + components(close(shopPink,12))
+        val shops=shopRoofs.filter { c -> c.w in 22..250 && c.h in 12..180 &&
+            c.w.toDouble()/c.h in 1.0..2.3 && c.area>=c.w*c.h*.33
+        }.mapNotNull { c ->
+            var pink=0;var yellow=0
+            for(y in c.y until c.y+c.h)for(x in c.x until c.x+c.w){
+                val i=y*W+x;val p=pixels[i];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+                if(shopPink[i])pink++
+                if(r>=170 && g>=145 && g*100>=r*82 && g-b>=50 && b in 45..170)yellow++
+            }
+            val area=c.w*c.h
+            if(pink<area*.12 || yellow<area*.12)return@mapNotNull null
+            val mixed=(pink+yellow).toDouble()/area
+            c to mixed
+        }.sortedByDescending { (c,mixed) -> mixed*c.w*c.h }.flatMap { (c,_) ->
+            listOfNotNull(
+                workBox(c.x-.40*c.w,c.y-.10*c.w,1.50*c.w,1.60*c.w,ScanHint.OBJECT,frame),
+                workBox(c.x-.29*c.w,c.y-.13*c.w,1.39*c.w,1.60*c.w,ScanHint.OBJECT,frame)
+            ).map{it.copy(expectedId="building.shop")}
+        }.distinct().take(8)
         // Farmhouse: large yellow-green sloped roof with pale walls below.
         // Search at startup zoom as well as medium zoom; independently verify
         // the signed farmhouse identity before allowing a map bearing.
@@ -534,7 +560,7 @@ internal object ScreenProposalModel {
         val secondary=selected.mapNotNull { it.getOrNull(1) }
         val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
         val landmarks=buildList {
-            val lists=listOf(CowPenProposals.propose(frame),OrderBoardEvidence.proposals(frame),houses,barns,salads,sushi,silos+clippedSilos,ovens,sugar,popcorn,dairies,
+            val lists=listOf(CowPenProposals.propose(frame),OrderBoardEvidence.proposals(frame),shops,houses,barns,salads,sushi,silos+clippedSilos,ovens,sugar,popcorn,dairies,
                 first.filter { it.hint!=ScanHint.PRODUCT },fieldFirst)
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))
                 for(list in lists)list.getOrNull(i)?.let{add(it)}
