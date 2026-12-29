@@ -123,7 +123,7 @@ internal object ScreenProposalModel {
     }
     /** Density of green/yellow corn leaves, separate from dense golden wheat.
      * Integral image keeps a 13x13 neighborhood test linear in frame size. */
-    private fun dense(mask:BooleanArray,radius:Int=6):BooleanArray {
+    private fun dense(mask:BooleanArray,radius:Int=6,percent:Int=20):BooleanArray {
         val stride=W+1;val sums=IntArray(stride*(H+1))
         for(y in 0 until H){
             var row=0
@@ -137,7 +137,7 @@ internal object ScreenProposalModel {
             val l=maxOf(0,x-radius);val r=minOf(W,x+radius+1)
             val t=maxOf(0,y-radius);val b=minOf(H,y+radius+1)
             val total=sums[b*stride+r]-sums[b*stride+l]-sums[t*stride+r]+sums[t*stride+l]
-            total*5>=(r-l)*(b-t)
+            total*100>=(r-l)*(b-t)*percent
         }
     }
     private fun shrink(mask:BooleanArray,radius:Int)=morph(mask,radius,true)
@@ -166,6 +166,10 @@ internal object ScreenProposalModel {
             frame.rgb[y*frame.w+x]
         }
         val roof=BooleanArray(pixels.size)
+        val houseRoof=BooleanArray(pixels.size)
+        val cottonBlossom=BooleanArray(pixels.size)
+        val pumpkins=BooleanArray(pixels.size)
+        val stallWood=BooleanArray(pixels.size)
         val badges=BooleanArray(pixels.size)
         val blue=BooleanArray(pixels.size)
         val gray=BooleanArray(pixels.size)
@@ -182,6 +186,10 @@ internal object ScreenProposalModel {
             val p=pixels[i];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
             val mx=maxOf(r,g,b);val mn=minOf(r,g,b)
             roof[i]=mx<120 && mx-mn<42
+            houseRoof[i]=r in 125..240 && g>=120 && g>=r*.88 && g<=r*1.15 && g-b>=65 && b<115
+            cottonBlossom[i]=r>=208 && g>=190 && b>=145 && r-g<=40 && g-b<=60
+            pumpkins[i]=r>=210 && g in 120..205 && r-g>=35 && g-b>=65 && b<=95
+            stallWood[i]=r in 105..215 && g in 50..155 && r-g>=34 && g-b>=15 && b<=105
             darkSilo[i]=mx<100 && mx-mn<30
             redShaft[i]=r>110 && r>g*1.45 && r>b*1.35 && g<130 && b<130
             soilField[i]=r in 130..217 && g in 48..129 && r-g>=62 && g-b>=30 && b<=85
@@ -288,9 +296,50 @@ internal object ScreenProposalModel {
                 // Close/partially obscured views may hide the wooden base behind UI.
                 if(c.w>90 || c.h>90)workBox(c.x-.05*c.w,c.y-.03*c.h,1.20*c.w,1.20*c.h,ScanHint.POPCORN,frame)else null)
         }
+        // The salad bar has a connected wooden counter and upright rack.
+        // Keep the nearby bench and red/orange crops out of the crop.
+        val salads=components(close(stallWood,1)).filter { c ->
+            c.w in 30..145 && c.h in 28..155 && c.w.toDouble()/c.h in .65..1.75 &&
+                c.area>=c.w*c.h*.20 && c.area<=c.w*c.h*.65
+        }.sortedByDescending{it.area}.take(14).flatMap { c ->
+            listOfNotNull(
+                workBox(c.x-.04*c.w,c.y-.035*c.h,1.08*c.w,1.08*c.h,ScanHint.OBJECT,frame),
+                workBox(c.x-.07*c.w,c.y-.065*c.h,1.14*c.w,1.14*c.h,ScanHint.OBJECT,frame),
+                // A nearby bench can join the oak pixels after compression.
+                if(c.h>c.w*1.10)workBox(c.x+.02*c.w,c.y+.05*c.h,.96*c.w,.72*c.h,ScanHint.OBJECT,frame)else null,
+                if(c.h>c.w*1.10)workBox(c.x-.04*c.w,c.y+.04*c.h,1.03*c.w,.79*c.h,ScanHint.OBJECT,frame)else null,
+                // Visible rack and counter remain distinctive when the
+                // lower stool is obscured by a moving game badge.
+                workBox(c.x-.13*c.w,c.y+.03*c.h,1.11*c.w,minOf(c.h*.86,c.w*.76),ScanHint.OBJECT,frame),
+                workBox(c.x-.15*c.w,c.y-.035*c.h,1.12*c.w,minOf(c.h*1.0,c.w*.90),ScanHint.OBJECT,frame)
+            ).map { it.copy(expectedId="machine.salad_bar") }
+        }.take(32)
+        val warmRoofs=components(close(dairyRoof,2))
+        // Sushi bar: terracotta canopy over a dark countertop. Unlike the
+        // dairy's pale walls, dark steel surrounds the work surface.
+        val sushi=warmRoofs.filter{c->
+            c.w in 22..160 && c.h in 15..155 && c.w.toDouble()/c.h in .62..2.8 &&
+                c.area>=c.w*c.h*.20
+        }.sortedByDescending{it.area}.take(20).flatMap{c->
+            val l=maxOf(0,c.x-(c.w*.25).roundToInt())
+            val r=minOf(W,c.x+(c.w*1.35).roundToInt())
+            val bottom=minOf(H,c.y+maxOf(c.h,(c.w*1.40).roundToInt()))
+            var dark=0;var total=0
+            for(y in minOf(bottom,c.y+(c.w*.30).roundToInt()) until bottom)for(x in l until r){
+                val p=pixels[y*W+x];val red=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+                total++;if(maxOf(red,g,b)<140 && maxOf(red,g,b)-minOf(red,g,b)<40)dark++
+            }
+            if(total==0 || dark<total*.065)return@flatMap emptyList()
+            listOfNotNull(
+                if(c.h>c.w*1.10)workBox(c.x-.29*c.w,c.y-.035*c.w,1.76*c.w,1.14*c.h,ScanHint.OBJECT,frame)else null,
+                workBox(c.x-.15*c.w,c.y-.11*c.w,1.59*c.w,1.48*c.w,ScanHint.OBJECT,frame),
+                workBox(c.x-.10*c.w,c.y-.19*c.w,1.53*c.w,1.42*c.w,ScanHint.OBJECT,frame),
+                workBox(c.x-.18*c.w,c.y-.045*c.w,1.63*c.w,1.41*c.w,ScanHint.OBJECT,frame)
+            ).map{it.copy(expectedId="machine.sushi_bar")}
+        }.take(24)
         // Both orientations of the dairy have the terracotta roof and pale
         // walls below. Use whole-building proposals in both directions.
-        val dairies=components(close(dairyRoof,2)).flatMap { c ->
+        val dairies=warmRoofs.flatMap { c ->
             if(c.w !in 28..240 || c.h !in 15..155 || c.area<c.w*c.h*.23)return@flatMap emptyList()
             var paleWall=0;var total=0
             for(y in c.y+c.h until minOf(H,c.y+c.h+(c.h*1.2).roundToInt()))
@@ -305,6 +354,29 @@ internal object ScreenProposalModel {
                 // Roof may be cropped by the screen top; retain entire visible wall/base.
                 if(c.y<=3)workBox(c.x-.50*c.w,0.0,1.66*c.w,maxOf(c.w.toDouble(),1.72*c.h),ScanHint.DAIRY,frame)else null)
         }.take(20)
+        // Farmhouse: large yellow-green sloped roof with pale walls below.
+        // Search at startup zoom as well as medium zoom; independently verify
+        // the signed farmhouse identity before allowing a map bearing.
+        val houses=components(close(houseRoof,2)).filter { c ->
+            c.w in 50..310 && c.h in 28..200 &&
+                c.w.toDouble()/c.h in 1.15..2.35 && c.area>=c.w*c.h*.32
+        }.sortedByDescending { it.area }.take(6).flatMap { c ->
+            val bottom=minOf(H,c.y+(c.w*1.23).roundToInt())
+            val left=maxOf(0,c.x-(c.w*.12).roundToInt())
+            val right=minOf(W,c.x+c.w+(c.w*.12).roundToInt())
+            var paleWall=0;var total=0
+            for(y in minOf(bottom,c.y+(c.h*.75).roundToInt()) until bottom)
+                for(x in left until right) {
+                    val p=pixels[y*W+x];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+                    total++
+                    if(r>165 && g>155 && b>135 && r-g<38 && g-b<42)paleWall++
+                }
+            if(total==0 || paleWall<total*.10)return@flatMap emptyList()
+            listOfNotNull(
+                workBox(c.x-.10*c.w,c.y-.015*c.w,1.23*c.w,1.15*c.w,ScanHint.OBJECT,frame),
+                workBox(c.x-.13*c.w,c.y-.025*c.w,1.30*c.w,1.23*c.w,ScanHint.OBJECT,frame)
+            ).map { it.copy(expectedId="building.farmhouse") }
+        }.take(8)
         // The user's full red barn is much larger than a chicken-house
         // roof or generic foreground component at close zoom. Find the
         // charcoal roof together with its red body and white trim. These
@@ -406,6 +478,22 @@ internal object ScreenProposalModel {
                 }
             }.distinct()
         }
+        // Sparse cotton blossoms or separate orange pumpkins belong to a
+        // single planted bed. Group spatially dense positive pixels first,
+        // then verify the complete crop with its signed visual embedding.
+        fun wholeRipe(mask:BooleanArray,id:String,radius:Int,percent:Int):List<ScanBox>{
+            return components(close(dense(mask,radius,percent),2)).filter { c ->
+                c.w in 40..345 && c.h in 25..215 && c.w.toDouble()/c.h in 1.35..3.30 &&
+                    c.area>=c.w*c.h*.40
+            }.sortedByDescending{it.area}.take(8).flatMap { c ->
+                listOfNotNull(
+                    workBox(c.x-.022*c.w,c.y-.025*c.h,1.045*c.w,1.12*c.h,ScanHint.FIELD,frame),
+                    workBox(c.x+.015*c.w,c.y+.025*c.h,.97*c.w,1.02*c.h,ScanHint.FIELD,frame)
+                ).map{it.copy(expectedId=id)}
+            }.take(12)
+        }
+        val cotton=wholeRipe(cottonBlossom,"crop.cotton",7,5)+wholeRipe(cottonBlossom,"crop.cotton",9,4)
+        val pumpkin=wholeRipe(pumpkins,"crop.pumpkin",7,8)
         val soil=fields(soilField,"crop.field_empty")
         val wheat=fields(wheatField,"crop.wheat")
         val tomato=fields(tomatoField,"crop.tomato")
@@ -415,8 +503,8 @@ internal object ScreenProposalModel {
         val uniqueSoil=mutableListOf<ScanBox>()
         for(b in soil)if(uniqueSoil.none{it.sameObject(b)})uniqueSoil+=b
         val fieldFirst=buildList {
-            addAll(uniqueSoil)
-            val lists=listOf(wheat,tomato,corn,soil.filter{it !in uniqueSoil})
+            addAll(cotton.take(1));addAll(pumpkin.take(1));addAll(uniqueSoil)
+            val lists=listOf(cotton.drop(1),pumpkin.drop(1),wheat,tomato,corn,soil.filter{it !in uniqueSoil})
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))for(list in lists)list.getOrNull(i)?.let{add(it)}
         }.take(40)
         // Broad color-separated components provide proposals for other known types
@@ -430,7 +518,7 @@ internal object ScreenProposalModel {
         val secondary=selected.mapNotNull { it.getOrNull(1) }
         val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
         val landmarks=buildList {
-            val lists=listOf(CowPenProposals.propose(frame),OrderBoardEvidence.proposals(frame),barns,silos+clippedSilos,ovens,sugar,popcorn,dairies,
+            val lists=listOf(CowPenProposals.propose(frame),OrderBoardEvidence.proposals(frame),houses,barns,salads,sushi,silos+clippedSilos,ovens,sugar,popcorn,dairies,
                 first.filter { it.hint!=ScanHint.PRODUCT },fieldFirst)
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))
                 for(list in lists)list.getOrNull(i)?.let{add(it)}

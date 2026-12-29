@@ -20,7 +20,7 @@ internal object ScanEvidencePolicy {
         if(best.id==OrderBoardEvidence.ID && box.hint !in setOf(ScanHint.BOARD,ScanHint.LAYOUT))return null
         if(box.hint==ScanHint.BAKERY && best.id!="machine.bakery")return null
         if(box.hint==ScanHint.SILO && best.id!="building.silo")return null
-        if(box.hint==ScanHint.OBJECT && box.expectedId=="building.barn" && best.id!="building.barn")return null
+        if(box.hint==ScanHint.OBJECT && box.expectedId in setOf("building.barn","building.farmhouse","machine.salad_bar","machine.sushi_bar") && best.id!=box.expectedId)return null
         if(box.hint==ScanHint.SUGAR && best.id!="machine.sugar_mill")return null
         if(box.hint==ScanHint.POPCORN && best.id!="machine.popcorn_pot")return null
         if(box.hint==ScanHint.DAIRY && best.id!="machine.dairy")return null
@@ -40,6 +40,8 @@ internal object ScanEvidencePolicy {
             (box.hint==ScanHint.FIELD && box.expectedId==best.id)
         val wellSeparated=runnerUp!=null && result.choices.firstOrNull()?.label?.id==best.id &&
             candidate.cosine-runnerUp.cosine>=maxOf(if(box.hint==ScanHint.LAYOUT && box.strongLayout) .07 else .10,thresholds.margin)
+        if(best.id in setOf("crop.cotton","crop.pumpkin") && !(box.hint==ScanHint.FIELD && box.expectedId==best.id || box.hint==ScanHint.LAYOUT && box.strongLayout && box.expectedId=="crop.*"))return null
+        if(best.id in setOf("building.farmhouse","machine.sushi_bar") && (!wellSeparated || box.expectedId!=best.id))return null
         if(best.id==BakeryEvidence.ID && (!independent || !wellSeparated))return null
         val floor=when {
             best.category=="review" -> .93

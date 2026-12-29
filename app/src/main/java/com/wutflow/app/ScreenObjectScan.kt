@@ -118,6 +118,23 @@ internal class ScreenObjectScan(
                 }
             }.distinct()
         }
+        private fun directKey(b:ScanBox):String? = when(b.hint) {
+            ScanHint.NONE,ScanHint.PRODUCT,ScanHint.LAYOUT -> null
+            ScanHint.OBJECT -> b.expectedId
+            else -> b.expectedId ?: b.hint.name
+        }
+        // First distinct visual object per location/identity, then close variants.
+        // All candidates remain available; no recognition timeout or hard cap added.
+        internal fun prioritizeVisual(boxes:List<ScanBox>):List<ScanBox> {
+            val primary=mutableListOf<ScanBox>();val retry=mutableListOf<ScanBox>();val generic=mutableListOf<ScanBox>()
+            for(b in boxes){
+                val key=directKey(b)
+                if(key==null)generic+=b
+                else if(primary.any{directKey(it)==key && it.iou(b)>=.60})retry+=b
+                else primary+=b
+            }
+            return primary+retry+generic
+        }
         /** Interleave size bands so small products and large pens receive work;
          * include the right/bottom edges instead of assuming a fixed grid. */
         internal fun windows(width: Int,height: Int): List<ScanBox> {
@@ -384,7 +401,7 @@ internal class ScreenObjectScan(
         onTracked(annotate(visual,false))
         if(scene.size!=samples.size || moved || pan!=null || wasMoving) {
             scene=samples
-            val shapes = propose(frame)
+            val shapes = prioritizeVisual(propose(frame))
             stillFrames = 0
             refinements = if (template()!=null) refine(shapes,width,height) else emptyList()
             carry=emptyList();pending.clear();pending.addAll(shapes);pending.addAll(queue)
@@ -400,7 +417,7 @@ internal class ScreenObjectScan(
             val affected=queue.filter { b -> changed.any { it.overlaps(b) } }
             val first=affected.take(maxChecks/2)
             val rest=pending.toList()
-            pending.clear();pending.addAll(propose(frame).filter { b -> changed.any { it.overlaps(b) } })
+            pending.clear();pending.addAll(prioritizeVisual(propose(frame).filter { b -> changed.any { it.overlaps(b) } }))
             pending.addAll(first);pending.addAll(rest);pending.addAll(affected)
         }
         if(lastMask!=mask) lastMask?.let { old -> pending.addAll(queue.filter { old.overlaps(it) }) }
@@ -418,10 +435,10 @@ internal class ScreenObjectScan(
             // During camera navigation a guessed layout box cannot become an
             // anchor. Give independent shape proposals near the predicted landmarks
             // a chance before scanning background products and generic windows.
-            if (!annotationsVisible) {
+            if (registration?.stable!=true) {
                 val landmarks = hints.filter { it.expectedId != "crop.*" }
                 pending.addAll(rest.filter { b ->
-                    b.hint !in setOf(ScanHint.LAYOUT, ScanHint.PRODUCT, ScanHint.NONE, ScanHint.FIELD) &&
+                    directKey(b)!=null && b.hint!=ScanHint.FIELD &&
                         landmarks.any { b.iou(it) > .17 }
                 }.take(24))
             }
@@ -442,6 +459,14 @@ internal class ScreenObjectScan(
             !freshPen && it.match.box.sameObject(b) && compatible &&
                 (b.hint !in setOf(ScanHint.COW,ScanHint.COOP) || closePen) && !(b.hint in setOf(ScanHint.BOARD,ScanHint.COW,ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) &&
                 it.match.box.hint!=b.hint)
+        }
+        val eligible=carry.filter{b->mask?.overlaps(b)!=true && !covered(b) && b !in boxes}
+        // Prioritize newly located full visual landmarks and fields before stale
+        // sliding windows, but keep every carried candidate for later.
+        val visualPending=pending.filter{directKey(it)!=null && !covered(it) && mask?.overlaps(it)!=true}
+        for(b in prioritizeVisual(eligible.filter{directKey(it)!=null}+visualPending).distinct()){
+            if(boxes.size>=budget)break
+            if(b !in boxes && detail(sample(frame,b))>=35){boxes+=b;pending.remove(b)}
         }
         for (b in carry) {
             if(mask?.overlaps(b)!=true && !covered(b) && b !in boxes) {

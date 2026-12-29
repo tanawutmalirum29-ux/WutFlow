@@ -60,7 +60,13 @@ internal class ScreenInferencePool(private val primary:Embedder,desired:Int,budg
         fun classifyOne(i:Int):T? {
             val box=boxes[i]
             if(!box.fits(frame.w,frame.h))return null
-            val pixels=IntArray(box.w*box.h) { j -> frame.rgb[(box.y+j/box.w)*frame.w+box.x+j%box.w] and 0xffffff }
+            // Row copies avoid a divide/modulo for every crop pixel.
+            val pixels=IntArray(box.w*box.h)
+            for(y in 0 until box.h){
+                val from=(box.y+y)*frame.w+box.x
+                frame.rgb.copyInto(pixels,y*box.w,from,from+box.w)
+            }
+            for(j in pixels.indices)pixels[j]=pixels[j] and 0xffffff
             val key=PixelVectorCache.Key(box.w,box.h,pixels)
             val vector=cache.get(key) ?: engines[i].extract(frame,box.crop()).also { cache.put(key,it) }
             return interpret(box,vector)
