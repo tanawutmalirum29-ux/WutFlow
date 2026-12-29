@@ -45,6 +45,37 @@ internal object FarmCamera {
         return a
     }
 
+    /** The board is stationary even when its truck leaves. A complete
+     * current board gives a particularly useful direction before zooming.
+     * Check the visible gold/paper frame and every plausible scale in a
+     * conservative envelope; do not turn an estimated size into a map lock. */
+    fun reliableBoardDirection(t: FarmLayoutTemplate, seen: List<ScanMatch>, f: HarvestFrame,
+                               mask: ScanBox?, target: LayoutPoint, goal: CameraGoal?): Boolean {
+        goal ?: return false
+        val mark = t.points.singleOrNull { it.id == OrderBoardEvidence.ID && !it.field } ?: return false
+        val hit = seen.singleOrNull { it.label.id == mark.id } ?: return false
+        val b = hit.box
+        if (hit.score < .90 || b.hint == ScanHint.LAYOUT || !b.fits(f.w,f.h) ||
+            b.x < 2 || b.y < 2 || b.right > f.w-2 || b.bottom > f.h-2 ||
+            mask?.overlaps(b) == true || !OrderBoardEvidence.visible(f,b)) return false
+        val sw = b.w / mark.w
+        val sh = b.h / mark.h
+        if (sw / sh !in .65..1.55) return false
+        val distance = hypot(goal.dx,goal.dy)
+        if (distance < f.h*.115) return false
+        val scales = listOf(minOf(sw,sh)*.75,maxOf(sw,sh)*1.25)
+        // Allow the center of a locally measured board to move slightly
+        // within its crop; direction must still agree at both scale extremes.
+        return scales.all { scale ->
+            listOf(-.10,.10).all { ox -> listOf(-.10,.10).all { oy ->
+                val dx = b.x + b.w*.5 + ox*scale + (target.x-mark.x)*scale - f.w*.5
+                val dy = b.y + b.h*.5 + oy*scale + (target.y-mark.y)*scale - f.h*.48
+                val d = hypot(dx,dy)
+                d >= f.h*.115 && dx*goal.dx + dy*goal.dy >= .90*d*distance
+            } }
+        }
+    }
+
     /** Repeated animal pens or measured beds can tell how far we are zoomed
      * even when their slot is not known. This returns no x/y coordinates. */
     fun sceneScale(t: FarmLayoutTemplate, seen: List<ScanMatch>, f: HarvestFrame): Double? {

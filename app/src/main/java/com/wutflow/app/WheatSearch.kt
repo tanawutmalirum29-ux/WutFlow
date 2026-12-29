@@ -39,6 +39,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
     private var lastZoomScale = 0.0
     private var heldBearing: LayoutFit? = null
     private var bearingFrames = 0
+    private var boardSighted = false
     val expectedDrag get()=pending?.delta
     private var stationary=0
     private var probes=0
@@ -61,7 +62,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         if(picker!=null){
             menuClearFrames=0
             pending?.let{avoid+=CameraPanSafety.failedStart(f,it.start)}
-            pending=null;stationary=0;progressFrom=null;heldBearing=null;bearingFrames=0
+            pending=null;stationary=0;progressFrom=null;heldBearing=null;bearingFrames=0;boardSighted=false
             recoveryZoom=null;unlocatedFrame=null;unlocatedVotes=0
             if(dismissals>0 && menuWait++<3)
                 return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PICKER)
@@ -102,6 +103,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 progressFrom=previous.goal
                 heldBearing=null
                 bearingFrames=0
+                boardSighted=false
                 pending=null;stationary=0;failedPans=0;avoid.clear()
             }
         }
@@ -139,7 +141,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 if(pinch!=null) {
                     recoveryZooms++
                     recoveryZoom=RecoveryZoom(f,pinch)
-                    registration=null;heldBearing=null;bearingFrames=0;progressFrom=null
+                    registration=null;heldBearing=null;bearingFrames=0;boardSighted=false;progressFrom=null
                     unlocatedFrame=null;unlocatedVotes=0;avoid.clear()
                     return inspect(Status.ZOOM_OUT).copy(step=WheatMapNavigator.Step.Zoom(pinch))
                 }
@@ -196,7 +198,18 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             bearingFrames+1 else if (hint==null) 0 else 1
         heldBearing=hint
         if (fit!=null) missed=0 else missed++
-        if (scale != null && zooms < 2 && !PlantingVision.covered(f)) {
+        // A unique fixed order board establishes a reliable bearing even
+        // at a close zoom, but it never establishes the selected bed. Prefer
+        // two agreeing board sightings and a verified lawn drag over pinching
+        // away the only landmark. All existing pending-motion checks apply.
+        val boardDirection = fit == null && probes < 4 && !PlantingVision.covered(f) &&
+            FarmCamera.reliableBoardDirection(template,seen,f,controls,target,goal)
+        val boardAgrees = boardDirection && boardSighted && bearingFrames >= 2
+        boardSighted = boardDirection
+        if (boardDirection && !boardAgrees) return inspect(Status.LANDMARKS)
+        val boardPan = if (boardDirection) WheatMapNavigator.explore(f,controls,template,target,
+            matches,beds,probes,avoid) as? WheatMapNavigator.Step.Pan else null
+        if (boardPan == null && scale != null && zooms < 2 && !PlantingVision.covered(f)) {
             val zoom = when {
                 scale > f.h*.49 || fit==null && scale > f.h*.32 -> false
                 fit!=null && scale < maxOf(48.0,f.h*.125) && goal!=null && goal.remaining < 1.45 -> true
@@ -219,6 +232,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                     zoomFrames=0
                     lastZoomScale=0.0
                     heldBearing=null
+                    boardSighted=false
                     registration=null
                     progressFrom=null
                     avoid.clear()
@@ -249,9 +263,9 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                     m.box.sameObject(choice.field.bounds()))
             }
         }
-        var step=WheatMapNavigator.decide(f,controls,target,fit,choices,matches,visible,
+        var step=boardPan ?: WheatMapNavigator.decide(f,controls,target,fit,choices,matches,visible,
             avoid+CameraPanSafety.mappedObstacles(template,fit,f))
-        if(fit==null && missed>=4 && bearingFrames>=2 && seen.isNotEmpty()){
+        if(boardPan==null && fit==null && missed>=4 && bearingFrames>=2 && seen.isNotEmpty()){
             step=WheatMapNavigator.explore(f,controls,template,target,matches,beds,probes,avoid)
         }
         val status=when(step){
@@ -276,7 +290,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 if(step.searching){probes++;Status.SEARCH_PAN}else Status.TARGET_PAN
             }
         }
-        return Reading(step,status,seen.filter{it.label.category!="crop"},visible,selected,fit?.anchors?:0,motion,
+        return Reading(step,status,seen.filter{it.label.category!="crop"},visible,selected,hint?.anchors?:0,motion,
             projected.takeIf{selected==null && status==Status.UNREADABLE},goal)
     }
 

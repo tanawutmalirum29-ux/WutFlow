@@ -66,7 +66,14 @@ internal object CameraPanSafety {
             val p=OverlayPoint(b.x+b.w/2,b.y+b.h/2)
             if(!VisibleWheatVision.inside(f,p,b.w,b.h,mask) || !PlantVision.selected(f,p,b.w,b.h))continue
             if(!VisibleWheatVision.pickerSoil(f,p,b.w,b.h))continue
-            val seed=PlantVision.verifiedWheatSeed(f,p) ?: continue
+            // Pages after the first have no wheat icon. An independently
+            // verified highlighted tile plus the real page controls still
+            // means camera gestures would be consumed by the seed menu.
+            val seed=PlantVision.verifiedWheatSeed(f,p)
+            if(seed==null) {
+                SeedMenuPager.controls(f,p,b.w,mask)?.let{return it.area}
+                continue
+            }
             // The picker fans away from the selected tile; cover its full
             // control area and the field itself, not just a single icon.
             val l=(minOf(seed.x,p.x)-f.w*.31).roundToInt().coerceAtLeast(0)

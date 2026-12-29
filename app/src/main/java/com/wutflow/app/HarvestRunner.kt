@@ -513,6 +513,23 @@ internal class HarvestRunner(
         tick()
     }
 
+    private fun dispatchSeedPage(step:PlantingVisit.Step.ChangeSeedPage,fw:Int,fh:Int,dw:Int,dh:Int) {
+        val path=screenPath(listOf(step.point),fw,fh,dw,dh)
+        if(path.size!=1 || path.any{it.x !in 1 until dw || it.y !in 1 until dh})return end(changed)
+        if(waitForControls(listOf(path)))return
+        main.removeCallbacks(timeout);main.postDelayed(timeout,4500)
+        FloatingOverlayService.wheatProgress(request,tr("ย้อนหน้าเมล็ด","Previous seed page"))
+        if(request.record)request.trace.event("seed_page_back",request.plotNumber,pathTrace(path,dw,dh).put("from",step.from))
+        FloatingOverlayService.suspendPerformanceGesture(request,path)
+        if(!valid() || !HarvestAccess.perform(path,durationMs=80L){ok->
+            if(request.record)request.trace.event("gesture_result",request.plotNumber,JSONObject().put("action","seed_page_back").put("ok",ok))
+            FloatingOverlayService.restorePerformance(request)
+            if(valid()) {
+                if(ok)next(380) else end(tr("เปลี่ยนหน้าเมล็ดไม่ได้","Seed page change cancelled"))
+            }
+        })end(lost)
+    }
+
     private fun dispatchVisible(points:List<OverlayPoint>,sowing:Boolean,fw:Int,fh:Int,dw:Int,dh:Int){
         val tap=points.size==1
         val path = screenPath(points,fw,fh,dw,dh)
@@ -668,6 +685,10 @@ internal class HarvestRunner(
                         }
                     }
                     PlantingVisit.Step.Again -> next(230)
+                    is PlantingVisit.Step.ChangeSeedPage -> {
+                        if(SystemClock.elapsedRealtime()-taken>1100L)stale()
+                        else dispatchSeedPage(step,fw,fh,dw,dh)
+                    }
                     is PlantingVisit.Step.End -> finish(step)
                     is PlantingVisit.Step.Open, is PlantingVisit.Step.Drag -> {
                         val drag = step as? PlantingVisit.Step.Drag
