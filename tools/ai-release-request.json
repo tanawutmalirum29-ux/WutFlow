@@ -1,9 +1,9 @@
 {
-  "version": "1.6.7",
-  "base_version": "1.6.6",
+  "version": "1.6.8",
+  "base_version": "1.6.7",
   "min_app_version_code": 34,
-  "database_version": "1.6.7",
+  "database_version": "1.6.8",
   "reviewed": [
-    "ripe-sugarcane.wfai"
+    "cloudy-soybean-sugarcane.wfai"
   ]
 }
