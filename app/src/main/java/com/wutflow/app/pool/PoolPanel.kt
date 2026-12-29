@@ -76,6 +76,7 @@ private class Diagram(context: Context,private val balls: List<Ball>,private val
         super.onDraw(canvas)
         val scale=minOf(width/2f,height.toFloat())*.91f
         canvas.translate(width/2f-scale,height/2f-scale*.5f)
+        canvas.save()
         canvas.scale(scale,scale)
         paint.color=0xff116968.toInt()
         canvas.drawRect(0f,0f,2f,1f,paint)
@@ -91,13 +92,32 @@ private class Diagram(context: Context,private val balls: List<Ball>,private val
             }
         }
         run?.let { path(it.forecast,OverlayPanelViews.ACCENT,.016f); path(it.observed,Color.CYAN,.007f) }
-        paint.textSize=.049f
+        // Draw text in device pixels. Very small font sizes under the table
+        // transform can collapse the two digits of 10–15 onto each other.
+        canvas.restore()
+        val palette=intArrayOf(0xffffff,0xffcf47,0x559fff,0xf75454,0xb07df3,
+            0xff822e,0x55d585,0x97362b,0x10111a)
+        paint.textSize=maxOf(10*resources.displayMetrics.density,.056f*scale)
         paint.textAlign=Paint.Align.CENTER
+        paint.isFakeBoldText=true
         for (b in balls) {
-            paint.color=when (b.id) { 0 -> Color.WHITE; 8 -> Color.BLACK; else -> OverlayPanelViews.GOLD }
-            canvas.drawCircle(b.p.x.toFloat(),b.p.y.toFloat(),b.radius.toFloat(),paint)
+            val color=palette[if (b.id>8) b.id-8 else b.id] or Color.BLACK
+            val x=b.p.x.toFloat()*scale
+            val y=b.p.y.toFloat()*scale
+            val radius=b.radius.toFloat()*scale
+            paint.color=if (b.id>8) Color.WHITE else color
+            canvas.drawCircle(x,y,radius,paint)
+            if (b.id>8) {
+                canvas.save()
+                canvas.clipRect(x-radius,y-radius*.43f,x+radius,y+radius*.43f)
+                paint.color=color
+                canvas.drawCircle(x,y,radius,paint)
+                canvas.restore()
+            }
+            val label=when (b.id) { 0 -> "ขาว"; else -> b.id.toString() }
+            val baseline=if (y>paint.textSize+radius) y-radius-3f else y+radius+paint.textSize
             paint.color=Color.WHITE
-            canvas.drawText(b.id.toString(),b.p.x.toFloat(),b.p.y.toFloat()-.037f,paint)
+            canvas.drawText(label,x,baseline,paint)
         }
     }
 }

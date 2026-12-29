@@ -30,10 +30,13 @@ jobs:
         include:
           - suite: profiles
             api: 35
-            cases: generalProfiles profileTransfer poolSwitchAndRecovery
+            cases: generalProfiles profileTransfer
           - suite: overlay
             api: 35
-            cases: overlayPortraitLandscape poolObservation
+            cases: overlayPortraitLandscape
+          - suite: pool
+            api: 35
+            cases: poolSwitchAndRecovery poolObservation
           - suite: capture
             api: 35
             cases: captureWithoutOverlay flowStudioOpens recordingWithGuides
@@ -44,6 +47,7 @@ jobs:
             api: 28
             cases: recordingWithGuides
     env:
+      DEVICE_SUITE: ${{ matrix.suite }}
       API: ${{ matrix.api }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

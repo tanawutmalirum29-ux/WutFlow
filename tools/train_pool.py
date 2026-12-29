@@ -28,24 +28,33 @@ def verify(raw, digest):
         raise ValueError('pool digest or length')
     payload = json.loads(raw)
     if 'settings' in payload:
-        if (payload.get('schema') != 1 or payload['settings'] != {'game_id': 'pool', 'mode': 'POOL_REPLAY'}
+        if (set(payload) != {'schema', 'settings', 'events', 'recording_offset_ms', 'dropped_events'}
+                or payload['recording_offset_ms'] != 0 or payload['schema'] != 1
+                or payload['settings'] != {'game_id': 'pool', 'mode': 'POOL_REPLAY'}
                 or payload.get('dropped_events') != 0 or len(raw) > 220*1024
-                or any(e.get('type') != 'pool_replay' or e.get('plot') is not None for e in payload['events'])):
+                or not isinstance(payload['events'], list)
+                or any(not isinstance(e, dict) or set(e) != {'type', 'plot', 'data', 't_ms'}
+                       or e['type'] != 'pool_replay' or e['plot'] is not None or e['t_ms'] != i*1500
+                       for i, e in enumerate(payload['events']))):
             raise ValueError('not a complete WP trace')
         payload = dict(game_id='pool', schema=1, confirmed=True, records=[e['data'] for e in payload['events']])
     # The original video receiver is shared and intentionally game agnostic.
     # Strictly validate WP schema on the curator machine before reading paths.
-    subprocess.run(['node', '--input-type=module', '-e',
+    checked = subprocess.run(['node', '--input-type=module', '-e',
                     'import {validatePool} from "./validate_pool.mjs";'
                     'import {readFileSync} from "node:fs"; validatePool(readFileSync(0));'],
                    input=json.dumps(payload, allow_nan=False, separators=(',', ':')).encode(),
-                   cwd=ROOT/'tools', timeout=15, check=True, capture_output=True)
+                   cwd=ROOT/'tools', timeout=15, check=False, capture_output=True)
+    if checked.returncode:
+        raise ValueError('invalid WP records')
     return payload
 
 
-def download(tag, folder):
+def download(tag, folder, trace_sha=None):
     if not re.fullmatch(r'recordings-\d{4}-(0[1-9]|1[0-2])', tag):
         raise ValueError('expected recordings-YYYY-MM')
+    if trace_sha and not re.fullmatch('[a-f0-9]{64}', trace_sha):
+        raise ValueError('expected full SHA-256')
     private_repo()
     release = json.loads(gh('api', f'repos/{REPO}/releases/tags/{tag}').stdout)
     assets = gh('api', '--paginate', f"repos/{REPO}/releases/{release['id']}/assets?per_page=100",
@@ -54,25 +63,34 @@ def download(tag, folder):
     for line in assets:
         asset = json.loads(line)
         match = re.fullmatch(r'WutFlow-[0-9a-f]{32}-([0-9a-f]{16})[.]json', asset['name'])
-        if not match or asset['size'] > 220*1024:
+        if not match or asset['size'] > 220*1024 or (trace_sha and not trace_sha.startswith(match[1])):
             continue
         data = subprocess.run(['gh', 'api', '-H', 'Accept: application/octet-stream',
                                f"repos/{REPO}/releases/assets/{int(asset['id'])}"],
                               capture_output=True, timeout=60, check=True).stdout
         digest = hashlib.sha256(data).hexdigest()
-        if not digest.startswith(match[1]) or asset.get('digest') not in (None, 'sha256:'+digest):
+        if ((trace_sha and digest != trace_sha) or not digest.startswith(match[1])
+                or asset.get('digest') not in (None, 'sha256:'+digest)):
             raise ValueError('sidecar checksum')
-        if json.loads(data).get('settings', {}).get('game_id') != 'pool':
+        header = json.loads(data)
+        if not isinstance(header.get('settings'), dict) or header['settings'].get('game_id') != 'pool':
             continue
         verify(data, digest)
-        (folder/('pool-'+digest+'.json')).write_bytes(data)
+        target = folder/('pool-'+digest+'.json')
+        if not target.exists():
+            with target.open('xb') as stored:
+                stored.write(data)
+        elif target.is_symlink() or target.read_bytes() != data:
+            raise ValueError('different local copy')
+    if trace_sha and not (folder/('pool-'+trace_sha+'.json')).is_file():
+        raise ValueError('requested WP trace not found')
 
 
 def validated_model(m):
     if (set(m) != set(BASELINE) or m['game_id'] != 'pool' or m['schema'] != 1
             or not re.fullmatch(r'\d{1,5}\.\d{1,5}\.\d{1,5}', m['version'])
             or len(m['coefficients']) != len(NAMES)
-            or not all(lo <= x <= hi for x, (lo, hi) in zip(m['coefficients'], RANGES))):
+            or not all(type(x) in (float, int) and lo <= x <= hi for x, (lo, hi) in zip(m['coefficients'], RANGES))):
         raise ValueError('WP model format')
     return m
 
@@ -172,6 +190,8 @@ def process(folder, output, old, version):
         raise ValueError('choose an empty output directory to preserve earlier models')
     rows = {}
     for file in sorted(folder.glob('*.json')):
+        if file.is_symlink() or file.stat().st_size > 1_400_000:
+            raise ValueError('invalid private input file')
         raw = file.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
         if file.name.startswith('pool-') and file.name != 'pool-' + digest + '.json':
@@ -186,6 +206,10 @@ def process(folder, output, old, version):
         write(output/'observations'/(key+'.json'), row['observations'])
         write(output/'model_versions'/(key+'.json'), row['model_versions'])
         write(output/'trajectories'/(key+'.json'), row['trajectories'])
+        if 'training_reports' in row:
+            write(output/'training_reports'/(key+'.json'), row['training_reports'])
+        if row['source'] == 'observation' and 'actual_results' in row:
+            write(output/'actual_results'/(key+'.json'), row['actual_results'])
         if row['source'] == 'simulator':
             for i, shot in enumerate(row['trajectories']):
                 for name in ('predictions', 'actual_results'):
@@ -197,7 +221,7 @@ def process(folder, output, old, version):
                   errors=row.get('errors'), images=[f'screenshots/{key}-{i}.png' for i in range(len(row.get('screenshots', [])))]))
     sim = [r for r in rows.values() if r['source'] == 'simulator']
     candidate, comparison = fit(sim, validated_model(old), version)
-    report = dict(game_id='pool', simulator_experiments=len(sim), observed_tracks=len(rows)-len(sim),
+    report = dict(game_id='pool', total_records=len(rows), simulator_experiments=len(sim), observed_tracks=len(rows)-len(sim),
                   usable=sum(r['usable'] for r in sim), failed_cases=[r['id'] for r in rows.values() if r['failed_cases'] != 'none'],
                   comparison=comparison)
     expected = sum(r['expected'] for r in sim)
@@ -223,10 +247,13 @@ def main():
     parser.add_argument('--version', required=True)
     parser.add_argument('--previous', type=Path)
     parser.add_argument('--download', help='private recordings-YYYY-MM release')
+    parser.add_argument('--trace-sha', help='restrict the download to one known WP trace')
     args = parser.parse_args()
+    if args.trace_sha and not args.download:
+        parser.error('--trace-sha requires --download')
     os.umask(0o077)
     if args.download:
-        download(args.download, args.folder)
+        download(args.download, args.folder, args.trace_sha)
     old = json.loads(args.previous.read_bytes()) if args.previous else BASELINE
     report = process(args.folder, args.output, old, args.version)
     print(json.dumps(report, ensure_ascii=False, indent=2))

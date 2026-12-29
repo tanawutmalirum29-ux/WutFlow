@@ -80,7 +80,7 @@ class PoolScreenTest {
     /** Optional local calibration. Do not commit screen files to the repository. */
     @Test fun localCameraSamples() {
         val folder=System.getenv("WP_FRAMES") ?: return
-        val output=java.io.File("build/reports/wp/samples.json").apply { parentFile.mkdirs() }
+        val output=java.io.File("build/reports/wp/samples.json").apply { requireNotNull(parentFile).mkdirs() }
         val readings=org.json.JSONArray()
         for (file in java.io.File(folder).listFiles().orEmpty().sortedBy { it.name }) {
             if (file.extension.lowercase() !in setOf("png","jpg","jpeg")) continue

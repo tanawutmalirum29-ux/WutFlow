@@ -76,6 +76,36 @@ class PoolCoreTest {
         assertFalse(item.has("screenshots"))
     }
 
+    @Test fun pocketRequiresAnApproachAndRepeatedAbsence() {
+        fun shot(y: Double): JSONObject {
+            val tracker=PoolTracker("0.13.0",model)
+            var record: JSONObject?=null
+            listOf(.35,.35,.35,.22,y,null,null,null,null).forEachIndexed { i,pos ->
+                val balls=listOfNotNull(Ball(0,V(.4,.53)),pos?.let { Ball(8,V(1.0,it)) })
+                tracker.feed(PracticeTable.render(balls),100L*i,1000L+100*i)?.let { record=it }
+            }
+            return requireNotNull(record)
+        }
+        val vanished=shot(.17)
+        assertEquals("uncertain",vanished.getString("failed_cases"))
+        assertEquals(0,vanished.getJSONArray("potted").length())
+        val down=shot(.063)
+        assertEquals(8,down.getJSONArray("potted").getInt(0))
+    }
+
+    @Test fun exportedParametersMustImproveThePhysicsReplay() {
+        val sample=System.getenv("WP_MODEL")?.let { parseModel(JSONObject(File(it).readText())) }
+            ?: Model("1.1.0",Coefficients(2.24,.64001,.82001,.91,.12008))
+        val scores=requireNotNull(PoolLearning.approve(model,sample))
+        assertTrue(scores.second.final<scores.first.final)
+        assertNull(PoolLearning.approve(sample,model))
+        assertNull(PoolLearning.approve(model,model.copy(version="1.0.1")))
+        val good=Model("1.2.0",Coefficients(2.24,.64,.82,.95,.12))
+        assertNotNull(PoolLearning.approve(model,good))
+        val report=File("build/reports/wp").apply { mkdirs() }
+        report.resolve("physics-replay.txt").writeText("24 simulator cases\n${model.version} ${scores.first}\n${sample.version} ${scores.second}\n")
+    }
+
     @Test fun curriculumRecoveryAndQualityGates() {
         var progress=Progress()
         val examples=mutableListOf<JSONObject>()

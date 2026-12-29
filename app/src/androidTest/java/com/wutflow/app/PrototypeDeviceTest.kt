@@ -259,6 +259,14 @@ class PrototypeDeviceTest {
         } finally { baseline.recycle() }
     }
 
+    private fun wpMemory(whenMeasured: String) {
+        val info=android.app.ActivityManager.MemoryInfo()
+        requireNotNull(context.getSystemService(android.app.ActivityManager::class.java)).getMemoryInfo(info)
+        val heap=Runtime.getRuntime().maxMemory()/1048576
+        val screen="${device.displayWidth}x${device.displayHeight}"
+        File(evidence,"wp-memory.txt").appendText(
+            "$whenMeasured • Android ${android.os.Build.VERSION.SDK_INT} • $screen • guest ${info.totalMem/1048576} MiB • max heap $heap MiB • app PSS ${android.os.Debug.getPss()} KiB\n")
+    }
     private fun wpBubble()=requireNotNull(
         device.wait(Until.findObject(By.descContains("WP เปิดแผงควบคุม")),12_000))
 
@@ -270,10 +278,12 @@ class PrototypeDeviceTest {
 
     @Test fun poolObservation() {
         try {
+            // Pixel Launcher is portrait-only on a freshly cleared guest.
+            main(debug=false)
             device.setOrientationLeft()
             assertTrue(eventually { device.displayWidth>device.displayHeight })
             val activity=instrumentation.startActivitySync(Intent(context,MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
             click("8 Ball Pool • WP")
             click("เปิดหน้าต่าง WP")
             wpBubble().click()
@@ -281,7 +291,8 @@ class PrototypeDeviceTest {
             click("สังเกตและเรียนรู้")
             consent()
             assertTrue(eventually { ScreenCaptureService.active })
-            val image=android.widget.ImageView(activity)
+            lateinit var image: android.widget.ImageView
+            instrumentation.runOnMainSync { image=android.widget.ImageView(activity) }
             // Exercise the real projection/overlay pipeline against known positions.
             // Only the test Activity's content changes. No external game is opened.
             fun display(x:Double) {
@@ -296,6 +307,7 @@ class PrototypeDeviceTest {
             display(.53)
             wpBubble()
             SystemClock.sleep(2300)
+            wpMemory("WP observation")
             shot("wp-observe-before")
             display(.74)
             SystemClock.sleep(450)
@@ -306,11 +318,18 @@ class PrototypeDeviceTest {
                 assertEquals(0,db.progress().total)
                 assertTrue(db.history().first().endsWith("หยุดแล้ว"))
             }
+            val owner=java.lang.ref.WeakReference(FloatingOverlayService.poolObserver())
+            assertNotNull(owner.get())
             wpBubble().click()
             shot("wp-observe-after")
             click("หยุดสังเกต")
             assertTrue(eventually { !ScreenCaptureService.active })
             assertNull(VisionBrain.state)
+            assertTrue("WP observation session retained",eventually {
+                Runtime.getRuntime().gc()
+                owner.get()==null
+            })
+            wpMemory("WP observation stopped")
         } finally {
             instrumentation.runOnMainSync { FloatingOverlayService.stop(context) }
             device.unfreezeRotation()
@@ -322,6 +341,7 @@ class PrototypeDeviceTest {
             device.setOrientationNatural()
             main(debug=false)
             assertTrue(eventually(30_000) { VisionBrain.state!=null })
+            wpMemory("Hay Day loaded")
             val old=hayDayReferences()
             click("8 Ball Pool • WP")
             findText("เปิดหน้าต่าง WP")
@@ -331,11 +351,13 @@ class PrototypeDeviceTest {
                 Runtime.getRuntime().gc()
                 old.all { it.get()==null }
             })
+            wpMemory("Hay Day released")
             click("เปิดหน้าต่าง WP")
             wpBubble().click()
             click("เปิด AI")
             click("ทดลองในสนามฝึก")
             assertTrue(device.wait(Until.hasObject(By.textStartsWith("ฝึก #")),15_000))
+            wpMemory("WP training")
             shot("wp-practice")
             click("หยุดฝึก")
             click("วิเคราะห์ฟิสิกส์")
@@ -1217,6 +1239,19 @@ class PrototypeDeviceTest {
     }
 
     @Test fun captureWithoutOverlay() {
+        // boot_completed can precede the gallery's first volume scan on a
+        // clean guest. Require a mounted collection before testing two writes.
+        if (android.os.Build.VERSION.SDK_INT>=29) {
+            assertTrue("System gallery ready", eventually(20_000) {
+                val uri=android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY in
+                    android.provider.MediaStore.getExternalVolumeNames(context) &&
+                    runCatching {
+                        context.contentResolver.query(uri,arrayOf("_id"),null,null,null)
+                            ?.use { it.count>=0 }==true
+                    }.getOrDefault(false)
+            })
+        }
         try {
             device.setOrientationNatural()
             device.pressHome()
