@@ -88,6 +88,9 @@ internal class PoolTracker(private val app: String, private val model: Model,
         // A visible table with no readable disks is also a gap. Keep
         // the previous matches privately, never draw them on this frame.
         val measured=if (raw==null || raw.balls.isEmpty()) raw else tracks.update(raw,ms,moving)
+        // Never carry a solved aim across a gap, motion or a new outline.
+        if (measured==null || measured.balls.isEmpty() || tracks.incomplete || tracks.moved || moving)
+            preview.reset()
         latest=measured
         if (measured!=null) audit.observed(measured)
         if (!same || measured==null || measured.balls.isEmpty()) {

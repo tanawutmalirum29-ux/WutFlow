@@ -78,26 +78,43 @@ internal class PoolPreview(private val model:Model) {
                              val target:Int?)
     private var last:Input?=null
     private var cached:PoolFocus?=null
-    fun reset() { last=null; cached=null }
+    private var aim:PoolAim?=null
+    fun reset() { last=null; cached=null; aim=null }
 
-    private fun reuse(input:Input):PoolFocus? {
+    private fun reuse(input:Input,pixels:Pixels?):PoolFocus? {
         val old=last ?: return null
         val f=cached ?: return null
         if (input==old) return f
         if (input.table!=old.table || input.percent!=old.percent || input.speed!=old.speed ||
             input.packed!=old.packed || input.shot.spin!=old.shot.spin ||
             input.balls.size!=old.balls.size || (input.white==null)!=(old.white==null)) return null
+        val delta=kotlin.math.abs(Math.IEEEremainder(input.shot.angle-old.shot.angle,360.0))
+        val cue=old.balls.single { it.id==0 }
+        // A ring overlapping the cue amplifies a one-pixel error in either
+        // centre. Only independent shaft pixels can justify a wider window.
+        val close=old.white?.let { (it.ghost-cue.p).length()<4*cue.radius }==true
+        if (delta>(if (close) 3.0 else .65)) return null
+        val still=pixels?.let { aim?.stationary(it) }==true
+        if (!still && delta>.045) return null
         val tolerance=minOf(.0025,.9/input.table.h)
-        fun near(p:V,q:V)=(p-q).length()<=tolerance
-        if (kotlin.math.abs((input.shot.angle-old.shot.angle+540)%360-180)>.045 ||
-            old.holes.indices.any { !near(old.holes[it],input.holes[it]) }) return null
+        // A verified obscured pocket can be appended in a different order.
+        val pocketNoise=if (still) .018 else tolerance
+        if (old.holes.any { p -> input.holes.none { (it-p).length()<=pocketNoise } }) return null
         val mapping=IntArray(old.balls.size)
         var changed=false
         var used=0
         for ((i,b) in old.balls.withIndex()) {
+            // The same outline must remain within a fraction of its radius
+            // of the SOLVED position, even over a long sequence of frames.
+            val drift=when {
+                !still -> tolerance
+                b.id==0 -> b.radius*.25
+                else -> b.radius*.75
+            }
+            val radiusNoise=if (still) b.radius*.24 else tolerance*.65
             val j=input.balls.indexOfFirst { next ->
-                (b.id==0)==(next.id==0) && near(next.p,b.p) &&
-                    kotlin.math.abs(next.radius-b.radius)<=tolerance*.65
+                (b.id==0)==(next.id==0) && (next.p-b.p).length()<=drift &&
+                    kotlin.math.abs(next.radius-b.radius)<=radiusNoise
             }
             if (j<0 || used and (1 shl j)!=0) return null
             used=used or (1 shl j)
@@ -107,9 +124,10 @@ internal class PoolPreview(private val model:Model) {
         if (old.target?.let { mapping[it] }!=input.target) return null
         if (old.white!=null && input.white!=null) {
             fun sameRay(a:V?,b:V?)=if (a==null || b==null) a==b else (a-b).length()<.003
-            if (!near(old.white.ghost,input.white.ghost) ||
-                !sameRay(old.white.objectExit,input.white.objectExit) ||
-                !sameRay(old.white.cueExit,input.white.cueExit)) return null
+            val limit=if (still) cue.radius*(if (close) .38 else .18) else tolerance
+            if ((old.white.ghost-input.white.ghost).length()>limit) return null
+            if (!still && (!sameRay(old.white.objectExit,input.white.objectExit) ||
+                !sameRay(old.white.cueExit,input.white.cueExit))) return null
         }
         if (!changed) return f
         val board=f.board ?: return null
@@ -118,6 +136,12 @@ internal class PoolPreview(private val model:Model) {
     }
 
     fun update(d:Detection,percent:Int,previousPocket:V?,history:PullHistory?,pixels:Pixels?):PoolFocus? {
+        val result=solve(d,percent,previousPocket,history,pixels)
+        if (result?.board==null) reset()
+        return result
+    }
+
+    private fun solve(d:Detection,percent:Int,previousPocket:V?,history:PullHistory?,pixels:Pixels?):PoolFocus? {
         val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
         if (!angle.isFinite() || d.ui.placing || percent !in 1..100 || d.balls.size !in 1..16) return null
         val cue=d.balls.indices.singleOrNull { d.balls[it].number==0 && d.balls[it].confidence>=.74 } ?: return null
@@ -139,12 +163,13 @@ internal class PoolPreview(private val model:Model) {
         val speed=history?.previewSpeed(percent,model.k.speed)
         val shot=Shot(angle,percent/100.0,spin)
         val input=Input(balls,shot,holes,white,percent,speed,d.packed,d.table,direction.target)
-        reuse(input)?.let { return it }
+        reuse(input,pixels)?.let { return it }
         val trace=PoolPhysics.play(balls,shot,model.k,holes=holes,white=white,
             previewSpeed=speed,firstContactOnly=input.packed)
         val opening=input.packed && trace.events.lastOrNull()?.kind==Impact.BALL
         if (!trace.stopped && !opening) return direction
         val result=PoolFocus.fromTrace(balls,trace,percent,speed!=null)
+        aim=pixels?.let { PoolAim(it,d.table,balls[cue],angle,direction.path.last()) }
         last=input
         cached=result
         return result

@@ -117,8 +117,14 @@ internal class RouteHistory {
             // Freeze the display identities with the plan. A moving frame
             // can reorder the disks or temporarily lose a stripe.
             val numbers=d.balls.map { b -> b.number?.takeIf { b.confidence>=.74 } }
+            // Even a red impact ring can have a clearly visible white
+            // incoming shaft but no painted exit branches. Avoid tinting
+            // that shaft cyan in the next capture. Keep the cue tail.
+            val guide=d.ui.guide?.centre ?: focus.path.last().takeIf {
+                board?.previewPct!=null && focus.end=="BALL" && d.ui.aimAngle!=null
+            }
             pending=RouteDrawing(d.table,w,h,route,board=board,aim=focus.path,cueTail=focus.cueTail,
-                guideCentre=d.ui.guide?.centre,pockets=d.pockets,numbers=numbers,primaryNumber=numbers[i])
+                guideCentre=guide,pockets=d.pockets,numbers=numbers,primaryNumber=numbers[i])
             val follow=listOf(i)+(board?.lines?.map { it.index } ?: emptyList())
             trails=follow.distinct().map { k -> Trail(keys[k],d.balls[k].number==0,d.balls[k].center) }
             return pending

@@ -75,6 +75,50 @@ internal object PoolPhysics {
     // Keep these separate from signed launch physics and other ball classes.
     const val CUE_ROLL_RAIL_NORMAL=.49
     const val CUE_ROLL_RAIL_TANGENT=.76
+    private const val SLOW_CUE_LIMIT=.46
+    // Direct cue banks on the recessed cloth in WP 0.15.14. Tracking
+    // between rails gave a tangential ratio of ~.99 at grazing incidence
+    // and a normal ratio of ~.65 near the end of the launch slide.
+    private const val FAST_TANGENT=.98
+    private const val EARLY_NORMAL=.65
+
+    private fun ramp(x:Double):Double {
+        val t=x.coerceIn(0.0,1.0)
+        return t*t*(3-2*t)
+    }
+
+    private data class Bank(val velocity:V,val weight:Double)
+
+    /** Blend the observed, settled rebound into the sliding solution.
+     * Only a centre strike reaching a rail before any ball is eligible.
+     * Leave follow, spin, later collisions and opposite rails alone. */
+    private fun cueBank(v:V,n:V,edge:Int,events:List<Event>,release:Double,
+                        travel:Double,radius:Double,rolling:Boolean):Bank? {
+        val normal=-(v dot n)
+        val tangent=n.normal()
+        val along=v dot tangent
+        if (events.isNotEmpty()) {
+            val first=events.singleOrNull() ?: return null
+            if (!rolling || first.kind!=Impact.CUSHION || first.id!=0 || (first.other<2)==(edge<2)) return null
+            // On the adjacent rail the measured ratios (~.48, .72)
+            // agree with the cue-specific roll fit. Fade in with the
+            // incoming normal component, up to the observed .82.
+            val weight=ramp((normal-SLOW_CUE_LIMIT)/(.82-SLOW_CUE_LIMIT))
+            return Bank(n*(normal*CUE_ROLL_RAIL_NORMAL)+tangent*(along*CUE_ROLL_RAIL_TANGENT),weight)
+        }
+        // Launch slide ends after 2v/(7a) at speed 5v/7. Smooth each
+        // side of that transition over two ball diameters. A single
+        // tick crossing the transition must not flip the entire path.
+        val slide=release*release*(12.0/49)/SLIDE_DRAG
+        val offset=(travel-slide)/(4*radius)
+        val early=ramp(1-offset)*ramp((normal-SLOW_CUE_LIMIT)/.5)
+        val grazing=ramp((abs(along)-SLOW_CUE_LIMIT)/.5)
+        val rebound=n*(normal*(RAIL_NORMAL+early*(EARLY_NORMAL-RAIL_NORMAL)))+
+            tangent*(along*(RAIL_TANGENT+grazing*(FAST_TANGENT-RAIL_TANGENT)))
+        val weight=ramp(1+offset)*ramp((release*5/7-SLOW_CUE_LIMIT)/.5)
+        return Bank(rebound,weight)
+    }
+
     data class Position(val ms:Int,val p:V)
     data class Roll(val velocity:V,val drag:Double=ROLL_DRAG) {
         val speed=velocity.length()
@@ -296,8 +340,8 @@ internal object PoolPhysics {
                     val tangent = n.normal()
                     val follow=b===cue && b.fromRollingCut
                     val rollingRail=screenRoll && (follow || (b.rolling-before).length()<1e-6)
-                    val slowCue=screenRoll && b===cue && before.length()<=.46
-                    val rebound=when {
+                    val slowCue=screenRoll && b===cue && before.length()<=SLOW_CUE_LIMIT
+                    val base=when {
                         rollingRail -> {
                             // At a close rail, settle the cue's remaining
                             // slip (2/7) before applying the measured ratios.
@@ -312,10 +356,20 @@ internal object PoolPhysics {
                                 tangent*((before dot tangent)*along + b.spin.x*model.spin*abs(vn))
                         }
                     }
+                    val bank=if (screenRoll && b===cue && shot.spin==V.ZERO && !slowCue && events.size<=1)
+                        cueBank(before,n,edge,events,speedAtRelease,(b.p-b.start.p).length(),r,rollingRail) else null
+                    val rebound=if (bank==null) base else base+(bank.velocity-base)*bank.weight
                     b.v = rebound.unit() * min(rebound.length(),before.length())
                     b.fromRollingCut=false
                     if (screenRoll) {
-                        b.rolling=if (slowCue || rollingRail) b.v else tangent*(b.rolling dot tangent)
+                        // Blend rotation by the same amount so the slide
+                        // solver never applies the settled loss twice.
+                        val rotation=tangent*(b.rolling dot tangent)
+                        b.rolling=when {
+                            slowCue || rollingRail -> b.v
+                            bank==null -> rotation
+                            else -> rotation+(bank.velocity-rotation)*bank.weight
+                        }
                     }
                     b.spin *= .65
                     if(b===cue)firstWhite=null

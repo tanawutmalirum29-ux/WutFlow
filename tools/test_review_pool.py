@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from review_pool import pixels, score, select, route_errors, match_pts
+from review_pool import pixels, score, select, route_errors, match_pts, preview_stability
 
 
 class ReviewTest(unittest.TestCase):
@@ -30,6 +30,27 @@ class ReviewTest(unittest.TestCase):
         self.assertAlmostEqual(result['mean_angle_deg'], 0)
         labels['0'] = [410,200,450,250]
         self.assertEqual(route_errors(pixels(rows,(800,400)), labels)['wrong_target'], 1)
+
+    def test_preview_jitter_matches_tracks_and_separates_missing_or_moving_frames(self):
+        def sample(t, keys, ends, moving=False, power=50):
+            board = dict(moving=moving, preview_pct=power, contact_only=False,
+                         lines=[dict(index=i, points=[end]) for i, end in enumerate(ends)])
+            return [t, dict(table=[100, 50, 900, 450]), *([None]*6), keys, None, board]
+
+        rows = [sample(0, [1, 2], [[.5, .2], [.8, .2]]),
+                sample(50, [2, 1], [[.8, .2], [.5, .2]]),
+                sample(100, [2, 1], [[.81, .2]]), [160, None],
+                sample(200, [2], [[.1, .5]]), sample(250, [2], [[.6, .5]], moving=True),
+                sample(300, [2], [[.9, .5]]), sample(350, [2], [[.1, .5]], power=75),
+                sample(750, [2], [[.9, .5]], power=75)]
+        result, = preview_stability(rows, [[0, 750]])
+        self.assertEqual(result['visible'], 7)
+        self.assertEqual(result['compared'], 2)
+        self.assertEqual(result['jumps_5px'], 1)
+        self.assertEqual(result['line_set_changes'], 1)
+        self.assertAlmostEqual(result['max_shift_px'], 8)
+        with self.assertRaises(ValueError):
+            preview_stability(rows, [[0, 100], [90, 200]])
 
     def test_duplicate_footage_cannot_cross_the_split(self):
         with tempfile.TemporaryDirectory() as tmp:
