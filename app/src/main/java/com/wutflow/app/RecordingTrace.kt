@@ -76,6 +76,8 @@ internal fun ReadingTrace(read:WheatSearch.Reading):JSONObject {
         }))
     read.selected?.let { data.put("tiles",JSONArray(it.tiles.map{tile->tile.name})) }
     read.motion?.let { data.put("motion",JSONArray(listOf(it.dx,it.dy))) }
+    read.recoveryReason?.let{data.put("recovery_reason",it)}
+    read.estimatedScale?.let{data.put("estimated_scale",it)}
     return data
 }
 internal fun pathTrace(path:List<OverlayPoint>,width:Int,height:Int)=JSONObject()

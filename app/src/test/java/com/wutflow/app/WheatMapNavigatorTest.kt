@@ -20,6 +20,15 @@ class WheatMapNavigatorTest {
             OverlayPoint((x+(i%4-1.5)*tw/2-(i/4-1)*tw/2).roundToInt(),(y+(i%4-1.5)*th/2+(i/4-1)*th/2).roundToInt())
         },4,3,tw,th),false)
     }
+    @Test fun noBearingRequiresOverviewEvenWithKnownScale() {
+        // The real failed clip had an observable pen size but no pose.
+        // Size is intentionally absent from this navigation decision.
+        assertTrue(WheatSearch.needsOverview(false,false,false))
+        assertFalse(WheatSearch.needsOverview(true,false,false))
+        assertFalse(WheatSearch.needsOverview(false,true,false))
+        assertFalse(WheatSearch.needsOverview(false,false,true))
+    }
+
     @Test fun requiresTwoOrMoreIndependentVisualAnchors(){
         val fit=LayoutFit(360.0,230.0,108.0,3,.0,true)
         val anchors=listOf("coop-1","coop-2","bakery").map{hit(it,fit)}
