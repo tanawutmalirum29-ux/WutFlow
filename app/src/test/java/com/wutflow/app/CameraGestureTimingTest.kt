@@ -14,8 +14,19 @@ class CameraGestureTimingTest {
         val times=paths.map{CameraGestureTiming.panMs(it,720)}
         assertEquals(listOf(152L,129L,111L,90L,90L),times)
         assertTrue(times.all{it<200L})
-        assertEquals(120L,CameraGestureTiming.PINCH_MS)
+        assertEquals(72L,CameraGestureTiming.pinchTiming(35,60f).durationMs)
+        assertEquals(120L,CameraGestureTiming.pinchTiming(28,60f).durationMs)
         assertEquals(times.first(),CameraGestureTiming.panMs(paths.first().map{OverlayPoint(it.x*2,it.y*2)},1440))
+    }
+
+    @Test fun pinchMovesAsSoonAsPlatformCanSampleWithoutExtendingModernHold(){
+        val modern=CameraGestureTiming.pinchTiming(35,60f)
+        assertEquals(16,modern.sampleMs)
+        assertEquals(72L,modern.durationMs)
+        assertEquals(74L,CameraGestureTiming.pinchTiming(30,30f).durationMs)
+        assertEquals(72L,CameraGestureTiming.pinchTiming(35,120f).durationMs)
+        assertEquals(100,CameraGestureTiming.pinchTiming(28,120f).sampleMs)
+        assertNull(CameraGestureTiming.pinchTiming(35,null).sampleMs)
     }
 
     @Test fun preferAwayFromCropButAllWorldSurfacesRemainEligible() {
