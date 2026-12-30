@@ -42,6 +42,7 @@ internal object PlantingVision {
      * occupancy, never the species, maturity or presence of a tool. */
     fun foliage(frame: HarvestFrame, p: OverlayPoint, w: Int, h: Int): Boolean {
         var plants = 0
+        var colorful = 0
         var textured = 0
         for (row in -3..3) {
             var low = 255
@@ -55,13 +56,20 @@ internal object PlantingVision {
                 val g = c shr 8 and 255
                 val b = c and 255
                 if (g >= 72 && g > b + 35 && (g > r - 21 || r > 170 && g > 106)) plants++
+                else if (r >= 150 && r > g + 45 && g > b + 12 && r > b + 80) colorful++
                 low = minOf(low, r)
                 high = maxOf(high, r)
             }
             if (high - low >= 36) textured++
         }
-        return plants >= 42 && textured >= 5
+        // Ripe red crops hide much of the green foliage. Red alone can
+        // be bare soil; require co-located leaves, red fruit and texture.
+        // Occupancy only: species and native sickle proof remain separate.
+        return foliageEvidence(plants,colorful,textured)
     }
+
+    internal fun foliageEvidence(leaves:Int,fruit:Int,textureRows:Int):Boolean =
+        textureRows >= 5 && (leaves >= 42 || leaves >= 15 && fruit >= 25 && leaves + fruit >= 65)
 
     /** Mature corn's tall yellow-green heads occupy the upper part of every
      * measured diamond while stalks and exposed soil remain below. The normal

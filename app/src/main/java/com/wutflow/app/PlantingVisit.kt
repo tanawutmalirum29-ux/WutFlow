@@ -261,6 +261,16 @@ internal class PlantingVisit(
         val actionField=if(sow && pager!=null)pickerField else field
         val steady = previous?.stable(actionField) == true
         previous = actionField
+        // The game auto-recenters when a native seed picker opens. Once the
+        // actual page, selected soil and independent camera evidence agree,
+        // register the CURRENT tool frame as the next reference. Otherwise a
+        // wide translucent picker repeatedly corrupts matching against the
+        // old closed-menu frame, discarding a correctly recognized seed.
+        // Keep both-frame tool confirmation; this does not authorize a drag.
+        if(sow && same && pager?.page==1) {
+            lock=WheatBedLock(actionField,f)
+            traceCheck?.invoke("seed_picker_registered",true,pager.page,attempts)
+        }
         if(sow) {
             traceCheck?.invoke("seed_geometry",same,pager?.page,attempts)
             traceCheck?.invoke("seed_icon",tool!=null,pager?.page,attempts)
@@ -504,8 +514,13 @@ internal class PlantingVisit(
             if(result.state==PlantingVision.State.UNCLEAR && attempts>=(if(recovering)2 else 5) && !recovery.exhausted(elapsed) &&
                 (!recovering || elapsed-lastRecoveryAt>=1_000)){
                 recovery.observe(elapsed,0.0,false)
+                // A measured full footprint and uncertain crop are DIFFERENT
+                // problems. Zooming out a visible but unreadable crop makes
+                // its fruit smaller. Keep the physical completeness test
+                // independent from class confidence; prefer detail recovery.
+                val complete=field.points.all{VisibleWheatVision.inside(f,it,field.tileW,field.tileH,mask)}
                 return recover(f,mask,ActiveVision.Observation(field.bounds(),0.0,
-                    complete=result!=local || local.state!=PlantingVision.State.UNCLEAR,detail=field.tileW>=f.h*.045,
+                    complete=complete,detail=field.tileW>=f.h*.045 && local.state!=PlantingVision.State.UNCLEAR,
                     conflict=result!=local),now,elapsed)
             }
             // One extra capture for a first clear observation right at the limit.
