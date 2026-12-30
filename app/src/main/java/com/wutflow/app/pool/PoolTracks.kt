@@ -90,14 +90,15 @@ internal class PoolTracks {
                 }
                 // At high frame rates a rolling ball can advance less than
                 // one pixel per image. Keep the last significant position.
-                val advanced=distance>threshold || moving && (b.center-prior.anchor).length()>threshold
+                val accumulate=moving || b.number==0 && frame.ui.aimAngle==null && frame.ui.cueAngle==null
+                val advanced=distance>threshold || accumulate && (b.center-prior.anchor).length()>threshold
                 if (advanced) moved=true
                 val conflict=distance<=noise*2 && b.number!=null && prior.reading.number!=null &&
                     b.number!=prior.reading.number
                 if (conflict && (b.number==0 || prior.reading.number==0)) incomplete=true
                 Track(prior.key,if (conflict) b.copy(number=null,confidence=.35) else b,ms,
                     if (distance>noise) shift*(1000.0/(ms-prior.at)) else V.ZERO,
-                    if (advanced || !moving) b.center else prior.anchor)
+                    if (advanced || !accumulate) b.center else prior.anchor)
             }
         }
         keys=current.map { it.key }
