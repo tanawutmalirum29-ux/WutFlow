@@ -263,6 +263,61 @@ class PoolAutoPlayTest {
         assertEquals(0,memory.trials)
     }
 
+    @Test fun nextAimRecoversWhenGameCaptionCoversCueAfterCompletedShot() {
+        val d=frame.copy(positionsOnly=true,balls=listOf(frame.balls[0],
+            frame.balls[1].copy(number=null,confidence=.35)))
+        val action=(0..59).firstNotNullOfOrNull { step(d) } as LabAction.Shoot
+        assertTrue(lab.claim(action,time))
+        lab.delivered(true,time)
+        val record=JSONObject().put("failed_cases","uncertain")
+            .put("power_action",JSONObject().put("target_pct",action.plan.target)
+                .put("measured_pct",action.plan.target).put("status","MEASURED"))
+            .put("actual_results",PoolData.detection(d,1024,576))
+        assertFalse(lab.complete(record))
+        // The next shot has already entered AIM when a caption hides the cue.
+        val turned=d.copy(ui=d.ui.copy(aimAngle=250.0,cueAngle=250.0))
+        val rotate=(0..59).firstNotNullOfOrNull { step(turned) } as LabAction.Rotate
+        assertTrue(lab.claim(rotate,time))
+        lab.delivered(true,time)
+        val obscured=turned.copy(balls=turned.balls.drop(1),
+            ui=turned.ui.copy(aimAngle=null,cueAngle=null,contact=null))
+        assertNull(step(obscured,delay=180,stable=false,moving=true))
+        assertTrue(lab.running)
+        assertEquals("WAIT",lab.stageName)
+        assertEquals("CUE_REACQUIRE",JSONObject().also { lab.report(it) }.getString("lab_wait"))
+        repeat(160) {
+            assertNull(step(obscured,stable=false))
+        }
+        assertTrue(lab.running)
+        assertFalse(lab.claim(rotate,time)) // the original coordinates were revoked
+        repeat(3) { assertNull(step(d));assertEquals("WAIT",lab.stageName) }
+        assertTrue((0..59).firstNotNullOfOrNull { step(d) } is LabAction.Shoot)
+        assertEquals(0,memory.trials)
+    }
+
+    @Test fun positionalOutcomeDoesNotInventPotFromMissingDisk() {
+        val start=rack().copy(surround=PoolSurround(tray=0,rightGroup=0))
+        val end=start.copy(balls=start.balls.dropLast(1),surround=PoolSurround(rightGroup=6))
+        val inferred=PoolPositionalOutcome.read(start,PoolData.detection(end,1024,576))
+        assertEquals(1,inferred.getInt("count_decrease"))
+        assertEquals(6,inferred.getInt("group_right_after"))
+        assertEquals("COUNT_DECREASE_UNCONFIRMED",inferred.getString("evidence"))
+        assertTrue(inferred.isNull("corroborated_count"))
+        val confirmed=PoolPositionalOutcome.read(start,PoolData.detection(
+            end.copy(surround=PoolSurround(tray=1,rightGroup=6)),1024,576))
+        assertEquals("TRAY_CORROBORATED",confirmed.getString("evidence"))
+        assertEquals(1,confirmed.getInt("corroborated_count"))
+        val obscured=end.copy(balls=end.balls.filterNot { it.number==0 },
+            surround=PoolSurround(tray=2))
+        assertEquals("COUNT_DECREASE_UNCONFIRMED",PoolPositionalOutcome.read(start,
+            PoolData.detection(obscured,1024,576)).getString("evidence"))
+        val trace=PoolClipTrace().apply {
+            shot(JSONObject().put("positional_outcome",inferred),21010)
+        }.finish(JSONObject())
+        assertEquals("COUNT_DECREASE_UNCONFIRMED",trace.getJSONArray("shot_records")
+            .getJSONObject(0).getJSONObject("positional_outcome").getString("evidence"))
+    }
+
     @Test fun unnumberedObstaclesBlockAndMotionRevokesThePlan() {
         val white=frame.balls.first()
         val objectBall=frame.balls.last().copy(number=null,confidence=.35)
