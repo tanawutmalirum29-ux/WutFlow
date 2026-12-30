@@ -40,6 +40,13 @@ else
   grep -Fq 'OK (1 test)' "$out/instrumentation.txt"
 fi
 
+# Run the isolated WG diagnostic trace on Android once, using no external game.
+if [[ "$name" == recordingWithGuides && "$API" -ge 35 ]]; then
+  timeout 60 adb shell am instrument -w -r -e class 'com.wutflow.app.gardens.WgJournalDeviceTest#startupRejectionIsVisibleEvenWithoutAnyObservation' com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner |
+    tee "$out/wg-startup-trace.txt"
+  grep -Fq 'OK (1 test)' "$out/wg-startup-trace.txt"
+fi
+
 # Verify the saved plot before the next pm clear. The database stays on the runner.
 if [[ "$name" == poolSwitchAndRecovery ]]; then
   adb shell am force-stop com.wutflow.app

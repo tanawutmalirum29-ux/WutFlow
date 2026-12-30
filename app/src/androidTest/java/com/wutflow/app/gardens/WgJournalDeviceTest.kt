@@ -8,6 +8,22 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class WgJournalDeviceTest {
+    @Test fun startupRejectionIsVisibleEvenWithoutAnyObservation() {
+        var now=1000L
+        val journal=WgActionJournal{now}
+        journal.configureRecording(true);journal.recordingStarted()
+        now+=700;journal.recordRuntime("recording_warmup","fresh frame after recorder start")
+        now+=700;journal.recordRuntime("after_read","stale",1301L,1)
+        now+=700;journal.recordRuntime("pause","WG receive timeout")
+        val root=JSONObject(journal.recordingFinished())
+        val events=root.getJSONArray("events")
+        val list=(0 until events.length()).map{events.getJSONObject(it)}
+        val runtime=list.filter{it.getString("type")=="wg_runtime"}.map{it.getJSONObject("data")}
+        assertEquals(listOf("recording_warmup","after_read","pause"),runtime.map{it.getString("phase")})
+        assertEquals(1301L,runtime[1].getLong("age_ms"));assertEquals(1,runtime[1].getInt("consecutive"))
+        assertFalse(list.any{it.getString("type")=="wg_dispatch"})
+    }
+
     @Test fun privateTraceLabelsActualDispatchedPixelsInSharedRecordingSchema() {
         val journal=WgActionJournal()
         journal.configureRecording(false)

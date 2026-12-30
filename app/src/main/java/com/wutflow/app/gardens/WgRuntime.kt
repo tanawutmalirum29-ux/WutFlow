@@ -35,6 +35,7 @@ internal class WgRuntime(private val context:Context,private val journal:WgActio
     private var blocked=false
     private var lastStamp=0L
     private var waitingFrames=0
+    private val intake=WgFrameIntake()
     private var decision:WgDecision?=null
     private var observation:WgObservation?=null
     private val startedAt=SystemClock.elapsedRealtime()
@@ -48,14 +49,17 @@ internal class WgRuntime(private val context:Context,private val journal:WgActio
     private fun report(text:String){status=text;update(status,decision,observation,SystemClock.elapsedRealtime()-startedAt)}
     fun pause(reason:String) {
         if(closed)return
-        if(!paused){epoch++;paused=true}
+        // Preserve the actual automatic pause reason when the user opens the panel.
+        if(paused)return
+        epoch++;paused=true
+        runCatching { journal.recordRuntime("pause",reason) }
         report(reason)
     }
     fun resume() {
         if(closed||blocked||processing||gesture)return
         if(!ScreenCaptureService.active){pause("ยังไม่ได้อนุญาตอ่านภาพ");return}
         if(!HarvestAccess.wgForeground()){pause("กรุณากลับเข้า Gardenscapes");return}
-        epoch++;paused=false;waitingFrames=0
+        epoch++;paused=false;waitingFrames=0;intake.accepted()
         report("รอภาพใหม่")
     }
     fun close(){if(closed)return;closed=true;epoch++;gestureId++;if(gesture)runCatching{journal.recordResult(false,"Session stopped; effect not verified")};gesture=false;worker.shutdown()}
@@ -64,10 +68,17 @@ internal class WgRuntime(private val context:Context,private val journal:WgActio
         if(!HarvestAccess.wgForeground()){pause("เกมไม่อยู่ด้านหน้า • กดเริ่มต่อเมื่อกลับเข้าเกม");return false}
         return true
     }
-    private fun fresh(stamp:Long):Boolean{
-        if(stamp<=0)return false
-        val age=minOf(abs(SystemClock.elapsedRealtime()-stamp),abs(System.nanoTime()/1_000_000-stamp))
-        return age<=1000
+    private fun frameAge(stamp:Long):Long=if(stamp<=0)Long.MAX_VALUE else
+        minOf(abs(SystemClock.elapsedRealtime()-stamp),abs(System.nanoTime()/1_000_000-stamp))
+    private fun fresh(stamp:Long)=frameAge(stamp)<=WgFrameIntake.MAX_AGE_MS
+    fun recordingWarmup(){runCatching { journal.recordRuntime("recording_warmup","fresh frame after recorder start") }}
+    private fun rejectFrame(phase:String,reason:String,ageMs:Long){
+        if(closed||paused)return
+        epoch++ // stale or changed-window evidence must never carry over into stability.
+        val stop=intake.reject()
+        runCatching { journal.recordRuntime(phase,reason,ageMs,intake.consecutive) }
+        if(stop)pause("WG รับภาพใหม่ไม่ได้ ($reason) • พักหลังลอง ${intake.consecutive} ครั้ง")
+        else report("WG รอภาพใหม่ ($reason) • ${intake.consecutive}/8")
     }
     private fun dimensions(w:Int,h:Int):Boolean=runCatching{
         val manager=context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -78,11 +89,12 @@ internal class WgRuntime(private val context:Context,private val journal:WgActio
     }.getOrDefault(false)
 
     fun receive(bitmap:Bitmap,stamp:Long,sw:Int,sh:Int,windowEpoch:Long,next:()->Unit){
-        if(!captureReady()||!fresh(stamp)||stamp<=lastStamp||!dimensions(sw,sh)||HarvestAccess.wgGeneration()!=windowEpoch){
-            bitmap.recycle()
-            if(!closed&&!paused&&++waitingFrames>=8)pause("ภาพเก่าหรือขนาดจอไม่ตรง • พัก WG")
-            next();return
+        if(!captureReady()){
+            bitmap.recycle();runCatching { journal.recordRuntime("before_read","capture_not_ready") };next();return
         }
+        val intakeAge=frameAge(stamp)
+        val issue=WgFrameIntake.issue(intakeAge,stamp,lastStamp,dimensions(sw,sh),HarvestAccess.wgGeneration()==windowEpoch)
+        if(issue!=null){bitmap.recycle();rejectFrame("before_read",issue,intakeAge);next();return}
         lastStamp=stamp
         processing=true;val token=epoch
         worker.execute{
@@ -97,7 +109,10 @@ internal class WgRuntime(private val context:Context,private val journal:WgActio
                 processing=false
                 if(closed||epoch!=token||!captureReady()){next();return@post}
                 val sample=result.getOrElse{pause("อ่านภาพ WG ไม่สำเร็จ");next();return@post}
-                if(!fresh(stamp)||!dimensions(sw,sh)||HarvestAccess.wgGeneration()!=windowEpoch){pause("ภาพหมดอายุ • พัก WG");next();return@post}
+                val completedAge=frameAge(stamp)
+                val issueAfter=WgFrameIntake.issue(completedAge,stamp,0,dimensions(sw,sh),HarvestAccess.wgGeneration()==windowEpoch)
+                if(issueAfter!=null){rejectFrame("after_read",issueAfter,completedAge);next();return@post}
+                intake.accepted()
                 val (o,frameSize)=sample
                 if(runCatching{journal.recordObservation(o,frameSize.first,frameSize.second)}.isFailure){pause("บันทึกหลักฐานไม่สำเร็จ • พัก WG");next();return@post}
                 observation=o

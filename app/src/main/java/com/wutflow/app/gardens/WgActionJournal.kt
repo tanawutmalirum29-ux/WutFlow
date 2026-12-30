@@ -29,6 +29,10 @@ internal class WgActionJournal(clock:()->Long=SystemClock::elapsedRealtime) {
         trace.event("recording_finished",null)
         return trace.snapshot()
     }
+    fun recordRuntime(phase:String,reason:String,ageMs:Long?=null,count:Int?=null) {
+        trace.event("wg_runtime",null,JSONObject().put("phase",phase.take(40)).put("reason",reason.take(150))
+            .put("age_ms",ageMs?:JSONObject.NULL).put("consecutive",count?:JSONObject.NULL),sample=true)
+    }
     fun recordDecision(decision:WgDecision) {
         trace.event("wg_decision",null,JSONObject().put("state",decision.state.toString())
             .put("reason",decision.reason.take(150)).put("victory_locked",decision.victoryLocked),sample=true)
