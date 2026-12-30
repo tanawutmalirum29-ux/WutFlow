@@ -105,6 +105,30 @@ class PoolRemoteStoreTest {
         val signature=Signature.getInstance("SHA256withECDSA").apply{initSign(key.private);update(manifest)}.sign()
         return PoolRelease.verify(model.version,manifest,signature,key.public.encoded,data,52)
     }
+    @Test fun sharedSessionTraceHasNoEncoderOrQueue() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val name="wp-shared-report-test.db"
+        context.deleteDatabase(name)
+        try {
+            PoolStore(context,name).use { store ->
+                val trace=PoolSessionTrace(store,JSONObject().put("target_pct",50))
+                trace.started(500L,1000L,64,32)
+                val pixels=Pixels(64,32,IntArray(64*32))
+                val audit=FrameAudit().apply { issue=FrameIssue.BOUNDS }
+                trace.append(pixels,490L,null,audit,null)
+                trace.append(pixels,12490L,null,audit,null)
+                val obj=JSONObject(requireNotNull(trace.finish()))
+                assertEquals("pool",obj.getJSONObject("settings").getString("game_id"))
+                val data=obj.getJSONArray("events").getJSONObject(0).getJSONObject("data")
+                assertEquals("surface_elapsed",data.getString("video_clock"))
+                assertEquals(2L,data.getLong("captured_frames"))
+                assertEquals(11990L,data.getJSONArray("frames").getJSONArray(1).getLong(0))
+                assertEquals(0,store.count("queued"))
+                assertNull(store.nextBatch())
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test fun activationPersistsAndRollsBackWithoutChangingLocalRecords(){
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val name="pool-remote-update-test.db"

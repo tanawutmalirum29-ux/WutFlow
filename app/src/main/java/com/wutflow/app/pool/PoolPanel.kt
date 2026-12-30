@@ -17,7 +17,6 @@ import android.os.PowerManager
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.ProgressBar
 import androidx.core.content.edit
 import com.wutflow.app.R
 import com.wutflow.app.BuildConfig
@@ -44,7 +43,7 @@ internal class PoolObserver(
     private var tracker: PoolTracker?=null
     private val expertSession=java.util.UUID.randomUUID().toString()
     private var expert:PoolExpertModel?=null
-    private var clips=if (share) PoolScreenClip(context,store,settings=JSONObject()
+    private var clips=if (share) PoolSessionTrace(store,settings=JSONObject()
         .put("target_pct",practice.target).put("live_route",preferences.getBoolean("live-route",true))) else null
     private var history:PullHistory?=null
     private var powerHistory:PowerHistory?=null
@@ -122,7 +121,7 @@ internal class PoolObserver(
                     session.frame(d,t.gauge.takeIf { d!=null },t.confirmed!=null,t.moving,stamp,capturedTick,
                         w,h,screenW,screenH,stats,decision,item,::untracked)?.let(::save)
                 }
-                clips?.append(image,stamp,wall,d,evidence,decision)
+                clips?.append(image,capturedTick,d,evidence,decision)
                 val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,drawing) }
                 captured++
                 if (evidence.issue==FrameIssue.OVERLAY) overlayFrames++
@@ -184,7 +183,15 @@ internal class PoolObserver(
         }
     }
 
-    fun close(done:(PoolClipOffer?)->Unit={}) {
+    private var finishedTrace:String?=null
+    private var traceReady=false
+    private val traceCallbacks=mutableListOf<(String?)->Unit>()
+    fun recordingStarted(tick:Long,wall:Long,w:Int,h:Int) {
+        if(!closed)GameSession.poolWorker.execute { clips?.started(tick,wall,w,h) }
+    }
+    fun close(done:(String?)->Unit={}) {
+        if(traceReady) { done(finishedTrace);return }
+        traceCallbacks+=done
         if (closed) return
         closed=true
         guide.hide()
@@ -192,13 +199,14 @@ internal class PoolObserver(
         GameSession.poolWorker.execute {
             routes.reset()
             runCatching { interrupt() }
-            runCatching { clips?.close() }.onFailure {
-                runCatching { store.transfer("บันทึกคลิปไม่สำเร็จ • ตรวจพื้นที่ว่างและตัวเข้ารหัส",-1) }
-            }
-            val finished=clips?.offer
+            val finished=runCatching { clips?.finish() }.getOrNull()
             clips=null
             tracker=null
-            main.post { done(finished) }
+            main.post {
+                finishedTrace=finished
+                traceReady=true
+                traceCallbacks.toList().also { traceCallbacks.clear() }.forEach { it(finished) }
+            }
         }
     }
 }
@@ -262,55 +270,14 @@ internal class PoolPanel(
     private val redraw: ()->Unit,private val expand:()->Unit,private val resume:()->Unit,
     private val requestCapture: ()->Unit
 ) {
-    private enum class Page { HOME, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, SEND, MODEL, VIDEO }
+    private enum class Page { HOME, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, MODEL }
     private val main=Handler(Looper.getMainLooper())
     private val prefs=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
     private val store=PoolStore(context)
     private val power=context.getSystemService(PowerManager::class.java)
     private var page=Page.HOME
-    private var sharePractice=false
-    private var videoOffer:PoolClipOffer?=null
-    private var videoSending=false
-    private var videoStatus:TextView?=null
     private var finishingClip=false
-    private val videoPoll=object:Runnable {
-        override fun run() {
-            val offer=videoOffer ?: return
-            if(closed || page!=Page.VIDEO || !videoSending) return
-            background({ store.screenStatus(offer.id) }) { state ->
-                if(videoOffer!=offer || !videoSending) return@background
-                val live=PoolTransfer.current?.takeIf { it.screenId==offer.id }
-                if(state=="received" || state=="stored") {
-                    videoSending=false
-                    videoOffer=null
-                    page=Page.HOME
-                    message("ส่งคลิปพร้อมรายงานเข้าคิวคลังส่วนตัวแล้ว")
-                    redraw()
-                } else {
-                    videoStatus?.text=live?.display()?.tag ?: "กำลังเตรียมส่ง • รอเครือข่าย"
-                    main.postDelayed(this,300L)
-                }
-            }
-        }
-    }
-    private fun sendClip(offer:PoolClipOffer) {
-        if(videoSending) return
-        videoSending=true
-        redraw()
-        background({ store.confirmScreen(offer.id);PoolUploadJob.schedule(context) }) {
-            main.removeCallbacks(videoPoll)
-            main.post(videoPoll)
-        }
-    }
-    private fun stopClip(offer:PoolClipOffer) {
-        videoSending=false
-        PoolTransfer.current?.cancelScreen(offer.id)
-        background({ store.pauseScreen(offer.id) }) {
-            PoolTransfer.current?.cancelScreen(offer.id)
-            message("หยุดส่ง • คลิปยังอยู่ใน WutFlow")
-            redraw()
-        }
-    }
+    private var pendingMovie:PoolObserver?=null
     private var targetPct=prefs.getInt("target-pct",50).coerceIn(1,100)
     private val shotWindow=PoolShotWindow(context)
     private var monitor:TextView?=null
@@ -327,38 +294,10 @@ internal class PoolPanel(
             read()
         }
     }
-    private var transferLabel:TextView?=null
-    private var uploadLabel:TextView?=null
-    private var uploadBar:ProgressBar?=null
-    private var shortUpload:String?=null
     private var compact="กำลังรอโต๊ะ"
-    // Read only the latest in-memory counter. No network, SQLite writes,
-    // panel rebuild or retained stream of 64 KiB progress callbacks.
-    private val updateUpload=object:Runnable {
-        override fun run() {
-            if (closed || monitor==null && uploadLabel==null) return
-            val live=PoolTransfer.current?.takeIf { it.visible() }
-            val d=live?.display()
-            val label=uploadLabel
-            if (label!=null) {
-                val text=d?.detail.orEmpty()
-                if (label.text.toString()!=text) label.text=text
-                label.visibility=if (d==null) View.GONE else View.VISIBLE
-                uploadBar?.apply {
-                    visibility=if (d?.percent==null) View.GONE else View.VISIBLE
-                    progress=d?.percent ?: 0
-                }
-            }
-            if (shortUpload!=d?.tag) {
-                shortUpload=d?.tag
-                monitor?.text=stripText()
-            }
-            main.postDelayed(this,if(live==null) 400L else 150L)
-        }
-    }
     private var detail=""
     private fun stripText():String {
-        val line=shortUpload ?: if (observer?.share==true) "● กำลังบันทึก" else "ในเครื่อง"
+        val line=if(observer?.share==true) "● กำลังบันทึก" else "ในเครื่อง"
         return "$compact\n$line • $detail"
     }
 
@@ -390,28 +329,10 @@ internal class PoolPanel(
             shotWindow.refresh(false)
         }
     }
-    private fun watchUpload() {
-        main.removeCallbacks(updateUpload)
-        updateUpload.run()
-    }
     private var origin=""
     private var lastIssue=""
-    private val poll=object:Runnable {
-        override fun run() {
-            if (closed || transferLabel==null) return
-            background({ store.delivery() }) {
-                summary=it
-                transferLabel?.let { label ->
-                    if (label.text.toString()!=summary) label.text=summary
-                    main.removeCallbacks(this)
-                    main.postDelayed(this,1500)
-                }
-            }
-        }
-    }
     fun bindMonitor(label:TextView):View {
         monitor=label
-        watchUpload()
         label.text=stripText()
         if (!prefs.getBoolean("focus-mini",true)) return label
         // Keep the existing input and drag target across the whole strip.
@@ -441,9 +362,6 @@ internal class PoolPanel(
     private var updateBusy=false
     private var updateStatus="ตรวจสอบรุ่น WP จากช่องอัปเดตโดยตรง"
     private var history=listOf<String>()
-    private var lastId=0L
-    private var summary=""
-    private var confirmReady=false
     var observer: PoolObserver?=null
         private set
     val pageId get() = "pool-"+page.name
@@ -455,7 +373,7 @@ internal class PoolPanel(
         return base+extra+if (needsAccess) 53 else 0
     }
 
-    init { refresh() }
+    init { PoolUploadJob.suspendLegacy(context);refresh() }
 
     private fun message(value: String) {
         status=value
@@ -473,29 +391,21 @@ internal class PoolPanel(
             }
         }
     }
-    private data class Snapshot(val report: JSONObject,val version: String,val official:String,val history: List<String>,
-                                val last: Long,val counts: String)
+    private data class Snapshot(val report: JSONObject,val version: String,val official:String,val history: List<String>)
     private fun refresh() {
-        confirmReady=false
         background({
             val r=store.progress().report().put("meter",store.pulls().summary())
             r.put("power_stats",store.powerHistory().summary()).put("last_power",store.lastPower())
                 .put("expert",store.physicsExpertSummary())
             store.comparison()?.let { r.put("comparison",it) }
             store.screenResult()?.let { r.put("screen_result",it) }
-            val counts=store.delivery()
-            if (store.receipts().isNotEmpty()) PoolUploadJob.schedule(context,true)
-            if (store.count("queued")>0) PoolUploadJob.schedule(context)
-            Snapshot(r,store.model().version,store.officialVersion(),store.history(),store.lastId(),counts)
+            Snapshot(r,store.model().version,store.officialVersion(),store.history())
         }) {
             report=it.report
             version=it.version
             official=it.official
             history=it.history
-            lastId=it.last
-            summary=it.counts
-            confirmReady=true
-            if (page in listOf(Page.SEND,Page.HISTORY,Page.STATS,Page.MODEL)) redraw()
+            if (page in listOf(Page.HISTORY,Page.STATS,Page.MODEL)) redraw()
         }
     }
     private fun remoteUpdate(install:Boolean) {
@@ -555,7 +465,7 @@ internal class PoolPanel(
 
     private fun show(next: Page) {
         page=next
-        if (next in listOf(Page.HISTORY,Page.SEND,Page.MODEL,Page.STATS)) refresh()
+        if (next in listOf(Page.HISTORY,Page.MODEL,Page.STATS)) refresh()
         redraw()
     }
 
@@ -569,9 +479,8 @@ internal class PoolPanel(
         if (closed || !training) return
         val token=iteration
         val learn=prefs.getBoolean("adapt",true)
-        val share=sharePractice
         background({
-            store.experiment(learn,share).also { if (share) PoolUploadJob.schedule(context) }
+            store.experiment(learn,false)
         }) { (e,r) ->
             if (token!=iteration) return@background
             latest=e
@@ -581,12 +490,13 @@ internal class PoolPanel(
             lastIssue=""
             val stage=r.getInt("stage")
             message("ฝึก #${r.getInt("total")} • ถัดไป $stage/10 ${PoolCourse.lessons[stage-1]}\n"+
-                "Δ ${e.errors.final.rounded()} • ${if (share) "ส่งทุกครั้ง" else "ในเครื่อง"}")
+                "Δ ${e.errors.final.rounded()} • ในเครื่อง")
             val warm=Build.VERSION.SDK_INT>=29 && (power?.currentThermalStatus ?: 0)>=PowerManager.THERMAL_STATUS_MODERATE
             main.postDelayed(runNext,if (warm) 4800L else 950L)
         }
     }
     private fun observe(share:Boolean=false) {
+        if(finishingClip)return
         if (observer!=null) {
             endObservation("หยุดบันทึกแล้ว")
             ScreenCaptureService.stopSession(context)
@@ -627,37 +537,33 @@ internal class PoolPanel(
         message("รอสิทธิ์อ่านหน้าจอ")
         requestCapture()
     }
-    fun endObservation(reason: String) {
+    fun endObservation(reason:String,fromCapture:Boolean=false) {
         reviewing=null
-        val owner=observer
-        if(owner==null) return
+        val owner=observer ?: return
         observer=null
-        finishingClip=owner.share
-        message(if(finishingClip) "กำลังบันทึกวิดีโอและรายงาน…" else reason)
-        owner.close { offer ->
-            if(closed) return@close
-            finishingClip=false
-            if(offer!=null) {
-                videoOffer=offer
-                page=Page.VIDEO
-                expand()
-            } else { message(if(owner.share) "ไม่มีวิดีโอที่บันทึกสำเร็จ • ไม่ส่งข้อมูล" else reason);redraw() }
-        }
+        val willFinish=owner.share && (fromCapture || ScreenCaptureService.active)
+        pendingMovie=owner.takeIf { willFinish }
+        finishingClip=willFinish
+        page=Page.HOME
+        message(if(willFinish) "กำลังบันทึกวิดีโอและรายงาน…" else reason)
+        owner.close()
         redraw()
     }
+    fun movieFinished(owner:PoolObserver,clip:com.wutflow.app.RecordedClip?):Boolean {
+        if(closed || pendingMovie!==owner)return false
+        pendingMovie=null
+        finishingClip=false
+        if(clip==null) message("ไม่มีวิดีโอที่บันทึกสำเร็จ • ไม่ส่งข้อมูล")
+        else message("บันทึกวิดีโอสำเร็จแล้ว")
+        return true
+    }
+    fun uploadStatus(value:String) { message(value) }
     fun detach() {
         statusLabel=null
         monitor=null
         shotWindow.detach()
         mini?.update(null)
         mini=null
-        transferLabel=null
-        uploadLabel=null
-        uploadBar=null
-        videoStatus=null
-        shortUpload=null
-        main.removeCallbacks(updateUpload)
-        main.removeCallbacks(poll)
     }
     fun close() {
         if (closed) return
@@ -688,15 +594,6 @@ internal class PoolPanel(
         }
         fun diagram(balls: List<Ball>,holes: List<V>,run: Run?=null) =
             add(Diagram(context,balls,holes,run),(144*context.resources.displayMetrics.density).toInt())
-        if (page==Page.SEND) {
-            add(ui.note("",true).also { uploadLabel=it })
-            add(ProgressBar(context,null,android.R.attr.progressBarStyleHorizontal).also {
-                it.max=100
-                it.isIndeterminate=false
-                uploadBar=it
-            })
-            watchUpload()
-        }
         fun pair(left:String,first:()->Unit,right:String,second:()->Unit,primary:Boolean=false) {
             add(LinearLayout(context).apply {
                 val gap=(5*context.resources.displayMetrics.density).toInt()
@@ -706,8 +603,8 @@ internal class PoolPanel(
                     LinearLayout.LayoutParams(0,-2,1f))
             })
         }
-        if (page!=Page.HOME && page!=Page.VIDEO) action("‹ เมนู WP") { show(Page.HOME) }
-        if (page!=Page.HOME && page!=Page.POWER && page!=Page.VIDEO && status.isNotBlank()) {
+        if (page!=Page.HOME) action("‹ เมนู WP") { show(Page.HOME) }
+        if (page!=Page.HOME && page!=Page.POWER && status.isNotBlank()) {
             add(ui.note(status,true).also { statusLabel=it })
         }
         when (page) {
@@ -724,13 +621,13 @@ internal class PoolPanel(
                     if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ W") { access() }
                     note(if (owner==null)
                         "เล็งเอง • แตะ W ยิง • ลาก W ย้าย\nบันทึกทั้งจอและรายงาน • เลือกส่งหลังหยุดเท่านั้น ใช้ในสนามฝึกเท่านั้น"
-                    else if (owner.share) "พักการบันทึกภาพ • แตะ W ยิง • ลาก W ย้าย"
+                    else if (owner.share) "พักการอ่านภาพ • วิดีโอยังบันทึก • แตะ W ยิง"
                     else "พักการอ่านในเครื่อง • แตะ W ยิง • ลาก W ย้าย")
                 }
                 if (owner==null && status.isNotBlank()) add(ui.note(status,true).also { statusLabel=it })
             }
             Page.MORE -> {
-                if (observer==null) action("บันทึกในเครื่อง") { observe(false) }
+                if (observer==null) action("บันทึกในเครื่อง",active=!finishingClip) { observe(false) }
                 observer?.let { owner ->
                     fun inspect(frame:FocusFrame?) {
                         if (frame==null) message("ไม่มีภาพโต๊ะที่อ่านได้ • ย่อแผงเพื่อรับภาพใหม่")
@@ -739,20 +636,12 @@ internal class PoolPanel(
                     action("ตรวจเส้นบนภาพล่าสุด") { inspect(owner.images.current) }
                     action("ตรวจภาพก่อนลูกเคลื่อน") { inspect(owner.images.before) }
                 }
-                action("คลิปล่าสุดที่ยังไม่ส่ง") {
-                    background({ store.lastScreenOffer(context) }) { offer ->
-                        if(offer==null) message("ไม่มีคลิปที่ยังไม่ส่ง")
-                        else { videoOffer=offer;show(Page.VIDEO) }
-                    }
-                }
-                action("คิวส่ง • Cloudflare") { show(Page.SEND) }
                 if (observer==null) action("สนามจำลอง") { show(Page.PRACTICE) }
                 action("ผลการเรียนรู้") { show(Page.RESULTS) }
                 action("ตั้งค่า") { show(Page.MODEL) }
             }
             Page.PRACTICE -> {
-                fun start(share:Boolean) {
-                    sharePractice=share
+                fun start() {
                     training=true
                     message("กำลังฝึกในสนามจำลอง")
                     experiment()
@@ -761,9 +650,8 @@ internal class PoolPanel(
                 if (training) action("หยุดฝึก",accent=true) {
                     stopTraining(); message("หยุดฝึก • เก็บรอบที่เสร็จแล้ว"); redraw()
                 } else {
-                    action("เริ่มฝึก",accent=true) { start(false) }
-                    action("ฝึกและส่งทุกครั้ง") { start(true) }
-                    note("ส่งทุกครั้ง • ส่งผลจำลองทุกบท รวมรอบผิด ไป Cloudflare R2 ส่วนตัวจนหยุดฝึก")
+                    action("เริ่มฝึก",accent=true) { start() }
+                    note("สนามจำลองเก็บผลในเครื่องเท่านั้น")
                 }
                 action("วิเคราะห์ฟิสิกส์") { show(Page.PHYSICS) }
                 action("เส้นทางจำลอง") { show(Page.PATHS) }
@@ -816,7 +704,6 @@ internal class PoolPanel(
                 action("สถิติการเรียนรู้") { show(Page.STATS) }
                 action("ประวัติการทดลอง") { show(Page.HISTORY) }
                 action("วิเคราะห์ฟิสิกส์") { show(Page.PHYSICS) }
-                action("ส่งข้อมูลไป Cloudflare") { show(Page.SEND) }
             }
             Page.DETECTION -> {
                 val d=detection
@@ -871,38 +758,6 @@ internal class PoolPanel(
                 }
             }
             Page.HISTORY -> note(history.joinToString("\n").ifEmpty { "ยังไม่มีประวัติ" })
-            Page.SEND -> {
-                add(ui.note(summary).also { transferLabel=it })
-                main.post(poll)
-                note("คิวส่งข้อมูลสนามฝึก • คลิปเต็มจอและรายงานส่งเป็นชุดเดียวจากหน้าหลังหยุดบันทึก ไม่สร้างคลิปจำลองจากช็อตที่อยู่ในคลิปจริง")
-                action("ยืนยันส่งชุดนี้",confirmReady && lastId>0,true) {
-                    val upTo=lastId
-                    confirmReady=false
-                    redraw()
-                    background({ store.confirm(upTo); PoolUploadJob.schedule(context) }) {
-                        message("บันทึกคิวในเครื่องแล้ว • รอใบรับ")
-                        refresh()
-                    }
-                }
-            }
-            Page.VIDEO -> {
-                val offer=videoOffer
-                if(offer==null) action("กลับเมนู WP") { show(Page.HOME) }
-                else {
-                    add(ui.note("บันทึกวิดีโอสำเร็จแล้ว",true))
-                    note("ระยะเวลา "+com.wutflow.app.plantingTime(offer.duration)+" • "+"%.1f".format(offer.bytes/1048576.0)+" MB")
-                    note("ส่งคลิปนี้พร้อมการตั้งค่าและบันทึกการตรวจ/คำสั่ง AI ไปคลัง Cloudflare R2 ส่วนตัวหรือไม่? ไม่มีการส่งเอง")
-                    add(ui.note(if(videoSending) "กำลังส่ง…" else "เลือกส่งเฉพาะคลิปที่เพิ่งบันทึก").also { videoStatus=it })
-                    if(videoSending) {
-                        action("หยุดส่ง") { stopClip(offer) }
-                        main.removeCallbacks(videoPoll)
-                        main.post(videoPoll)
-                    } else {
-                        action("ส่งคลิปนี้",accent=true) { sendClip(offer) }
-                        action("ไม่ส่ง") { videoOffer=null;show(Page.HOME) }
-                    }
-                }
-            }
             Page.MODEL -> {
                 note("WP $version • CPU • รุ่นทางการ $official • ตั้งค่าแยกจาก WF")
                 val live=prefs.getBoolean("live-route",true)
@@ -922,7 +777,6 @@ internal class PoolPanel(
                 action("ตรวจสอบอัปเดต WP",idle){remoteUpdate(false)}
                 availableUpdate?.let{next->action("ดาวน์โหลด WP $next",idle,true){remoteUpdate(true)}}
                 action("ย้อนกลับรุ่นก่อนหน้า",idle){rollbackModel()}
-                action("ส่งข้อมูลไป Cloudflare") { show(Page.SEND) }
                 note("หากต้องการนำเข้าไฟล์เอง ให้ปิด WP แล้วใช้หน้าหลัก")
                 val adapt=prefs.getBoolean("adapt",true)
                 action(if (adapt) "ปิดการปรับค่าจากสนามฝึก" else "เปิดการปรับค่าจากสนามฝึก") {

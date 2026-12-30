@@ -8,6 +8,12 @@ from review_pool import pixels, score, select, route_errors, match_pts
 
 
 class ReviewTest(unittest.TestCase):
+    def test_surface_video_has_independent_ai_sample_clock(self):
+        record=dict(frames=[[0,None],[180,None],[430,None]],video_clock='surface_elapsed')
+        match_pts(record,[0,67,134,201,268,335,402,469])
+        with self.assertRaisesRegex(ValueError,'timing'):
+            match_pts(dict(record,frames=[[0,None],[2000,None]]),[0,67])
+
     def test_sampled_report_still_matches_full_video_timestamps(self):
         record=dict(frames=[[0,None],[300,None]],captured_frames=4,frame_indices=[0,3])
         match_pts(record,[0,100,200,300])

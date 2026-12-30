@@ -262,6 +262,10 @@ class ScreenCaptureService : Service() {
                 return
             }
             if (FloatingOverlayService.poolPaused()) {
+                if(poolObserver?.share==true && recording!=null && reader!=null) {
+                    detachReader()
+                    if(!resumeMovie())return
+                }
                 main.postDelayed(this,250)
                 return
             }
@@ -283,11 +287,14 @@ class ScreenCaptureService : Service() {
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var recording: GameRecording? = null
+    private var poolMovieFinalizing=false
     private val movieGuard = object : Runnable {
         override fun run() {
             if (recording == null || cancelled) return
-            if (liveRequest !== FloatingOverlayService.harvestRequest() || !HarvestAccess.foreground() ||
-                realMetrics().let { it.widthPixels != sourceWidth || it.heightPixels != sourceHeight }) {
+            val ownerValid=if(captureMode==CaptureMode.POOL) poolObserver!=null &&
+                poolObserver===FloatingOverlayService.poolObserver()
+                else liveRequest===FloatingOverlayService.harvestRequest() && HarvestAccess.foreground()
+            if (!ownerValid || realMetrics().let { it.widthPixels != sourceWidth || it.heightPixels != sourceHeight }) {
                 fail("หยุดอัดวิดีโอ • เกมไม่อยู่ด้านหน้าหรือขนาดจอเปลี่ยน")
                 return
             }
@@ -565,7 +572,7 @@ class ScreenCaptureService : Service() {
         val frame = bitmap ?: return
         if(cancelled) { frame.recycle(); return }
         received = true
-        if (captureMode!=CaptureMode.POOL) detachReader()
+        if (captureMode!=CaptureMode.POOL || poolObserver?.share==true) detachReader()
         if (captureMode==CaptureMode.POOL) {
             main.removeCallbacks(poolRefresh)
             main.removeCallbacks(poolTimeout)
@@ -575,14 +582,16 @@ class ScreenCaptureService : Service() {
                 fail("หยุดสังเกตแล้ว")
             } else if (FloatingOverlayService.poolPaused()) {
                 frame.recycle()
+                if(observer.share && recording!=null && !resumeMovie())return
                 main.postDelayed(poolFrame,250)
             } else {
+                if(observer.share && !resumeMovie()) { frame.recycle();return }
                 val stamp=if (lastLiveStamp>0) lastLiveStamp/1_000_000 else android.os.SystemClock.elapsedRealtime()
                 val warm=Build.VERSION.SDK_INT>=29 &&
                     (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0)>=PowerManager.THERMAL_STATUS_MODERATE
                 if (observer.share) {
                     poolPending++
-                    poolDue=android.os.SystemClock.uptimeMillis()+if (warm) 150L else 64L
+                    poolDue=android.os.SystemClock.uptimeMillis()+if (warm) 150L else 80L
                     if (poolPending<3) main.postAtTime(poolFrame,poolDue)
                 }
                 observer.receive(frame,stamp,blank,sourceWidth,sourceHeight) { delay ->
@@ -655,8 +664,11 @@ class ScreenCaptureService : Service() {
     // encoder between sampled AI frames so the actual visible overlays and
     // movements appear in the video without contaminating the model input.
     private fun resumeMovie(): Boolean {
-        if (liveRequest !== FloatingOverlayService.harvestRequest() || !HarvestAccess.foreground()) {
-            fail("หยุดอัดวิดีโอ • เปิด Hay Day ไว้ด้านหน้า")
+        val pool=poolObserver.takeIf { captureMode==CaptureMode.POOL }
+        val ownerValid=if(captureMode==CaptureMode.POOL) pool!=null && pool===FloatingOverlayService.poolObserver() && pool.share
+            else liveRequest===FloatingOverlayService.harvestRequest() && HarvestAccess.foreground()
+        if(!ownerValid) {
+            fail("หยุดอัดวิดีโอ • เซสชันเกมไม่ทำงานแล้ว")
             return false
         }
         return try {
@@ -664,6 +676,7 @@ class ScreenCaptureService : Service() {
                 video.start { main.post { if (recording === video) fail("หยุดอัดวิดีโอ • ตรวจพื้นที่ว่าง") } }
                 recording = video
                 liveRequest?.trace?.recordingStarted()
+                pool?.recordingStarted(android.os.SystemClock.elapsedRealtime(),System.currentTimeMillis(),width,height)
                 main.post(movieGuard)
             }
             requireNotNull(display).surface = movie.surface
@@ -679,6 +692,28 @@ class ScreenCaptureService : Service() {
         recording = null
         main.removeCallbacks(movieGuard)
         val app = applicationContext
+        val owner=poolObserver.takeIf { captureMode==CaptureMode.POOL }
+        if(owner!=null) {
+            poolMovieFinalizing=true
+            var uri:android.net.Uri?=null
+            var trace:String?=null
+            var movieDone=false
+            var traceDone=false
+            fun deliver() {
+                if(!movieDone || !traceDone)return
+                val clip=if(trace==null)null else uri?.let { RecordedClip.inspect(app,it,requireNotNull(trace)) }
+                if(uri!=null) GameRecording.remember(app,requireNotNull(uri))
+                FloatingOverlayService.poolMovieFinished(owner,clip)
+            }
+            owner.close { value -> trace=value;traceDone=true;deliver() }
+            writer.execute {
+                val finished=movie.finish()
+                Handler(Looper.getMainLooper()).post {
+                    uri=finished;movieDone=true;deliver()
+                }
+            }
+            return
+        }
         val request=liveRequest
         request?.let{it.trace.event("recording_finished",it.plotNumber)}
         val thai = request?.thai != false
@@ -704,7 +739,7 @@ class ScreenCaptureService : Service() {
         val notification = Notification.Builder(this,CHANNEL)
             .setContentTitle("WutFlow • Screen Capture")
             .setContentText(when (captureMode) {
-                CaptureMode.POOL -> if (poolObserver?.share==true) "WP • บันทึกและส่งทั้งจอ • แตะหยุดเพื่อปิด"
+                CaptureMode.POOL -> if (poolObserver?.share==true) "WP • อัดหน้าจอพร้อมกรอบ AI • แตะหยุดเพื่อบันทึก"
                     else "WP • อ่านทั้งจอในเครื่อง • แตะหยุดเพื่อปิด"
                 CaptureMode.TEACH -> "สอน AI สด • อ่านหน้าจอเมื่อสั่งให้ทาย"
                 CaptureMode.HARVEST -> if (liveRequest?.record == true) "● อัดหน้าจอพร้อมกรอบ AI • แตะหยุดเพื่อบันทึก"
@@ -763,13 +798,17 @@ class ScreenCaptureService : Service() {
         sessionReady = false
         if (lease.cancelPending()) FloatingOverlayService.restoreAfterCapture(this)
         if(CaptureStore.status(this).startsWith("กำลัง")) CaptureStore.setStatus(this,"หยุดเซสชันแคปภาพแล้ว")
+        val hadPoolMovie=captureMode==CaptureMode.POOL && (recording!=null || poolMovieFinalizing)
         releaseProjection()
         if (lease.releaseActive(leaseToken)) FloatingOverlayService.restoreAfterCapture(this)
         leaseToken = 0L
         main.removeCallbacks(poolFrame)
         main.removeCallbacks(poolTimeout)
         main.removeCallbacks(poolRefresh)
-        poolObserver?.let { FloatingOverlayService.poolEnded(it,endStatus) }
+        poolObserver?.let {
+            FloatingOverlayService.poolEnded(it,endStatus)
+            if(it.share && !hadPoolMovie) FloatingOverlayService.poolMovieFinished(it,null)
+        }
         poolObserver=null
         liveRequest?.let { FloatingOverlayService.harvestEnded(it,endStatus) }
         teacher?.let { FloatingOverlayService.teachingEnded(it) }

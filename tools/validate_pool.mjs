@@ -200,11 +200,12 @@ function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
     fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
-           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings');
+           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock');
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
     let t=-1;
-    check(Array.isArray(o.frames) && o.frames.length>0);
+    check(Array.isArray(o.frames) && (o.frames.length>0 || o.video_clock==='surface_elapsed'));
+    if('video_clock' in o)check(o.video_clock==='surface_elapsed');
     if ('diagnostics' in o || 'part' in o || 'session_id' in o) {
       check(typeof o.session_id==='string' && uuid.test(o.session_id));
       int(o.part,0,2147483647);
@@ -264,7 +265,7 @@ function record(o) {
       int(o.sample_stride,1,Number.MAX_SAFE_INTEGER);
       let previous=-1;
       array(o.frame_indices,o.frames.length).forEach(n=>{int(n,previous+1,o.captured_frames-1);previous=n;});
-      check(o.frame_indices[0]===0 && previous===o.captured_frames-1);
+      check(o.captured_frames===0 ? previous===-1 : o.frame_indices[0]===0 && previous===o.captured_frames-1);
       check(Object.values(o.frame_issues).every(n=>Number.isSafeInteger(n)&&n>=0));
       check(Object.values(o.frame_issues).reduce((a,b)=>a+b,0)===o.captured_frames);
       int(o.unreadable_frames,0,o.captured_frames);
@@ -272,7 +273,7 @@ function record(o) {
       int(o.omitted_shot_details,0,o.shot_count);
       array(o.shot_records,o.shot_count-o.omitted_shot_details).forEach(shot=>{
         fields(shot,'t_ms id','time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
-        int(shot.t_ms,0,o.frames.at(-1)[0]);
+        int(shot.t_ms,0,o.frames.at(-1)?.[0]??0);
         check(typeof shot.id==='string' && uuid.test(shot.id));
         if('roll_predictions' in shot)rollPredictions(shot.roll_predictions);
         physicsExamples(shot);

@@ -184,6 +184,20 @@ class PoolTrainingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(trace(row))
 
+    def test_surface_recording_report_does_not_fabricate_ai_frames(self):
+        item=dict(id=str(uuid.uuid4()),source='screen',time_ms=1200,app_version='0.14.16',
+                  resolution=[1024,576],model_versions=pool.BASELINE,encode_ms=0,
+                  frames=[],usable=False,failed_cases='uncertain',session_id=str(uuid.uuid4()),
+                  part=0,session_ms=0,first_frame=0,diagnostics=[],decisions=[],frame_indices=[],
+                  captured_frames=0,sample_stride=1,frame_issues={},unreadable_frames=0,
+                  shot_records=[],shot_count=0,omitted_shot_details=0,focus_reviews=[],review_count=0,
+                  report_sampling='shared surface recording',capture_settings={'target_pct':50},video_clock='surface_elapsed')
+        capture=trace(item)
+        capture['events'][0]['type']='pool_screen'
+        self.assertEqual([item],check(capture)['records'])
+        del item['video_clock']
+        with self.assertRaises(ValueError):check(capture)
+
     def test_single_long_screen_report_has_real_count_and_shot_data(self):
         item = dict(id=str(uuid.uuid4()), source='screen', time_ms=1200, app_version='0.14.14',
                     resolution=[1024,576], model_versions=pool.BASELINE, encode_ms=105,

@@ -177,6 +177,7 @@ class FloatingOverlayService : Service() {
                 if(transfer.isSuccess){videoOffer=null;result=tr("ส่งคลิปเข้าคิวคลังส่วนตัวแล้ว","Video queued for private review")}
                 else if(cancel.get()){videoOffer=null;result=tr("หยุดส่ง • คลิปยังอยู่ใน WutFlow","Upload stopped • clip retained")}
                 else {videoError=true;videoQuotaFull=(transfer.exceptionOrNull() as? VideoInbox.Rejected)?.code==429}
+                if(pool && videoOffer==null) result?.let { wp?.uploadStatus(it) }
                 showOverlay()
             }
         }
@@ -685,7 +686,7 @@ class FloatingOverlayService : Service() {
         val strip=watching && !expanded
         val width = if (strip) min(dp(252),screenWidth*38/100) else
             min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
-        val homeHeight=wp?.homeHeightDp
+        val homeHeight=if(videoOffer==null)wp?.homeHeightDp else null
         val height = min(screenHeight,dp(when {
             expanded -> homeHeight ?: listOf(382,416,456)[scale]
             strip -> 34
@@ -717,10 +718,11 @@ class FloatingOverlayService : Service() {
             !expanded -> buildBubble()
             panel==null -> buildPanel(pendingTitle)
             else -> ui.panel("WP • 8 Ball Pool",emptyList(),OverlayTopic.AI,
-                { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},panel.body(),
-                if (homeHeight!=null) 0 else scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
+                { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},
+                videoOffer?.let { clip -> column().also { videoPanel(it,clip) } } ?: panel.body(),
+                if (videoOffer!=null || homeHeight!=null) 0 else scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
                     panelScroll=scroll
-                    scrollPage=panel.pageId
+                    scrollPage=if(videoOffer!=null)"pool-video-offer" else panel.pageId
                 }
         }
         mountWindow(view, layout, bounds)
@@ -1415,8 +1417,17 @@ class FloatingOverlayService : Service() {
             val service=active ?: return
             if (!service.stopping && service.wp?.observer===owner) {
                 service.expanded=true
-                service.wp?.endObservation(reason ?: "หยุดสังเกตแล้ว")
+                service.wp?.endObservation(reason ?: "หยุดสังเกตแล้ว",fromCapture=true)
             }
+        }
+        internal fun poolMovieFinished(owner:PoolObserver,clip:RecordedClip?) {
+            val service=active?.takeUnless{it.stopping} ?: return
+            if(service.wp?.observer===owner)
+                service.wp?.endObservation("หยุดบันทึกแล้ว",fromCapture=true)
+            if(service.wp?.movieFinished(owner,clip)!=true)return
+            service.offerVideo(clip)
+            service.expanded=true
+            service.showOverlay()
         }
         internal fun poolPaused() = active?.let { it.expanded || it.controlWindow?.busy!=false } ?: true
         internal fun liveTeacher(): LiveTeacher? = active?.takeUnless { it.stopping }?.teacher
