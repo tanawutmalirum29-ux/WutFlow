@@ -63,7 +63,8 @@ internal data class PoolRoute(val points:List<V>,val end:String,val calibrated:B
 
 internal data class RouteDrawing(val table:Bounds,val width:Int,val height:Int,
     val route:PoolRoute,val measured:List<V> = emptyList(),val board:BoardPlan?=null,
-    val aim:List<V> = emptyList(),val others:List<List<V>> = emptyList()) {
+    val aim:List<V> = emptyList(),val others:List<List<V>> = emptyList(),
+    val rolls:List<RollGuide> = emptyList()) {
     val hasMotion get()=measured.size>1 || others.isNotEmpty()
 }
 
@@ -77,9 +78,10 @@ internal class RouteHistory {
     private var pending:RouteDrawing?=null
     private var last=0L
     private var running=false
+    private var liveRollSeen=false
     private var trails=emptyList<Trail>()
-    fun reset() { pending=null; trails=emptyList(); running=false }
-    fun update(d:Detection?,w:Int,h:Int,ms:Long,focus:PoolFocus?,keys:List<Int>,moving:Boolean):RouteDrawing? {
+    fun reset() { pending=null; trails=emptyList(); running=false; liveRollSeen=false }
+    fun update(d:Detection?,w:Int,h:Int,ms:Long,focus:PoolFocus?,keys:List<Int>,moving:Boolean,rolls:List<RollGuide> = emptyList()):RouteDrawing? {
         val prior=pending
         if (d==null || d.balls.isEmpty() || keys.size!=d.balls.size) { reset(); return null }
         if (prior!=null && (ms-last !in 1..350 || w!=prior.width || h!=prior.height ||
@@ -106,8 +108,12 @@ internal class RouteHistory {
             trails=follow.distinct().map { k -> Trail(keys[k],d.balls[k].number==0,d.balls[k].center) }
             return pending
         }
-        val plan=pending ?: return null
         running=true
+        if(rolls.isNotEmpty()) liveRollSeen=true
+        if(liveRollSeen && rolls.isEmpty()) return null
+        val plan=pending ?: return rolls.firstOrNull()?.let {
+            RouteDrawing(d.table,w,h,PoolRoute(it.path,"ROLL"),rolls=rolls)
+        }
         last=ms
         for (trail in trails) {
             if (trail.ended) continue
@@ -117,9 +123,12 @@ internal class RouteHistory {
             if (points.size<160 && (match.center-points.last()).length()>maxOf(.005,2.0/d.table.h))
                 points+=match.center
         }
-        if (trails.all { it.ended }) { reset(); return null }
+        if (trails.all { it.ended }) {
+            reset()
+            return rolls.firstOrNull()?.let { RouteDrawing(d.table,w,h,PoolRoute(it.path,"ROLL"),rolls=rolls) }
+        }
         return plan.copy(measured=trails.first().actual.toList(),
-            others=trails.drop(1).mapNotNull { it.actual.takeIf { p -> p.size>1 }?.toList() })
+            others=trails.drop(1).mapNotNull { it.actual.takeIf { p -> p.size>1 }?.toList() },rolls=rolls)
     }
 
     private fun sameTable(a:Bounds,b:Bounds):Boolean {

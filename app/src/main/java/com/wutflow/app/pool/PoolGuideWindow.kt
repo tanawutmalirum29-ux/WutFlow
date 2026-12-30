@@ -77,7 +77,7 @@ internal class PoolGuideWindow(context:Context):View(context) {
         val t=d.table
         canvas.clipRect(t.l,t.t,t.r,t.b)
         val width=GuideInk.width(t).toFloat()
-        val dash=if (d.board!=null) null else DashPathEffect(floatArrayOf(width*4,width*3),0f)
+        val dash=if (d.board!=null && d.rolls.isEmpty()) null else DashPathEffect(floatArrayOf(width*4,width*3),0f)
         GuideInk.segments(d) { a,b,color ->
             pen.color=color
             pen.strokeWidth=if (color==GuideInk.PREDICTED) width else width*.72f

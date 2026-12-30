@@ -110,7 +110,7 @@ internal class PoolObserver(
                 val d=if (blank || tracker==null) null else t.latest
                 val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
                 val focus=tracker?.focus(item)
-                val drawing=routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving)
+                val drawing=routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null) tracker?.decision(us,item,focus) else null

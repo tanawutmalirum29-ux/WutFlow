@@ -94,7 +94,22 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             history.accept(stroke)
             write("pull-history",history.data)
         }
-        if (record.has("forecast")) write("screen-result",JSONObject().put("text",PoolForecast.describe(record)))
+        if (record.has("forecast") || record.has("roll_predictions")) {
+            val rolls=record.optJSONArray("roll_predictions")
+            val measured=if(rolls==null) emptyList() else (0 until rolls.length()).map { rolls.getJSONObject(it) }
+                .filter { it.optString("status")=="MEASURED" }
+            val text=buildString {
+                if(record.has("forecast")) append(PoolForecast.describe(record))
+                if(rolls!=null) {
+                    if(isNotEmpty()) append("\n")
+                    append("จุดหยุดหลังกลิ้ง • ยืนยัน ${measured.size}/${rolls.length()} ลูก")
+                    measured.forEach { r ->
+                        append("\nลูก ${r.getInt("ball")} • ขอบ ${r.getJSONArray("rails").length()} • คลาด ${"%.2f".format(r.getDouble("error")*100)}% ของความสูงโต๊ะ")
+                    }
+                }
+            }
+            write("screen-result",JSONObject().put("text",text))
+        }
         val detail=stroke?.let { "ดึง ${(100*it.getDouble("pull")).toInt()}% • วิ่ง ${it.opt("travel") ?: "–"} • " }.orEmpty()
         val label=if (record.has("forecast")) "มีคำทาย" else "ภาพจริง"
         val bar=power?.let { "เป้า ${it.getInt("target_pct")}% • วัด ${it.opt("measured_pct") ?: "–"}% • " }.orEmpty()

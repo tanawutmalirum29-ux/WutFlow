@@ -73,3 +73,24 @@ Both revisions decoded the same MP4s in order with the original timestamps and a
 We checked all 62 added cue positions against the underlying frame crops. No prior cue frame was lost. A release matched when the recorded start of a stroke fell within 130 ms of the final visible held tip for that command. This comparison tests the vision and tracking code on the development session. Encoding changes colour values, and live tracking also filters recent guide strokes. The offline counts do not replace device measurements or represent a new set of Android gestures.
 
 One visible contact with the green six had a replay surface estimate of (0.6772, 0.0708) in cloth coordinates. The six moved about 9 px left and 3 px up over the next two post-contact frames 82 ms apart. This agrees with the local replay speed of 0.297 table heights/s on a 389 px cloth. Unresolved identities elsewhere prevent whole-shot scoring. No replay, inferred endpoint or simulated frame was promoted to a physics training label.
+
+## Measured rolling continuation and cushion calibration (0.14.15)
+
+Re-reviewed the **same 23 WP pairs** directly through authenticated Cloudflare D1/R2: 12 original screen MP4s with verified chunk, movie, and trace SHA-256, plus 11 linked observation JSON reports verified against their trace digests. The observation replays' generated pictures were not used. The screen session contained 1,715 frames, 1024 × 576, and all frame presentation timestamps matched the original report. No real game pixels, private record IDs or raw reports are committed.
+
+The previous signed physics model uses a normal cushion coefficient of .78. The new rolling continuation estimates current velocity from 8+ continuously identified positions over .56–1.10 seconds (actual sample timestamps), with a separate slow-roll drag candidate .086 table heights/s². It does not use predicted or future endpoints. It abstains on ambiguous tracks, occlusion, nearby balls, pockets, and corner/rail uncertainty. After a rail collision only the normal velocity reverses; normal and tangent have separate damping. The cue-specific rolling constants apply to the low-speed observed continuation, not the cue launch or initial slide, and do not replace the signed WP coefficient pack. Other balls continue to use the signed model for provisional bank estimates.
+
+The three independently measured cue-ball rebounds used four samples on either side of the closest-to-rail frame, excluding the straddling frame, with slopes fitted in table-height coordinates and extrapolated to the rail time using the slow-roll drag. Normal outgoing/incoming ratios were .539, .482 and .483; tangential ratios were .861 and .654 for the oblique rebounds (near-zero tangent excluded). The rounded development coefficients are .49 and .76. Neither ratio is fitted to the final stop itself.
+
+| Offline check, identical development session | Before rolling-rail fit | After fit |
+| --- | ---: | ---: |
+| Captured real frames replayed | 1,715 | 1,715 |
+| Independently resolved rolling stops | 6 | 6 |
+| Unresolved paths (gaps; no error score) | 5 | 5 |
+| Straight stops (n=3), MAE in table heights | .005123 | .005123 |
+| Cue bank stops (n=3), MAE in table heights | .148980 | .014547 |
+| Approximate bank error on 389 px cloth | 58.0 px | 5.7 px |
+
+A leave-one-rebound-out arithmetic check used the measured velocity ratios from the other two rebounds, not the excluded stop: errors .03920, .02342 and .01258 table heights (mean .02507). This is within one session, **not independent device validation**. The comparison is against the rolling continuation using the old signed rail coefficient, not a claim that all pre-shot forecasts have comparable endpoint scores: the old full-trajectory replay had zero scored endpoints. No object-ball bank calibration or spin behavior is established by these three cue rebounds. The actual-stop confirmation is independent of the predicted destination; gaps, new ball contacts or obscuration do not get scored as successes.
+
+WP displays a provisional continuation and a stop circle only when the track is sufficiently clear; the existing action report now includes the prediction, original timestamp, rail sequence, measured stop (if available), and error. No additional button or automatic aiming. Android real-game gestures and generalization to new tables/shots remain untested.

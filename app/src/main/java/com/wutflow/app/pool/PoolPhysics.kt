@@ -53,6 +53,11 @@ internal object PoolPhysics {
     // Already rolling disks on the reviewed WP cloth only. This drag
     // does not describe an initial slide, collision or rebound.
     const val ROLL_DRAG=.086
+    // Three resolved cue-ball rail rebounds in the real 0.14.13 development
+    // recording: normal ratios .539/.482/.483; tangential .861/.654.
+    // Keep these separate from signed launch physics and other ball classes.
+    const val CUE_ROLL_RAIL_NORMAL=.49
+    const val CUE_ROLL_RAIL_TANGENT=.76
     data class Position(val ms:Int,val p:V)
     data class Roll(val velocity:V) {
         val speed=velocity.length()
@@ -87,6 +92,55 @@ internal object PoolPhysics {
         val origin=(sum-axis*t.indices.sumOf(::shift))*(1.0/points.size)
         if (points.indices.any { (points[it].p-origin-axis*shift(it)).length()>max(.006,3.5/height) }) return null
         return Roll(axis*speed)
+    }
+
+    /** Continue an already observed rolling ball. The signed model supplies
+     * the cushion coefficient; the slow-roll drag is a separate candidate,
+     * never substituted for the initial sliding/launch model. Reject paths
+     * near pockets, corners or another disk rather than invent a stop. */
+    data class RollPath(val points:List<V>,val rails:List<Int>,val distance:Double)
+    fun rollPath(from:V,radius:Double,roll:Roll,cushion:Double,holes:List<V>,
+                 others:List<Ball>,margin:Double,tangent:Double=1.0):RollPath? {
+        if (holes.size!=6 || cushion !in .25..1.0 || tangent !in .25..1.0 || radius<=0 || roll.speed<=0) return null
+        var p=from
+        var v=roll.velocity
+        var total=0.0
+        val points=mutableListOf(p)
+        val rails=mutableListOf<Int>()
+        fun clear(a:V,b:V):Boolean {
+            val delta=b-a
+            val axis=delta.unit()
+            fun distance(q:V)=(q-a-axis*((q-a) dot axis).coerceIn(0.0,delta.length())).length()
+            return holes.none { distance(it)<radius*2.6+margin } &&
+                others.none { distance(it.p)<radius+it.radius+margin }
+        }
+        repeat(4) {
+            val speed=v.length()
+            val dir=v.unit()
+            if (speed<1e-8) return RollPath(points,rails,total)
+            val remaining=speed*speed/(2*ROLL_DRAG)
+            val candidates=listOf(
+                if(dir.x< -1e-8) (radius-p.x)/dir.x else Double.POSITIVE_INFINITY,
+                if(dir.x>1e-8) (2-radius-p.x)/dir.x else Double.POSITIVE_INFINITY,
+                if(dir.y< -1e-8) (radius-p.y)/dir.y else Double.POSITIVE_INFINITY,
+                if(dir.y>1e-8) (1-radius-p.y)/dir.y else Double.POSITIVE_INFINITY)
+            val edge=candidates.indices.minBy { candidates[it] }
+            val hit=candidates[edge]
+            if (hit<0) return null
+            val dist=min(remaining,hit)
+            val q=p+dir*dist
+            if (!clear(p,q)) return null
+            points+=q
+            total+=dist
+            if (remaining<=hit) return RollPath(points,rails,total)
+            if (rails.size>=3 || candidates.indices.any { it!=edge && abs(candidates[it]-hit)<margin }) return null
+            val speedAtRail=sqrt(max(0.0,speed*speed-2*ROLL_DRAG*hit))
+            val incoming=dir*speedAtRail
+            v=if(edge<2) V(-incoming.x*cushion,incoming.y*tangent) else V(incoming.x*tangent,-incoming.y*cushion)
+            rails+=edge
+            p=q
+        }
+        return null
     }
 
     val pockets = listOf(V(0.0,0.0), V(1.0,0.0), V(2.0,0.0), V(0.0,1.0), V(1.0,1.0), V(2.0,1.0))

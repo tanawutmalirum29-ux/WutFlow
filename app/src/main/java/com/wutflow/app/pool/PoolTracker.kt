@@ -23,7 +23,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private val pockets=PocketHistory()
     private var motion:CueMotion?=null
     private var rolling:PoolRoll?=null
-    val rollStops get()=rolling?.stops.orEmpty()
+    val rollGuides get()=rolling?.guides.orEmpty()
     var latest: Detection?=null
         private set
     private var last: Detection?=null
@@ -141,6 +141,9 @@ internal class PoolTracker(private val app: String, private val model: Model,
         confirmed=if (stable>=2 || moving || current.isEmpty()) d else null
         if (!moving && changed && previousStable!=null) {
             moving=true
+            // Measured post-impact motion does not depend on a visible
+            // power slider or a pre-shot aim forecast.
+            rolling=PoolRoll(model.k.cushion)
             firstMs=oldMs
             val draw=meter.release(ms,before[0]?.p,current[0]?.p)
             val start=draw ?: requireNotNull(previousStable)
@@ -149,7 +152,6 @@ internal class PoolTracker(private val app: String, private val model: Model,
             val pull=draw?.ui?.pull
             if (pull!=null) {
                 motion=CueMotion(pull,requireNotNull(before[0]).p)
-                if (draw.ui.power!=null && draw.ui.meter!=null) rolling=PoolRoll()
                 leadMs=ms-drawnMs
                 forecast=draft?.takeIf { it.frame==draw && leadMs in 1..350 }
             }
@@ -258,6 +260,9 @@ internal class PoolTracker(private val app: String, private val model: Model,
             .put("tracks",JSONArray(if (current==null || current.balls.isEmpty()) emptyList<Int>() else tracks.keys))
             .put("shot_id",(finished ?: record)?.getString("id"))
             .put("focus",focus?.json())
+            .put("roll_paths",rollGuides.takeIf { it.isNotEmpty() }?.let { lines -> JSONArray(lines.map { line ->
+                JSONObject().put("ball",line.ball).put("path",JSONArray(line.path.map { it.xy() }))
+            }) })
             .put("plan",plan?.json(0)?.apply { remove("lead_ms") })
     }
 
@@ -273,6 +278,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         // An unresolved colour elsewhere on the table does not erase the
         // observed cue path. Keep the whole shot quarantined regardless.
         motion?.let { record?.put("stroke",it.result(!interrupted)) }
+        rolling?.finish()
         rolling?.result()?.takeIf { it.length()>0 }?.let { record?.put("roll_predictions",it) }
         rolling=null
         forecast?.let { prediction ->

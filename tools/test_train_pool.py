@@ -160,6 +160,17 @@ class PoolTrainingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(trace(row))
 
+    def test_roll_prediction_can_only_score_independently_observed_stop(self):
+        row=observation()
+        roll=dict(ball=6,ms=640,**{'from':[.35,.4]},end=[.5,.4],samples=9,span_ms=640,
+                  speed=.2,drag=.086,distance=.3,path=[[.35,.4],[.5,.4]],rails=[],
+                  cushion=.78,status='MEASURED',stop_ms=3500,actual=[.49,.4],error=.02)
+        row['roll_predictions']=[roll]
+        self.assertEqual([row],check(trace(row))['records'])
+        roll['status']='GAP'
+        with self.assertRaises(ValueError):
+            check(trace(row))
+
     def test_single_long_screen_report_has_real_count_and_shot_data(self):
         item = dict(id=str(uuid.uuid4()), source='screen', time_ms=1200, app_version='0.14.14',
                     resolution=[1024,576], model_versions=pool.BASELINE, encode_ms=105,
