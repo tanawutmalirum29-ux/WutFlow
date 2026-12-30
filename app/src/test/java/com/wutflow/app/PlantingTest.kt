@@ -10,6 +10,16 @@ class PlantingTest {
         PlotPlan.from(point(n)).copy(rotation = Rotation(listOf(crop)), enabled = true)
     private val rotation = Rotation(listOf(Crop.WHEAT, Crop.WHEAT, Crop.CORN, Crop.CARROT))
 
+    @Test fun shopOnlyDuringConfirmedGrowthNotDeferredSow(){
+        val growing=plan(1).growing(2000,1000)
+        val pending=plan(2).awaitSowCheck(5000,4500)
+        assertFalse(PlantingQueue.shopAllowed(listOf(growing,pending)))
+        assertFalse(PlantingQueue.shopAllowed(listOf(growing,plan(2).copy(phase=PlotPhase.UNCLEAR))))
+        assertTrue(PlantingQueue.shopAllowed(listOf(growing,plan(2).growing(5000,4500))))
+        assertTrue(PlantingQueue.shopAllowed(listOf(growing,plan(2).copy(enabled=false))))
+        assertTrue(PlantingQueue.shopAllowed(emptyList()))
+    }
+
     @Test fun fiveCropsRepeatedAndReorderedWithoutReidentifyingSteps() {
         assertEquals(listOf(2, 5, 10, 20, 30), Crop.entries.map { it.minutes })
         assertEquals(19L, rotation.minutes)

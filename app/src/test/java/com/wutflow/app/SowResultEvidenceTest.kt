@@ -87,6 +87,28 @@ class SowResultEvidenceTest {
         assertFalse(evidence.full)
         assertTrue(evidence.bare.intersect(evidence.planted).isEmpty())
     }
+    @Test fun movingOcclusionsNeedTwoVotesPerCellAndNeverAuthorizeBareTopUp(){
+        val all=field.points.indices.toSet()
+        val c=SowResultEvidence.Consensus()
+        assertNull(c.observe(SowResultEvidence.Cells(all-setOf(1),emptySet(),12),field))
+        assertFalse(c.observe(SowResultEvidence.Cells(all-setOf(2),emptySet(),12),field)!!.full)
+        val third=c.observe(SowResultEvidence.Cells(all-setOf(3),emptySet(),12),field)!!
+        assertTrue(third.full)
+        assertTrue(third.bare.isEmpty())
+        val contradiction=c.observe(SowResultEvidence.Cells(all-setOf(5),setOf(5),12),field)!!
+        assertFalse(5 in contradiction.planted)
+        assertFalse(5 in contradiction.bare) // no current consecutive empty proof
+        assertNull(c.observe(SowResultEvidence.Cells(all,emptySet(),12),field.translated(80,0)))
+    }
+    @Test fun brownOliveFurrowsCannotCountTheSamePixelAsPlantAndSoil(){
+        val f=scene()
+        for(p in field.points)for(y in p.y-14..p.y+14)for(x in p.x-30..p.x+30){
+            if(kotlin.math.abs(x-p.x)*16+kotlin.math.abs(y-p.y)*32>32*16)continue
+            f.rgb[y*width+x]=if((x+y)%4==0)0x9a6520 else 0xb76120
+        }
+        val cells=SowResultEvidence.cells(WheatBedLock(field,f),f,field,null,null)
+        assertTrue(cells.planted.isEmpty())
+    }
     private fun <T:Any> assertNotNullAndGet(value:T?):T {assertNotNull(value);return value!!}
     @Test fun completedButUnclearSowKeepsSlotActiveWithoutInventingCrop(){
         val p=PlotPlan("field-01","geometry",Rotation(listOf(Crop.WHEAT)),true,phase=PlotPhase.SOWING)

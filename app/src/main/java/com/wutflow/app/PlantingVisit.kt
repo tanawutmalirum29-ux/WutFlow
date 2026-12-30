@@ -54,6 +54,7 @@ internal class PlantingVisit(
     private val sowVotes=SowResultEvidence.Consensus()
     private var lastSowFrame:HarvestFrame?=null
     private var recoveringPan:Pair<WheatBedLock,ActiveVision.Move>?=null
+    private var recoveryPanFrames=0
     private var relocatedSow=false
     private var topUp=false
     private var allowedVacancies:Set<Int>?=null
@@ -99,7 +100,10 @@ internal class PlantingVisit(
         // not keep old scan boxes after a picker recentered the camera.
         val fresh=scan(f,mask,null,true)
         if (CameraPanSafety.picker(f,mask)!=null || SeedMenuPager.panelVisible(f)) return recheck(now)
-        val blocked=CameraPanSafety.interactive(fresh)+listOfNotNull(observation.obstruction,actionToolArea)
+        // The old seed fan is only a source-frame registration mask. It
+        // has already closed (verified above), so keeping it as a current
+        // obstacle wrongly rules out most safe recovery paths.
+        val blocked=CameraPanSafety.interactive(fresh)+listOfNotNull(observation.obstruction)
         val fit=WheatMapNavigator.readyFit(template,fresh,f,cameraBeds)
         val objects=fresh.map{it.box}+cameraBeds.map{it.box}+CameraPanSafety.mappedObstacles(template,fit,f)
         val move=recovery.choose(f,mask,observation,blocked,elapsed,objects,fit,cameraCalibration.lawn)
@@ -110,7 +114,7 @@ internal class PlantingVisit(
         when(move.method){
             ActiveVision.Method.PAN -> {
                 // Only a proved translation can carry the bed across recovery.
-                recoveringPan=bed?.let{WheatBedLock(it.field,f) to move}
+                recoveringPan=bed?.let{WheatBedLock(it.field,f) to move};recoveryPanFrames=0
                 if(recoveringPan==null)restartMap()
                 else {previous=null;lastTool=null;lastSowFrame=null;sowVotes.clear();confirmed=0;attempts=0}
             }
@@ -145,16 +149,27 @@ internal class PlantingVisit(
         }
         recoveringPan?.let{(prior,move)->
             val a=move.path.first();val b=move.path.last()
-            val shift=ScreenCameraMotion.estimate(prior.frame,f,mask,OverlayPoint(b.x-a.x,b.y-a.y))
-            val moved=shift?.takeIf{WheatSearch.aligned(OverlayPoint(b.x-a.x,b.y-a.y),it)}
-            if(moved!=null){
-                val field=prior.field.translated(moved.dx,moved.dy)
-                val measured=PlantingVision.measure(f,mask,field.bounds(),field.shape,field)
-                if(measured!=null && field.stable(measured)){
-                    lock=WheatBedLock(measured,f);relocatedSow=true;recoveringPan=null
+            val delta=OverlayPoint(b.x-a.x,b.y-a.y)
+            val panel=SowResultEvidence.growthPanel(f)
+            val registered=PostActionView.register(prior,f,mask,SowResultEvidence.growthPanel(prior.frame),panel,delta)
+            if(registered!=null){
+                val field=registered.field
+                val measured=PlantingVision.measure(f,mask,field.bounds(),field.shape,field)?.takeIf{field.stable(it)}
+                // The full physical grid was established BEFORE the sow. A
+                // cloud or reward can prevent edge re-detection after a pan;
+                // re-prove translation on independent background instead of
+                // treating the crop as lost. This is not a planting vote.
+                val recovered=measured ?: field.takeIf{dragged && sow &&
+                    it.points.all{p->VisibleWheatVision.inside(f,p,it.tileW,it.tileH,mask)}}
+                if(recovered!=null){
+                    lock=WheatBedLock(recovered,f);relocatedSow=plan.phase==PlotPhase.SOWING
+                    recoveringPan=null;actionReference=null;pageArea=null
                     return Step.Again
                 }
             }
+            // One fresh capture can catch a still-coasting camera. Never
+            // dispatch another gesture from an unregistered view.
+            if(++recoveryPanFrames<2)return Step.Again
             // No fresh aligned geometry: abandon coordinates, use a new map
             // fit from current landmarks. Never retry the same drag blindly.
             recoveringPan=null;relocatedSow=plan.phase==PlotPhase.SOWING;restartMap()
@@ -373,7 +388,7 @@ internal class PlantingVisit(
         val cells=if(same)SowResultEvidence.cells(bareBeforeSow,f,field,mask,panel)
             else SowResultEvidence.Cells(emptySet(),emptySet(),field.tileCount)
         val verified=if(same)sowVotes.observe(cells,field) else {sowVotes.clear();null}
-        confirmed=if(cells.full)1 else 0
+        confirmed=if(cells.full || same && cells.bare.isEmpty() && cells.planted.size>=field.tileCount-2)1 else 0
         lastSowFrame=if(same)f else null
         traceCheck?.invoke("verify_sow",verified?.full==true,null,verified?.planted?.size?:cells.planted.size)
         if(verified?.full==true){
@@ -389,13 +404,17 @@ internal class PlantingVisit(
             allowedVacancies=verified.bare
             selected=verified.bare.minByOrNull{field.points[it].x}!!
             topUp=true;dragged=false;attempts=0;lastTool=null;previous=null
-            pageArea=null;lock=WheatBedLock(field,f);sowVotes.clear();confirmed=0
+            pageArea=null;lock=WheatBedLock(field,f);seedOrigin=lock;sowVotes.clear();confirmed=0
             return Step.Open(field.points[selected],true,plan)
         }
         val selectedObstruction=if(panel==null && !cells.complete && attempts>=1)
             SowResultEvidence.selectedObstruction(f,field,mask,cells) else null
-        val obstruction=panel?:selectedObstruction
-        if(++attempts>=2 && (obstruction!=null || !field.bounds().fits(f.w,f.h) ||
+        // A progress bar below the field is not an occlusion of the field.
+        val obstruction=panel?.takeIf{it.overlaps(field.bounds())}?:selectedObstruction
+        ++attempts
+        if(obstruction==null && same && cells.bare.isEmpty() && cells.planted.size>=field.tileCount-2 &&
+            attempts<3)return Step.Again
+        if(attempts>=2 && (obstruction!=null || !field.bounds().fits(f.w,f.h) ||
             field.tileW<f.h*.045 || cells.planted.isNotEmpty() && !cells.complete ||
             !same && attempts>=5 && lastSowFrame==null && ScreenCameraMotion.estimate(bed.frame,f,mask)!=null)){
             recovery.observe(elapsed,verified?.confidence?:cells.confidence,verified!=null && verified.complete)
@@ -453,6 +472,7 @@ internal class PlantingVisit(
                 panel?.overlaps(ScanBox(p.x-8,p.y-8,17,17))!=true
         }?:return null
         lock=WheatBedLock(field,f)
+        seedOrigin=lock
         actionStarted=elapsed;attempts=0;lastTool=null;previous=null
         return Step.Open(field.points[selected],true,plan)
     }
@@ -612,6 +632,7 @@ internal class PlantingVisit(
             field.harvestRoute(it).distinct().size == field.tileCount
         } ?: return fail(PlotPhase.CONFIRM, now)
         lock = WheatBedLock(field, f)
+        if(sow)seedOrigin=lock
         attempts = 0
         actionStarted = elapsed
         return Step.Open(field.points[selected], sow, plan)

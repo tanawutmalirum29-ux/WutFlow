@@ -4,7 +4,8 @@ package com.wutflow.app
  * occupancy evidence, not an OCR reader or seedling species classifier.
  * The selected seed was independently verified before the drag. */
 internal object SowResultEvidence {
-    private data class Tile(val plant:Double,val earth:Double,val mixedRows:Int)
+    private data class Tile(val plant:Double,val earth:Double,val mixedRows:Int,
+                            val distinctPlant:Double,val distinctRows:Int)
     /** Native blue growth bar: used only as an occlusion mask; never as proof
      * of planting, a count, a timer reading, or permission to tap the UI. */
     fun growthPanel(f:HarvestFrame):ScanBox? {
@@ -43,9 +44,9 @@ internal object SowResultEvidence {
         return best
     }
     private fun read(f:HarvestFrame,p:OverlayPoint,w:Int,h:Int,blocked:List<ScanBox>):Tile? {
-        var n=0;var plants=0;var earth=0;var mixed=0;var total=0
+        var n=0;var plants=0;var earth=0;var mixed=0;var total=0;var distinctPlants=0;var distinctRows=0
         for(row in -4..4){
-            var gr=0;var br=0
+            var gr=0;var br=0;var distinct=0
             for(col in -12..12){
                 if(kotlin.math.abs(col)+kotlin.math.abs(row)*2>12)continue
                 val x=p.x+col*w/36;val y=p.y+row*h/16
@@ -56,14 +57,20 @@ internal object SowResultEvidence {
                 n++
                 // Young corn is yellow/olive rather than the bright green
                 // wheat seedling. Bare orange furrows must stay separate.
-                if(g>=r+6 && g>=b+12 && g>=95 ||
-                    r>=105 && g>=82 && r-g in -35..58 && g-b>=40 && b<=120){plants++;gr++}
-                if(r in 97..237 && g in 33..144 && r-g in 42..142 && g-b in 14..91){earth++;br++}
+                val leaf=g>=r+6 && g>=b+12 && g>=95 ||
+                    r>=105 && g>=82 && r-g in -35..58 && g-b>=40 && b<=120
+                val soil=r in 97..237 && g in 33..144 && r-g in 42..142 && g-b in 14..91
+                if(leaf){plants++;gr++}
+                if(soil){earth++;br++}
+                // A brown/olive pixel can pass both broad color ranges.
+                // For the new occupancy proof it must not vote twice.
+                if(leaf && !soil){distinctPlants++;distinct++}
             }
             if(gr>=2 && br>=2)mixed++
+            if(distinct>=2 && br>=2)distinctRows++
         }
         if(n<64 || n<total*.65)return null
-        return Tile(plants.toDouble()/n,earth.toDouble()/n,mixed)
+        return Tile(plants.toDouble()/n,earth.toDouble()/n,mixed,distinctPlants.toDouble()/n,distinctRows)
     }
     data class Cells(val planted:Set<Int>,val bare:Set<Int>,val total:Int) {
         val complete get()=(planted+bare).size==total
@@ -77,11 +84,22 @@ internal object SowResultEvidence {
               mask:ScanBox?,panel:ScanBox?):Cells {
         val changes=before?.let{changed(it,now,field,mask,panel)}?:emptySet()
         val bare=mutableSetOf<Int>();val planted=mutableSetOf<Int>()
+        val blocked=listOfNotNull(mask,panel)
         for(i in field.points.indices){
             val p=field.points[i];val w=field.tileW;val h=field.tileH
             val box=ScanBox(p.x-w/2,p.y-h/2,w,h)
             if(!VisibleWheatVision.inside(now,p,w,h,mask) || panel?.overlaps(box)==true)continue
             if(i in changes){planted+=i;continue}
+            // Fresh golden/olive seedlings (especially corn and soybean)
+            // can satisfy the orange-furrow classifier even when the crop
+            // is clearly visible. Require repeated interleaved plant and
+            // earth samples inside THIS registered diamond, ahead of the
+            // bare-soil vote. Uniform lawn, cloud, timer and a single
+            // foreground sprite don't provide this mixed texture.
+            val tile=read(now,p,w,h,blocked)
+            if(tile!=null && tile.distinctPlant in .14.. .62 && tile.earth>=.28 && tile.distinctRows>=6){
+                planted+=i;continue
+            }
             if(PlantVision.isSoil(now,p,w,h)){bare+=i;continue}
             if(WheatSurvey.shoots(now,p,w,h) ||
                 before==null && (WheatSurvey.occupied(now,p,w,h) || PlantingVision.foliage(now,p,w,h)))planted+=i
@@ -97,18 +115,27 @@ internal object SowResultEvidence {
         }
         return null
     }
-    /** Strict two independent observations of every cell. No stale vote
+    /** Strict two independent observations of every cell in a short window. No stale vote
      * survives a camera change or a new drag. */
     class Consensus {
-        private var last:Cells?=null
+        private val recent=ArrayDeque<Cells>()
         private var field:VisibleWheatField?=null
-        fun clear(){last=null;field=null}
+        fun clear(){recent.clear();field=null}
         fun observe(current:Cells,f:VisibleWheatField):Cells? {
-            val prior=last
-            val stable=field?.stable(f)==true
-            last=current;field=f
-            if(!stable || prior==null)return null
-            return Cells(prior.planted intersect current.planted,prior.bare intersect current.bare,current.total)
+            if(field?.stable(f)!=true)clear()
+            field=f
+            val prior=recent.lastOrNull()
+            recent.addLast(current)
+            if(recent.size>3)recent.removeFirst()
+            if(prior==null)return null
+            // A deer or passing cloud can hide DIFFERENT cells in adjacent
+            // views. Require two positive views per tile in the same locked
+            // geometry, at most three fresh frames, and no bare contradiction.
+            // Empty cells remain consecutive/current-only for a top-up route.
+            val planted=(0 until current.total).filterTo(mutableSetOf()){i->
+                recent.count{i in it.planted}>=2 && recent.none{i in it.bare}
+            }
+            return Cells(planted,prior.bare intersect current.bare,current.total)
         }
     }
 

@@ -107,10 +107,10 @@ internal object SeedMenuPager {
                 }
                 best=maxOf(best,count)
             }
-            if(best<10)continue
+            if(best<9)continue
             val d=maxOf(2,w/16)
             val inner=listOf(0 to 0,d to 0,-d to 0,0 to d,0 to -d).count{(dx,dy)->white(f.rgb[(y+dy)*f.w+x+dx])}
-            if(inner in 2..3)continue
+            if(inner in 2..3 || inner>=4 && best<10)continue
             raw+=Dot(x,y,inner>=4,best)
         }
         val result=mutableListOf<Dot>()
@@ -118,7 +118,10 @@ internal object SeedMenuPager {
             if(result.none{abs(it.x-d.x)<w*.30})result+=d
         }
         val ordered=result.sortedBy{it.x}
-        if(ordered.size !in 3..6 || ordered.count{it.filled}!=1 ||
+        // A translucent ring can lose three pixels against a bright farm.
+        // Allow a single weak hollow ring only within a complete regular row
+        // with a strongly verified active dot and both opposed arrows.
+        if(ordered.size !in 3..6 || ordered.count{it.filled}!=1 || ordered.count{it.score<10}>1 ||
             (ordered.first().x-a.cx).toDouble()/w !in .70..1.35 ||
             (b.cx-ordered.last().x).toDouble()/w !in .70..1.40 ||
             ordered.zipWithNext().any{(x,y)->(y.x-x.x).toDouble()/w !in .35.. .77 ||
