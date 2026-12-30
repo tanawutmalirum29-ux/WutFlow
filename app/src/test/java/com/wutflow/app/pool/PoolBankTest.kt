@@ -12,6 +12,38 @@ class PoolBankTest {
     private val launch=MeasuredLaunch(1.45,6)
     private val radius=.03
 
+    @Test fun fastObliqueBankSlidesBeforeRollingAndClearsTheNearbyDisk() {
+        for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            val start=Ball(0,point(.285,.761),.0295)
+            val near=Ball(1,point(1.756,.266),.029)
+            val shot=Shot(if (mirror) 221.82 else 318.18,.46)
+            val speed=MeasuredLaunch(1.31,3)
+            val run=PoolPhysics.play(listOf(start,near),shot,k,hz,holes,speed)
+            assertTrue(run.stopped)
+            assertEquals(near,run.end.last())
+            val hit=run.events.first()
+            assertEquals(Impact.CUSHION,hit.kind)
+            assertEquals(2,hit.other)
+            assertTrue(hit.outgoing.length()<hit.incoming.length())
+            val rolled=run.path.first { it.id==0 && it.ms-hit.ms>=220 }
+            assertTrue(abs(rolled.v.y/rolled.v.x)<abs(hit.outgoing.y/hit.outgoing.x)*.55)
+            assertEquals(if (mirror) 0 else 1,run.events[1].other)
+            assertEquals(run,PoolPhysics.play(listOf(start,near),shot,k,hz,holes,previewSpeed=speed.speed))
+        }
+    }
+
+    @Test fun intervalCorrectionIsMonotoneAndDoesNotAffectSpinOrExplicitDrag() {
+        val start=listOf(Ball(0,V(.25,.5),radius))
+        fun initial(v:Double,spin:V=V.ZERO,drag:Double?=null)=PoolPhysics.play(start,
+            Shot(0.0,.46,spin),k,holes=holes,launch=MeasuredLaunch(v,3,drag)).path.first().v.x
+        val curve=(110..145).map { initial(it*.01) }
+        assertTrue(curve.zipWithNext().all { (a,b) -> a<b })
+        assertTrue(initial(1.31) in 1.46..1.50)
+        assertEquals(1.31,initial(1.31,V(.15,.0)),1e-8)
+        assertEquals(1.31,initial(1.31,drag=.54),1e-8)
+    }
+
     @Test fun grazingThenAdjacentCushionClearsTheNearMissInEitherDirection() {
         for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
             fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)

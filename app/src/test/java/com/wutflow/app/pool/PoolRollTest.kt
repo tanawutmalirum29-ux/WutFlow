@@ -12,6 +12,30 @@ class PoolRollTest {
     }
     private fun frame(x:Double)=Detection(Bounds(0,0,800,400),PoolPhysics.pockets,
         listOf(Reading(6,V(x,.5),.025,.95)),Indicators())
+    @Test fun objectReboundUsesTheRecessedClothOnlyAndRespectsLearnedAxes() {
+        val wells=listOf(V(-.02,-.02),V(1.0,-.038),V(2.02,-.02),
+            V(-.02,1.02),V(1.0,1.038),V(2.02,1.02))
+        fun prediction(id:Int?,holes:List<V>,expert:PoolExpertModel=PoolExpertModel()):org.json.JSONObject {
+            val rolls=PoolRoll(.82,expert)
+            val points=timed(V(1.70,.5),.30)
+            for (p in points) {
+                val d=frame(p.p.x)
+                rolls.observe(p.ms,d.copy(pockets=holes,balls=listOf(d.balls.single().copy(number=id))),listOf(9))
+            }
+            return rolls.result().getJSONObject(0)
+        }
+        val anon=prediction(null,wells)
+        assertEquals("object-screen-fit",anon.getString("rail_profile"))
+        assertEquals(1,anon.getJSONArray("rails").getInt(0))
+        assertEquals(.46,anon.getDouble("cushion"),1e-6)
+        assertEquals(.94,anon.getDouble("tangent"),1e-6)
+        assertEquals(.49,prediction(0,wells).getDouble("cushion"),1e-6)
+        assertEquals(.82,prediction(6,PoolPhysics.pockets).getDouble("cushion"),1e-6)
+        val expert=PoolExpertModel(mapOf("NORMAL:object" to ExpertWeights(doubleArrayOf(.52,.0,.0),12,6,.2,.1)))
+        val learned=prediction(6,wells,expert)
+        assertEquals(.52,learned.getDouble("cushion"),1e-6)
+        assertEquals(.94,learned.getDouble("tangent"),1e-6)
+    }
     @Test fun measuredVelocityAndRangeUseActualTime() {
         val positions=timed(V(.7,.5),.30)
         val roll=requireNotNull(PoolPhysics.freeRoll(positions,.025,400))

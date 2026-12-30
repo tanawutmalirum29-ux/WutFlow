@@ -402,6 +402,54 @@ class PoolAutoPlayTest {
         assertTrue(saved.isEmpty())
     }
 
+    @Test fun paintedExitAcrossTheNextDiskOnlyRelaxesRotation() {
+        // 389 px cloth, the exit stub crossed two neighbouring outlines.
+        val b=Bounds(122,136,901,525)
+        fun disk(x:Int,y:Int)=Reading(null,b.point(x.toDouble(),y.toDouble()),.0295,.35)
+        val rear=disk(749,333)
+        val balls=listOf(disk(617,303).copy(number=0,confidence=.98),disk(728,320),rear)
+        val guide=WhiteContact(1,b.point(705.0,311.0),null,V.direction(18.4))
+        val before=frame.copy(table=b,balls=balls,positionsOnly=true,
+            ui=frame.ui.copy(aimAngle=4.95,cueAngle=5.0,contact=guide.centre,guide=guide))
+        val now=before.copy(balls=balls.dropLast(1)+disk(749,329),ui=before.ui.copy(guide=null))
+        assertEquals(2,matchingDisk(now,rear,before))
+        assertNull(matchingDisk(now,rear))
+        assertNull(matchingDisk(now,rear,before.copy(ui=now.ui)))
+        assertNull(matchingDisk(now.copy(balls=balls.dropLast(1)+disk(749,325)),rear,before))
+        assertNull(matchingDisk(now.copy(balls=now.balls+disk(749,331)),rear,before))
+    }
+
+    @Test fun delayedStreamAndBriefGuideLossDoNotIssueAnotherDragOrShoot() {
+        val initial=frame.copy(positionsOnly=true,balls=listOf(frame.balls[0],frame.balls[1].copy(number=null)),
+            ui=frame.ui.copy(aimAngle=250.0,cueAngle=250.0))
+        val action=(0..59).firstNotNullOfOrNull { step(initial) } as LabAction.Rotate
+        assertTrue(lab.claim(action,time))
+        lab.delivered(true,time)
+        repeat(3) { assertNull(step(initial,delay=150)) }
+        assertNull(step(initial.copy(ui=initial.ui.copy(aimAngle=null)),delay=110,stable=false))
+        assertTrue(lab.running)
+        val changed=initial.copy(ui=frame.ui)
+        repeat(3) { assertNull(step(changed,delay=140)) }
+        assertTrue((1..10).firstNotNullOfOrNull { step(changed) } is LabAction.Shoot)
+    }
+
+    @Test fun outlineNearRingWithoutExitReplansFromScratchAndNeverPermitsADrag() {
+        val target=frame.balls.last().copy(number=null,confidence=.35)
+        val original=frame.copy(positionsOnly=true,balls=listOf(frame.balls.first(),target))
+        repeat(30) {
+            if (lab.stageName!="AIM") assertNull(step(original))
+        }
+        assertEquals("AIM",lab.stageName)
+        val drift=original.copy(balls=listOf(original.balls.first(),target.copy(center=V(1.013,.25))))
+        assertNull(step(drift))
+        assertEquals("WAIT",lab.stageName)
+        repeat(3) {
+            assertNull(step(original))
+            assertEquals("WAIT",lab.stageName)
+        }
+        assertTrue((1..40).firstNotNullOfOrNull { step(original) } is LabAction.Shoot)
+    }
+
     @Test fun onlyAShaftCoveredObjectGetsExtraRoomWhileTurning() {
         val disk=Reading(null,V(1.0,.93),.03,.35)
         val before=frame.copy(positionsOnly=true,balls=frame.balls+disk)
