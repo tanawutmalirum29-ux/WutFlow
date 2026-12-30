@@ -6,6 +6,7 @@ on:
       - 'wutflow-vision/**'
       - 'tools/knowledge.py'
       - 'tools/test_knowledge.py'
+      - 'tools/restore_legacy_ai_fixtures.py'
       - 'tools/requirements-vision.txt'
       - 'tools/build_ai_release.py'
       - 'tools/validate_knowledge.py'
@@ -41,10 +42,25 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$BASE" && "$BASE" != 0000000000000000000000000000000000000000 ]]; then
-            if git diff --name-only --diff-filter=MDR "$BASE" HEAD -- wutflow-vision/releases/ | grep .; then
-              echo "::error::Existing signed AI releases are immutable. Publish a higher version instead."
-              exit 1
-            fi
+            # Signed contents remain immutable. Only whole, explicitly retired
+            # releases older than the active channel may be removed.
+            python3 - "$BASE" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          base=sys.argv[1]
+          root=Path("wutflow-vision")
+          current=json.loads((root/"latest-v5.json").read_text())["version"]
+          retirement=root/"retired-downloads.json"
+          retired=json.loads(retirement.read_text()) if retirement.exists() else {"versions":[]}
+          changes=subprocess.check_output(["git","diff","--name-status","--no-renames","--diff-filter=MDR",base,"HEAD","--",str(root/"releases")],text=True)
+          for line in changes.splitlines():
+              status,path=line.split("\t",1)
+              version=Path(path).parts[2]
+              assert status=="D" and version in retired["versions"], f"Signed release mutation: {path}"
+              assert tuple(map(int,version.split("."))) < tuple(map(int,current.split("."))), "Cannot retire active/newer release"
+              assert not (root/"releases"/version).exists(), "Retire complete packs only"
+              assert subprocess.check_output(["git","rev-parse",f"{base}:{path}"])==subprocess.check_output(["git","rev-parse",f"{retired['archive_commit']}:{path}"]), "Retired content must survive unchanged in history"
+          PY
           fi
           if [[ -n "$BASE" && "$BASE" != 0000000000000000000000000000000000000000 ]]; then
             for key in wutflow-vision/release-public.der wutflow-vision/release-public-v2.der wutflow-vision/release-public-v3.der; do
@@ -54,6 +70,7 @@ jobs:
               fi
             done
           fi
+          python3 tools/restore_legacy_ai_fixtures.py
           python3 -m unittest discover -s tools -p 'test_*.py'
           python3 - <<'PY'
           import json, subprocess, sys
@@ -62,29 +79,15 @@ jobs:
           from knowledge import validate_layout
           validate_layout(json.loads(Path("tools/layout-starter.json").read_text()))
           root=Path("wutflow-vision")
-          for name in ("latest.json","latest-v2.json","latest-v3.json","latest-v4.json","latest-v5.json"):
-              p=json.loads((root/name).read_text())
-              import re
-              assert re.fullmatch(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}", p["version"])
-              target=root/"releases"/p["version"]
-              manifest=json.loads((target/"manifest.json").read_text())
-              assert manifest["ai_version"]==p["version"]
-              if name=="latest-v2.json":
-                  assert p["schema"]==2 and p["min_app_version_code"]>=15
-                  if p["version"]!="1.1.0":
-                      assert manifest["min_app_version_code"]==p["min_app_version_code"]
-                      assert {"reviewed.wfai","proposals.json"} <= set(manifest["files"])
-              elif name in ("latest-v3.json","latest-v4.json","latest-v5.json"):
-                  schemas={"latest-v3.json":(3,18),"latest-v4.json":(4,31),"latest-v5.json":(5,34)}
-                  schema,minimum=schemas[name]
-                  assert p["schema"]==schema and p["min_app_version_code"]>=minimum
-                  if name=="latest-v4.json":
-                      assert p["min_app_version_code"]<=33 and p["version"]=="1.6.4"
-                  assert tuple(map(int,p["version"].split("."))) >= (1,2,0)
-                  assert manifest["min_app_version_code"]==p["min_app_version_code"]
-                  assert {"reviewed.wfai","proposals.json","layout.json"} <= set(manifest["files"])
-                  subprocess.run([sys.executable,"tools/validate_knowledge.py",str(target/"reviewed.wfai")],check=True)
-              else:
-                  assert "reviewed.wfai" not in manifest["files"] and "proposals.json" not in manifest["files"]
-              subprocess.run([sys.executable,"tools/validate_knowledge.py",str(target)],check=True)
+          p=json.loads((root/"latest-v5.json").read_text())
+          import re
+          assert re.fullmatch(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}", p["version"])
+          target=root/"releases"/p["version"]
+          manifest=json.loads((target/"manifest.json").read_text())
+          assert manifest["ai_version"]==p["version"]
+          assert p["schema"]==5 and p["min_app_version_code"]>=34
+          assert manifest["min_app_version_code"]==p["min_app_version_code"]
+          assert {"reviewed.wfai","proposals.json","layout.json"} <= set(manifest["files"])
+          subprocess.run([sys.executable,"tools/validate_knowledge.py",str(target/"reviewed.wfai")],check=True)
+          subprocess.run([sys.executable,"tools/validate_knowledge.py",str(target)],check=True)
           PY
