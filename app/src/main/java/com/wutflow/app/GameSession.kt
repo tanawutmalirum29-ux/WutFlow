@@ -5,8 +5,9 @@ import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.Executors
 
-internal enum class Game(val id: String,val title: String) {
-    HAYDAY("hayday","Hay Day • WF"), POOL("pool","8 Ball Pool • WP");
+internal enum class Game(val id: String,val title: String,val packageName: String,val launchTitle: String) {
+    HAYDAY("hayday","Hay Day • WF",HarvestAccess.GAME,"Hay Day"),
+    POOL("pool","8 Ball Pool • WP","com.miniclip.eightballpool","8 Ball Pool");
 
     companion object {
         fun selected(context: Context): Game {
