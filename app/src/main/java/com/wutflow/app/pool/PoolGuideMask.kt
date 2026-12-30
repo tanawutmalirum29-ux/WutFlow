@@ -26,11 +26,23 @@ internal object GuideInk {
                 for(i in 1 until ring.size) draw(end+ring[i-1]*r,end+ring[i]*r,color)
             }
         } else if (plan==null) {
-            polyline(d.aim,t,CUE,draw)
-            polyline(d.route.points,t,PREDICTED,draw)
+            // The game's white incoming line is already visible.
+            if(d.guideCentre==null)polyline(d.aim,t,CUE,draw)
+            if(d.route.points!=d.aim)polyline(d.route.points,t,PREDICTED,draw)
+            polyline(d.cueTail,t,CUE,draw)
         } else for (line in plan.lines) {
             val color=when { line.cue -> CUE; line.index==plan.target -> PREDICTED; else -> SECONDARY }
-            polyline(line.points,t,color,draw)
+            val ghost=d.guideCentre
+            val points=if(line.cue && ghost!=null) {
+                val nearest=line.points.indices.minByOrNull{(line.points[it]-ghost).length()}
+                if(nearest!=null && (line.points[nearest]-ghost).length()<=line.radius*.9)
+                    line.points.drop(nearest)
+                else if((line.points.last()-line.points.first()).length()<(ghost-line.points.first()).length()
+                    && line.points.size>=2 && ((line.points.last()-line.points.first()).unit() dot (ghost-line.points.first()).unit())>.98)
+                    emptyList() // endpoint marker still shows a short stop
+                else line.points
+            } else line.points
+            polyline(points,t,color,draw)
             val end=pixel(t,line.points.last())
             val r=t.h*line.radius
             if (line.potted) {

@@ -20,6 +20,9 @@ internal data class V(val x: Double, val y: Double) {
 }
 
 internal data class Ball(val id: Int, val p: V, val radius: Double = .025)
+/** A display-only constraint from the actual game guide at the first
+ * verified cue collision. Never changes power, input, or later impacts. */
+internal data class FirstWhiteContact(val target:Int,val ghost:V,val cueExit:V?,val objectExit:V?)
 internal data class Shot(val angle: Double, val power: Double, val spin: V = V.ZERO)
 internal data class Coefficients(
     val speed: Double = 2.1, val drag: Double = .59, val cushion: Double = .78,
@@ -161,7 +164,7 @@ internal object PoolPhysics {
     /** A step travels less than half a radius even on a full-power break.
      * Projection of overlaps prevents repeated impulses on separating pairs. */
     fun play(initial: List<Ball>, shot: Shot, model: Coefficients,
-             hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null): Trace {
+             hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null, white:FirstWhiteContact?=null): Trace {
         require(initial.size in 1..16 && initial.map { it.id }.distinct().size == initial.size)
         require(initial.all { it.id in 0..15 && it.p.x in 0.0..2.0 && it.p.y in 0.0..1.0 && it.radius in .014..0.04 })
         require(shot.angle.isFinite() && shot.power in 0.0..1.0 && shot.spin.length() <= 1.00001)
@@ -181,6 +184,7 @@ internal object PoolPhysics {
         var moving = bodies.any { it.v != V.ZERO }
         var nextSample = 50
         var tick = 0
+        var firstWhite=white
         while (moving && tick < rate*15) {
             if (tick % 64 == 0 && Thread.currentThread().isInterrupted) throw InterruptedException()
             time = (++tick * 1000.0/rate).roundToInt()
@@ -218,6 +222,7 @@ internal object PoolPhysics {
                         tangent*(b.spin.x * model.spin * abs(vn))
                     b.v = reflected.unit() * min(reflected.length(),before.length())
                     b.spin *= .65
+                    if(b===cue)firstWhite=null
                     events += Event(time,Impact.CUSHION,b.start.id,edge,b.p-n*r,before,b.v)
                     sample(b)
                 }
@@ -252,6 +257,21 @@ internal object PoolPhysics {
                     if (a === cue || b === cue) {
                         cue.v += n * (if (a === cue) 1.0 else -1.0) * (model.spin*cue.spin.y*closing)
                         cue.spin *= .35
+                        val observed=firstWhite
+                        firstWhite=null
+                        val target=if(a===cue)b else a
+                        if(observed!=null && target.start.id==observed.target &&
+                            (cue.p-observed.ghost).length()<=cue.start.radius*.85) {
+                            fun lock(body:Body,axis:V?) {
+                                // Direction evidence is independent of launch speed.
+                                // Never add energy, fabricate a stopped ball's motion
+                                // or allow an unrelated/contradictory guide to redirect it.
+                                if(axis!=null && body.v.length()>1e-8 && axis.length()>.99 &&
+                                    (body.v.unit() dot axis.unit())>=.80)body.v=axis.unit()*body.v.length()
+                            }
+                            lock(cue,observed.cueExit)
+                            lock(target,observed.objectExit)
+                        }
                     }
                     events += Event(time,Impact.BALL,a.start.id,b.start.id,a.p+n*a.start.radius,before,a.v)
                     sample(a)

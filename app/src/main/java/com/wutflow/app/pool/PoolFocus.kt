@@ -9,7 +9,7 @@ import kotlin.math.sqrt
  * or inputs. All indices address that exact frame, including anonymous balls. */
 internal data class PoolFocus(
     val basis:String, val end:String, val path:List<V>, val target:Int?=null, val touch:V?=null,
-    val route:PoolRoute?=null,val board:BoardPlan?=null
+    val route:PoolRoute?=null,val board:BoardPlan?=null,val cueTail:List<V> = emptyList()
 ) {
     fun json():JSONObject=JSONObject().put("basis",basis).put("end",end)
         .put("path",JSONArray(path.map { it.xy() })).put("target_index",target)
@@ -65,6 +65,22 @@ internal data class PoolFocus(
                 if (side>=radius-tolerance || abs(distance-nearest)<=tolerance)
                     uncertain=minOf(uncertain,distance)
                 if (distance<nearest) { nearest=distance; index=i }
+            }
+            // If the game drew a verified ghost, use that centre rather
+            // than a radius intersection inferred from noisy ball outlines.
+            d.ui.guide?.let { guide ->
+                val target=d.balls.getOrNull(guide.target)
+                val along=(guide.centre-p) dot v
+                if(target!=null && along>tolerance && along<=boundary+tolerance &&
+                    (index==guide.target || nearest>=along-r*.8) && uncertain>=along-r*.8) {
+                    val axis=guide.objectExit ?: (target.center-guide.centre).unit()
+                    val ray=PoolRoute.ray(d,guide.target,guide.centre,axis)
+                    val tail=guide.cueExit?.let { out ->
+                        PoolRoute.rayFrom(d,guide.centre,r,out,setOf(guide.target,d.balls.indexOf(cue)))?.points
+                    }.orEmpty()
+                    val touch=guide.centre+(target.center-guide.centre).unit()*r
+                    return PoolFocus("AIM","BALL",listOf(p,guide.centre),guide.target,touch,ray,cueTail=tail)
+                }
             }
             val basis=if (d.ui.aimAngle!=null) "AIM" else "CUE"
             if (uncertain<=nearest+tolerance || nearest<=tolerance)
