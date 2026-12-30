@@ -44,7 +44,6 @@ internal class PoolObserver(
             when {
                 !lab.running -> Unit
                 !PoolPowerAccess.connected -> lab.stop("เปิดสิทธิ์ WutFlow • WP ฝึกแรง อีกครั้ง")
-                !PoolPowerAccess.offline(context) -> lab.stop("ปิด Wi-Fi และเน็ตมือถือก่อนเริ่ม")
                 com.wutflow.app.FloatingOverlayService.poolPaused() -> lab.stop("แตะแถบ WP")
                 SystemClock.elapsedRealtime()-lastFrame>1800 -> lab.stop("ภาพขาดช่วง • แชร์ทั้งหน้าจออีกครั้ง")
             }

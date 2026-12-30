@@ -4,8 +4,6 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.app.KeyguardManager
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.PowerManager
@@ -49,7 +47,7 @@ class PoolPowerAccess : AccessibilityService() {
         requireNotNull(getSystemService(WindowManager::class.java)).defaultDisplay.getRealMetrics(screen)
         if (screen.widthPixels!=w || screen.heightPixels!=h || window.width()<w*.88 || window.height()<h*.82)
             return null
-        owner.lab?.let { if (!it.running || !offline(this)) return null }
+        if (owner.lab?.running==false) return null
         return window
     }
     private fun permitted(owner:PoolObserver,p:PowerPlan)=foreground(owner,p.screenW,p.screenH)?.let {
@@ -139,13 +137,6 @@ class PoolPowerAccess : AccessibilityService() {
     companion object {
         private var service=WeakReference<PoolPowerAccess>(null)
         internal val connected get()=service.get()!=null
-        @Suppress("DEPRECATION")
-        internal fun offline(context:Context)=runCatching {
-            val cm=requireNotNull(context.getSystemService(ConnectivityManager::class.java))
-            cm.activeNetwork==null && cm.allNetworks.none {
-                cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)!=false
-            }
-        }.getOrDefault(false)
         internal fun perform(owner:PoolObserver,action:LabAction,button:Rect,strip:Rect) {
             if (!runCatching { service.get()?.act(owner,action,button,strip)==true }.getOrDefault(false))
                 owner.lab?.stop("ตรวจจอ สิทธิ์ หรือมีแถบบัง")
