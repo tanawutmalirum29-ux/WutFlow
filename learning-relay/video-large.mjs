@@ -158,16 +158,18 @@ export async function largeVideoRoute(req,env,helpers){
     }
     // Read-only, game-scoped review of complete owner-confirmed R2 clips.
     // No raw payload in lists, no cross-game reads, no acknowledgement on read.
-    const review=path.match(/^\/review\/v2\/video\/(hayday|pool)\/(list|[a-f0-9]{32}\/(?:trace|chunk\/\d{1,10}))$/);
+    const review=path.match(/^\/review\/v2\/video\/(hayday|pool|gardenscapes)\/(list|[a-f0-9]{32}\/(?:trace|chunk\/\d{1,10}))$/);
     if(review&&req.method==='GET'){
       const [,game,action]=review;
-      const scoped=game==='pool'?env.WP_REVIEW_TOKEN:env.WF_REVIEW_TOKEN;
+      const scoped={pool:env.WP_REVIEW_TOKEN,hayday:env.WF_REVIEW_TOKEN,gardenscapes:env.WG_REVIEW_TOKEN}[game];
       if(!await equal(auth,'Bearer '+env.ADMIN_TOKEN)&&!(typeof scoped==='string'&&scoped.length>=32&&await equal(auth,'Bearer '+scoped)))return response(404,{error:'not_found'});
       // The upload validator accepts JSON; exclude unknown/mismatched games
       // and explicit integration fixtures. Legacy WF has no game_id.
       const filter=game==='pool'
         ? "json_extract(trace,'$.settings.game_id')='pool' AND json_extract(trace,'$.settings.mode')='POOL_REPLAY'"
-        : "COALESCE(json_extract(trace,'$.settings.game_id'),'hayday')='hayday' AND COALESCE(json_extract(trace,'$.settings.mode'),'') NOT IN ('POOL_REPLAY','SYNTHETIC_TEST')";
+        : game==='gardenscapes'
+          ? "json_extract(trace,'$.settings.game_id')='gardenscapes' AND json_extract(trace,'$.settings.mode')='WG_SESSION'"
+          : "COALESCE(json_extract(trace,'$.settings.game_id'),'hayday')='hayday' AND COALESCE(json_extract(trace,'$.settings.mode'),'') NOT IN ('POOL_REPLAY','WG_SESSION','SYNTHETIC_TEST')";
       if(action==='list'){
         const url=new URL(req.url), cursor=url.searchParams.get('cursor');
         let arrived=Number.MAX_SAFE_INTEGER,id='f'.repeat(32);

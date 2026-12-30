@@ -29,8 +29,8 @@ import org.json.JSONObject
 internal class PoolObserver(
     private val context:Context,
     private val store: PoolStore,
-    val share:Boolean,
     val practice:PowerPractice,
+    val share:Boolean,
     private val update: (Detection?,String)->Unit
 ) {
     private val main=Handler(Looper.getMainLooper())
@@ -495,7 +495,7 @@ internal class PoolPanel(
             main.postDelayed(runNext,if (warm) 4800L else 950L)
         }
     }
-    private fun observe(share:Boolean=false) {
+    private fun observe() {
         if(finishingClip)return
         if (observer!=null) {
             endObservation("หยุดบันทึกแล้ว")
@@ -510,7 +510,7 @@ internal class PoolPanel(
         val practice=PowerPractice(targetPct)
         detail="รอโต๊ะ"
         compact=if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์"
-        observer=PoolObserver(context.applicationContext,store,share,practice) { d,text ->
+        observer=PoolObserver(context.applicationContext,store,practice,prefs.getBoolean("record_game",false)) { d,text ->
             if (d!=null) {
                 detection=d
                 origin="ภาพหน้าจอล่าสุด"
@@ -613,21 +613,21 @@ internal class PoolPanel(
                 when {
                     training -> action("หยุดฝึก",accent=true) { stopTraining(); message("หยุดฝึกแล้ว"); redraw() }
                     finishingClip -> action("กำลังบันทึกวิดีโอและรายงาน…",active=false) {}
-                    owner==null -> action("บันทึกคลิป",accent=true) { observe(true) }
+                    owner==null -> action("เริ่ม WP",accent=true) { observe() }
                     else -> pair("กลับไปยิง",resume,"หยุด",{ observe() },true)
                 }
                 if (!training) {
+                    if(owner==null && !finishingClip)add(ui.recordingCheckbox(prefs,redraw))
                     pair("แรง $targetPct%",{ show(Page.POWER) },"เพิ่มเติม",{ show(Page.MORE) })
                     if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ W") { access() }
                     note(if (owner==null)
-                        "เล็งเอง • แตะ W ยิง • ลาก W ย้าย\nบันทึกทั้งจอและรายงาน • เลือกส่งหลังหยุดเท่านั้น ใช้ในสนามฝึกเท่านั้น"
+                        "เล็งเอง • แตะ W ยิง • ลาก W ย้าย\nติ๊กอัดหน้าจอถ้าต้องการคลิปพร้อมรายงาน • เลือกส่งหลังหยุดเท่านั้น ใช้ในสนามฝึกเท่านั้น"
                     else if (owner.share) "พักการอ่านภาพ • วิดีโอยังบันทึก • แตะ W ยิง"
                     else "พักการอ่านในเครื่อง • แตะ W ยิง • ลาก W ย้าย")
                 }
                 if (owner==null && status.isNotBlank()) add(ui.note(status,true).also { statusLabel=it })
             }
             Page.MORE -> {
-                if (observer==null) action("บันทึกในเครื่อง",active=!finishingClip) { observe(false) }
                 observer?.let { owner ->
                     fun inspect(frame:FocusFrame?) {
                         if (frame==null) message("ไม่มีภาพโต๊ะที่อ่านได้ • ย่อแผงเพื่อรับภาพใหม่")

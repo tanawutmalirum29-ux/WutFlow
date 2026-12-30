@@ -35,6 +35,9 @@
 
 ไม่เผยแพร่คลิปหรือ JSON วิดีโอใหม่เข้า GitHub อีก. คลิปเก่าที่เคยส่งยังอยู่ private `WutFlow-Learning` release `recordings-YYYY-MM` / `wp-recordings-YYYY-MM` จัดการตามคำสั่งเจ้าของ. Crop ที่ยืนยันแล้วและข้อมูลโมเดลที่ลงนามยังใช้กระบวนการเดิม. ห้ามใช้ `video_publish.py` กับคลิปใหม่ (เก็บไว้สำหรับตรวจย้อนหลังเท่านั้น).
 
-### WP ตั้งแต่ 0.14.16: กล้องและหน้าส่งเดียวกับ WF
+### WP ตั้งแต่ 0.15.1: กล้องและหน้าส่งเดียวกับ WF
 
 คลิปใหม่ที่มาจาก GameRecording ร่วมกันระบุ video_clock=surface_elapsed ใน pool_screen ใช้เวลา elapsed ของตัวอย่าง AI กับ PTS ของ MP4 จริงเป็นคนละลำดับ ห้ามตรวจความยาว/เวลาแบบหนึ่ง sample ต่อหนึ่งเฟรมเหมือนตัวเข้ารหัส WP รุ่นเก่า ใช้ tools/review_pool.py รุ่นล่าสุดตรวจแฮชและเล่น MP4 จริงตาม PTS โดยไม่สร้างภาพจากผลทำนาย และเก็บรายงานต้นฉบับที่ตรวจแฮชไว้ไม่แก้ไข
+
+### WG (Gardenscapes) ตั้งแต่ 0.15.1
+ใช้ตัวกรอง `--game gardenscapes` ของ review_cloudflare_login.py (หรือ review_clip.py กับ WG_REVIEW_TOKEN ที่แยกเกมเมื่อ Worker รุ่นใหม่ถูก deploy) ตรวจ game_id gardenscapes, mode WG_SESSION; ใช้ขั้นตอนอ่านและลบหลังงานจบเดียวกับ WF/WP ไม่ใช้สิทธิ์ของเกมอื่น

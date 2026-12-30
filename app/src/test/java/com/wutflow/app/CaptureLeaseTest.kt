@@ -85,6 +85,20 @@ class CaptureLeaseTest {
         assertFalse(lease.releasePending(shot))
         assertTrue(lease.isPending(next))
     }
+    @Test fun gardensConsentCannotBeReusedForOtherGames() {
+        val lease=CaptureLease()
+        val wg=lease.reserve(CaptureMode.GARDENS)!!
+        assertNull(lease.reserve(CaptureMode.POOL))
+        assertEquals(CaptureMode.GARDENS,lease.claimMode(wg))
+        assertTrue(lease.releaseActive(wg))
+        val wp=lease.reserve(CaptureMode.POOL)!!
+        assertNull(lease.claimMode(wg))
+        assertFalse(lease.releasePending(wg))
+        assertEquals(CaptureMode.POOL,lease.claimMode(wp))
+        assertTrue(lease.releaseActive(wp))
+        val wf=lease.reserve(CaptureMode.HARVEST)!!
+        assertEquals(CaptureMode.HARVEST,lease.claimMode(wf))
+    }
     @Test fun debugFilesAreExcludedFromAnalysisEvenAfterPublish() {
         assertEquals("",CaptureMode.NORMAL.suffix)
         assertEquals("-debug",CaptureMode.DEBUG.suffix)

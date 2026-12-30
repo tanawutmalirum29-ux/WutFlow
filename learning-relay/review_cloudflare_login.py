@@ -12,7 +12,8 @@ HEX32=re.compile(r'^[a-f0-9]{32}$')
 
 def game_filter(game):
     if game=='pool':return "json_extract(trace,'$.settings.game_id')='pool' AND json_extract(trace,'$.settings.mode')='POOL_REPLAY'"
-    if game=='hayday':return "COALESCE(json_extract(trace,'$.settings.game_id'),'hayday')='hayday' AND COALESCE(json_extract(trace,'$.settings.mode'),'') NOT IN ('POOL_REPLAY','SYNTHETIC_TEST')"
+    if game=='gardenscapes':return "json_extract(trace,'$.settings.game_id')='gardenscapes' AND json_extract(trace,'$.settings.mode')='WG_SESSION'"
+    if game=='hayday':return "COALESCE(json_extract(trace,'$.settings.game_id'),'hayday')='hayday' AND COALESCE(json_extract(trace,'$.settings.mode'),'') NOT IN ('POOL_REPLAY','WG_SESSION','SYNTHETIC_TEST')"
     raise ValueError('unknown game')
 
 class Reader:
@@ -45,7 +46,7 @@ class Reader:
             rows=self.select(f"SELECT id,sha256,bytes,duration_ms,chunk_count,trace_sha256,trace_bytes,state,arrived,json_array_length(trace,'$.events') AS records, CASE WHEN (SELECT COUNT(DISTINCT coalesce(json_extract(value,'$.data.source'),'')) FROM json_each(trace,'$.events'))>1 THEN 'mixed' ELSE json_extract(trace,'$.events[0].data.source') END AS source FROM large_videos WHERE state='queued' AND ({filt}) AND (arrived<{time} OR (arrived={time} AND id<'{ident}')) ORDER BY arrived DESC,id DESC LIMIT 101")
             items=[]
             for row in rows[:100]:
-                row['game_id']=game;row['source']=row['source'] if game=='pool' and row['source'] in ('screen','observation','simulator','mixed') else ('screen' if game=='hayday' else 'unknown');items.append(row)
+                row['game_id']=game;row['source']=row['source'] if game=='pool' and row['source'] in ('screen','observation','simulator','mixed') else ('screen' if game in ('hayday','gardenscapes') else 'unknown');items.append(row)
             last=items[-1] if items else None
             return json.dumps({'items':items,'next_cursor':f"{last['arrived']}:{last['id']}" if len(rows)>100 else None}).encode(),{}
         m=re.fullmatch(r'([a-f0-9]{32})/(trace|chunk/(\d{1,10}))',route)
@@ -105,7 +106,7 @@ class Reader:
         return {'game':game,'id':ident,'closed':True,'parts_removed':count,'trace_removed':True}
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--game',choices=['hayday','pool'],required=True);p.add_argument('--account-id',required=True)
+    p=argparse.ArgumentParser();p.add_argument('--game',choices=['hayday','pool','gardenscapes'],required=True);p.add_argument('--account-id',required=True)
     sub=p.add_subparsers(dest='operation',required=True);sub.add_parser('list');d=sub.add_parser('download');d.add_argument('id');d.add_argument('--directory',required=True)
     clean=sub.add_parser('cleanup');clean.add_argument('id');clean.add_argument('--sha256',required=True);clean.add_argument('--trace-sha256',required=True);clean.add_argument('--job-complete',required=True,help='Completed task evidence, e.g. verified commit/test or completed analysis reference')
     a=p.parse_args();reader=Reader(a.account_id)

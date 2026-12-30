@@ -51,9 +51,12 @@ class FloatingOverlayService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val game by lazy { Game.selected(this) }
     private val pool get() = game==Game.POOL
+    private val gardens get() = game==Game.GARDENSCAPES
+    private val farm get() = game==Game.HAYDAY
+    private var wg:com.wutflow.app.gardens.WgPanel?=null
     private var wp: PoolPanel?=null
     private val preferences by lazy {
-        getSharedPreferences(if (pool) "pool-overlay" else "floating_overlay", MODE_PRIVATE)
+        getSharedPreferences(if (pool) "pool-overlay" else if(gardens) "wg-overlay" else "floating_overlay", MODE_PRIVATE)
     }
     private val appPrefs by lazy { getSharedPreferences("MainActivity", MODE_PRIVATE) }
     private val overlayContext: Context by lazy {
@@ -177,7 +180,7 @@ class FloatingOverlayService : Service() {
                 if(transfer.isSuccess){videoOffer=null;result=tr("ส่งคลิปเข้าคิวคลังส่วนตัวแล้ว","Video queued for private review")}
                 else if(cancel.get()){videoOffer=null;result=tr("หยุดส่ง • คลิปยังอยู่ใน WutFlow","Upload stopped • clip retained")}
                 else {videoError=true;videoQuotaFull=(transfer.exceptionOrNull() as? VideoInbox.Rejected)?.code==429}
-                if(pool && videoOffer==null) result?.let { wp?.uploadStatus(it) }
+                if(videoOffer==null) result?.let { if(pool)wp?.uploadStatus(it) else if(gardens)wg?.uploadStatus(it) }
                 showOverlay()
             }
         }
@@ -285,7 +288,7 @@ class FloatingOverlayService : Service() {
         super.onCreate()
         captureHidden = captureGate.isSuspended()
         active = this
-        if (!pool && VisionBrain.state == null) VisionBrain.refresh(applicationContext)
+        if (farm && VisionBrain.state == null) VisionBrain.refresh(applicationContext)
     }
 
     private fun registerGuards() {
@@ -330,7 +333,7 @@ class FloatingOverlayService : Service() {
             }
             debugMode = intent?.getBooleanExtra(DEBUG_MODE, false) == true
             if (intent==null || GameSession.switching || intent.getStringExtra("game_id")!=game.id ||
-                game!=Game.selected(this) || if (pool) debugMode else debugMode!=appPrefs.getBoolean(DEBUG_MODE,false)) {
+                game!=Game.selected(this) || if (!farm) debugMode else debugMode!=appPrefs.getBoolean(DEBUG_MODE,false)) {
                 emergencyStop()
                 return START_NOT_STICKY
             }
@@ -345,6 +348,14 @@ class FloatingOverlayService : Service() {
                         wp?.endObservation("เปิดหน้าขอสิทธิ์ไม่ได้")
                     }
                 }
+            } else if(gardens) {
+                wg=com.wutflow.app.gardens.WgPanel(overlayContext,ui,::showOverlay,
+                    { expanded=false;showOverlay() },
+                    {
+                        expanded=false
+                        openOwn(CaptureConsentActivity::class.java,observeGardens=true)
+                        if(!captureHidden){expanded=true;wg?.end("เปิดหน้าขอสิทธิ์ไม่ได้")}
+                    })
             } else if (!debugMode) {
                 menu.select(OverlayTopic.GAME_FEATURES)
                 planting.load {
@@ -375,7 +386,7 @@ class FloatingOverlayService : Service() {
         }
         // The app shortcut opens this same panel over the game. Start projection only
         // after the player confirms that the intended screen is in front of W.
-        if (!pool && intent?.action == ACTION_LIVE_MENU && teacher == null && harvest == null &&
+        if (farm && intent?.action == ACTION_LIVE_MENU && teacher == null && harvest == null &&
             !captureHidden && !captureGate.isSuspended()) {
             menu.select(if (debugMode) OverlayTopic.AI else OverlayTopic.SCAN)
             expanded = true
@@ -396,6 +407,7 @@ class FloatingOverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if(wg?.runtime!=null){wg?.end("ขนาดจอเปลี่ยน • หยุด WG");ScreenCaptureService.stopSession(this)}
         if (wp?.observer!=null) {
             wp?.endObservation("ขนาดจอเปลี่ยน • หยุดสังเกต")
             ScreenCaptureService.stopSession(this)
@@ -429,7 +441,7 @@ class FloatingOverlayService : Service() {
         handler.removeCallbacksAndMessages(null)
         detachWindow()
         performanceHud.close()
-        if (!debugMode && !pool) planting.close()
+        if (!debugMode && farm) planting.close()
         stopCapture()
         if (registered) {
             displays.unregisterDisplayListener(displayListener)
@@ -464,6 +476,8 @@ class FloatingOverlayService : Service() {
         if (stopping) {
             wp?.close()
             wp=null
+            wg?.close()
+            wg=null
         }
         controlWindow?.restore()
         teacher?.release()
@@ -496,6 +510,7 @@ class FloatingOverlayService : Service() {
         pendingLaunchToken = 0L
         captureHidden = false
         debugCaptureVisible = false
+        if(wg?.runtime!=null && !ScreenCaptureService.active){expanded=true;wg?.end("ยังไม่ได้อนุญาตอ่านหน้าจอ")}
         if (wp?.observer!=null && !ScreenCaptureService.active) {
             expanded=true
             wp?.endObservation("ยังไม่ได้อนุญาตอ่านหน้าจอ")
@@ -601,7 +616,8 @@ class FloatingOverlayService : Service() {
         videoProgress=null
         handler.removeCallbacks(updatePlanting)
         wp?.detach()
-        if (!debugMode && !pool) plantingUi.detach()
+        wg?.detach()
+        if (!debugMode && farm) plantingUi.detach()
     }
 
     private fun clearAnnotations() {
@@ -647,7 +663,7 @@ class FloatingOverlayService : Service() {
         // A running task owns a movable circle; taps cannot reopen a panel
         // and accidentally obstruct the screen while a gesture is planned.
         if (harvest != null) expanded = false
-        val typing = !pool && expanded && menu.editor == OverlayEditor.TITLE
+        val typing = farm && expanded && menu.editor == OverlayEditor.TITLE
         val pendingTitle = if (typing) titleField?.text?.toString() else null
         resetBindings()
         val (screenWidth, screenHeight) = safeScreen()
@@ -681,7 +697,7 @@ class FloatingOverlayService : Service() {
             }
         }
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
-        val bubble = if (pool) 48 else if (harvest != null) listOf(72, 80, 88)[scale] else listOf(48, 56, 64)[scale]
+        val bubble = if (!farm) 48 else if (harvest != null) listOf(72, 80, 88)[scale] else listOf(48, 56, 64)[scale]
         val watching=pool && wp?.observer!=null
         val strip=watching && !expanded
         val width = if (strip) min(dp(252),screenWidth*38/100) else
@@ -716,6 +732,9 @@ class FloatingOverlayService : Service() {
         val panel=wp
         val view = when {
             !expanded -> buildBubble()
+            gardens -> ui.panel("WG • Gardenscapes",emptyList(),OverlayTopic.AI,
+                { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},videoOffer?.let { clip -> column().also { videoPanel(it,clip) } } ?: requireNotNull(wg).body(),0,
+                closeText="ปิด WG") { }
             panel==null -> buildPanel(pendingTitle)
             else -> ui.panel("WP • 8 Ball Pool",emptyList(),OverlayTopic.AI,
                 { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},
@@ -728,7 +747,7 @@ class FloatingOverlayService : Service() {
         mountWindow(view, layout, bounds)
         if (strip) panel?.mountShot(screenWidth,screenHeight,view)
         if (harvest != null) refreshLiveButton()
-        if (!pool && !debugMode && (harvest?.mode == HarvestMode.PLANTING ||
+        if (farm && !debugMode && (harvest?.mode == HarvestMode.PLANTING ||
                 expanded && menu.topic == OverlayTopic.GAME_FEATURES)) handler.post(updatePlanting)
     }
 
@@ -776,12 +795,13 @@ class FloatingOverlayService : Service() {
             }
             addView(stop, FrameLayout.LayoutParams(dp(34), dp(23), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin=dp(4) })
         }
-        val bubble=button(if (pool) "WP" else "W", ink) {
+        val bubble=button(if (pool) "WP" else if(gardens) "WG" else "W", ink) {
             expanded = true
+            if(gardens)wg?.runtime?.pause("เปิดแผง WG • พักการทำงาน")
             menu.dismissEditor()
             showOverlay()
         }.apply {
-            textSize = if (pool) 15f else 23f
+            textSize = if (!farm) 15f else 23f
             background = ui.shape(ink, 40, OverlayPanelViews.ACCENT)
             setTextColor(OverlayPanelViews.ACCENT)
             contentDescription = if (pool) "WP เปิดแผงควบคุม ลากเพื่อย้าย" else tr("WutFlow เปิดแผงควบคุม ลากเพื่อย้าย", "WutFlow open controls, drag to move")
@@ -892,34 +912,9 @@ class FloatingOverlayService : Service() {
 
     private fun recordingControls(content: LinearLayout) {
         if (debugMode || harvest != null) return
-        val checked = preferences.getBoolean("record_game", false)
-        val toggle = android.widget.CheckBox(overlayContext).apply {
-            text = tr("อัดหน้าจอเมื่อเริ่มฟังก์ชัน", "Record screen on start")
-            textSize = 14f
-            minHeight = dp(48)
-            setTextColor(cream)
-            buttonTintList = android.content.res.ColorStateList.valueOf(OverlayPanelViews.ACCENT)
-            isChecked = checked
-            setOnCheckedChangeListener { _, value ->
-                preferences.edit().putBoolean("record_game", value).apply()
-                showOverlay()
-            }
-        }
-        content.line(toggle)
-        if (checked) content.note(tr("ทั้งจอพร้อมกรอบสแกน • ไม่มีเสียง • หยุดเมื่อออกจากเกม\nบันทึกในคลัง WutFlow",
+        content.line(ui.recordingCheckbox(preferences,::showOverlay))
+        if(preferences.getBoolean("record_game",false))content.note(tr("ทั้งจอพร้อมกรอบสแกน • ไม่มีเสียง • หยุดเมื่อออกจากเกม\nบันทึกในคลัง WutFlow",
             "Full screen with guides • silent • stops on leaving the game\nSaved privately in WutFlow"))
-        GameRecording.last(this)?.let { uri ->
-            content.line(button(tr("แชร์วิดีโอล่าสุด","Share last video"), muted) {
-                try {
-                    contentResolver.openFileDescriptor(uri,"r")?.close() ?: error("Video missing")
-                    expanded = false
-                    showOverlay()
-                    startActivity(GameRecording.chooser(uri, tr("แชร์วิดีโอ WutFlow","Share WutFlow video")))
-                } catch (_: Exception) {
-                    Toast.makeText(this,tr("ไม่พบวิดีโอหรือแอปแชร์","Video or sharing app unavailable"),Toast.LENGTH_LONG).show()
-                }
-            })
-        }
     }
 
     private fun buildScanPage(content: LinearLayout) {
@@ -1238,7 +1233,7 @@ class FloatingOverlayService : Service() {
         showOverlay()
     }
     private fun syncPerformanceHud(){
-        if(pool || !preferences.getBoolean("metrics",false) || harvest!=null || stopping || !foreground ||
+        if(!farm || !preferences.getBoolean("metrics",false) || harvest!=null || stopping || !foreground ||
             captureHidden || debugCaptureVisible || teacher!=null){
             performanceHud.detach();return
         }
@@ -1258,7 +1253,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun openOwn(screen: Class<out android.app.Activity>, debug: Boolean = false, live: Boolean = false,
-                        teach: Boolean = false, observePool: Boolean=false) {
+                        teach: Boolean = false, observePool: Boolean=false, observeGardens:Boolean=false) {
         val intent = Intent(this,screen).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (screen == FlowStudioActivity::class.java || screen == HayDayProfileActivity::class.java ||
             screen == ProfileTransferActivity::class.java)
@@ -1271,7 +1266,7 @@ class FloatingOverlayService : Service() {
                 debug -> CaptureMode.DEBUG
                 else -> CaptureMode.NORMAL
             }
-            if (!live && !observePool && ScreenCaptureService.requestShot(this,mode)) return
+            if (!live && !observePool && !observeGardens && ScreenCaptureService.requestShot(this,mode)) return
             if (ScreenCaptureService.captureInProgress) {
                 Toast.makeText(this, tr("กำลังขอสิทธิ์หรือแคปภาพอยู่", "Consent or capture already in progress"), Toast.LENGTH_SHORT).show()
                 return
@@ -1283,6 +1278,7 @@ class FloatingOverlayService : Service() {
                 .putExtra(CaptureConsentActivity.EXTRA_DEBUG_CAPTURE, debug)
                 .putExtra(CaptureConsentActivity.EXTRA_HARVEST, live)
                 .putExtra(CaptureConsentActivity.EXTRA_POOL, observePool)
+                .putExtra(CaptureConsentActivity.EXTRA_GARDENS,observeGardens)
                 .putExtra(CaptureConsentActivity.EXTRA_TEACH, teach)
                 .putExtra(EXTRA_CONSENT_TOKEN, token)
         }
@@ -1412,6 +1408,20 @@ class FloatingOverlayService : Service() {
         fun observe(listener: Listener) { listeners.add(listener) }
         fun unobserve(listener: Listener) { listeners.remove(listener) }
         private fun notifyState() { listeners.toList().forEach { it.onOverlayChanged() } }
+        internal fun wgRuntime():com.wutflow.app.gardens.WgRuntime? = active?.takeUnless { it.stopping }?.wg?.runtime
+        internal fun wgEnded(owner:com.wutflow.app.gardens.WgRuntime,reason:String?){
+            val service=active?:return
+            if(!service.stopping&&service.wg?.runtime===owner){service.expanded=true;service.wg?.end(reason?:"หยุด WG แล้ว",fromCapture=true);service.showOverlay()}
+        }
+        internal fun wgMovieFinished(owner:com.wutflow.app.gardens.WgRuntime,clip:RecordedClip?) {
+            val service=active?.takeUnless{it.stopping} ?: return
+            if(service.wg?.runtime===owner)service.wg?.end("หยุดบันทึกแล้ว",fromCapture=true)
+            if(service.wg?.movieFinished(owner,clip)!=true)return
+            service.offerVideo(clip)
+            service.expanded=true
+            service.showOverlay()
+        }
+        internal fun wgPaused()=active?.let { it.expanded || it.captureHidden || it.controlWindow?.busy!=false }?:true
         internal fun poolObserver(): PoolObserver? = active?.takeUnless { it.stopping }?.wp?.observer
         internal fun poolEnded(owner: PoolObserver, reason: String?) {
             val service=active ?: return

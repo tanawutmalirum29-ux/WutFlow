@@ -2,7 +2,7 @@ package com.wutflow.app
 
 /** Debug frames intentionally contain calibration UI and are not analysis input. */
 enum class CaptureMode(val suffix: String) {
-    NORMAL(""), DEBUG("-debug"), HARVEST("-live"), TEACH("-teach"), POOL("-pool");
+    NORMAL(""), DEBUG("-debug"), HARVEST("-live"), TEACH("-teach"), POOL("-pool"), GARDENS("-wg");
     companion object {
         fun isDebugFilename(name: String): Boolean = name.endsWith("-debug.png") ||
             name.endsWith("-debug.png.pending")

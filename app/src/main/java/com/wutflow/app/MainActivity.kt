@@ -37,6 +37,8 @@ class MainActivity : Activity() {
         shared
     }
     private val pool get() = Game.selected(this)==Game.POOL
+    private val gardens get() = Game.selected(this)==Game.GARDENSCAPES
+    private val farm get() = Game.selected(this)==Game.HAYDAY
     private var importing=false
     private var wpAvailable:String?=null
     private var wpUpdateStatus="ตรวจสอบรุ่น WP จากช่องอัปเดตโดยตรง ไม่ต้องล็อกอิน"
@@ -50,13 +52,13 @@ class MainActivity : Activity() {
         if (startingOverlay && !opened) overlayError()
         startingOverlay = false
         render()
-        if (opened && (!debug || pool)) enterGame(Game.selected(this))
+        if (opened && (!debug || !farm)) enterGame(Game.selected(this))
     }
 
     private fun enterGame(selected: Game) {
         val intent = packageManager.getLaunchIntentForPackage(selected.packageName)
         if (intent != null && runCatching { startActivity(intent) }.isSuccess) return
-        val bubble = if (selected == Game.POOL) "WP" else "W"
+        val bubble = when (selected) { Game.POOL -> "WP"; Game.GARDENSCAPES -> "WG"; else -> "W" }
         Toast.makeText(this, tr("เปิด $bubble แล้ว • เปิด ${selected.launchTitle} บน Android เครื่องนี้",
             "$bubble is ready. Open ${selected.launchTitle} on this Android device."), Toast.LENGTH_SHORT).show()
     }
@@ -72,7 +74,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         // Let the launcher paint before the first LiteRT and SQLite warm-up.
         val app = applicationContext
-        window.decorView.post { if (!pool && VisionBrain.state == null) VisionBrain.refresh(app) }
+        window.decorView.post { if (farm && VisionBrain.state == null) VisionBrain.refresh(app) }
         thai = settings.getBoolean("thai", true)
         debug = settings.getBoolean(FloatingOverlayService.DEBUG_MODE, false)
         savedInstanceState?.let { b ->
@@ -120,7 +122,7 @@ class MainActivity : Activity() {
     }
 
     private fun changeMode(useDebug: Boolean) {
-        if (pool) {
+        if (!farm) {
             if (useDebug && !GameSession.switching) switchGame(Game.HAYDAY,true)
             return
         }
@@ -157,7 +159,7 @@ class MainActivity : Activity() {
             requestPermission(true)
             return
         }
-        startingOverlay = FloatingOverlayService.start(this, debug && !pool)
+        startingOverlay = FloatingOverlayService.start(this, debug && farm)
         if (!startingOverlay) overlayError()
         render()
     }
@@ -241,7 +243,7 @@ class MainActivity : Activity() {
         val frame = ScrollView(this)
         scroll = frame
         val body = column().apply { setPadding(margin, 0, margin, dp(18)) }
-        body.addBlock(ui.header(debug && !pool, wide, {
+        body.addBlock(ui.header(debug && farm, wide, {
             thai = !thai
             settings.edit().putBoolean("thai", thai).apply()
             render()
@@ -260,11 +262,12 @@ class MainActivity : Activity() {
         when {
             GameSession.switching -> body.addBlock(label("กำลังคืนทรัพยากรของเกมเดิม…"))
             pool -> poolHome(body,ui)
+            gardens -> gardensHome(body,ui)
             debug && page == 1 -> profile(body)
             debug && page == 2 -> diagnostics(body)
             else -> home(body, ui, wide)
         }
-        if (debug && !pool) root.addBlock(ui.nav(page) { page = it; render(false) }, 0)
+        if (debug && farm) root.addBlock(ui.nav(page) { page = it; render(false) }, 0)
         setContentView(root)
         root.requestApplyInsets()
         frame.post { frame.scrollTo(0, previousY) }
@@ -282,10 +285,28 @@ class MainActivity : Activity() {
         render(false)
     }
 
+    private fun gardensHome(body: LinearLayout,ui: LauncherViews) {
+        val running=FloatingOverlayService.isRunning()
+        card(body,"WG • Gardenscapes") {
+            addBlock(label(tr("เปิด WG แล้วเริ่มจากแผง WG ภายในเกม ระบบจะหยุดเมื่ออ่านไม่ชัดหรือพบการจ่ายเงินจริง",
+                "Open WG, then explicitly start inside the game. Unclear screens and real-money payments stop automation."),14f,subtle))
+            addBlock(button(if (running) "ปิดหน้าต่าง WG" else "เปิดหน้าต่าง WG",true) {
+                if (running) FloatingOverlayService.stop(this@MainActivity) else startOverlay()
+            }.apply { isEnabled=!startingOverlay && !importing })
+            addBlock(ui.row("สิทธิ์หน้าต่างลอย",R.drawable.ic_settings,
+                if(FloatingOverlayService.hasPermission(this@MainActivity)) "อนุญาตแล้ว" else "ยังไม่อนุญาต") { requestPermission() })
+            addBlock(ui.row("การช่วยเหลือพิเศษ",R.drawable.ic_settings,
+                if(HarvestAccess.connected) "เชื่อมต่อแล้ว" else "เปิดสิทธิ์ WutFlow") {
+                runCatching { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            })
+        }
+        body.addBlock(ui.row("อัปเดตแอป WutFlow",R.drawable.ic_update,BuildConfig.VERSION_NAME) { open(AppUpdateActivity::class.java) })
+    }
+
     private fun poolHome(body: LinearLayout,ui: LauncherViews) {
         val running=FloatingOverlayService.isRunning()
         card(body,"WP • สนามฝึก 8 Ball Pool") {
-            addBlock(label("กดบันทึกคลิป เล็งเอง แล้วแตะ W เพื่อยิง • ลาก W เพื่อย้าย",14f,subtle))
+            addBlock(label("ติ๊กอัดหน้าจอถ้าต้องการคลิป กดเริ่ม WP เล็งเอง แล้วแตะ W เพื่อยิง • ลาก W เพื่อย้าย",14f,subtle))
             addBlock(button(if (running) "ปิดหน้าต่าง WP" else "เปิดหน้าต่าง WP",true) {
                 if (running) FloatingOverlayService.stop(this@MainActivity) else startOverlay()
             }.apply { isEnabled=!startingOverlay && !importing })

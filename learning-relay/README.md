@@ -19,3 +19,5 @@ New confirmed crop JSON is an asset in the private monthly `learning-crops-YYYY-
 ## WP physics traces
 
 WP and WF use the existing V2 queue. New clips stay in private R2 and their exact trace in D1. `GET /review/v2/video/{hayday|pool}/list`, `/ID/trace` and `/ID/chunk/N` use separately provisioned `WF_REVIEW_TOKEN` or `WP_REVIEW_TOKEN` (owner admin works for owner only); no mutating action is exposed. The listing returns paginated metadata, newest first, and separates `source=screen` from simulator for WP. Unqueued, mismatched and synthetic integration fixtures are excluded. Existing historic GitHub assets remain private. Crop intake and signed releases are unchanged. See [owner/reviewer instructions](../docs/CLIP_REVIEW_TH.md).
+
+WG (Gardenscapes) uses the shared video V2 inbox with game_id `gardenscapes`, mode `WG_SESSION`. For isolated review use the game-specific `WG_REVIEW_TOKEN` when the updated Worker is deployed, or the authorized Wrangler flow in `review_cloudflare_login.py --game gardenscapes`.
