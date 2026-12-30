@@ -167,6 +167,13 @@ class PoolTrainingTest(unittest.TestCase):
                   cushion=.78,status='MEASURED',stop_ms=3500,actual=[.49,.4],error=.02)
         row['roll_predictions']=[roll]
         self.assertEqual([row],check(trace(row))['records'])
+        anonymous=dict(roll,ball=-1,track=42)
+        row['roll_predictions']=[anonymous,dict(anonymous,track=73)]
+        self.assertEqual([row],check(trace(row))['records'])
+        for invalid in [[anonymous,anonymous],[dict(roll,ball=-1)],[dict(anonymous,track=-2)]]:
+            with self.assertRaises(ValueError):
+                check(trace(dict(row,roll_predictions=invalid)))
+        row['roll_predictions']=[roll]
         roll['status']='GAP'
         with self.assertRaises(ValueError):
             check(trace(row))
@@ -246,6 +253,12 @@ class PoolTrainingTest(unittest.TestCase):
         report = pool.process(self.folder, self.out, pool.BASELINE, '1.2.0')
         self.assertEqual((1,1,0), (report['screen_forecasts'],report['compared_forecasts'],report['usable']))
         self.assertTrue((self.out/'predictions'/(row['id']+'.json')).exists())
+        path=[0,[.3,.4],[.45,.4],[.5,.4],False]
+        frozen=dict(row['forecast'],motion=dict(paths=[path]))
+        check(trace(dict(row,forecast=frozen)))
+        for paths in [[path,path],[[1]+path[1:]],[[0,[.1,.4]]+path[2:]]]:
+            with self.assertRaises(ValueError):
+                check(trace(dict(row,forecast=dict(frozen,motion=dict(paths=paths)))))
         for field, value in [('samples',2),('lead_ms',0),('angle_deg',90),('end',[[1,.5,.4,.03]])]:
             with self.assertRaises(ValueError):
                 check(trace(dict(row,forecast=dict(row['forecast'], **{field:value}))))

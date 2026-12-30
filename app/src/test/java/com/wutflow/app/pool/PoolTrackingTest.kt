@@ -201,4 +201,22 @@ class PoolTrackingTest {
         keep.reset()
         assertNull(keep.current)
     }
+
+    @Test fun frozenPlanIncludesSecondaryAnonymousMotionWithoutInventingLabels() {
+        val d=table(read(.3,0),read(.7),read(1.1),ui=Indicators(aimAngle=0.0,pull=.5))
+        val prediction=requireNotNull(PoolForecast.make(d,Model("1.0.2",Coefficients()),MeasuredLaunch(1.4,8)))
+        val result=prediction.json(90)
+        val plan=result.getJSONObject("motion")
+        assertEquals(1,plan.getInt("target_index"))
+        val paths=plan.getJSONArray("paths")
+        val starts=(0 until paths.length()).map { paths.getJSONArray(it) }.associateBy { it.getInt(0) }
+        assertEquals(setOf(0,1,2),starts.keys)
+        assertEquals(.55,starts.getValue(2).getJSONArray(1).getDouble(0),1e-6)
+        assertFalse(result.has("first_hit"))
+        assertEquals(1,result.getJSONArray("end").length())
+        assertFalse(prediction.json(0).has("motion"))
+        val item=JSONObject().put("forecast",result).put("observations",PoolData.detection(d,960,600))
+            .put("potted",org.json.JSONArray())
+        assertTrue(PoolForecast.describe(item).contains("ลูกจาก 55%, 45%"))
+    }
 }

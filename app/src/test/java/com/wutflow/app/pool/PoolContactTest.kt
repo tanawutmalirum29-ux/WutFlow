@@ -90,6 +90,29 @@ class PoolContactTest {
             assertEquals(i,entry(.049,8.0))
             assertEquals(-1,entry(.049,18.0))
             assertEquals(-1,entry(.065,8.0))
+            assertEquals(i,entry(.076,-65.0))
+            assertEquals(-1,entry(.081,-65.0))
+            assertEquals(-1,entry(.076,-5.0))
+        }
+    }
+
+    @Test fun onlyAnIndependentlySupportedBranchCanResolveANeighbourAtTheRing() {
+        val objectBall=Ball(4,ring+V(2*r,0.0),r)
+        val neighbour=Ball(7,ring+V(.002,-.057),r)
+        val painted=FirstWhiteContact(4,ring,null,V(1.0,0.0))
+        fun first(guide:FirstWhiteContact?,other:Ball,reverse:Boolean=false):Int {
+            val balls=listOf(cue,other,objectBall)
+            val hit=play(guide,balls=if (reverse) balls.reversed() else balls).events.first()
+            assertEquals(Impact.BALL,hit.kind)
+            return if (hit.id==0) hit.other else hit.id
+        }
+        for (reverse in listOf(false,true)) {
+            assertEquals(4,first(painted,neighbour,reverse))
+            assertEquals(7,first(null,neighbour,reverse))
+            assertEquals(7,first(painted.copy(objectExit=null),neighbour,reverse))
+            assertEquals(7,first(painted.copy(objectExit=V(0.0,1.0)),neighbour,reverse))
+            assertEquals(7,first(painted,neighbour.copy(p=V(.7,.5)),reverse))
+            assertEquals(7,first(painted,neighbour.copy(p=ring+V(.0,-.048)),reverse))
         }
     }
 }

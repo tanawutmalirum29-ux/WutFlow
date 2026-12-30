@@ -17,7 +17,21 @@ internal class PoolForecast private constructor(
         .put("end",JSONArray(end.map { it.json() })).put("potted",JSONArray(down.toList()))
         .put("previous_pocket",previousPocket?.xy())
         .put("first_hit",firstHit)
+        .put("motion",if (lead>0) motion() else null)
         .put("first_rail",JSONArray(rails.map { JSONArray(listOf(it.key,it.value)) }))
+
+    /** The wire IDs of the historical forecast belong to labelled
+     * observations only. Keep a compact geometric prediction for every
+     * moving outline, indexed strictly within this pre-shot frame. */
+    private fun motion():JSONObject {
+        val plan=requireNotNull(focus.board)
+        return JSONObject().put("target_index",plan.target)
+            .put("contact",frame.ui.guide?.centre?.xy())
+            .put("paths",JSONArray(plan.lines.map { line ->
+                JSONArray().put(line.index).put(line.points.first().xy()).put(line.points[1].xy())
+                    .put(line.points.last().xy()).put(line.potted)
+            }))
+    }
 
     fun compare(shot:JSONObject,after:Detection,potted:Set<Int>) {
         if (!frame.ready || !after.ready) return
@@ -38,7 +52,7 @@ internal class PoolForecast private constructor(
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
             val pull=d.ui.pull ?: return null
             val holes=d.pockets+listOfNotNull(previousPocket)
-            if (d.missingBlockers || PoolMouths.read(holes)==null || d.balls.size !in 1..16 || pull<.035) return null
+            if (d.packed || d.missingBlockers || PoolMouths.read(holes)==null || d.balls.size !in 1..16 || pull<.035) return null
             val known=d.balls.filter { it.number!=null && it.confidence>=.74 }
             val ids=known.map { requireNotNull(it.number) }.toSet()
             if (0 !in ids || ids.size!=known.size) return null
@@ -69,6 +83,10 @@ internal class PoolForecast private constructor(
             fun JSONArray.ids()=(0 until length()).map { getInt(it) }.toSet()
             fun JSONArray.xy()="${(getDouble(1)*100).roundToInt()}%, ${(getDouble(2)*100).roundToInt()}%"
             val begin=obs.getJSONArray("balls").rows()
+            fun name(id:Int)=when (id) {
+                0 -> "ลูกขาว"
+                else -> begin[id]?.let { "ลูกจาก ${it.xy()}" } ?: "ลูกอื่น"
+            }
             val end=f.getJSONArray("end").rows()
             val errors=shot.optJSONArray("endpoint_errors")?.rows()
             val actual=shot.optJSONObject("actual_results")?.getJSONArray("balls")?.rows().orEmpty()
@@ -82,17 +100,31 @@ internal class PoolForecast private constructor(
                 "$drag • ตำแหน่งวัดจากซ้ายและบน")
             if (f.has("previous_pocket")) lines+="อิง 1 หลุมจากภาพก่อนหน้า"
             if (!obs.has("spin")) lines+="อ่านสปินไม่ได้ • คำนวณโดยสมมติว่าตีกลาง"
-            if (f.has("first_hit")) lines+="คาดว่าลูกขาวชนลูก ${f.getInt("first_hit")} ก่อน"
+            val motion=f.optJSONObject("motion")
+            val starts=obs.getJSONArray("balls")
+            val first=motion?.optInt("target_index",-1) ?: -1
+            if (first in 0 until starts.length()) lines+="คาดว่าลูกขาวชนลูกที่ ${starts.getJSONArray(first).xy()} ก่อน"
+            else if (f.has("first_hit")) lines+="คาดว่าลูกขาวชน${name(f.getInt("first_hit"))} ก่อน"
             shot.optJSONArray("observed_contacts")?.let { events ->
                 for (i in 0 until minOf(6,events.length())) {
                     val event=events.getJSONArray(i)
-                    val name=if (event.getInt(2)==0) "ลูกขาว" else "ลูก ${event.getInt(2)}"
+                    val source=name(event.getInt(2))
                     val other=event.getInt(3)
-                    val target=if (event.getInt(1)==0) "ลูก $other" else "ขอบ"+listOf("ซ้าย","ขวา","บน","ล่าง")[other]
-                    lines+="ภาพที่ ${event.getInt(0)} ms • $name อาจชน$target"
+                    val target=if (event.getInt(1)==0) name(other) else "ขอบ"+listOf("ซ้าย","ขวา","บน","ล่าง")[other]
+                    lines+="ภาพที่ ${event.getInt(0)} ms • $source อาจชน$target"
                 }
             }
             if (errors==null) lines+="ติดตามไม่ครบ • ยังไม่ให้คะแนน"
+            motion?.optJSONArray("paths")?.let { paths ->
+                for (i in 0 until paths.length()) {
+                    val row=paths.getJSONArray(i)
+                    val b=starts.getJSONArray(row.getInt(0))
+                    if (b.getInt(0) in end && b.getDouble(4)>=.74) continue
+                    val p=row.getJSONArray(3)
+                    val stop=if (row.getBoolean(4)) "ลงหลุม" else "หยุด"
+                    lines+="ลูกจาก ${b.xy()} • คาด${stop}ที่ ${(p.getDouble(0)*100).roundToInt()}%, ${(p.getDouble(1)*100).roundToInt()}%"
+                }
+            }
             for ((id,b) in end) {
                 val predicted=if (id in down) "ลงหลุม" else b.xy()
                 val real=when {
@@ -102,9 +134,8 @@ internal class PoolForecast private constructor(
                 }
                 if (id!=0 && begin[id]?.xy()==predicted && (real=="–" || real==predicted) && id !in rails) continue
                 val rail=rails[id]?.let { " ชนขอบ"+listOf("ซ้าย","ขวา","บน","ล่าง")[it.getInt(1)] }.orEmpty()
-                val name=if (id==0) "ลูกขาว" else "ลูก $id"
                 val error=errors?.get(id)?.let { " • ห่าง %.3f เท่าความสูงโต๊ะ".format(it.getDouble(1)) }.orEmpty()
-                lines+="$name • คาด $predicted$rail • วัดได้ $real$error"
+                lines+="${name(id)} • คาด $predicted$rail • วัดได้ $real$error"
             }
             return lines.joinToString("\n")
         }

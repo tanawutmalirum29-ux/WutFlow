@@ -126,7 +126,10 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
                     if(isNotEmpty()) append("\n")
                     append("จุดหยุดหลังกลิ้ง • ยืนยัน ${measured.size}/${rolls.length()} ลูก")
                     measured.forEach { r ->
-                        append("\nลูก ${r.getInt("ball")} • ขอบ ${r.getJSONArray("rails").length()} • คลาด ${"%.2f".format(r.getDouble("error")*100)}% ของความสูงโต๊ะ")
+                        val point=r.getJSONArray("from")
+                        val label=if (r.getInt("ball")==0) "ลูกขาว" else "ลูกจาก %.1f%%, %.1f%%".format(
+                            point.getDouble(0)*100,point.getDouble(1)*100)
+                        append("\n$label • ขอบ ${r.getJSONArray("rails").length()} • คลาด ${"%.2f".format(r.getDouble("error")*100)}% ของความสูงโต๊ะ")
                     }
                 }
             }
