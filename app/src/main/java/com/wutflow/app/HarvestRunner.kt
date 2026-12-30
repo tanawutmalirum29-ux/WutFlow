@@ -167,6 +167,8 @@ internal class HarvestRunner(
             request.trace.event("layout_audit_finished",null,JSONObject()
                 .put("found_slots",report.optInt("found_slots")).put("total_slots",report.optInt("total_slots"))
                 .put("pans",report.optInt("pans")).put("zooms",report.optInt("zooms"))
+                .put("verified_pans",report.optInt("verified_pans")).put("verified_zooms",report.optInt("verified_zooms"))
+                .put("rejected_zoom_preflights",report.optInt("rejected_zoom_preflights"))
                 .put("finished_reason",report.optString("finished_reason")).put("saved",saved))
             val slots=report.getJSONArray("slots")
             for(i in 0 until slots.length()){
@@ -553,12 +555,30 @@ internal class HarvestRunner(
                 if (!valid() || !HarvestAccess.foreground()) { end(lost); return@post }
                 if (check == null && clear) { next(130); return@post }
                 val now = SystemClock.elapsedRealtime()
-                if (!clear || check == null || now-taken > 300 || now-check.requested > 1100 ||
-                    check.owner !== shopVisit || check.plot !== visit || request.paused) {
+                val blockedReason=when {
+                    check==null -> "NO_ZOOM_CHECK"
+                    check.owner !== shopVisit || check.plot !== visit || request.paused -> "OWNER_CHANGED_OR_PAUSED"
+                    !clear -> "CORRIDOR_BLOCKED"
+                    now-taken>300 -> "FRESH_CAPTURE_EXPIRED"
+                    now-check.requested>1100 -> "PLAN_EXPIRED"
+                    else -> null
+                }
+                if (blockedReason != null) {
+                    if(request.record)request.trace.event("zoom_preflight_rejected",request.plotNumber,JSONObject()
+                        .put("reason",blockedReason).put("fresh_age_ms",now-taken)
+                        .put("plan_age_ms",check?.let{now-it.requested}?:JSONObject.NULL))
+                    // Audit has no game actions to repeat. A failed *preflight*
+                    // is not a completed gesture or evidence that the scene is
+                    // unsafe forever. Replan on a fresh frame, with a bounded
+                    // budget and a different corridor after a visual veto.
+                    if(check?.auditStep!=null && blockedReason!="OWNER_CHANGED_OR_PAUSED"){
+                        audit?.preflightRejected(check.auditStep,blockedReason)
+                        next(120);return@post
+                    }
                     end(tr("ภาพเปลี่ยนหรือแนวซูมไม่ว่าง • หยุดแล้ว","View changed or zoom path obstructed. Stopped."))
                     return@post
                 }
-                sendZoom(check,dw,dh)
+                sendZoom(requireNotNull(check),dw,dh)
             }
         }
     }

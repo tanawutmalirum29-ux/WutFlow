@@ -24,7 +24,7 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
     data class Prediction(val box:ScanBox,val topId:String?,val topScore:Double?,
                           val acceptedId:String?,val acceptedScore:Double?)
     data class Evidence(val label:String,val score:Double?,val box:ScanBox,val tiles:List<WheatTile> = emptyList(),
-                        val prediction:Prediction?=null) {
+                        val prediction:Prediction?=null,val outline:AuditPlotOutline.Reading?=null) {
         fun agrees(other:Evidence)=label==other.label && box.iou(other.box)>=.72
     }
     internal data class Pose(val scale:Double,val x:Double,val y:Double,val anchors:Int,
@@ -59,8 +59,33 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
     private var finished:String?=null
     private var pans=0
     private var zooms=0
+    private var verifiedPans=0
+    private var verifiedZooms=0
+    private var rejectedPreflights=0
     private var unregisteredFrames=0
     private var sawAnyPose=false
+    private val rejectedCorridors=mutableListOf<ScanBox>()
+    private var rejectedView:HarvestFrame?=null
+    private var preflightFailures=0
+    private var stationaryPans=0
+    private var explored=0
+    private var recoveryFrame:HarvestFrame?=null
+    private var recoveryFrames=0
+    private var ambiguousMotions=0
+
+    /** Preflight declined before Android dispatched; not a motion vote. */
+    @Synchronized fun preflightRejected(step:Step.Zoom,reason:String) {
+        preflightFailures++;rejectedPreflights++
+        if(reason=="CORRIDOR_BLOCKED"){
+            rejectedView=step.before
+            for(path in listOf(step.pinch.first,step.pinch.second)){
+                val (a,b)=path
+                val r=maxOf(6,step.before.h/35)
+                rejectedCorridors+=ScanBox(minOf(a.x,b.x)-r,minOf(a.y,b.y)-r,
+                    abs(a.x-b.x)+2*r+1,abs(a.y-b.y)+2*r+1)
+            }
+        }
+    }
     val found:Int get()=records.values.count{v->v.any{it.status==Status.FOUND}}
     val total get()=template.points.size
 
@@ -69,8 +94,8 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
     @Synchronized fun completed(step:Step) {
         lastEvidence=null;lastGuess=null;lastPose=null;lastFrame=null
         when(step){
-            is Step.Pan->{pendingPan=step;panVerifier.reset();moves++;pans++}
-            is Step.Zoom->{pendingZoom=step;zoomWait=0;zoomVotes=0;zoomTried=true;moves++;zooms++}
+            is Step.Pan->{pendingPan=step;panVerifier.reset();moves++;pans++;preflightFailures=0}
+            is Step.Zoom->{pendingZoom=step;zoomWait=0;zoomVotes=0;zoomTried=true;moves++;zooms++;preflightFailures=0}
             else->Unit
         }
     }
@@ -96,12 +121,15 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
         .put("visual_similarity",v.evidence?.score?.let(::rounded)?:JSONObject.NULL)
         .put("box",v.evidence?.box?.let{JSONArray(listOf(it.x,it.y,it.w,it.h))}?:JSONObject.NULL)
         .put("tiles",JSONArray(v.evidence?.tiles?.map{it.name}.orEmpty()))
+        .put("field_outline",v.evidence?.outline?.let{JSONObject().put("textured_cells",it.occupiedTexture)
+            .put("left_edge_votes",it.leftVotes).put("right_edge_votes",it.rightVotes)
+            .put("edge_samples",21)}?:JSONObject.NULL)
         .put("review_required",true)
     private fun rounded(v:Double)=kotlin.math.round(v*10000)/10000
     private fun advance(p:LayoutPoint,status:Status,pose:Pose?,e:Evidence?,now:Long,reason:String):Step {
         record(p,status,pose,e,now,reason)
         remaining.remove(p);target=null;lastEvidence=null;lastGuess=null;lastPose=null;lastFrame=null
-        attempts=0;moves=0;zoomTried=false;visible=false;pendingPan=null;pendingZoom=null
+        attempts=0;moves=0;zoomTried=false;visible=false;pendingPan=null;pendingZoom=null;preflightFailures=0;stationaryPans=0;ambiguousMotions=0
         return Step.Again("สำรวจ $found/$total • "+p.name)
     }
     @Synchronized fun finish(now:Long,reason:String):JSONObject {
@@ -121,7 +149,8 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
             .put("layout_version",template.version).put("review_required",true)
             .put("camera_only",true).put("finished_reason",finished)
             .put("duration_ms",(now-(started?:now)).coerceAtLeast(0)).put("frames",frame)
-            .put("pans",pans).put("zooms",zooms).put("found_slots",found).put("total_slots",total)
+            .put("pans",pans).put("zooms",zooms).put("verified_pans",verifiedPans).put("verified_zooms",verifiedZooms)
+            .put("rejected_zoom_preflights",rejectedPreflights).put("found_slots",found).put("total_slots",total)
             .put("slots",JSONArray(template.points.map{p->
                 val views=records.getValue(p.slot)
                 JSONObject().put("slot_id",p.slot).put("name",p.name).put("expected_id",p.id)
@@ -142,27 +171,42 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
         WheatMapNavigator.readyFit(template,hits.filter{m->
             m.box.hint!=ScanHint.LAYOUT && if(p.field)m.label.category!="crop" else m.label.id!=p.id
         },f)?.takeIf{it.stable && it.anchors>=2 && it.residual<=.20}
-    private fun evidence(p:LayoutPoint,f:HarvestFrame,mask:ScanBox?,box:ScanBox):Evidence? {
+    private fun evidence(p:LayoutPoint,f:HarvestFrame,mask:ScanBox?,box:ScanBox,hits:List<ScanMatch>):Evidence? {
         if(mask?.overlaps(box)==true)return null
         lastGuess=null
         if(p.field){
-            val field=PlantingVision.measure(f,mask,box,p.wheatShape)?:return null
-            if(!p.acceptsShape(field.shape) || field.bounds().iou(box)<.55)return null
-            val bed=WheatSurvey.verifyLocal(f,mask,field)?:return null
-            if(bed.tiles.count{it!=WheatTile.UNKNOWN}<field.tileCount*.75)return null
-            // Label the physical plot, not an inferred crop species.
-            val q=field.bounds().copy(hint=ScanHint.LAYOUT,expectedId="crop.*",strongLayout=true)
-            lastGuess=classify(f,listOf(q)).firstOrNull()
-            return Evidence("plot.field",null,field.bounds(),bed.tiles,lastGuess)
+            // Report the visual class even when the older wheat-only geometry
+            // cannot authorize harvesting. Do not hide rejected guesses.
+            lastGuess=classify(f,listOf(box)).firstOrNull()
+            val fitted=PlantingVision.measure(f,mask,box,p.wheatShape)
+            val direct=if(fitted!=null && p.acceptsShape(fitted.shape) && fitted.bounds().iou(box)>=.55)fitted else
+                WheatSurvey.read(f,mask).map{it.field}.filter{p.acceptsShape(it.shape) && it.bounds().iou(box)>=.48}
+                    .maxByOrNull{it.bounds().iou(box)}
+            if(direct!=null){
+                val tiles=WheatSurvey.auditTiles(f,mask,direct)
+                if(tiles.count{it!=WheatTile.UNKNOWN}>=direct.tileCount*.75)
+                    return Evidence("plot.field",null,direct.bounds(),tiles,lastGuess)
+            }
+            // Independent lower-rim pixels with textured interior can verify
+            // the physical 4x3 footprint even if a crop is not wheat. This
+            // is diagnostic geometry only: no guessed occupancy or maturity.
+            if(p.wheatShape.tileCount==12 && hits.none{it.label.category in setOf("machine","building","animal") && it.box.iou(box)>.25}){
+                val outline=AuditPlotOutline.find(f,box,mask)
+                if(outline!=null)return Evidence("plot.field",null,outline.box,List(12){WheatTile.UNKNOWN},lastGuess,outline)
+            }
+            return null
         }
         // Fresh classifier result from this view, not a carried tracker box
         // and not a name copied from the permanent template. The model must
         // visually return the expected ID. Try a small size refinement.
-        val candidates=listOf(1.0,.88,1.12).mapNotNull{k->
+        val native=(hits.filter{it.label.id==p.id && it.box.hint!=ScanHint.LAYOUT && it.box.iou(box)>=.38}.map{it.box}+
+            if(p.id==OrderBoardEvidence.ID)OrderBoardEvidence.proposals(f).filter{it.iou(box)>=.38} else emptyList())
+            .filter{it.fits(f.w,f.h) && mask?.overlaps(it)!=true}
+        val candidates=(native+listOf(1.0,.88,1.12).mapNotNull{k->
             val w=(box.w*k).roundToInt();val h=(box.h*k).roundToInt()
             box.copy(x=box.x+(box.w-w)/2,y=box.y+(box.h-h)/2,w=w,h=h)
                 .takeIf{it.fits(f.w,f.h) && mask?.overlaps(it)!=true}
-        }.distinct()
+        }).distinct().take(7)
         val predictions=classify(f,candidates)
         lastGuess=predictions.maxByOrNull{it.topScore?:-1.0}
         val direct=predictions.filter{it.acceptedId==p.id && (it.acceptedScore?:0.0)>=.85}
@@ -197,13 +241,27 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
         // The growth timer is not a modal; it can be left alone and excluded
         // from both evidence and camera paths. Never touch its diamond button.
         val panel=SowResultEvidence.growthPanel(f)
+        recoveryFrame?.let{prior->
+            if(ScreenCameraMotion.stationary(prior,f,mask)){
+                recoveryFrame=null;recoveryFrames=0
+            }else{
+                recoveryFrame=f
+                if(++recoveryFrames>=5)return Step.Finish("RECOVERY_SCENE_UNSTABLE")
+                return Step.Again("รอภาพนิ่งเพื่อค้นหาตำแหน่งใหม่")
+            }
+        }
         pendingPan?.let{s->
             val d=OverlayPoint(s.path.last().x-s.path.first().x,s.path.last().y-s.path.first().y)
             when(val r=panVerifier.observe(s.before,f,mask,d)){
                 ShopPanVerifier.Result.Waiting->return Step.Again("รอกล้องหยุด")
-                ShopPanVerifier.Result.Unverified->return Step.Finish("PAN_UNVERIFIED")
-                ShopPanVerifier.Result.Stationary->{pendingPan=null;zoomTried=false}
-                is ShopPanVerifier.Result.Confirmed->{calibration.observe(d,r.motion,r.extended);pendingPan=null}
+                ShopPanVerifier.Result.Unverified->{
+                    pendingPan=null;lastEvidence=null;lastPose=null
+                    if(++ambiguousMotions>=3)return Step.Finish("PAN_UNVERIFIED")
+                    recoveryFrame=f;recoveryFrames=0;zoomTried=false
+                    return Step.Again("เลื่อนไม่ชัด • หาตำแหน่งใหม่")
+                }
+                ShopPanVerifier.Result.Stationary->{pendingPan=null;zoomTried=false;stationaryPans++}
+                is ShopPanVerifier.Result.Confirmed->{calibration.observe(d,r.motion,r.extended);pendingPan=null;stationaryPans=0;ambiguousMotions=0;verifiedPans++}
             }
         }
         // Zoom verification uses fresh picture evidence. Reversing the two
@@ -219,10 +277,17 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
             val fitMoved=measuredScale!=null && s.scale!=null &&
                 if(s.pinch.enlarge)measuredScale/s.scale>=1.10 else measuredScale/s.scale<=.90
             zoomVotes=if(textureMoved || fitMoved)zoomVotes+1 else 0
-            if(zoomVotes>=2){pendingZoom=null}
+            if(zoomVotes>=2){pendingZoom=null;ambiguousMotions=0;verifiedZooms++}
             else if(++zoomWait>=4){
                 pendingZoom=null
-                if(!ScreenCameraMotion.stationary(s.before,f,mask))return Step.Finish("ZOOM_UNVERIFIED")
+                if(!ScreenCameraMotion.stationary(s.before,f,mask)){
+                    // A quick pinch may translate the farm a little without
+                    // changing scale. Never mark zoom as verified or reuse
+                    // old projected coordinates. Wait for a stable new frame.
+                    if(++ambiguousMotions>=3)return Step.Finish("ZOOM_UNVERIFIED")
+                    recoveryFrame=f;recoveryFrames=0;calibration.lawn.reject(f,s.pinch.enlarge)
+                    return Step.Again("ซูมไม่ชัด • หาตำแหน่งใหม่")
+                }
                 calibration.lawn.reject(f,s.pinch.enlarge)
             }else return Step.Again("ตรวจผลซูม")
         }
@@ -234,7 +299,14 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
             if(pass==Pass.DETAIL)return Step.Finish("COMPLETE")
             pass=Pass.DETAIL;remaining.addAll(template.points);target=null
         }
-        val p=target?:remaining.minByOrNull{q->nav?.let{CameraGoal.of(f,q,it).remaining}?:0.0}
+        val p=target?:remaining.minByOrNull{q->
+            nav?.let{n->
+                val b=projected(q,n,f)
+                val inside=b!=null && b.x>=f.w*.10 && b.right<=f.w*.90 && b.y>=f.h*.12 &&
+                    b.bottom<=f.h*.83 && mask?.overlaps(b)!=true && panel?.overlaps(b)!=true
+                CameraGoal.of(f,q,n).remaining+if(inside)0.0 else 100.0
+            }?:0.0
+        }
             ?.also{target=it;visitStart=now;attempts=0;moves=0;zoomTried=false;visible=false}
             ?:return Step.Finish("COMPLETE")
         val own=independent(p,hits,f)
@@ -244,13 +316,13 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
         // Don't treat the phone HUD or a clipped partial view as a failed recognition.
         val inView=box!=null && box.x>=f.w*.10 && box.right<=f.w*.90 &&
             box.y>=f.h*.12 && box.bottom<=f.h*.83 && mask?.overlaps(box)!=true && panel?.overlaps(box)!=true
-        val before=records.getValue(p.slot).firstOrNull{it.status==Status.FOUND}?.pose
+        val before=records.getValue(p.slot).firstOrNull{it.pass==Pass.OVERVIEW && it.pose!=null}?.pose
         if(!inView){lastEvidence=null;lastPose=null;lastFrame=null;lastGuess=null}
         if(inView && pose!=null && box!=null){
             visible=true
             val distinct=pass==Pass.OVERVIEW || before==null || pose.different(before,f.h)
             if(distinct){
-                val e=evidence(p,f,mask,box)
+                val e=evidence(p,f,mask,box,hits)
                 val prior=lastEvidence
                 val priorPose=lastPose
                 val stable=lastFrame!==f && prior!=null && e!=null && prior.agrees(e) &&
@@ -260,19 +332,35 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
                 if(++attempts<3 || e!=null && attempts<5)return Step.Again("ตรวจ "+p.name)
                 // A visible miss is evidence about the model, not proof that
                 // the object is absent or permission to learn a guessed label.
-                record(p,Status.VISIBLE_NOT_RECOGNIZED,pose,e,now,"VISUAL_MATCH_NOT_CONFIRMED")
-                if(pass==Pass.DETAIL || zoomTried)return advance(p,Status.VISIBLE_NOT_RECOGNIZED,pose,null,now,"NOT_CONFIRMED")
+                // The detail pass is the place to retry a new zoom/angle.
+                // Do not spend the overview dragging over an already visible
+                // plot and repeatedly log the same rejected classification.
+                return advance(p,Status.VISIBLE_NOT_RECOGNIZED,pose,null,now,"VISUAL_MATCH_NOT_CONFIRMED")
             } else if(zoomTried)return advance(p,Status.SAME_VIEW,pose,null,now,"NO_DISTINCT_VIEW")
         }
         val beds=WheatSurvey.read(f,mask)
         if(beds.any{WheatSickleFingerprint.find(f,it.field)!=null})return Step.Finish("HARVEST_PICKER_VISIBLE")
+        if(rejectedView?.let{!ScreenCameraMotion.stationary(it,f,mask)}==true){
+            rejectedView=null;rejectedCorridors.clear()
+        }
         val obstacles=hits.map{it.box}+beds.map{it.box}+CameraPanSafety.mappedObstacles(template,nav,f)
-        if(moves>=6 || now-visitStart>=24_000L)
+        val zoomObstacles=obstacles+rejectedCorridors
+        if(moves>=6 || preflightFailures>=4 || now-visitStart>=24_000L)
             return unavailable(p,if(visible)Status.VISIBLE_NOT_RECOGNIZED else Status.UNLOCATED,pose,f,mask,hits,now,"RECOVERY_EXHAUSTED")
         if(nav==null){
             if(unregisteredFrames<3)return Step.Again("ค้นหาจุดอ้างอิง")
-            if(!zoomTried)FarmCamera.pinch(f,mask,obstacles,false,fit=null,memory=calibration.lawn)
+            if(!zoomTried && preflightFailures<2)FarmCamera.pinch(f,mask,zoomObstacles,false,fit=null,memory=calibration.lawn)
                 ?.let{return Step.Zoom(it,f,null)}
+            // No map pose: explore only with a verified camera path, never
+            // invent a location. Alternate direction after stationary moves.
+            val directions=listOf(0.0 to -.18,-.18 to 0.0,0.0 to .18,.18 to 0.0)
+            for(i in directions.indices){
+                val (dx,dy)=directions[(explored+i)%directions.size]
+                WheatMapNavigator.cameraDrag(f,mask,obstacles,emptyList(),hits,beds,
+                    f.h*dx,f.h*dy,calibration.gain,.20)?.let{
+                    explored=(explored+i+1)%directions.size;return Step.Pan(it,f)
+                }
+            }
             if(!sawAnyPose && unregisteredFrames>=5){
                 record(p,Status.UNLOCATED,null,null,now,"NO_REGISTERED_VIEW")
                 return Step.Finish("NO_REGISTERED_VIEW")
@@ -286,16 +374,16 @@ internal class LayoutAudit(private val template:FarmLayoutTemplate,private val a
             val enlarge=(before==null || (pose!=null && before.scale>=pose.scale*.90)) &&
                 box!=null && box.w<f.w*.40 && box.h<f.h*.45
             val center=box?.let{OverlayPoint(it.x+it.w/2,it.y+it.h/2)}
-            FarmCamera.pinch(f,mask,obstacles,enlarge,center,nav,calibration.lawn)
+            FarmCamera.pinch(f,mask,zoomObstacles,enlarge,center,nav,calibration.lawn)
                 ?.let{return Step.Zoom(it,f,fit?.scale)}
         }
-        if(hypot(goal.dx,goal.dy)>f.h*.09){
+        if(hypot(goal.dx,goal.dy)>f.h*.09 && stationaryPans<2){
             WheatMapNavigator.cameraDrag(f,mask,obstacles,emptyList(),hits,beds,
                 -goal.dx,-goal.dy,calibration.gain,.28)?.let{return Step.Pan(it,f)}
         }
         if(!zoomTried){
             val enlarge=box!=null && (box.w<f.w*.12 || box.h<f.h*.12)
-            FarmCamera.pinch(f,mask,obstacles,enlarge,fit=nav,memory=calibration.lawn)
+            FarmCamera.pinch(f,mask,zoomObstacles,enlarge,fit=nav,memory=calibration.lawn)
                 ?.let{return Step.Zoom(it,f,fit?.scale)}
         }
         return unavailable(p,if(inView && pass==Pass.DETAIL && before!=null && pose?.different(before,f.h)==false)Status.SAME_VIEW

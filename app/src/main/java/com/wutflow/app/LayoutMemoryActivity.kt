@@ -141,6 +141,9 @@ class LayoutMemoryActivity:Activity() {
         label(tr("พบจริง ","Verified ")+audit.optInt("found_slots")+"/"+audit.optInt("total_slots")+
             " • "+tr("ยืนยันสองมุม ","Two views ")+twoViews+
             " • "+tr("ลาก ","Pans ")+audit.optInt("pans")+" • "+tr("ซูม ","Zooms ")+audit.optInt("zooms"),14f)
+        if(audit.has("verified_pans"))label(tr("ยืนยันการลาก ","Verified pans ")+audit.optInt("verified_pans")+
+            "/"+audit.optInt("pans")+" • "+tr("ยืนยันการซูม ","Verified zooms ")+audit.optInt("verified_zooms")+
+            "/"+audit.optInt("zooms")+" • "+tr("ปฏิเสธแนวซูม ","Rejected zoom plans ")+audit.optInt("rejected_zoom_preflights"),12f)
         label(tr("AI ","AI ")+audit.optString("ai_version")+" • "+tr("ผัง ","Layout ")+audit.optString("layout_version")+
             " • "+(if(audit.optString("finished_reason")=="COMPLETE")tr("ตรวจจบรอบ","Complete") else tr("หยุดก่อนจบ","Stopped early")),13f)
         label(tr("คะแนนเป็นความคล้ายจากภาพ ไม่ใช่เปอร์เซ็นต์ความแม่นยำ • ไม่พบไม่ได้แปลว่าไม่มีอยู่จริง",
@@ -157,6 +160,9 @@ class LayoutMemoryActivity:Activity() {
                 val ms=v.optLong("elapsed_ms");val time="%02d:%02d".format(ms/60000,ms/1000%60)
                 val scale=pose?.optDouble("scale_px_per_layout_unit")?.takeIf{it.isFinite()}
                 val tiles=v.optJSONArray("tiles")
+                val knownTiles=if(tiles!=null)(0 until tiles.length()).count{tiles.optString(it)!="UNKNOWN"}else 0
+                val outline=v.optJSONObject("field_outline")
+                val outlineText=if(outline!=null) " • "+tr("พบขอบแปลง • ยังไม่ยืนยันชนิด/สถานะพืช","Bed edges seen; crop/state unverified") else ""
                 val guess=v.optString("model_top_id","")
                 val guessScore=v.optDouble("model_top_similarity",Double.NaN)
                 val guessText=if(guess.isNotBlank() && guess!="null" && guessScore.isFinite())
@@ -166,7 +172,8 @@ class LayoutMemoryActivity:Activity() {
                     " • "+auditStatus(v.optString("status"))+
                     (if(score.isFinite())" • "+String.format(java.util.Locale.US,"%.3f",score) else "")+
                     (scale?.let{" • "+tr("สเกล ","Scale ")+it.toInt()+"px"}?:"")+
-                    (if(tiles!=null&&tiles.length()>0)" • "+tiles.length()+tr(" ช่อง"," cells")else "")+guessText,12f)
+                    (if(tiles!=null&&tiles.length()>0)" • "+tr("อ่านสถานะ ","Cells read ")+knownTiles+"/"+tiles.length()else "")+
+                    outlineText+guessText,12f)
             }
         }
         button(tr("ส่งออกรายงานสำรวจ JSON","Export audit JSON"),!auditSaving){

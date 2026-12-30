@@ -60,6 +60,26 @@ class LayoutAuditTest {
         assertEquals("machine.dairy",view.getString("model_top_id"))
         assertTrue(view.isNull("observed_id"));assertTrue(view.isNull("model_accepted_id"))
     }
+    @Test fun rejectedPreflightNeverClaimsAGestureOrAFoundSlot(){
+        val audit=LayoutAudit(template,"0.15.15","1.7.13",CameraPanCalibration(),
+            {_,_->emptyList()},{_,_->emptyList()})
+        val f=fresh()
+        val pinch=Pinch(listOf(OverlayPoint(200,250),OverlayPoint(240,250)),
+            listOf(OverlayPoint(700,250),OverlayPoint(660,250)),false)
+        audit.preflightRejected(LayoutAudit.Step.Zoom(pinch,f,null),"CORRIDOR_BLOCKED")
+        val result=report(audit)
+        assertEquals(0,result.getInt("zooms"));assertEquals(0,result.getInt("verified_zooms"))
+        assertEquals(1,result.getInt("rejected_zoom_preflights"))
+        assertEquals(0,result.getInt("found_slots"))
+    }
+    @Test fun outlineRejectsUniformLawnRoadAndMaskedArea(){
+        val box=ScanBox(340,200,198,100)
+        for(color in listOf(0x63ab37,0xb55124,0xe9eacb)){
+            val f=HarvestFrame(1024,576,IntArray(1024*576){color})
+            assertNull(AuditPlotOutline.find(f,box,null))
+            assertNull(AuditPlotOutline.find(f,box,box))
+        }
+    }
     @Test fun viewsMustReallyChangeNotJustJitter(){
         val a=LayoutAudit.Pose(100.0,400.0,250.0,3,1024,576)
         assertTrue(a.stable(a.copy(x=403.0)))
