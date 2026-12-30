@@ -57,6 +57,7 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
         if (frame.pockets.size!=6 || keys.size!=frame.balls.size || keys.distinct().size!=keys.size) return gap()
         val height=frame.table.h
         val margin=maxOf(.008,3.0/height)
+        val recessed=PoolMouths.read(frame.pockets)?.recessed==true
         val seen=mutableSetOf<Int>()
         for ((index,b) in frame.balls.withIndex()) {
             if (b.radius<.02) continue
@@ -113,8 +114,15 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
             val dx=if(axis.x>1e-8)(2-b.radius-p.x)/axis.x else if(axis.x< -1e-8)(b.radius-p.x)/axis.x else Double.POSITIVE_INFINITY
             val dy=if(axis.y>1e-8)(1-b.radius-p.y)/axis.y else if(axis.y< -1e-8)(b.radius-p.y)/axis.y else Double.POSITIVE_INFINITY
             val incidence=if(dx<dy) kotlin.math.abs(axis.x) else kotlin.math.abs(axis.y)
-            val normal=expert.predict(ExpertKind.NORMAL,id,roll.speed,incidence,cushion)
-            val tangent=expert.predict(ExpertKind.TANGENT,id,roll.speed,incidence,cushion)
+            // Match the settled rebound used in the pre-shot solver on
+            // this cloth. A learned output replaces only its own axis.
+            val objectRoll=recessed && id!=0
+            val learnedNormal=expert.has(ExpertKind.NORMAL,id)
+            val learnedTangent=expert.has(ExpertKind.TANGENT,id)
+            val normal=if (objectRoll && !learnedNormal) PoolPhysics.RAIL_NORMAL
+                else expert.predict(ExpertKind.NORMAL,id,roll.speed,incidence,cushion)
+            val tangent=if (objectRoll && !learnedTangent) PoolPhysics.RAIL_TANGENT
+                else expert.predict(ExpertKind.TANGENT,id,roll.speed,incidence,cushion)
             val path=PoolPhysics.rollPath(p,b.radius,roll,normal,frame.pockets,others,margin,tangent) ?: continue
             if(path.points.size<2) continue
             // A fresh fit can move the live endpoint without improving
@@ -129,7 +137,12 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
                 .put("speed",roll.speed.rounded()).put("drag",roll.drag.rounded())
                 .put("distance",path.distance.rounded()).put("path",JSONArray(path.points.map { it.xy() }))
                 .put("rails",JSONArray(path.rails)).put("cushion",normal).put("tangent",tangent)
-                .put("rail_profile",if(expert.has(ExpertKind.NORMAL,id)||expert.has(ExpertKind.TANGENT,id)) "learned-real" else if(id==0) "cue-screen-fit" else "signed-model-estimate").put("status","PENDING")
+                .put("rail_profile",when {
+                    learnedNormal || learnedTangent -> "learned-real"
+                    objectRoll -> "object-screen-fit"
+                    id==0 -> "cue-screen-fit"
+                    else -> "signed-model-estimate"
+                }).put("status","PENDING")
             issued[key]=row
             track.prediction=row
             track.refitAt=ms

@@ -226,6 +226,15 @@ class PoolTrainingTest(unittest.TestCase):
                       lab_goal_deg=270,lab_turn_deg=-40,lab_turns=2)
         item.update(lab_stop='NO_RESPONSE',decisions=[decision])
         self.assertEqual([item],check(capture)['records'])
+        shot=item['shot_records'][0]
+        recovery={'reason':'CUE_REACQUIRE','continue':True,'learn':False}
+        shot['lab_recovery']=recovery
+        self.assertEqual([item],check(capture)['records'])
+        for key,value in [('reason','NO_SHOT_EVIDENCE'),('reason','custom'),('learn',True),
+                          ('continue',1),('extra','arbitrary')]:
+            shot['lab_recovery']=dict(recovery,**{key:value})
+            with self.assertRaises(ValueError): check(capture)
+        del shot['lab_recovery']
         for key,value in [('lab_turns',21),('lab_turn_deg',43),('lab_goal_deg',361),('lab_stage','WAIT')]:
             item['decisions']=[dict(decision,**{key:value})]
             with self.assertRaises(ValueError): check(capture)

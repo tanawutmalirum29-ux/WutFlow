@@ -233,7 +233,7 @@ function rollPredictions(rows) {
     int(r.ms,0,60000);point(r.from);point(r.end);int(r.samples,8,112);
     int(r.span_ms,560,1100);num(r.speed,.08,.46);num(r.drag,.01,1);num(r.distance,0,10);num(r.cushion,.25,1);
     optional(r,'tangent',.25,1);
-    if('rail_profile' in r)check(['cue-screen-fit','signed-model-estimate','learned-real'].includes(r.rail_profile));
+    if('rail_profile' in r)check(['cue-screen-fit','object-screen-fit','signed-model-estimate','learned-real'].includes(r.rail_profile));
     array(r.path,2,5).forEach(point);array(r.rails,0,3).forEach(e=>int(e,0,3));
     check(r.path.length===r.rails.length+2 && JSON.stringify(r.path[0])===JSON.stringify(r.from) &&
           JSON.stringify(r.path.at(-1))===JSON.stringify(r.end));
@@ -373,8 +373,17 @@ function record(o) {
       int(o.shot_count,0,Number.MAX_SAFE_INTEGER);
       int(o.omitted_shot_details,0,o.shot_count);
       array(o.shot_records,o.shot_count-o.omitted_shot_details).forEach(shot=>{
-        fields(shot,'t_ms id','lab potted time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
+        fields(shot,'t_ms id','lab lab_recovery potted time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
         if ('lab' in shot) labTrial(shot.lab,o.capture_settings?.lab);
+        if ('lab_recovery' in shot) {
+          const result=shot.lab_recovery;
+          fields(result,'reason continue learn');
+          check(o.capture_settings?.lab && o.video_clock==='surface_elapsed' &&
+            typeof result.continue==='boolean' && result.learn===false);
+          check(['NO_SHOT_EVIDENCE','POWER','CUE_REACQUIRE','UNCERTAIN','FRESH_TABLE',
+                 'FOUL_OR_TURN','CONTROL','VISION','NO_ENDPOINT','INTERRUPTED'].includes(result.reason));
+          if (result.reason==='NO_SHOT_EVIDENCE') check(!result.continue);
+        }
         if ('potted' in shot) array(shot.potted,0,16).forEach(n=>int(n,0,15));
         int(shot.t_ms,0,o.frames.at(-1)?.[0]??0);
         check(typeof shot.id==='string' && uuid.test(shot.id));

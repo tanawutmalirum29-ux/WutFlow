@@ -29,6 +29,13 @@ internal class PoolAutoAim {
         private set
     private var prior:Double?=null
 
+    fun resetLock() {
+        prior=null
+        quiet=0
+    }
+
+    fun unchanged(angle:Double)=pending?.let { abs(error(angle,it.first))<.06 }==true
+
     fun read(d:Detection,route:LabRoute)=read(d,route.angle,d.balls.indexOfFirst { it.number==route.ball })
 
     fun read(d:Detection,angle:Double,target:Int):AimStep {

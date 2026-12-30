@@ -10,7 +10,8 @@ internal data class LabChoice(val route:LabRoute,val percent:Int,val spin:V,val 
 /** Match the disks one-to-one by position, even when scan order changes.
  * The cue cannot trade places with an object. No predicted positions enter
  * the match. The reference is discarded as soon as the shot is released. */
-internal fun matchingDisk(frame:Detection,base:Reading,turningFrom:Detection?=null):Int? {
+internal fun matchingDisk(frame:Detection,base:Reading,turningFrom:Detection?=null,
+                          recheckOnly:Boolean=false):Int? {
     // The shaft can cover a disk just behind the white. Its fitted centre
     // can shift a few pixels as the shaft turns. Only tolerate this during
     // rotation. Both the target check and the final forecast stay strict.
@@ -24,8 +25,24 @@ internal fun matchingDisk(frame:Detection,base:Reading,turningFrom:Detection?=nu
         return -(offset dot axis) in 2*base.radius..6*base.radius &&
             abs(offset dot axis.normal())<base.radius
     }
+    // The painted exit through the contacted ball can also cross its
+    // neighbour. Use the observed short branch, never a simulated route.
+    fun underGuide(d:Detection):Boolean {
+        val guide=d.ui.guide ?: return false
+        val axis=guide.objectExit ?: return false
+        val target=d.balls.getOrNull(guide.target) ?: return false
+        if (target.number==0 || axis.length() !in .99..1.01 ||
+            (target.center-guide.centre-axis*(2*base.radius)).length()>base.radius*.6) return false
+        val offset=base.center-guide.centre
+        return (offset dot axis) in base.radius..6*base.radius &&
+            abs(offset dot axis.normal())<base.radius
+    }
+    fun nearRing(d:Detection)=recheckOnly && d.ui.contact?.let {
+        (it-base.center).length()<=6*base.radius
+    }==true
     val covered=turningFrom!=null && frame.positionsOnly && base.number==null &&
-        (underStick(turningFrom) || underStick(frame))
+        (underStick(turningFrom) || underStick(frame) || underGuide(turningFrom) || underGuide(frame) ||
+            nearRing(turningFrom) || nearRing(frame))
     val tolerance=base.radius*(if (covered) .55 else .34)
     return frame.balls.indices.singleOrNull { i ->
         val seen=frame.balls[i]
