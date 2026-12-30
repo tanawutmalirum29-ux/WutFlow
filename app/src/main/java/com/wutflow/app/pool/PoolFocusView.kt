@@ -158,15 +158,18 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
                     pen.pathEffect=null
                     ring(focus.path.last(),cue.radius,color)
                     focus.target?.let { d.balls[it] }?.let { ring(it.center,it.radius*1.3,predicted) }
-                    focus.route?.let { route ->
-                        if (!route.calibrated) pen.pathEffect=DashPathEffect(floatArrayOf(6*u,5*u),0f)
-                        route.points.zipWithNext { a,b ->
-                            stroke(GuideInk.PREDICTED) { canvas.drawLine(x(a),y(a),x(b),y(b),pen) }
+                    val guide=sample.guide
+                    if (guide!=null) {
+                        val dash=if (guide.board==null) DashPathEffect(floatArrayOf(6*u,5*u),0f) else null
+                        GuideInk.segments(guide) { a,b,ink ->
+                            pen.pathEffect=if (ink==GuideInk.OBSERVED) null else dash
+                            pen.color=ink
+                            pen.strokeWidth=1.8f*u
+                            val p=table.point(a.x,a.y)
+                            val q=table.point(b.x,b.y)
+                            canvas.drawLine(x(p),y(p),x(q),y(q),pen)
                         }
                         pen.pathEffect=null
-                    }
-                    sample.guide?.measured?.zipWithNext { a,b ->
-                        stroke(GuideInk.OBSERVED) { canvas.drawLine(x(a),y(a),x(b),y(b),pen) }
                     }
                     focus.touch?.let { cross(it,predicted) }
                     d.ui.contact?.let { cross(it,measured) }
@@ -179,7 +182,7 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
 
 private fun FocusFrame.description():String {
     val f=focus ?: return "ภาพพัก #$index • ยังยืนยันลูกขาวหรือแนวไม่ได้"
-    val source=when(f.basis) {
+    val source=if (guide?.board?.calibrated==false) "ประมาณจากแรงดึง" else when(f.basis) {
         "PLAN" -> "ทอง • คำทายฟิสิกส์"
         "CUE" -> "ฟ้า • แนวไม้เท่านั้น"
         else -> "ฟ้า • แนวเล็งเท่านั้น"
@@ -213,7 +216,7 @@ internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,s
         gravity=Gravity.CENTER
         textSize=12f
         setTextColor(OverlayPanelViews.GOLD)
-        text="ทอง = จุดชน   ชมพู = วิถีคาด (ประบอกทิศ)   เขียว = ตำแหน่งที่ตามได้"
+        text="ฟ้า = ขาว   ชมพู = เป้า   ทอง = ลูกอื่น   เขียว = ที่วัดได้"
     }
     val toolbar=LinearLayout(context).apply { orientation=LinearLayout.HORIZONTAL }
     content.addView(status)

@@ -6,22 +6,42 @@ import kotlin.math.*
  * detector may see the preceding overlay via a full display projection. */
 internal object GuideInk {
     const val PREDICTED=0xfffe20df.toInt()
+    const val CUE=0xff13eeff.toInt()
+    const val SECONDARY=0xffffb724.toInt()
     const val OBSERVED=0xff28ff54.toInt()
     fun width(table:Bounds)=max(1.5,table.h*.006)
     fun pixel(table:Bounds,p:V)=V(table.l+p.x*table.w/2,table.t+p.y*table.h)
 
     inline fun segments(d:RouteDrawing,draw:(V,V,Int)->Unit) {
         val t=d.table
-        polyline(d.route.points,t,PREDICTED,draw)
+        val plan=d.board
+        if (plan==null) {
+            polyline(d.aim,t,CUE,draw)
+            polyline(d.route.points,t,PREDICTED,draw)
+        } else for (line in plan.lines) {
+            val color=when { line.cue -> CUE; line.index==plan.target -> PREDICTED; else -> SECONDARY }
+            polyline(line.points,t,color,draw)
+            val end=pixel(t,line.points.last())
+            val r=t.h*line.radius
+            if (line.potted) {
+                val diagonal=V(r*.65,r*.65)
+                draw(end-diagonal,end+diagonal,color)
+                draw(end-diagonal.normal(),end+diagonal.normal(),color)
+            } else {
+                for (i in 1 until ring.size) draw(end+ring[i-1]*r,end+ring[i]*r,color)
+            }
+        }
         polyline(d.measured,t,OBSERVED,draw)
+        for (path in d.others) polyline(path,t,OBSERVED,draw)
     }
+    val ring=(0..20).map { V.direction(it*18.0) }
     inline fun polyline(points:List<V>,table:Bounds,color:Int,draw:(V,V,Int)->Unit) {
         for (i in 1 until points.size) {
             val a=pixel(table,points[i-1])
             val b=pixel(table,points[i])
             val axis=(b-a).unit()
             // Leave the ball and the game's short contact guide uncovered.
-            val start=if (i==1) a+axis*min(table.h*.085,(b-a).length()*.5) else a
+            val start=if (i==1 && color!=OBSERVED) a+axis*min(table.h*.038,(b-a).length()*.5) else a
             draw(start,b,color)
         }
     }

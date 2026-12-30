@@ -62,17 +62,23 @@ internal data class PoolRoute(val points:List<V>,val end:String,val calibrated:B
 }
 
 internal data class RouteDrawing(val table:Bounds,val width:Int,val height:Int,
-    val route:PoolRoute,val measured:List<V> = emptyList())
+    val route:PoolRoute,val measured:List<V> = emptyList(),val board:BoardPlan?=null,
+    val aim:List<V> = emptyList(),val others:List<List<V>> = emptyList()) {
+    val hasMotion get()=measured.size>1 || others.isNotEmpty()
+}
 
-/** Freeze the last pre-release prediction. The measured line follows
- * mutually matched outlines only and never bridges a missing observation. */
+/** One small list of measured points per moving outline. A lost track
+ * stops there. Never jump across a gap or use a forecast to fill one. */
 internal class RouteHistory {
+    private class Trail(val key:Int,val cue:Boolean,start:V) {
+        val actual=mutableListOf(start)
+        var ended=false
+    }
     private var pending:RouteDrawing?=null
     private var last=0L
-    private var key:Int?=null
     private var running=false
-    private val actual=mutableListOf<V>()
-    fun reset() { pending=null; actual.clear(); key=null; running=false }
+    private var trails=emptyList<Trail>()
+    fun reset() { pending=null; trails=emptyList(); running=false }
     fun update(d:Detection?,w:Int,h:Int,ms:Long,focus:PoolFocus?,keys:List<Int>,moving:Boolean):RouteDrawing? {
         val prior=pending
         if (d==null || d.balls.isEmpty() || keys.size!=d.balls.size) { reset(); return null }
@@ -80,33 +86,40 @@ internal class RouteHistory {
             !sameTable(prior.table,d.table))) reset()
         if (!moving) {
             if (running) reset()
-            val i=focus?.target
-            val route=focus?.route
-            if (i==null || route==null) {
-                // The guide often vanishes a frame before the cue moves.
+            val board=focus?.board
+            val main=board?.lines?.firstOrNull { it.index==board.target } ?: board?.lines?.firstOrNull { it.cue }
+            val i=main?.index ?: focus?.target
+            val route=if (main==null) focus?.route else
+                PoolRoute(main.points,if (main.potted) "POCKET" else "STOP",requireNotNull(board).calibrated)
+            if (focus==null || i==null || route==null || board!=null && main==null) {
                 if (focus!=null || d.ui.aimAngle!=null || d.ui.cueAngle!=null) reset()
                 return null
             }
-            key=keys[i]
+            // The meter sometimes returns to rest one frame before motion.
+            val armed=pending
+            if (armed?.board!=null && board==null && (d.ui.pull ?: 0.0)<.035 &&
+                armed.aim.isNotEmpty() && (armed.aim.first()-focus.path.first()).length()<.01 &&
+                (armed.aim.last()-focus.path.last()).length()<.018) return armed
             last=ms
-            pending=RouteDrawing(d.table,w,h,route)
-            actual.clear()
-            actual+=d.balls[i].center
+            pending=RouteDrawing(d.table,w,h,route,board=board,aim=focus.path)
+            val follow=listOf(i)+(board?.lines?.map { it.index } ?: emptyList())
+            trails=follow.distinct().map { k -> Trail(keys[k],d.balls[k].number==0,d.balls[k].center) }
             return pending
         }
         val plan=pending ?: return null
         running=true
         last=ms
-        val match=d.balls.getOrNull(keys.indexOfFirst { it==key })
-        // Only the cue is special. Ignore all object-ball classifications,
-        // even if a number changes or disappears during a continuous track.
-        if (match==null || match.number==0) {
-            reset()
-            return null
+        for (trail in trails) {
+            if (trail.ended) continue
+            val match=d.balls.getOrNull(keys.indexOfFirst { it==trail.key })
+            if (match==null || (match.number==0)!=trail.cue) { trail.ended=true; continue }
+            val points=trail.actual
+            if (points.size<160 && (match.center-points.last()).length()>maxOf(.005,2.0/d.table.h))
+                points+=match.center
         }
-        if (actual.size<160 && (match.center-actual.last()).length()>maxOf(.005,2.0/d.table.h))
-            actual+=match.center
-        return plan.copy(measured=actual.toList())
+        if (trails.all { it.ended }) { reset(); return null }
+        return plan.copy(measured=trails.first().actual.toList(),
+            others=trails.drop(1).mapNotNull { it.actual.takeIf { p -> p.size>1 }?.toList() })
     }
 
     private fun sameTable(a:Bounds,b:Bounds):Boolean {

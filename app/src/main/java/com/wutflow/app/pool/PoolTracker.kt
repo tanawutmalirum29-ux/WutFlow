@@ -215,7 +215,11 @@ internal class PoolTracker(private val app: String, private val model: Model,
     fun focus(finished:JSONObject?=null):PoolFocus? {
         val frame=latest ?: return null
         if (finished!=null || moving || stable<2) return null
-        return draft?.takeIf { it.frame==frame }?.focus ?: PoolFocus.direction(frame,lastPixels)
+        draft?.takeIf { it.frame==frame }?.let { return it.focus }
+        val direction=PoolFocus.direction(frame,lastPixels) ?: return null
+        if (direction.end=="UNCERTAIN" || direction.end=="BALL" && direction.route==null) return direction
+        val board=BoardPlan.estimate(frame,model) ?: return direction
+        return direction.copy(board=board)
     }
 
     /** Snapshot at capture time. Plans belong to stationary frames only.

@@ -77,7 +77,14 @@ fun main(args:Array<String>) {
                     JSONObject().put("path",JSONArray(route.points.map { it.xy() }))
                         .put("end",route.end).put("calibrated",route.calibrated)
                 } ?: JSONObject.NULL).put(JSONArray(tracker.trackKeys))
-                .put(drawing?.measured?.size ?: 0))
+                .put(drawing?.measured?.size ?: 0)
+                .put(drawing?.board?.let { board ->
+                    JSONObject().put("calibrated",board.calibrated).put("target_index",board.target)
+                        .put("moving",tracker.moving).put("lines",JSONArray(board.lines.map { line ->
+                            JSONObject().put("index",line.index).put("cue",line.cue).put("potted",line.potted)
+                                .put("points",JSONArray(line.points.map { it.xy() }))
+                        }))
+                } ?: JSONObject.NULL))
             if (shot!=null) {
                 shots.put(shot)
                 shot.optJSONObject("stroke")?.takeIf { it.optBoolean("cue_continuous") }?.let(history::accept)

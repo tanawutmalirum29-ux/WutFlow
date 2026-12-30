@@ -9,7 +9,7 @@ import kotlin.math.sqrt
  * or inputs. All indices address that exact frame, including anonymous balls. */
 internal data class PoolFocus(
     val basis:String, val end:String, val path:List<V>, val target:Int?=null, val touch:V?=null,
-    val route:PoolRoute?=null
+    val route:PoolRoute?=null,val board:BoardPlan?=null
 ) {
     fun json():JSONObject=JSONObject().put("basis",basis).put("end",end)
         .put("path",JSONArray(path.map { it.xy() })).put("target_index",target)
@@ -29,7 +29,8 @@ internal data class PoolFocus(
                 balls.indexOfFirst { it.id==other }.takeIf { it>=0 }
             } else null
             return PoolFocus("PLAN",event?.kind?.name ?: "STOP",line,index,event?.contact,
-                index?.let { PoolRoute.plan(balls[it],trace,requireNotNull(event).ms) })
+                index?.let { PoolRoute.plan(balls[it],trace,requireNotNull(event).ms) },
+                BoardPlan.fromTrace(balls,trace,true))
         }
 
         /** Straight projection of the measured direction, without any
@@ -102,8 +103,8 @@ internal class FocusHistory {
         }
         val observed=frame?.guide
         val frozen=before
-        if (moving && frozen!=null && observed!=null && observed.measured.size>1 &&
-            observed.route===frozen.focus?.route) {
+        if (moving && frozen!=null && observed!=null && observed.hasMotion &&
+            observed.route===frozen.guide?.route) {
             // Keep the same pre-shot pixels. New measured points must come
             // from the exact prediction frozen at release.
             before=frozen.copy(guide=observed)

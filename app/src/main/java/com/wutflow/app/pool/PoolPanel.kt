@@ -465,8 +465,9 @@ internal class PoolPanel(
             val line=when {
                 text.startsWith("แสดงวิถีบนจอไม่ได้") -> "WP • แสดงวิถีไม่ได้"
                 route==null -> "$mode • $counts$pull"
-                route.measured.size>1 -> "$mode • ชมพูคาด • เขียววัด"
-                route.route.calibrated -> "$mode • วิถีตามแรง$pull"
+                route.hasMotion -> "$mode • เขียวคือที่วัดได้"
+                route.board?.calibrated==true -> "$mode • สอบเทียบ$pull"
+                route.board!=null -> "$mode • ประมาณ$pull"
                 else -> "$mode • เส้นประบอกทิศ$pull"
             }
             if (compact!=line) { compact=line; monitor?.text=line }
@@ -547,7 +548,7 @@ internal class PoolPanel(
                 action("เริ่มและส่งทั้งหมด",accent=true) { observe(true) }
                 action("สังเกตในเครื่อง") { observe(false) }
                 note("ในเครื่องจะไม่ส่งคลิป • ย่อแผงเพื่ออ่าน ขยายเพื่อพัก หยุดก่อนออกจากเกม")
-                note("วิถีบนโต๊ะ • ชมพูประบอกทิศ ชมพูทึบอิงแรง เขียวตามลูกจริง • เล็งและแทงเอง")
+                note("ฟ้า = ลูกขาว • ชมพู = เป้า • ทอง = ลูกอื่น • เขียว = วิถีที่วัดได้ • เล็งและแทงเอง")
             }
             Page.PRACTICE -> {
                 fun start(share:Boolean) {
@@ -645,7 +646,7 @@ internal class PoolPanel(
                     prefs.edit().putBoolean("live-route",!live).apply()
                     redraw()
                 }
-                note("ชมพูประ = ทิศถ้าแรงพอ • ชมพูทึบ = วิถีตามแรง • เขียว = แนวที่ติดตามได้หลังชน")
+                note("ประ = ทิศ • วง = จุดหยุดตามแรง • กากบาท = คาดว่าลงหลุม • ประมาณ = ยังไม่สอบเทียบความเร็ว")
                 val showMini=prefs.getBoolean("focus-mini",true)
                 action(if (showMini) "ซ่อนแนวในแถบ WP" else "แสดงแนวในแถบ WP") {
                     prefs.edit().putBoolean("focus-mini",!showMini).apply()

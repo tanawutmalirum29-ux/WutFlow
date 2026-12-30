@@ -112,6 +112,37 @@ class PoolRouteTest {
         assertEquals(anonymous,sequence(listOf(3,4,9,12)))
     }
 
+    @Test fun pullAddsAllMovingDestinationsWithoutNeedingAnyObjectNumbers() {
+        val d=table(0.0,ball(.65,.5,null),ball(1.0,.5,null),ball(.4,.85,null))
+        assertNull(BoardPlan.estimate(d,PoolCourse.baseline))
+        fun shot(force:Double)=d.copy(ui=Indicators(aimAngle=0.0,pull=force))
+        val weak=requireNotNull(BoardPlan.estimate(shot(.1),PoolCourse.baseline))
+        assertNull(weak.target)
+        assertTrue(weak.lines.single().cue)
+        val strong=requireNotNull(BoardPlan.estimate(shot(.7),PoolCourse.baseline))
+        assertFalse(strong.calibrated)
+        assertEquals(1,strong.target)
+        assertEquals(setOf(0,1,2),strong.lines.map { it.index }.toSet())
+        assertEquals(1,strong.lines.count { it.cue })
+        val simulation=PoolPhysics.play(d.balls.mapIndexed { i,b -> Ball(i,b.center,b.radius) },
+            Shot(0.0,.7),PoolCourse.baseline.k)
+        for (line in strong.lines) {
+            assertEquals(simulation.end[line.index].p,line.points.last())
+            assertEquals(line.index in simulation.potted,line.potted)
+        }
+        val tracker=PoolTracker("0.14.8",PoolCourse.baseline)
+        repeat(3) { tracker.observe(d,it*80L,it*80L,800,400) }
+        assertNull(requireNotNull(tracker.focus()).board)
+        tracker.observe(shot(.7),240,240,800,400)
+        val current=requireNotNull(tracker.focus())
+        assertEquals(strong,current.board)
+        assertFalse(tracker.decision(10,null).has("plan"))
+        val drawing=requireNotNull(RouteHistory().update(shot(.7),800,400,240,current,tracker.trackKeys,false))
+        val ink=mutableSetOf<Int>()
+        GuideInk.segments(drawing) { _,_,color -> ink+=color }
+        assertEquals(setOf(GuideInk.CUE,GuideInk.PREDICTED,GuideInk.SECONDARY),ink)
+    }
+
     @Test fun guideSuppressionPreservesOriginalForReplayAndLeavesOtherPixelsAlone() {
         val route=requireNotNull(focus(table(0.0,target)).route)
         val d=RouteDrawing(box,800,400,route)
