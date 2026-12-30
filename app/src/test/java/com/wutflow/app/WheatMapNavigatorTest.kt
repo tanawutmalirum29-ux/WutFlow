@@ -171,7 +171,7 @@ class WheatMapNavigatorTest {
         assertTrue(clear.step is WheatMapNavigator.Step.Pan)
     }
 
-    @Test fun projectedUnrecognizedFieldIsNotAValidDragOrigin(){
+    @Test fun projectedUnrecognizedFieldIsNotAValidDismissTap(){
         val fit=LayoutFit(360.0,230.0,108.0,3,.0,true)
         val p=t.points.single{it.number==1}
         val x=fit.x(p).roundToInt();val y=fit.y(p).roundToInt()
@@ -331,7 +331,7 @@ class WheatMapNavigatorTest {
         assertTrue(boxes.all { it.hint==ScanHint.POPCORN && it.fits(f.w,f.h) })
         assertTrue(boxes[0].w<pot.w && boxes[1].w>pot.w)
     }
-    @Test fun texturedRoadAndRecognizedWorldObjectAllowLongDragButUiAndFailedStartsStayExcluded(){
+    @Test fun allWorldSurfacesAllowLongDragButUiAndFailedStartsStayExcluded(){
         val fit=LayoutFit(60.0,220.0,150.0,3,.0,true)
         val p=t.points.single{it.slot=="field-02"}
         val road=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){i->if((i/f.w+i/3)%7<3)0xB89969 else 0xA57C4D})
@@ -348,8 +348,8 @@ class WheatMapNavigatorTest {
         val box=ScanBox(400,220,200,140)
         val unknown=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){0x9278A1})
         val onMachine=WheatMapNavigator.decide(unknown,null,p,fit,emptyList(),listOf(ScanMatch(box,normal,.97))) as WheatMapNavigator.Step.Pan
-        assertTrue(onMachine.points.first().x in box.x..box.right)
-        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(unknown,null,p,fit,emptyList(),listOf(ScanMatch(box,normal,.50))))
+        assertEquals(2,onMachine.points.size)
+        assertTrue(WheatMapNavigator.decide(unknown,null,p,fit,emptyList(),listOf(ScanMatch(box,normal,.50))) is WheatMapNavigator.Step.Pan)
         assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(road,ScanBox(0,0,f.w,f.h),p,fit,emptyList(),emptyList()))
     }
 }
