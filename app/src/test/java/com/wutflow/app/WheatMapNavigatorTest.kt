@@ -137,7 +137,7 @@ class WheatMapNavigatorTest {
         })
     }
 
-    @Test fun stationaryPanSwitchesToZoomAtSameLocation(){
+    @Test fun stationaryPanSwitchesToZoomNearSameLocation(){
         val fit=LayoutFit(285.0,90.0,69.0,3,0.0,true)
         val p=t.points.single{it.number==2}
         val hits=listOf("coop-1","coop-2","sugar-mill").map{hit(it,fit)}
@@ -151,7 +151,8 @@ class WheatMapNavigatorTest {
         val pinch=(retry.step as WheatMapNavigator.Step.Zoom).pinch
         assertFalse(pinch.enlarge)
         val center=OverlayPoint((pinch.first[0].x+pinch.second[0].x)/2,(pinch.first[0].y+pinch.second[0].y)/2)
-        assertEquals(first.points.first(),center)
+        val origin=first.points.first()
+        assertTrue(kotlin.math.hypot((center.x-origin.x).toDouble(),(center.y-origin.y).toDouble())<=frame.h*.17+1)
         assertEquals(WheatSearch.Status.RELOCALIZE,read().status)
         assertTrue(ScreenCameraMotion.stationary(frame,frame,null))
         assertFalse(ScreenCameraMotion.stationary(frame,scene(60,40),null))

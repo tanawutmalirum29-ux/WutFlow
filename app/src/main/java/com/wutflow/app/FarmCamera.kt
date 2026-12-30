@@ -160,8 +160,13 @@ internal object FarmCamera {
         val centers=sequenceOf(origin)+CameraPanSafety.cameraPoints(f)
             .sortedBy { hypot((it.x-origin.x).toDouble(),(it.y-origin.y).toDouble()) }
         var fallback:Pinch?=null
-        for(c in centers.distinct()) for(span in listOf(1.0,.80,.65,.50)) {
-            for ((vx, vy) in listOf(1.0 to 0.0, .8 to .6, .8 to -.6, 0.0 to 1.0)) {
+        for(c in centers.distinct()) {
+            // A failed pan asks for a zoom at that origin. The optional
+            // foliage preference may shift the center within one inner
+            // finger radius, not wander across the map.
+            if(center!=null && fallback!=null &&
+                hypot((c.x-origin.x).toDouble(),(c.y-origin.y).toDouble())>near)return fallback
+            for(span in listOf(1.0,.80,.65,.50)) for ((vx, vy) in listOf(1.0 to 0.0, .8 to .6, .8 to -.6, 0.0 to 1.0)) {
                 fun finger(sign: Int) = listOf(from, to).map { radius ->
                     OverlayPoint(c.x+(vx*sign*radius*span).roundToInt(), c.y+(vy*sign*radius*span).roundToInt())
                 }
