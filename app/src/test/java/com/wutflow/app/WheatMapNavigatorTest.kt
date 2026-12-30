@@ -20,6 +20,15 @@ class WheatMapNavigatorTest {
             OverlayPoint((x+(i%4-1.5)*tw/2-(i/4-1)*tw/2).roundToInt(),(y+(i%4-1.5)*th/2+(i/4-1)*th/2).roundToInt())
         },4,3,tw,th),false)
     }
+    @Test fun noBearingRequiresOverviewEvenWithKnownScale() {
+        // The real failed clip had an observable pen size but no pose.
+        // Size is intentionally absent from this navigation decision.
+        assertTrue(WheatSearch.needsOverview(false,false,false))
+        assertFalse(WheatSearch.needsOverview(true,false,false))
+        assertFalse(WheatSearch.needsOverview(false,true,false))
+        assertFalse(WheatSearch.needsOverview(false,false,true))
+    }
+
     @Test fun requiresTwoOrMoreIndependentVisualAnchors(){
         val fit=LayoutFit(360.0,230.0,108.0,3,.0,true)
         val anchors=listOf("coop-1","coop-2","bakery").map{hit(it,fit)}
@@ -53,7 +62,7 @@ class WheatMapNavigatorTest {
         assertNull(WheatMapNavigator.recenterUnreadable(f,null,p,centered,emptyList(),emptyList(),emptyList(),emptyList()))
     }
 
-    @Test fun offscreenPlotMovesCameraTowardTargetButNeverFromUnknownGround(){
+    @Test fun offscreenPlotMovesCameraTowardTargetOnAnySurface(){
         val fit=LayoutFit(60.0,220.0,150.0,3,.0,true)
         val p=t.points.single{it.slot=="field-02"}
         val nav=WheatMapNavigator.decide(f,null,p,fit,emptyList(),emptyList()) as WheatMapNavigator.Step.Pan
@@ -61,7 +70,7 @@ class WheatMapNavigatorTest {
         assertTrue(nav.points.last().x>nav.points.first().x)
         assertTrue(nav.points.last().x-nav.points.first().x<=f.w*.28+1)
         val road=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){0xB55124})
-        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(road,null,p,fit,emptyList(),emptyList()))
+        assertTrue(WheatMapNavigator.decide(road,null,p,fit,emptyList(),emptyList()) is WheatMapNavigator.Step.Pan)
     }
 
     @Test fun twoCoopsAndARealMixedBedDisambiguateTheMapWithoutMakingItHarvestable(){
@@ -81,7 +90,7 @@ class WheatMapNavigatorTest {
         assertEquals(1,WheatMapNavigator.landmarks(t,listOf(crop),listOf(mixed)).size)
     }
 
-    @Test fun oneAnchorCanOnlyStartACameraSearchAndStillNeedsClearGrass(){
+    @Test fun oneAnchorCanOnlyStartACameraSearchOutsideControls(){
         val fit=LayoutFit(550.0,180.0,120.0,3,0.0,true)
         val p=t.points.single{it.number==6}
         val matches=listOf(hit("sugar-mill",fit))
@@ -100,17 +109,20 @@ class WheatMapNavigatorTest {
         assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.explore(f,null,t,p,matches,emptyList(),4))
     }
 
-    @Test fun denseSearchReachesSmallLawnBetweenOldFixedSamples(){
+    @Test fun cameraSearchDoesNotNeedSmallLawnAndAvoidsControls(){
         val frame=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){i->
             if(i%f.w in 285..330 && i/f.w in 260..312)0x6CAA39 else 0xB55124
         })
         val p=t.points.single{it.number==6}
         val fit=LayoutFit(610.0,192.0,145.0,3,0.0,true)
         val pan=WheatMapNavigator.decide(frame,null,p,fit,emptyList(),emptyList()) as WheatMapNavigator.Step.Pan
-        assertTrue(pan.points.first().x in 285..330)
         assertTrue(pan.points.last().x<pan.points.first().x && pan.points.last().y<pan.points.first().y)
         val blocked=ScanBox(264,255,80,80)
-        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(frame,blocked,p,fit,emptyList(),emptyList()))
+        val safe=WheatMapNavigator.decide(frame,blocked,p,fit,emptyList(),emptyList()) as WheatMapNavigator.Step.Pan
+        val (a,b)=safe.points
+        val sweep=ScanBox(minOf(a.x,b.x)-5,minOf(a.y,b.y)-5,kotlin.math.abs(a.x-b.x)+11,kotlin.math.abs(a.y-b.y)+11)
+        assertFalse(blocked.overlaps(sweep))
+        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(frame,ScanBox(0,0,f.w,f.h),p,fit,emptyList(),emptyList()))
     }
 
     // Coherent background texture and a lawn, with the camera physically translated
@@ -125,7 +137,7 @@ class WheatMapNavigatorTest {
         })
     }
 
-    @Test fun stationaryPanRetriesOnlyFromDifferentVerifiedGrass(){
+    @Test fun stationaryPanSwitchesToZoomAtSameLocation(){
         val fit=LayoutFit(285.0,90.0,69.0,3,0.0,true)
         val p=t.points.single{it.number==2}
         val hits=listOf("coop-1","coop-2","sugar-mill").map{hit(it,fit)}
@@ -134,11 +146,13 @@ class WheatMapNavigatorTest {
         fun read()=search.observe(frame,null,hits,emptyList()){emptyList()}
         val first=read().step as WheatMapNavigator.Step.Pan
         repeat(4){assertEquals(WheatSearch.Status.CHECK_PAN,read().status)}
-        val retry=read().step as WheatMapNavigator.Step.Pan
-        val exclusion=CameraPanSafety.failedStart(frame,first.points.first())
-        val a=retry.points.first()
-        assertFalse(a.x in exclusion.x until exclusion.right && a.y in exclusion.y until exclusion.bottom)
-        assertTrue(CameraPanSafety.grass(frame,null,CameraPanSafety.mappedObstacles(t,WheatMapNavigator.readyFit(t,hits,frame),frame)+exclusion,a.x,a.y))
+        val retry=read()
+        assertEquals("PAN_STATIONARY",retry.recoveryReason)
+        val pinch=(retry.step as WheatMapNavigator.Step.Zoom).pinch
+        assertFalse(pinch.enlarge)
+        val center=OverlayPoint((pinch.first[0].x+pinch.second[0].x)/2,(pinch.first[0].y+pinch.second[0].y)/2)
+        assertEquals(first.points.first(),center)
+        assertEquals(WheatSearch.Status.RELOCALIZE,read().status)
         assertTrue(ScreenCameraMotion.stationary(frame,frame,null))
         assertFalse(ScreenCameraMotion.stationary(frame,scene(60,40),null))
     }
@@ -160,7 +174,7 @@ class WheatMapNavigatorTest {
         assertTrue(clear.step is WheatMapNavigator.Step.Pan)
     }
 
-    @Test fun projectedUnrecognizedFieldIsNotAValidDragOrigin(){
+    @Test fun projectedUnrecognizedFieldIsNotAValidDismissTap(){
         val fit=LayoutFit(360.0,230.0,108.0,3,.0,true)
         val p=t.points.single{it.number==1}
         val x=fit.x(p).roundToInt();val y=fit.y(p).roundToInt()
@@ -251,7 +265,7 @@ class WheatMapNavigatorTest {
             (gesture.first[i].y-gesture.second[i].y).toDouble())
         assertTrue(gap(1)<gap(0))
         for (finger in listOf(gesture.first,gesture.second))
-            assertTrue(CameraPanSafety.grass(f,null,hits.map { it.box },finger[0].x,finger[0].y))
+            assertTrue(finger.all{it.x in 0 until f.w && it.y in 0 until f.h})
         assertEquals(WheatSearch.Status.RELOCALIZE,read(hits).status)
         val normal=LayoutFit(92.0,-77.0,138.0,1,0.0)
         val seen=listOf(hit("popcorn-pot",normal))
@@ -267,7 +281,14 @@ class WheatMapNavigatorTest {
         repeat(12) { assertEquals(WheatSearch.Status.RELOCALIZE,readWide().status) }
         assertEquals(WheatSearch.Status.LIMIT,readWide().status)
         assertNull(FarmCamera.pinch(f,ScanBox(0,0,f.w,f.h),emptyList(),true))
-        assertNull(FarmCamera.pinch(HarvestFrame(f.w,f.h,IntArray(f.w*f.h){0xB55124}),null,emptyList(),false))
+        val nonGrass=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){0xB55124})
+        assertNotNull(FarmCamera.pinch(nonGrass,null,emptyList(),false))
+        assertNotNull(FarmCamera.pinch(nonGrass,null,emptyList(),true))
+        assertNotNull(WheatMapNavigator.cameraDrag(nonGrass,null,listOf(ScanBox(0,0,f.w,f.h)),
+            emptyList(),emptyList(),emptyList(),100.0,0.0))
+        assertNull(FarmCamera.pinch(nonGrass,null,listOf(ScanBox(0,0,f.w,f.h)),false))
+        assertNull(WheatMapNavigator.cameraDrag(nonGrass,ScanBox(0,0,f.w,f.h),emptyList(),
+            emptyList(),emptyList(),emptyList(),100.0,0.0))
     }
 
     @Test fun agreeingLandmarksVerifyTravelAndContradictoryPositionDoesNotSendReverseDrag() {
@@ -313,7 +334,7 @@ class WheatMapNavigatorTest {
         assertTrue(boxes.all { it.hint==ScanHint.POPCORN && it.fits(f.w,f.h) })
         assertTrue(boxes[0].w<pot.w && boxes[1].w>pot.w)
     }
-    @Test fun texturedRoadAndRecognizedWorldObjectAllowLongDragButUiAndFailedStartsStayExcluded(){
+    @Test fun allWorldSurfacesAllowLongDragButUiAndFailedStartsStayExcluded(){
         val fit=LayoutFit(60.0,220.0,150.0,3,.0,true)
         val p=t.points.single{it.slot=="field-02"}
         val road=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){i->if((i/f.w+i/3)%7<3)0xB89969 else 0xA57C4D})
@@ -330,8 +351,8 @@ class WheatMapNavigatorTest {
         val box=ScanBox(400,220,200,140)
         val unknown=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){0x9278A1})
         val onMachine=WheatMapNavigator.decide(unknown,null,p,fit,emptyList(),listOf(ScanMatch(box,normal,.97))) as WheatMapNavigator.Step.Pan
-        assertTrue(onMachine.points.first().x in box.x..box.right)
-        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(unknown,null,p,fit,emptyList(),listOf(ScanMatch(box,normal,.50))))
+        assertEquals(2,onMachine.points.size)
+        assertTrue(WheatMapNavigator.decide(unknown,null,p,fit,emptyList(),listOf(ScanMatch(box,normal,.50))) is WheatMapNavigator.Step.Pan)
         assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(road,ScanBox(0,0,f.w,f.h),p,fit,emptyList(),emptyList()))
     }
 }

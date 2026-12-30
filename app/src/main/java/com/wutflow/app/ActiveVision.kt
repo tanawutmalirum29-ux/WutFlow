@@ -85,7 +85,7 @@ internal object ActiveVision {
                 Problem.CONFLICT -> listOf(Method.ZOOM_IN,Method.PAN,Method.RELOCALIZE)
                 Problem.POSITION -> listOf(Method.RELOCALIZE,Method.ZOOM_OUT)
             }
-            val blocked=obstacles+listOfNotNull(observation.target,observation.obstruction)
+            val blocked=obstacles+listOfNotNull(observation.obstruction)
             // Keep the primary physical remedy preferred initially; successful
             // verified history can reorder the alternatives for this problem.
             val ranked=choices.sortedByDescending{ history.preference(problem,it) - choices.indexOf(it)*.08 }
@@ -106,29 +106,31 @@ internal object ActiveVision {
     }
 
     /** Start and end on safe, visible play area. A growth panel (including the
-     * adjacent diamond purchase control) and every known object are excluded.
+     * adjacent diamond purchase control) and interactive UI are excluded.
      * Direction is based on free screen space, not a fixed swipe sequence. */
     fun shortPan(f:HarvestFrame,mask:ScanBox?,target:ScanBox?,obstacles:List<ScanBox>,panel:ScanBox?):List<OverlayPoint>? {
         target?:return null
+        if(PlantingVision.covered(f))return null
         val cx=target.x+target.w/2;val cy=target.y+target.h/2
         val n=(f.h*.10).roundToInt().coerceAtLeast(24)
         val paths=listOf(0 to -n,0 to n,-n to 0,n to 0,-n to -n,n to -n,-n to n,n to n)
         val desiredX=f.w*.5-cx
         val desiredY=(if(panel!=null)f.h*.42 else f.h*.48)-cy
         val directions=paths.sortedByDescending{(dx,dy)->dx*desiredX+dy*desiredY}
+        val growth=SowResultEvidence.growthPanel(f)
         val safe=ScanBox((f.w*.12).toInt(),(f.h*.15).toInt(),(f.w*.76).toInt(),(f.h*.64).toInt())
-        for((dx,dy) in directions){
+        for(preferOutsideTarget in listOf(true,false)) for((dx,dy) in directions){
             val moved=target.copy(x=target.x+dx,y=target.y+dy)
             // Never move an already clipped target farther off-screen.
             val oldVisible=visibleArea(target,safe)
             val newVisible=visibleArea(moved,safe)
             if(newVisible<oldVisible || newVisible==0L)continue
-            for(p in CameraPanSafety.grassPoints(f)){
+            for(p in CameraPanSafety.cameraPoints(f)){
                 val q=OverlayPoint(p.x+dx,p.y+dy)
                 val pad=maxOf(6,f.h/36)
                 val sweep=ScanBox(minOf(p.x,q.x)-pad,minOf(p.y,q.y)-pad,abs(dx)+2*pad+1,abs(dy)+2*pad+1)
                 if(!sweep.fits(f.w,f.h) || mask?.overlaps(sweep)==true ||
-                    obstacles.any{it.overlaps(sweep)} || !CameraPanSafety.grass(f,mask,obstacles,p.x,p.y) ||
+                    obstacles.any{it.overlaps(sweep)} || growth?.overlaps(sweep)==true || panel?.overlaps(sweep)==true || (preferOutsideTarget && target.overlaps(sweep)) ||
                     q.x !in safe.x until safe.right || q.y !in safe.y until safe.bottom)continue
                 return listOf(p,q)
             }

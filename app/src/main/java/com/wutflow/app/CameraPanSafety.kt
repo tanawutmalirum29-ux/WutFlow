@@ -143,14 +143,14 @@ internal object CameraPanSafety {
             val pad=maxOf(2,f.h/100)
             px in (it.x+pad)..(it.right-pad) && py in (it.y+pad)..(it.bottom-pad)
         }
-    fun grassPoints(f:HarvestFrame):Sequence<OverlayPoint> {
+    fun cameraPoints(f:HarvestFrame):Sequence<OverlayPoint> {
         val r=maxOf(5,f.h/45)
         val xs=((f.w*.16).roundToInt()..(f.w*.84).roundToInt() step r).sortedBy{abs(it-f.w/2)}
         val ys=((f.h*.20).roundToInt()..(f.h*.78).roundToInt() step r).sortedBy{abs(it-f.h/2)}
         return sequence{for(y in ys)for(x in xs)yield(OverlayPoint(x,y))}
     }
     fun dismissPoint(f:HarvestFrame,mask:ScanBox?,obstacles:List<ScanBox>,menu:ScanBox):OverlayPoint? =
-        grassPoints(f).firstOrNull{grass(f,mask,obstacles+menu,it.x,it.y)}
+        cameraPoints(f).firstOrNull{grass(f,mask,obstacles+menu,it.x,it.y)}
     fun failedStart(f:HarvestFrame,p:OverlayPoint):ScanBox {
         val r=(f.h*.09).roundToInt()
         return ScanBox(p.x-r,p.y-r,2*r+1,2*r+1)

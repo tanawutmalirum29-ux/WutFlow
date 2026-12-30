@@ -113,9 +113,10 @@ internal object WheatMapNavigator {
             calibration?.gain?:1.0,if(calibration==null).20 else if(hint.anchors>=2).30 else .24)?.let{Step.Pan(it,true)} ?: Step.Inspect
     }
 
-    /** Prefer clear grass, then real road/soil or a recognized world object.
-     * Long drags only; never use this fallback for a tap, picker or UI.
+    /** Any world surface is a valid camera-drag origin.
+     * Long drags only; do not start or cross interactive UI.
      * Motion verification in WheatSearch remains mandatory after every pan. */
+    @Suppress("UNUSED_PARAMETER")
     internal fun cameraDrag(f:HarvestFrame,mask:ScanBox?,preferredObstacles:List<ScanBox>,
                            avoid:List<ScanBox>,matches:List<ScanMatch>,beds:List<WheatObservation>,
                            dx:Double,dy:Double,gain:Double=1.0,reach:Double=.20):List<OverlayPoint>? {
@@ -124,9 +125,6 @@ internal object WheatMapNavigator {
         // Existing WheatSearch closes a verified seed picker before navigation.
         // A visible ripe-tool picker must also block a drag.
         if(beds.any{WheatSickleFingerprint.find(f,it.field)!=null})return null
-        val world=CameraPanSafety.worldObjects(matches)+beds.filter{b->
-            b.tiles.any{it!=WheatTile.UNKNOWN}
-        }.map{it.box}
         // A long diagonal can move most of the shared texture off-screen.
         // Before extending past the original drag, use the verifier's current
         // texture lattice to find the longest leg that retains evidence.
@@ -140,12 +138,11 @@ internal object WheatMapNavigator {
             CameraPanCalibration.evidenceBounded(proposed,normal,upperGain,overlap)
         // Move as far toward the measured goal as safe visible endpoints
         // allow, compensating for actual drag-to-camera displacement.
-        for(fallback in listOf(false,true)){
-            for(length in listOf(1.0,.72,.50)){
+        for(length in listOf(1.0,.72,.50)){
                 val delta=OverlayPoint((base.x*length).roundToInt(),(base.y*length).roundToInt())
                 val mx=delta.x;val my=delta.y
                 if(hypot(mx.toDouble(),my.toDouble())<f.h*.05)continue
-                for(start in CameraPanSafety.grassPoints(f)){
+                for(start in CameraPanSafety.cameraPoints(f)){
                     val px=start.x;val py=start.y
                     val q=OverlayPoint(px+mx,py+my)
                     if(q.x !in (f.w*.12).toInt()..(f.w*.88).toInt()||q.y !in (f.h*.14).toInt()..(f.h*.82).toInt())continue
@@ -154,11 +151,8 @@ internal object WheatMapNavigator {
                     val r=maxOf(5,f.h/36)
                     val startBox=ScanBox(px-r,py-r,r*2+1,r*2+1)
                     if(avoid.any{it.overlaps(startBox)} || interactive.any{it.overlaps(startBox)})continue
-                    if(!fallback && CameraPanSafety.grass(f,mask,preferredObstacles+avoid+interactive,px,py))
-                        return listOf(start,q)
-                    if(fallback && CameraPanSafety.sceneStart(f,world,px,py))return listOf(start,q)
+                    return listOf(start,q)
                 }
-            }
         }
         return null
     }
