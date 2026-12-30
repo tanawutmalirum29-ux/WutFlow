@@ -67,7 +67,9 @@ internal class PoolTracker(private val app: String, private val model: Model,
         val prior=last
         val same=prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
         if (!same) tracks.reset()
-        val measured=raw?.let { tracks.update(it,ms,moving) }
+        // A visible table with no readable disks is also a gap. Keep
+        // the previous matches privately, never draw them on this frame.
+        val measured=if (raw==null || raw.balls.isEmpty()) raw else tracks.update(raw,ms,moving)
         latest=measured
         if (measured!=null) audit.observed(measured)
         if (!same || measured==null || measured.balls.isEmpty()) {
@@ -140,7 +142,9 @@ internal class PoolTracker(private val app: String, private val model: Model,
             record=PoolData.base(app,model,"observation",width,height,wall-dt)
                 .put("observations",PoolData.detection(start,width,height))
             for (b in reliable(start).values) trace.put(Sample(0,b.id,b.p,V.ZERO).json())
-            if (trace.length()==0) { record=null; return finish(true) }
+            // Anonymous disks still move. Keep tracking them for the
+            // screen trace without inventing ids for a numbered trajectory.
+            if (trace.length()==0) record=null
         }
         if (!moving && stable>=2) {
             previousStable=d
@@ -223,7 +227,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             else -> "CHECK_AIM"
         }
         return JSONObject().put("state",state).put("scan_us",us).put("stable",stable)
-            .put("tracks",JSONArray(if (current==null) emptyList<Int>() else tracks.keys))
+            .put("tracks",JSONArray(if (current==null || current.balls.isEmpty()) emptyList<Int>() else tracks.keys))
             .put("shot_id",(finished ?: record)?.getString("id"))
             .put("plan",plan?.json(0)?.apply { remove("lead_ms") })
     }

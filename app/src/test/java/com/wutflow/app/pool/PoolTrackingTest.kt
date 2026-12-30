@@ -26,6 +26,8 @@ class PoolTrackingTest {
         assertFalse(tracks.keys.single() in keys)
         tracks.update(table(read(.45,3)),770)
         assertNull(tracks.update(table(read(.45,11)),850).balls.single().number)
+        val weak=read(.45,3).copy(confidence=.69)
+        assertNull(tracks.update(table(weak),930).balls.single().number)
     }
 
     @Test fun oneMissingFrameKeepsMotionButBreaksScoringAndVelocity() {
@@ -47,6 +49,30 @@ class PoolTrackingTest {
         assertFalse(record.has("endpoint_errors"))
         val path=record.getJSONArray("trajectories")
         assertFalse((0 until path.length()).any { path.getJSONArray(it).getInt(0)==240 })
+    }
+
+    @Test fun emptyTableKeepsShortLivedMatchesWithoutInventingNumbersOrBoxes() {
+        val tracker=PoolTracker("0.14.4",PoolCourse.baseline)
+        var ms=0L
+        fun feed(vararg balls:Reading):List<Int> {
+            ms+=80
+            assertNull(tracker.observe(table(*balls),ms,ms+1000,1000,600))
+            val frame=tracker.decision(20,null)
+            assertFalse(frame.has("shot_id"))
+            val keys=frame.getJSONArray("tracks")
+            return (0 until keys.length()).map { keys.getInt(it) }
+        }
+        val key=feed(read(.4))
+        repeat(2) { assertEquals(key,feed(read(.4))) }
+        assertEquals(key,feed(read(.44)))
+        assertTrue(tracker.moving)
+        assertTrue(feed().isEmpty())
+        assertTrue(requireNotNull(tracker.latest).balls.isEmpty())
+        assertEquals(key,feed(read(.52)))
+        assertTrue(tracker.moving)
+        assertTrue(requireNotNull(tracker.latest).known.isEmpty())
+        repeat(3) { feed(read(.52)) }
+        assertFalse(tracker.moving)
     }
 
     @Test fun unknownMovingOutlineDoesNotCountAsAStop() {

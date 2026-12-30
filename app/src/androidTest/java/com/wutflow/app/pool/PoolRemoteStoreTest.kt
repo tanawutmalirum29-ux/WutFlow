@@ -1,6 +1,7 @@
 package com.wutflow.app.pool
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.wutflow.app.sha256
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
@@ -37,16 +38,17 @@ class PoolRemoteStoreTest {
                     val start=android.os.SystemClock.elapsedRealtime()
                     val tracker=PoolTracker("0.14.4",PoolCourse.baseline)
                     PoolScreenClip(context,store) { scheduled++ }.use { clip ->
-                        repeat(10) { i ->
+                        repeat(12) { i ->
                             val f=PracticeTable.render(listOf(Ball(0,V(.4+i*.04,.5))),256)
-                            val result=tracker.feed(f,500L+i*80,1000L+i*80,blank=i==0)
-                            clip.append(f,500L+i*80,1000L+i*80,tracker.latest,tracker.audit,tracker.decision(100,result))
+                            val dt=if (i<10) i*80 else 12000+(i-10)*97
+                            val result=tracker.feed(f,500L+dt,1000L+dt,blank=i==0 || i==10)
+                            clip.append(f,500L+dt,1000L+dt,tracker.latest,tracker.audit,tracker.decision(100,result))
                         }
                     }
                     val elapsed=android.os.SystemClock.elapsedRealtime()-start
-                    assertEquals(1,scheduled)
+                    assertEquals(2,scheduled)
                     assertEquals(0,store.progress().total)
-                    assertEquals(1,store.count("queued"))
+                    assertEquals(2,store.count("queued"))
                     val bytes=requireNotNull(store.nextBatch())
                     val event=JSONObject(bytes.decodeToString()).getJSONArray("events").getJSONObject(0)
                     assertEquals("pool_screen",event.getString("type"))
@@ -68,8 +70,26 @@ class PoolRemoteStoreTest {
                         assertArrayEquals(bytes,store.nextBatch())
                         val report=java.io.File(context.filesDir,"qa-device").apply { mkdirs() }
                         java.io.File(report,"wp-encode.txt").writeText(
-                            "10 frames, 576x320, MediaCodec + mux ${data.getLong("encode_ms")} ms, full run $elapsed ms, ${movie.length()} B")
+                            "First part, 10 frames, 576x320, MediaCodec + mux ${data.getLong("encode_ms")} ms, full run $elapsed ms, ${movie.length()} B")
                     } finally { movie.delete() }
+                    val key=bytes.sha256()
+                    store.received(key,JSONObject().put("key",key))
+                    val next=JSONObject(requireNotNull(store.nextBatch()).decodeToString())
+                        .getJSONArray("events").getJSONObject(0).getJSONObject("data")
+                    val second=PoolScreenClip.path(context,next)
+                    try {
+                        assertEquals(data.getString("session_id"),next.getString("session_id"))
+                        assertEquals(1,next.getInt("part"))
+                        assertEquals(12000L,next.getLong("session_ms"))
+                        assertEquals(10L,next.getLong("first_frame"))
+                        val frames=next.getJSONArray("frames")
+                        assertEquals(2,frames.length())
+                        assertEquals(0L,frames.getJSONArray(0).getLong(0))
+                        assertTrue(frames.getJSONArray(0).isNull(1))
+                        assertEquals("RETRY",next.getJSONArray("decisions").getJSONObject(0).getString("state"))
+                        assertEquals(97L,frames.getJSONArray(1).getLong(0))
+                        assertTrue(PoolReplay.duration(second)>=97)
+                    } finally { second.delete() }
                 }
             } finally { context.deleteDatabase(captureName) }
             val original=PoolCourse.baseline

@@ -117,6 +117,24 @@ def pixels(rows, size):
         yield ms, detection, *rest
 
 
+def select(folder, group):
+    split = json.loads((folder/'split.json').read_text())
+    ids = split['development'] + split['test']
+    if len(ids) != len(set(ids)) or not all(len(k) == 32 and set(k) <= set('0123456789abcdef') for k in ids):
+        raise ValueError('clip overlap or malformed ID')
+    # A re-upload may have a new ID. Compare receipts across both groups
+    # before decoding any selected clip, without opening the other videos.
+    seen = set()
+    for key in ids:
+        meta = json.loads((folder/(key+'.receipt')).read_text())
+        if meta['id'] != key or meta['sha256'] in seen:
+            raise ValueError('receipt mismatch or repeated video')
+        seen.add(meta['sha256'])
+    if not split[group]:
+        raise ValueError('empty input')
+    return [folder/(key+'.receipt') for key in split[group]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', type=Path)
@@ -124,16 +142,11 @@ def main():
     parser.add_argument('--classpath', required=True)
     parser.add_argument('--split', choices=('development', 'test'), required=True)
     args = parser.parse_args()
-    split = json.loads((args.folder/'split.json').read_text())
-    ids = split['development'] + split['test']
-    if len(ids) != len(set(ids)) or not all(len(k) == 32 and set(k) <= set('0123456789abcdef') for k in ids):
-        raise ValueError('clip overlap or malformed ID')
-    paths = [args.folder/(k+'.receipt') for k in split[args.split]]
+    paths = select(args.folder, args.split)
     records = [load(p) for p in paths]
-    if not records or len({p.with_suffix('.mp4').stat().st_ino for p in paths}) != len(paths):
-        raise ValueError('empty or repeated input')
     args.output.mkdir(mode=0o700, exist_ok=False)
-    for p, rec, result in zip(paths, records, replay(paths, records, args.classpath)):
+    for i, result in enumerate(replay(paths, records, args.classpath)):
+        p, rec = paths[i], records[i]
         rows = result['rows']
         result['counts'] = Counter(row[2] for row in rows)
         result['mean_ms'] = statistics.mean(row[3] for row in rows)/1e6

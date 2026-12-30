@@ -22,7 +22,11 @@ internal class PoolTracks {
 
     fun update(frame:Detection,ms:Long,moving:Boolean=false):Detection {
         val old=tracks.filter { ms-it.at in 1..350 }
-        val input=frame.balls
+        // Use the same identity threshold as the trajectory recorder.
+        // A weak outline remains visible but cannot label a track or the UI.
+        val input=frame.balls.map { b ->
+            if (b.number!=null && b.confidence<.74) b.copy(number=null) else b
+        }
         val noise=maxOf(.005,2.1/frame.table.h)
         val costs=old.map { track ->
             val dt=(ms-track.at)/1000.0
