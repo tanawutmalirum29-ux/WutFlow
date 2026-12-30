@@ -205,6 +205,29 @@ class PoolTrainingTest(unittest.TestCase):
         del item['video_clock']
         with self.assertRaises(ValueError):check(capture)
 
+    def test_lab_clip_accepts_only_bounded_summary_fields(self):
+        settings=dict(mode='HYBRID',cap=75,explore=20,limit=10,depth=2,group='OPEN',spin=False)
+        lab=dict(id=str(uuid.uuid4()),mode='HYBRID',model='1.0.0',revision=1,hypothesis='direct-4-centre',
+                 exploring=False,target=1,pocket=1,angle_target=270,angle_aligned=270.1,power_target=45,
+                 spin_target=[0,0],predicted_pots=[1],evaluation=dict(status='OK',stop_error_h=.02,
+                 ball_errors_h=[[0,.02]],learn=True,scratch=False,target_potted=True))
+        item=dict(id=str(uuid.uuid4()),source='screen',time_ms=1200,app_version='0.15.19',
+                  resolution=[1024,576],model_versions=pool.BASELINE,encode_ms=0,
+                  frames=[[0,None]],usable=False,failed_cases='uncertain',session_id=str(uuid.uuid4()),
+                  part=0,session_ms=0,first_frame=0,diagnostics=[['BLANK',0,0,None]],decisions=[None],
+                  frame_indices=[0],captured_frames=1,sample_stride=1,frame_issues={'BLANK':1},unreadable_frames=1,
+                  shot_records=[dict(t_ms=0,id=str(uuid.uuid4()),lab=lab,potted=[1])],
+                  shot_count=1,omitted_shot_details=0,focus_reviews=[],review_count=0,
+                  report_sampling='shared surface recording',capture_settings={'lab':settings},video_clock='surface_elapsed')
+        capture=trace(item)
+        capture['events'][0]['type']='pool_screen'
+        self.assertEqual([item],check(capture)['records'])
+        lab['power_target']=80
+        with self.assertRaises(ValueError): check(capture)
+        lab['power_target']=45
+        lab['photo']='forbidden'
+        with self.assertRaises(ValueError): check(capture)
+
     def test_single_long_screen_report_has_real_count_and_shot_data(self):
         item = dict(id=str(uuid.uuid4()), source='screen', time_ms=1200, app_version='0.14.14',
                     resolution=[1024,576], model_versions=pool.BASELINE, encode_ms=105,

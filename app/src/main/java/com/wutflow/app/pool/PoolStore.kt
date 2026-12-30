@@ -82,8 +82,8 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         return "WP Expert • หลักฐานจริง ${learner.exampleCount()} ค่า • เปิดใช้ผลเรียนรู้ ${learner.model().activeOutputs}/6"
     }
     fun physicsExpert()=PoolExpertTrainer(physicsExpertState()).model()
-    fun saveObserved(record: JSONObject,share:Boolean=false,linked:Boolean=false,expertSession:String?=null) = transaction {
-        if(expertSession!=null && record.optString("source")=="observation") {
+    fun saveObserved(record: JSONObject,share:Boolean=false,linked:Boolean=false,expertSession:String?=null,updateLearning:Boolean=true) = transaction {
+        if(updateLearning && expertSession!=null && record.optString("source")=="observation") {
             val examples=PoolExpertEvidence.extract(record)
             if(examples.isNotEmpty()) {
                 record.put("physics_session",expertSession).put("physics_examples",org.json.JSONArray(examples.map { it.json() }))
@@ -97,7 +97,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         val measured=power?.optString("status")=="MEASURED"
         if (power!=null) {
             val history=powerHistory()
-            history.accept(record)
+            if (updateLearning) history.accept(record)
             write("power-v1",history.data)
             val hit=record.optJSONObject("impact")
             val detail=buildString {
@@ -110,7 +110,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             }
             write("last-power",JSONObject().put("text",detail))
         }
-        if (stroke!=null && stroke.optBoolean("cue_continuous") && stroke.has("speed") &&
+        if (updateLearning && stroke!=null && stroke.optBoolean("cue_continuous") && stroke.has("speed") &&
             (power==null || measured && record.optString("failed_cases")=="none")) {
             val history=pulls()
             history.accept(stroke)

@@ -2,8 +2,7 @@ package com.wutflow.app.pool
 
 /** Main-thread scheduling only. Measure receipt through worker completion,
  * including queuing. The MP4 surface needs an interval of its own. */
-internal class PoolCadence {
-    val capacity=2
+internal class PoolCadence(val capacity:Int=2) {
     private var cost=35L
     private var active=false
 

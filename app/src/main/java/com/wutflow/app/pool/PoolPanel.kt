@@ -31,11 +31,26 @@ internal class PoolObserver(
     private val store: PoolStore,
     val practice:PowerPractice,
     val share:Boolean,
+    val lab:PoolAutoPlay?=null,
     private val update: (Detection?,String)->Unit
 ) {
     private val main=Handler(Looper.getMainLooper())
+    var onLabAction:((LabAction)->Unit)?=null
+    private var labModel:Model?=null
+    private var lastFrame=0L
+    private val watchdog=object:Runnable {
+        override fun run() {
+            if (closed || lab?.running!=true) return
+            if (SystemClock.elapsedRealtime()-lastFrame>1800 || !PoolPowerAccess.connected ||
+                !PoolPowerAccess.offline(context) || com.wutflow.app.FloatingOverlayService.poolPaused()) {
+                lab.stop("ภาพขาดช่วงหรือออกจากโหมดออฟไลน์")
+                update(null,lab.label)
+            } else main.postDelayed(this,350)
+        }
+    }
     val images=FocusHistory()
-    val cadence=PoolCadence()
+    // Only one in-flight Lab frame, so recording cannot replace a pending power plan.
+    val cadence=PoolCadence(if (lab==null) 2 else 1)
     private val guide=PoolGuideWindow(context)
     private val routes=RouteHistory()
     private val ink=GuideMask()
@@ -45,7 +60,10 @@ internal class PoolObserver(
     private val expertSession=java.util.UUID.randomUUID().toString()
     private var expert:PoolExpertModel?=null
     private var clips=if (share) PoolSessionTrace(store,settings=JSONObject()
-        .put("target_pct",practice.target).put("live_route",preferences.getBoolean("live-route",true))) else null
+        .put("target_pct",practice.target).put("live_route",lab==null && preferences.getBoolean("live-route",true))
+        .put("lab",lab?.settings?.let { s -> JSONObject().put("mode",s.mode.name).put("cap",s.cap)
+            .put("explore",s.explore).put("limit",s.limit).put("group",s.group.name)
+            .put("spin",s.spin).put("depth",s.depth) })) else null
     private var history:PullHistory?=null
     private var powerHistory:PowerHistory?=null
     private fun untracked(plan:PowerPlan)=PoolData.base(BuildConfig.VERSION_NAME,store.model(),
@@ -54,10 +72,12 @@ internal class PoolObserver(
         val item=tracker?.finish(true)
         practice.interrupt(item,::untracked)?.let(::save)
         item?.let(::save)
+        lab?.interrupt()
     }
     private var lastStroke=""
     private fun save(record:JSONObject) {
-        store.saveObserved(record,share=false,linked=share,expertSession=expertSession)
+        val train=lab?.complete(record) ?: true
+        store.saveObserved(record,share=false,linked=share,expertSession=expertSession,updateLearning=train)
         if(record.has("physics_examples")) expert=store.physicsExpert()
         clips?.shot(record)
         if (record.has("power_action")) powerHistory=store.powerHistory()
@@ -67,7 +87,7 @@ internal class PoolObserver(
         }
     }
     @Volatile private var closed=false
-    private data class ObservedFrame(val sample:FocusFrame?,val status:String,val moving:Boolean,val issue:FrameIssue)
+    private data class ObservedFrame(val sample:FocusFrame?,val status:String,val moving:Boolean,val issue:FrameIssue,val action:LabAction?)
     var frameIssue=FrameIssue.OK
         private set
     // Expose the same observed status already shown in the panel for the
@@ -90,6 +110,10 @@ internal class PoolObserver(
         val elapsed=SystemClock.elapsedRealtime()
         val age=minOf(kotlin.math.abs(elapsed-stamp),kotlin.math.abs(System.nanoTime()/1_000_000-stamp))
         val capturedTick=elapsed-age
+        if (lab?.running==true) {
+            if (lastFrame==0L) main.postDelayed(watchdog,350)
+            lastFrame=capturedTick
+        }
         val epoch=generation
         val visible=guide.recent
         GameSession.poolWorker.execute {
@@ -117,9 +141,11 @@ internal class PoolObserver(
                 }
                 val d=if (blank || tracker==null) null else t.latest
                 val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
-                val focus=tracker?.preview(target,item)
+                if (blank || tracker==null || evidence.issue==FrameIssue.OVERLAY) lab?.stop("อ่านเกมไม่ได้")
+                lab?.sample(capturedTick,d,t.trackKeys)
+                val focus=if (lab==null) tracker?.preview(target,item) else null
                 val observed=if (clips!=null) tracker?.focus(item,estimate=false) else null
-                val drawing=routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
+                val drawing=if (lab!=null) null else routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null) tracker?.decision(us,item,observed,drawing?.board) else null
@@ -128,6 +154,7 @@ internal class PoolObserver(
                     session.frame(d,t.gauge.takeIf { d!=null },t.confirmed!=null,t.moving,stamp,capturedTick,
                         w,h,screenW,screenH,stats,decision,item,::untracked)?.let(::save)
                 }
+                lab?.let { decision?.put("lab_stage",it.stageName) }
                 clips?.append(image,capturedTick,d,evidence,decision)
                 val display=drawing?.copy(byBall=preferences.getBoolean("route-by-ball",false),
                     disks=d?.balls.orEmpty())
@@ -136,22 +163,28 @@ internal class PoolObserver(
                 if (evidence.issue==FrameIssue.OVERLAY) overlayFrames++
                 else if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
                 item?.let(::save)
+                val action=lab?.frame(image,LabScreen(w,h,screenW,screenH),capturedTick,d,
+                    t.gauge?.idle==true,t.confirmed!=null,t.moving,labModel ?: store.model().also { labModel=it },
+                    history ?: stats,expert ?: store.physicsExpert().also { expert=it })
+                if (lab?.running==false) lab.interrupt()
                 val estimate=d?.ui?.pull?.let { stats.estimate(it) }
                 val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable • หน้าผลเกม $overlayFrames" else null
                 val detail=if (evidence.issue==FrameIssue.OVERLAY) "หน้าผลเกม • รอโต๊ะ"
                     else if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
                 ObservedFrame(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),
-                    t.moving,evidence.issue)
+                    t.moving,evidence.issue,action)
             }
             frame.recycle()
             main.post {
                 if (closed) return@post
-                result.fold({ (sample,status,moving,issue) ->
+                result.fold({ (sample,status,moving,issue,action) ->
                     if (epoch!=generation || com.wutflow.app.FloatingOverlayService.poolPaused()) {
+                        lab?.stop("พักการอ่านภาพ")
                         guide.hide()
                         next(200L)
                         return@post
                     }
+                    if (action!=null) onLabAction?.invoke(action) ?: lab?.stop("ไม่พบปุ่มหยุด")
                     frameIssue=issue
                     cadence.complete(SystemClock.elapsedRealtime()-elapsed,
                         moving || sample?.focus!=null || sample?.detection?.ui?.meter!=null)
@@ -171,6 +204,7 @@ internal class PoolObserver(
                         else -> 120L
                     })
                 }, {
+                    lab?.stop("บันทึกไม่ได้")
                     failure="อ่านหรือบันทึกภาพไม่ได้ • ตรวจพื้นที่ว่างและตัวเข้ารหัส"
                     next(-1L)
                 })
@@ -185,6 +219,7 @@ internal class PoolObserver(
 
     fun flush() {
         if (closed) return
+        lab?.stop("เปิดเมนู")
         generation++
         guide.hide()
         images.pause()
@@ -206,6 +241,9 @@ internal class PoolObserver(
         traceCallbacks+=done
         if (closed) return
         closed=true
+        lab?.stop("จบการอ่านภาพ")
+        main.removeCallbacks(watchdog)
+        onLabAction=null
         guide.hide()
         images.reset()
         GameSession.poolWorker.execute {
@@ -282,7 +320,7 @@ internal class PoolPanel(
     private val redraw: ()->Unit,private val expand:()->Unit,private val resume:()->Unit,
     private val requestCapture: ()->Unit
 ) {
-    private enum class Page { HOME, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, MODEL }
+    private enum class Page { HOME, LAB, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, MODEL }
     private val main=Handler(Looper.getMainLooper())
     private val prefs=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
     private val store=PoolStore(context)
@@ -332,7 +370,19 @@ internal class PoolPanel(
 
     fun mountShot(width:Int,height:Int,strip:View) {
         val owner=observer ?: return
-        shotWindow.attach(width,height,strip) { button,bar ->
+        val emergency=owner.lab?.let { lab ->
+            owner.onLabAction={ action ->
+                val boxes=shotWindow.obstacles(strip)
+                if (observer!==owner || closed || boxes==null) lab.stop("ไม่พบปุ่มหยุด")
+                else PoolPowerAccess.perform(owner,action,boxes.first,boxes.second)
+            }
+            val stop:()->Unit={
+                lab.stop("ผู้ใช้หยุด")
+                if (observer===owner && !closed) observe()
+            }
+            stop
+        }
+        shotWindow.attach(width,height,strip,emergency) { button,bar ->
             if (observer!==owner || closed) return@attach
             if (!PoolPowerAccess.connected) {
                 // Pause the projection before leaving for Android Settings.
@@ -391,7 +441,7 @@ internal class PoolPanel(
         if (page!=Page.HOME || training) return null
         val needsAccess=!PoolPowerAccess.connected
         val extra=if (observer==null && status.isNotBlank()) 54 else 0
-        val base=if (observer==null) 258 else 214
+        val base=if (observer==null) 311 else 214
         return base+extra+if (needsAccess) 53 else 0
     }
 
@@ -419,6 +469,7 @@ internal class PoolPanel(
             val r=store.progress().report().put("meter",store.pulls().summary())
             r.put("power_stats",store.powerHistory().summary()).put("last_power",store.lastPower())
                 .put("expert",store.physicsExpertSummary())
+                .put("lab",PoolLabStore(store).memory().state)
             store.comparison()?.let { r.put("comparison",it) }
             store.screenResult()?.let { r.put("screen_result",it) }
             Snapshot(r,store.model().version,store.officialVersion(),store.history())
@@ -427,7 +478,7 @@ internal class PoolPanel(
             version=it.version
             official=it.official
             history=it.history
-            if (page in listOf(Page.HISTORY,Page.STATS,Page.MODEL)) redraw()
+            if (page in listOf(Page.LAB,Page.HISTORY,Page.STATS,Page.MODEL)) redraw()
         }
     }
     private fun remoteUpdate(install:Boolean) {
@@ -487,7 +538,7 @@ internal class PoolPanel(
 
     private fun show(next: Page) {
         page=next
-        if (next in listOf(Page.HISTORY,Page.MODEL,Page.STATS)) refresh()
+        if (next in listOf(Page.LAB,Page.HISTORY,Page.MODEL,Page.STATS)) refresh()
         redraw()
     }
 
@@ -517,7 +568,7 @@ internal class PoolPanel(
             main.postDelayed(runNext,if (warm) 4800L else 950L)
         }
     }
-    private fun observe() {
+    private fun observe(settings:LabSettings?=null) {
         if(finishingClip)return
         if (observer!=null) {
             endObservation("หยุดบันทึกแล้ว")
@@ -529,10 +580,17 @@ internal class PoolPanel(
         page=Page.HOME
         origin="ภาพหน้าจอล่าสุด"
         lastIssue=""
-        val practice=PowerPractice(targetPct)
+        if (settings!=null && (!PoolPowerAccess.connected || !PoolPowerAccess.offline(context))) {
+            page=Page.LAB
+            message("เปิดสิทธิ์ W และตัดอินเทอร์เน็ตก่อนเริ่ม")
+            redraw()
+            return
+        }
+        val practice=PowerPractice(minOf(targetPct,settings?.cap ?: 100),settings?.cap)
+        val lab=settings?.let { PoolAutoPlay(it,PoolLabStore(store),practice) }
         detail="รอโต๊ะ"
-        compact=if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์"
-        observer=PoolObserver(context.applicationContext,store,practice,prefs.getBoolean("record_game",false)) { d,text ->
+        compact=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์"
+        observer=PoolObserver(context.applicationContext,store,practice,prefs.getBoolean("record_game",false),lab) { d,text ->
             if (d!=null) {
                 detection=d
                 origin="ภาพหน้าจอล่าสุด"
@@ -544,7 +602,7 @@ internal class PoolPanel(
             val sample=observer?.images?.current
             mini?.update(sample)
             shotWindow.refresh(practice.available())
-            val line=if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
+            val line=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
             val plan=sample?.focus?.board?.takeIf { prefs.getBoolean("live-route",true) }
             val info=when {
                 d==null -> observer?.frameIssue?.takeUnless { it==FrameIssue.OK }?.label ?: "รอโต๊ะ"
@@ -560,6 +618,12 @@ internal class PoolPanel(
                 monitor?.text=stripText()
             }
             message(line+"\n"+text)
+            if (lab?.running==false) main.post {
+                if (!closed && observer?.lab===lab) {
+                    endObservation(lab.label)
+                    ScreenCaptureService.stopSession(context)
+                }
+            }
         }
         message("รอสิทธิ์อ่านหน้าจอ")
         requestCapture()
@@ -643,9 +707,12 @@ internal class PoolPanel(
                     training -> action("หยุดฝึก",accent=true) { stopTraining(); message("หยุดฝึกแล้ว"); redraw() }
                     finishingClip -> action("กำลังบันทึกวิดีโอและรายงาน…",active=false) {}
                     owner==null -> action("เริ่ม WP",accent=true) { observe() }
+                    owner.lab!=null -> action("จบ WP Autonomous Lab") { observe() }
                     else -> pair("กลับไปยิง",resume,"หยุด",{ observe() },true)
                 }
-                if (!training) {
+                if (owner?.lab!=null) note(owner.lab.label)
+                else if (!training) {
+                    if (owner==null && !finishingClip) action("WP Autonomous Lab") { show(Page.LAB) }
                     if(owner==null && !finishingClip)add(ui.recordingCheckbox(prefs,redraw))
                     pair("แรง $targetPct%",{ show(Page.POWER) },"เพิ่มเติม",{ show(Page.MORE) })
                     if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ W") { access() }
@@ -655,6 +722,12 @@ internal class PoolPanel(
                     else "พักการอ่านในเครื่อง • แตะ W ยิง • ลาก W ย้าย")
                 }
                 if (owner==null && status.isNotBlank()) add(ui.note(status,true).also { statusLabel=it })
+            }
+            Page.LAB -> {
+                if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ W") { access() }
+                add(PoolAutoPanel(context,ui,prefs).view(report.optJSONObject("lab"),redraw) { settings ->
+                    if (!closed && observer==null && !training && !updateBusy) observe(settings)
+                })
             }
             Page.MORE -> {
                 observer?.let { owner ->
