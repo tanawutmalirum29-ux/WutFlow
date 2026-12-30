@@ -88,7 +88,7 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
         val cue=d?.balls?.singleOrNull { it.number==0 && it.confidence>=.74 }
         val sx=w.toDouble()/sw
         val sy=h.toDouble()/sh
-        if (d==null || gauge?.idle!=true || gauge.rest!=d.ui.meter || angle==null ||
+        if (d==null || d.ui.placing || gauge?.idle!=true || gauge.rest!=d.ui.meter || angle==null ||
             angle !in 0.0..360.0 || cue==null || d.pockets.size<4 || (d.ui.pull ?: 1.0)>.015 ||
             sw<=sh || sh<1 || w<=h || h<1 || abs(sx/sy-1)>.05) {
             reset()
@@ -120,11 +120,17 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
         val x=((gauge.center-(w-sw*scale)/2)/scale).roundToInt()
         val y=((m.t-(h-sh*scale)/2)/scale).roundToInt()
         val requested=(gauge.span*fraction/scale).roundToInt()
-        val end=y+if (cap==null) requested else minOf(requested,(gauge.span*cap/100/scale).toInt())
+        // On a cloud display the tip and brightness can lead the requested
+        // drag by two percentage points. Reserve that headroom only when
+        // approaching an automatic ceiling, including the opening shot.
+        val end=y+if (cap==null) requested else {
+            val margin=minOf(2.1,cap*.08)
+            minOf(requested,(gauge.span*(cap-margin)/100/scale).toInt())
+        }
         if (m.l<=0 || m.r>=d.table.l || m.t<d.table.t || m.b>d.table.b ||
             x !in 1 until sw || y<=0 || end<=y || end>=sh || end>y+m.h/scale) return null
         return PowerPlan(target,sw,sh,w,h,x,y,end,maxOf(600L,bucket*5L),bucket*3L,
-            period,bucket,correction!=null,angle,d,gauge,now)
+            period,bucket,correction!=null || end-y<requested,angle,d,gauge,now)
     }
 }
 

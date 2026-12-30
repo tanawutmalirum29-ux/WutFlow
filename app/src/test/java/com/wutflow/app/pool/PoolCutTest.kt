@@ -12,6 +12,20 @@ class PoolCutTest {
     private val model=Coefficients(2.24,.64,.82,.95,.12)
     private val launch=MeasuredLaunch(1.422,10)
 
+    @Test fun grazingAnOpeningDoesNotFlingTheObjectAcrossTheTable() {
+        for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(x,if (mirror) 1-y else y)
+            fun angle(a:Double)=if (mirror) -a else a
+            for (offset in listOf(.039,.041)) {
+                val balls=listOf(Ball(2,point(1.353,offset),.0295),Ball(0,point(1.805,.098),.0295))
+                val guide=FirstWhiteContact(2,point(1.412,.046),null,V.direction(angle(-178.37)))
+                val trace=PoolPhysics.play(balls,Shot(angle(187.43),.46),model,hz,holes,
+                    MeasuredLaunch(1.3108,3),guide)
+                assertEquals(if (mirror) 3 else 0,trace.events.single { it.kind==Impact.POCKET && it.id==2 }.other)
+            }
+        }
+    }
+
     @Test fun slidingCutClearsTheNeighbourAndReachesBothRails() {
         for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
             fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)

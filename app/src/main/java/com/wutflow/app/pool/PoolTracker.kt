@@ -7,6 +7,7 @@ import org.json.JSONObject
  * A disappearing ball is unresolved unless it was seen entering a pocket. */
 internal class PoolTracker(private val app: String, private val model: Model,
                            private val expert:()->PoolExpertModel={ PoolExpertModel() },
+                           private val positionsOnly:Boolean=false,
                            private val calibration:()->PullHistory?={ null }) {
     private val preview=PoolPreview(model)
     private var draft:PoolForecast?=null
@@ -68,7 +69,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             }
             else -> {
                 audit=FrameAudit()
-                PoolVision.detect(f,audit,workspace).also { cached=it; cachedAudit=audit; lastPixels=f; evaluations++ }
+                PoolVision.detect(f,audit,workspace,positionsOnly).also { cached=it; cachedAudit=audit; lastPixels=f; evaluations++ }
             }
         }
         val reading=scale.read(f,raw,ms)

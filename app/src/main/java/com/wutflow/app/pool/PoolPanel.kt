@@ -126,7 +126,9 @@ internal class PoolObserver(
                 frame.getPixels(pixels,0,w,0,0,w,h)
                 val image=Pixels(w,h,pixels)
                 val wall=capturedAt
-                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model(),expert={ expert ?: store.physicsExpert().also { expert=it } }) { history }.also { tracker=it }
+                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model(),
+                    positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
+                    expert={ expert ?: store.physicsExpert().also { expert=it } }) { history }.also { tracker=it }
                 val stats=history ?: store.pulls().also { history=it }
                 val target=practice.target
                 var item:JSONObject?=null
@@ -818,7 +820,8 @@ internal class PoolPanel(
                 if (lastIssue.isNotEmpty()) note(lastIssue)
                 if (d==null) note("ยังไม่มีภาพโต๊ะที่ตรวจได้")
                 else {
-                    note("$origin • ${d.table.w} × ${d.table.h} px\nบนโต๊ะ ${d.balls.size} ลูก • ระบุได้ ${d.known.size} • หลุม ${d.pockets.size}/6")
+                    val cue=if (d.balls.any { it.number==0 }) "เห็นลูกขาว" else "รอลูกขาว"
+                    note("$origin • ${d.table.w} × ${d.table.h} px\nบนโต๊ะ ${d.balls.size} ลูก • $cue • หลุม ${d.pockets.size}/6")
                     if (origin!="สนามฝึก") {
                         val s=d.surround
                         note("รางขวา ${s.tray ?: "–"} • ไอคอนบนซ้าย ${s.leftGroup ?: "–"} ขวา ${s.rightGroup ?: "–"}\n"+
@@ -827,8 +830,6 @@ internal class PoolPanel(
                     }
                     diagram(d.balls.map { Ball(it.number ?: -1,it.center,it.radius) },d.pockets)
                     val u=d.ui
-                    note("คะแนนต่ำสุด ${(d.confidence*100).toInt()}% • ? ยังระบุไม่ได้\n"+
-                        d.balls.joinToString("  ") { "${it.number ?: "?"} ${(it.confidence*100).toInt()}%" })
                     note("ดึงไม้ซ้าย ${u.pull?.let { "${(it*100).toInt()}%" } ?: "รอจุดพักและปลายไม้"} • แรงจากมาตรวัด ${u.power?.let { "%.1f%%".format(it*100) } ?: "–"}\n"+
                         "คิว ${u.cueAngle ?: "–"}° • เล็ง ${u.aimAngle ?: "–"}°\nวงสัมผัส ${u.contact?.xy() ?: "–"} • สปิน ${u.spin?.vector() ?: "–"}")
                     note("ระยะดึงเทียบช่วงไม้ที่เห็น ผลการวิ่งเป็นเท่าความสูงโต๊ะ ความเร็วเป็นความสูงโต๊ะต่อวินาที")

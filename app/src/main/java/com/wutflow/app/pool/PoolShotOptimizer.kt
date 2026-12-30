@@ -7,11 +7,41 @@ internal data class LabChoice(val route:LabRoute,val percent:Int,val spin:V,val 
     fun shot(angle:Double=route.angle,offset:Int=0)=Shot(angle,(percent+offset)*.01,spin)
 }
 
+/** Match the disks one-to-one by position, even when scan order changes.
+ * The cue cannot trade places with an object. No predicted positions enter
+ * the match. The reference is discarded as soon as the shot is released. */
+internal fun matchingDisk(frame:Detection,base:Reading):Int? =
+    frame.balls.indices.singleOrNull { i ->
+        val seen=frame.balls[i]
+        (seen.number==0)==(base.number==0) && abs(seen.radius-base.radius)<base.radius*.25 &&
+            (seen.center-base.center).length()<base.radius*.34
+    }
+
 /** One bounded search per stationary table. Expand in small batches so
  * fresh frames can veto the entire search before any device action. */
 internal class PoolShotOptimizer(private val d:Detection,private val settings:LabSettings,
     val model:Model,private val history:PullHistory,private val expert:PoolExpertModel,
     private val memory:PoolExperiment) {
+    // The solver needs distinct keys for contacts. In position mode each
+    // object gets a temporary slot, unrelated to its printed number. Do
+    // not export those slots as labels or pass them to the learner.
+    val byPosition=d.positionsOnly || !d.ready
+    private val bodies=if (byPosition) {
+        var slot=0
+        d.balls.map { Ball(if (it.number==0) 0 else ++slot,it.center,it.radius) }
+    } else d.known
+    private val obstacles=if (byPosition) bodies.indices.filter { i ->
+        d.balls[i].darkDisk || settings.group!=LabGroup.OPEN &&
+            d.balls[i].number?.let { settings.group.accepts(it) }!=true
+    }.mapTo(mutableSetOf()) { bodies[it].id } else null
+
+    fun target(frame:Detection,c:LabChoice):Int? {
+        val base=bodies.indexOfFirst { it.id==c.route.ball }
+        if (base<0) return null
+        return matchingDisk(frame,d.balls[base])?.takeIf { frame.balls.size==2 || !frame.balls[it].darkDisk }
+    }
+    fun safe(trace:Trace,c:LabChoice)=PoolUncertainty.safe(trace,c.route,settings.group,obstacles)
+
     private val exploring=memory.explore(settings)
     private val candidates=ArrayDeque<LabChoice>()
     private val ranked=mutableListOf<LabChoice>()
@@ -25,8 +55,8 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     fun speed(pct:Int)=memory.curve.at(pct.toDouble())?.speed ?: history.previewSpeed(pct,model.k.speed)
 
     init {
-        require(d.ready && !d.packed)
-        val routes=PoolShotPlanner.routes(d.known,d.pockets,settings.group)
+        require(!d.packed && !d.countConflict && bodies.size in 2..16 && bodies.count { it.id==0 }==1)
+        val routes=PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles)
             .filter { PoolAutoAim.resolved(it.approach,d.table.h) }
         // Cover distinct targets before taking alternate routes.
         val shortlist=(routes.distinctBy { it.ball }+routes.take(4)+routes.filter { it.bank }.take(2)).distinct()
@@ -51,16 +81,16 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
 
     private fun simulate(c:LabChoice,offset:Int=0,delta:Double=0.0):Trace {
         val pct=(c.percent+offset).coerceIn(1,settings.cap)
-        return PoolForecast.lab(d,model,c.shot(c.route.angle+delta,pct-c.percent),speed(pct),expert,false)
+        return PoolForecast.lab(d,bodies,model,c.shot(c.route.angle+delta,pct-c.percent),speed(pct),expert,false)
     }
 
     private fun assess(c:LabChoice) {
         val trace=simulate(c)
-        if (!PoolUncertainty.safe(trace,c.route,settings.group)) return
+        if (!safe(trace,c)) return
         val made=PoolUncertainty.pot(trace,c.route)
         val novelty=memory.uncertainty(c.key)
         val score=(if (made) (if (exploring) 18.0 else 70.0) else 0.0)+
-            PoolUncertainty.next(trace,d.pockets,settings.group)-c.route.difficulty-c.percent*.035+
+            PoolUncertainty.next(trace,d.pockets,settings.group,obstacles)-c.route.difficulty-c.percent*.035+
             if (exploring) 45*novelty+min(6,trace.events.size) else -3*novelty
         ranked+=c.copy(score=score)
     }
@@ -72,16 +102,16 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         var pots=if (PoolUncertainty.pot(trace,c.route)) 1 else 0
         for (sign in listOf(-1,1)) {
             val test=simulate(c,sign*2,sign*.2)
-            if (!PoolUncertainty.safe(test,c.route,settings.group)) return
+            if (!safe(test,c)) return
             if (PoolUncertainty.pot(test,c.route)) pots++
         }
         var depth=1
         while (depth<settings.depth && trace.potted.isNotEmpty()) {
             val balls=trace.end.filterNot { it.id in trace.potted }
-            val r=PoolShotPlanner.routes(balls,d.pockets,settings.group).firstOrNull() ?: break
+            val r=PoolShotPlanner.routes(balls,d.pockets,settings.group,obstacles).firstOrNull() ?: break
             val shot=Shot(r.angle,c.percent*.01)
             val next=PoolPhysics.play(balls,shot,model.k,holes=d.pockets,previewSpeed=speed(c.percent),expert=expert)
-            if (!PoolUncertainty.safe(next,r,settings.group) || !PoolUncertainty.pot(next,r)) break
+            if (!PoolUncertainty.safe(next,r,settings.group,obstacles) || !PoolUncertainty.pot(next,r)) break
             depth++
             trace=next
         }
@@ -103,8 +133,16 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         done=finalists.isEmpty()
     }
 
-    fun freeze(frame:Detection,c:LabChoice):Trace {
+    fun freeze(frame:Detection,c:LabChoice):Trace? {
         val shot=Shot(requireNotNull(frame.ui.aimAngle),c.percent*.01,requireNotNull(frame.ui.spin))
-        return PoolForecast.lab(frame,model,shot,speed(c.percent),expert,true)
+        val aligned=arrayOfNulls<Ball>(bodies.size)
+        if (frame.balls.size!=bodies.size) return null
+        for (i in bodies.indices) {
+            val j=matchingDisk(frame,d.balls[i]) ?: return null
+            val b=frame.balls[j]
+            if (aligned[j]!=null || !byPosition && b.number!=bodies[i].id) return null
+            aligned[j]=Ball(bodies[i].id,b.center,b.radius)
+        }
+        return PoolForecast.lab(frame,aligned.requireNoNulls().toList(),model,shot,speed(c.percent),expert,true)
     }
 }
