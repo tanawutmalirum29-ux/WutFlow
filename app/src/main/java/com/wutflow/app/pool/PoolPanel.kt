@@ -161,7 +161,7 @@ internal class PoolObserver(
                 }
                 if (decision!=null) lab?.report(decision)
                 clips?.append(image,capturedTick,d,evidence,decision)
-                val display=drawing?.copy(byBall=preferences.getBoolean("route-by-ball",false),
+                val display=drawing?.copy(byBall=preferences.getBoolean("route-by-ball",true),
                     disks=d?.balls.orEmpty())
                 val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,display) }
                 captured++
@@ -876,12 +876,12 @@ internal class PoolPanel(
                     prefs.edit().putBoolean("live-route",!live).apply()
                     redraw()
                 }
-                val byBall=prefs.getBoolean("route-by-ball",false)
+                val byBall=prefs.getBoolean("route-by-ball",true)
                 action(if (byBall) "กลับไปใช้สีเส้นเดิม" else "ใช้สีเส้นตามลูก") {
                     prefs.edit().putBoolean("route-by-ball",!byBall).apply()
                     redraw()
                 }
-                if (byBall) note("แผนตามแรง • ลูกเต็มเส้นทึบ ลูกลายเส้นประ ขาวใช้ฟ้า ลูกไม่ทราบเบอร์ใช้สีเดิม")
+                if (byBall) note("แผนตามแรง • ลูกเต็มเส้นทึบ ลูกลายเส้นประ ขาวใช้ฟ้า สีไม่ชัดใช้สีเดิม")
                 note("เล็งแล้วทายตามแรงเป้าทันที • ข้าวหลามตัด = จุดชน • วง = จุดหยุด • กากบาท = คาดว่าลงหลุม • ถ้าหลักฐานไม่พอจะแสดงเฉพาะทิศหรือซ่อนเส้น")
                 val showMini=prefs.getBoolean("focus-mini",true)
                 action(if (showMini) "ซ่อนแนวในแถบ WP" else "แสดงแนวในแถบ WP") {

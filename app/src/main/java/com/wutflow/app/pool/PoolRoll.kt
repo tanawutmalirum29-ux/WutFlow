@@ -3,7 +3,7 @@ package com.wutflow.app.pool
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class RollGuide(val ball:Int,val radius:Double,val path:List<V>,val track:Int?=null)
+internal data class RollGuide(val ball:Int,val radius:Double,val path:List<V>,val track:Int?=null,val tint:Int?=null)
 
 /** First clean prediction per ball, compared only with independently observed
  * stationary positions. Keep interrupted/uncertain predictions in the report
@@ -128,7 +128,7 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
             // A fresh fit can move the live endpoint without improving
             // the recorded score retrospectively.
             if (predicted!=null) {
-                track.guide=RollGuide(track.label,b.radius,path.points,key)
+                track.guide=RollGuide(track.label,b.radius,path.points,key,b.tint)
                 continue
             }
             if (id>=0 && issued.values.any { it.getInt("ball")==id }) track.unlabel()
@@ -147,7 +147,7 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
             track.prediction=row
             track.refitAt=ms
             track.frozenEnd=path.points.last()
-            track.guide=RollGuide(track.label,b.radius,path.points,key)
+            track.guide=RollGuide(track.label,b.radius,path.points,key,b.tint)
         }
         for(id in tracks.keys.toList()) if(id !in seen) tracks.remove(id)?.let { interrupt(it,"GAP") }
     }

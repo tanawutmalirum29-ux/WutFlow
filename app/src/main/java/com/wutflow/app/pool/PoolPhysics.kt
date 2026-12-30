@@ -10,7 +10,7 @@ internal data class V(val x: Double, val y: Double) {
     operator fun times(k: Double) = V(x*k, y*k)
     infix fun dot(b: V) = x*b.x + y*b.y
     fun length() = hypot(x,y)
-    fun unit() = if (length() < 1e-10) ZERO else this * (1/length())
+    fun unit(magnitude:Double=length()) = if (magnitude < 1e-10) ZERO else this * (1/magnitude)
     fun normal() = V(-y,x)
     fun degrees() = Math.toDegrees(atan2(y,x))
     companion object {
@@ -271,7 +271,8 @@ internal object PoolPhysics {
      * Projection of overlaps prevents repeated impulses on separating pairs. */
     fun play(initial: List<Ball>, shot: Shot, model: Coefficients,
              hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null, white:FirstWhiteContact?=null,
-             previewSpeed:Double?=null, firstContactOnly:Boolean=false, expert:PoolExpertModel?=null): Trace {
+             previewSpeed:Double?=null, firstContactOnly:Boolean=false, expert:PoolExpertModel?=null,
+             recordPath:Boolean=true): Trace {
         require(previewSpeed==null || launch==null && previewSpeed>0 && previewSpeed<=10)
         require(initial.size in 1..16 && initial.map { it.id }.distinct().size == initial.size)
         require(initial.all { it.id in 0..15 && it.p.x in 0.0..2.0 && it.p.y in 0.0..1.0 && it.radius in .014..0.04 })
@@ -318,10 +319,12 @@ internal object PoolPhysics {
         cue.spin = shot.spin
         val rate = max(hz, ceil(max(model.speed,speedAtRelease) * 2 / initial.minOf { it.radius }).toInt())
         val dt = 1.0 / rate
+        val spinDecay = exp(-1.25*dt)
+        val all = (1 shl bodies.size)-1
         val path = mutableListOf<Sample>()
         val events = mutableListOf<Event>()
         var time = 0
-        fun sample(b: Body) { path += Sample(time,b.start.id,b.p,b.v) }
+        fun sample(b: Body) { if (recordPath) path += Sample(time,b.start.id,b.p,b.v) }
         bodies.forEach(::sample)
         var moving = bodies.any { it.v != V.ZERO }
         var nextSample = 50
@@ -335,7 +338,8 @@ internal object PoolPhysics {
             if (tick % 64 == 0 && Thread.currentThread().isInterrupted) throw InterruptedException()
             time = (++tick * 1000.0/rate).roundToInt()
             val cueStart=cue.p
-            for (b in bodies) {
+            var active=0
+            for ((index,b) in bodies.withIndex()) {
                 if (b.down || b.v == V.ZERO) continue
                 val v = b.v
                 val speed = v.length()
@@ -347,22 +351,24 @@ internal object PoolPhysics {
                     // relative slip before pure rolling, including follow
                     // after impact. Bound the change at the rolling point.
                     val slip=v-b.rolling
-                    val change=slip.length()*2/7
+                    val slipSpeed=slip.length()
+                    val change=slipSpeed*2/7
                     val drag=when {
                         b.fromRollingCut || b===cue && cueAfterCut -> CONTACT_SLIDE_DRAG
                         b===cue && events.isEmpty() -> launchDrag
                         else -> SLIDE_DRAG
                     }
                     val slide=min(dt,change/drag)
-                    val dv=slip.unit()*min(change,drag*dt)
+                    val dv=slip.unit(slipSpeed)*min(change,drag*dt)
                     val sliding=v-dv
                     val remaining=dt-slide
+                    val slideSpeed=sliding.length()
                     val dragFit=if (remaining>0 && b in dragFits)
-                        requireNotNull(expert).predict(ExpertKind.DRAG,b.start.id,sliding.length(),0.0,model.cushion)
+                        requireNotNull(expert).predict(ExpertKind.DRAG,b.start.id,slideSpeed,0.0,model.cushion)
                         else ROLL_DRAG
                     val loss=dragFit*(1-.16*b.spin.y)
-                    val rollTime=min(remaining,sliding.length()/loss)
-                    val next=sliding.unit()*max(0.0,sliding.length()-remaining*loss)
+                    val rollTime=min(remaining,slideSpeed/loss)
+                    val next=sliding.unit(slideSpeed)*max(0.0,slideSpeed-remaining*loss)
                     b.p+=(v+sliding)*(.5*slide)+(sliding+next)*(.5*rollTime)
                     b.v=(next+next.normal()*(model.spin*b.spin.x*dt)).unit()*next.length()
                     b.rolling=if (remaining>0) b.v else b.rolling+dv*2.5
@@ -373,7 +379,7 @@ internal object PoolPhysics {
                     b.v = if (next == 0.0) V.ZERO else
                         (v + v.normal() * (model.spin*b.spin.x*dt)).unit() * next
                 }
-                b.spin *= exp(-1.25*dt)
+                b.spin *= spinDecay
                 val hole = if (mouths==null) holes.indexOfFirst {
                     val d = b.p-it
                     (d dot d) <= (r*1.92).pow(2)
@@ -521,12 +527,19 @@ internal object PoolPhysics {
                     } else if (top) bounce(V(0.0,1.0),r-b.p.y,2)
                     else bounce(V(0.0,-1.0),b.p.y+r-1,3)
                 }
-                if (b.v == V.ZERO) sample(b)
+                if (b.v == V.ZERO) sample(b) else active=active or (1 shl index)
             }
             for (i in bodies.indices) {
                 val a = bodies[i]
                 if (a.down) continue
-                for (j in i+1 until bodies.size) {
+                // At most 16 disks. Skip stationary pairs, retaining the
+                // original ascending pair order even for a same-tick chain.
+                var remaining=all and (-2 shl i)
+                while (remaining!=0) {
+                    val eligible=if (a.v==V.ZERO) remaining and active else remaining
+                    if (eligible==0) break
+                    val j=eligible.countTrailingZeroBits()
+                    remaining=remaining and (-2 shl j)
                     val b = bodies[j]
                     if (b.down || (a.v == V.ZERO && b.v == V.ZERO)) continue
                     val radii = a.start.radius + b.start.radius
@@ -604,6 +617,7 @@ internal object PoolPhysics {
                     val impulse = n * ((1+model.restitution)*closing*.5)
                     a.v -= impulse
                     b.v += impulse
+                    active=active or (1 shl i) or (1 shl j)
                     // Follow/draw consumes remaining spin at object contact.
                     if (a === cue || b === cue) {
                         cue.v += n * (if (a === cue) 1.0 else -1.0) * (model.spin*cue.spin.y*closing)
@@ -637,7 +651,7 @@ internal object PoolPhysics {
                 }
             }
             moving = bodies.any { it.v != V.ZERO }
-            if (time >= nextSample) {
+            if (recordPath && time >= nextSample) {
                 for (b in bodies) if (!b.down && b.v != V.ZERO) sample(b)
                 nextSample += 50
             }

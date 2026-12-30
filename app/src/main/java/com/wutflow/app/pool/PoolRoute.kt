@@ -116,7 +116,7 @@ internal class RouteHistory {
             last=ms
             // Freeze the display identities with the plan. A moving frame
             // can reorder the disks or temporarily lose a stripe.
-            val numbers=d.balls.map { b -> b.number?.takeIf { b.confidence>=.74 } }
+            val numbers=d.balls.map { it.displayNumber }
             // Even a red impact ring can have a clearly visible white
             // incoming shaft but no painted exit branches. Avoid tinting
             // that shaft cyan in the next capture. Keep the cue tail.

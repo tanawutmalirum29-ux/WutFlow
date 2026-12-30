@@ -20,7 +20,8 @@ internal sealed class LabAction(val screen:LabScreen,val time:Long) {
 
 internal object PoolAutoStroke {
     fun valid(p:PowerPlan,s:LabScreen,percent:Int,angle:Double,at:Long,settings:LabSettings):Boolean =
-        s.valid && p.frame.ui.prohibited==null && p.capturedAt==at && p.screenW==s.sw && p.screenH==s.sh &&
+        s.valid && !p.frame.ui.placing && !p.frame.ui.aimOnly && p.frame.ui.prohibited==null &&
+            p.capturedAt==at && p.screenW==s.sw && p.screenH==s.sh &&
             p.frameW==s.w && p.frameH==s.h && p.target==percent && settings.allowsPower(p.target) &&
             p.endY>p.y && p.endY-p.y<=p.spanPx*settings.cap/100 &&
             p.angle!=null && abs(PoolAutoAim.error(angle,p.angle))<=PoolAutoAim.TOLERANCE

@@ -28,12 +28,13 @@ internal object GuideInk {
             // A live measured continuation supersedes the earlier aim model.
             // Always render it as a provisional route, not an observed trail.
             for (line in d.rolls) {
-                val color=if(d.byBall) colour(line.ball,PREDICTED) else if(line.ball==0) CUE else PREDICTED
+                val number=if (line.ball==0) 0 else line.tint ?: line.ball
+                val color=if(d.byBall) colour(number,PREDICTED) else if(line.ball==0) CUE else PREDICTED
                 // A stop ring touching the tracked disk corrupts its next
                 // outline in full-display captures. Keep the prediction in
                 // the report even when its final few pixels are hidden.
                 val overlap=(line.path.last()-line.path.first()).length()<=2*line.radius+width(t)/t.h
-                if (!overlap || line.path.size>2) polyline(line.path,t,color,draw)
+                if (!overlap || line.path.size>2) polyline(line.path,t,color,draw,d.byBall && number in 9..15)
                 if (overlap) continue
                 val end=pixel(t,line.path.last())
                 val r=t.h*line.radius
@@ -42,7 +43,8 @@ internal object GuideInk {
         } else if (plan==null) {
             // The game's white incoming line is already visible.
             if(d.guideCentre==null)polyline(d.aim,t,CUE,draw)
-            if(d.route.points!=d.aim)polyline(d.route.points,t,if (d.byBall) colour(d.primaryNumber,PREDICTED) else PREDICTED,draw)
+            if(d.route.points!=d.aim)polyline(d.route.points,t,if (d.byBall) colour(d.primaryNumber,PREDICTED) else PREDICTED,draw,
+                d.byBall && d.primaryNumber!=null && d.primaryNumber in 9..15)
             polyline(d.cueTail,t,CUE,draw)
         } else for (line in plan.lines) {
             val number=if (d.byBall) d.numbers.getOrNull(line.index) else null

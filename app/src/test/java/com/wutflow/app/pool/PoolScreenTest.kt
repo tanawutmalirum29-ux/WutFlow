@@ -32,6 +32,17 @@ class PoolScreenTest {
         assertFalse(PoolVision.handOnCue(f,b,cue))
         patch(268,275,1,11,0x353c41)
         assertTrue(PoolVision.handOnCue(f,b,cue))
+        // Horizontal white shaft obscures the first crescent after a foul.
+        patch(270,275,8,11,0x222222)
+        patch(271,271,7,5,0xf5e3bf)
+        assertTrue(PoolVision.handOnCue(f,b,cue))
+        val ui=Indicators(359.0,.5,V(1.0,.51),meter=Bounds(10,100,17,400))
+        assertTrue(PoolVision.handAim(ui))
+        assertFalse(PoolVision.handAim(ui.copy(placing=true)))
+        assertFalse(PoolVision.handAim(ui.copy(aimAngle=4.0)))
+        assertFalse(PoolVision.handAim(ui.copy(contact=null)))
+        assertFalse(PoolVision.handAim(ui.copy(cueAngle=null)))
+        assertFalse(PoolVision.handAim(ui.copy(meter=null)))
         patch(290,285,10,11,0x2889b2)
         assertFalse(PoolVision.handOnCue(f,b,cue))
     }
@@ -135,6 +146,17 @@ class PoolScreenTest {
             readings.put(d?.let { PoolData.detection(it,w,h) } ?: org.json.JSONObject.NULL)
         }
         output.writeText(readings.toString())
+    }
+
+    @Test fun positionalPaletteNeverAssignsAnObjectNumber() {
+        for (jpeg in listOf(false,true)) {
+            val d=requireNotNull(PoolVision.detect(scene(jpeg),FrameAudit(),positionsOnly=true))
+            assertEquals(listOf(0),d.known.map { it.id })
+            assertEquals(setOf(0,5,8,10),d.balls.map { it.displayNumber }.toSet())
+            assertFalse(d.ready)
+            val wire=PoolData.detection(d,960,640).getJSONArray("balls")
+            for (i in 0 until wire.length()) assertTrue(wire.getJSONArray(i).getInt(0)<=0)
+        }
     }
 
     @Test fun ambiguousBallsStayUnknown() {

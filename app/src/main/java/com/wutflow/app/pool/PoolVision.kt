@@ -12,13 +12,16 @@ internal data class Bounds(val l: Int, val t: Int, val r: Int, val b: Int) {
     fun point(x: Double, y: Double) = V(2*(x-l)/w,(y-t)/h)
 }
 internal data class Reading(val number: Int?, val center: V, val radius: Double, val confidence: Double,
-                            val darkDisk:Boolean=false)
+                            val darkDisk:Boolean=false, val tint:Int?=null) {
+    // Paint only. A colour match never establishes a number, group or legal target.
+    val displayNumber get()=number?.takeIf { confidence>=.74 } ?: tint
+}
 internal data class Indicators(
     val cueAngle: Double? = null, val aimAngle: Double? = null, val contact: V? = null,
     val power: Double? = null, val spin: V? = null, val meter: Bounds? = null,
     val pull: Double? = null, val guide:WhiteContact? = null,
     val verifiedPower:Double? = null, val placing:Boolean=false, val spinButton:V?=null,
-    val prohibited:V?=null
+    val prohibited:V?=null,val aimOnly:Boolean=false
 )
 /** Observed ghost ring and separate game-painted exit directions. Index
  * belongs to this exact frame and is never a ball-number prediction. */
@@ -547,6 +550,21 @@ internal object PoolVision {
                 if ((full.center-ball.center).length()<.021) balls[i]=full
             }
         }
+        // A foul can put the hand at a completely new location. Do not use the
+        // last shot's cue coordinates. Require exactly one measured disk, the
+        // glove, and the game's own matching shaft and guide in this capture.
+        var handUI:Indicators?=null
+        if (positionsOnly && recessed && balls.none { it.number==0 }) {
+            val index=balls.indices.singleOrNull { handOnCue(f,box,balls[it]) }
+            if (index!=null) {
+                val candidate=balls[index].copy(number=0,confidence=.80,darkDisk=false,tint=null)
+                val measured=handIndicators(f,box,candidate,surface)
+                if (measured!=null) {
+                    balls[index]=candidate
+                    handUI=measured
+                }
+            }
+        }
         val overlap=if (glossy && balls.none { it.number==0 && it.confidence>=.74 })
             coveredCue(f,box,balls) else null
         if (overlap!=null) {
@@ -573,10 +591,10 @@ internal object PoolVision {
         }
         val cue=unique.singleOrNull { it.number==0 }
         scratch.mark(3)
-        val ui=indicators(f,box,cue,lip,surface)
+        val ui=handUI ?: indicators(f,box,cue,lip,surface)
         val guide=if(cue!=null && ui.aimAngle!=null && ui.contact!=null)
             whiteContact(f,box,unique,cue,ui.contact) else null
-        val close=if (glossy && cue!=null && !ui.placing && (ui.contact==null || overlap!=null) &&
+        val close=if (glossy && cue!=null && !ui.placing && !ui.aimOnly && ui.prohibited==null && (ui.contact==null || overlap!=null) &&
             unique.any { it!==cue && (it.center-cue.center).length()<3.3*cue.radius })
             closeGuide(f,box,unique,cue,ui,overlap) else null
         val measured=when {
@@ -589,7 +607,7 @@ internal object PoolVision {
         val heading=measured.aimAngle ?: ui.aimAngle ?: measured.cueAngle
         val near=if (ui.meter!=null && measured.contact==null) unique else emptyList()
         val mark=if (overlap?.blocked==true) overlap.ring
-            else PoolProhibition.find(f,box,cue,heading,near)
+            else ui.prohibited ?: PoolProhibition.find(f,box,cue,heading,near)
         val checked=if (mark==null) measured else measured.copy(contact=null,guide=null,prohibited=mark)
         return Detection(box,holes,unique,checked,surround,positionsOnly).also(audit::observed).also { scratch.mark(4) }
     }
@@ -670,6 +688,34 @@ internal object PoolVision {
     private fun ivory(c:Int)=low(c)>152 && red(c)-blue(c) in 8..64 &&
         red(c)>=green(c)-5 && green(c)>blue(c)+3
 
+    private fun handIndicators(f:Pixels,b:Bounds,cue:Reading,surface:Cloth):Indicators? {
+        val ui=indicators(f,b,cue,null,surface)
+        val shaft=ui.cueAngle ?: return null
+        if (ui.placing || ui.meter==null) return null
+        if (ui.aimAngle!=null) {
+            // A slashed circle identifies the forbidden direction. Keep
+            // that veto even when the hand obscures most of the cue.
+            val marked=if (ui.contact!=null) ui else ui.copy(
+                prohibited=PoolProhibition.find(f,b,cue,ui.aimAngle,emptyList()))
+            return marked.takeIf(::handAim)
+        }
+        // At the cushion the glove can touch the ghost. Accept this
+        // short baseline for turning only, never as a stroke direction.
+        val centre=GuideInk.pixel(b,cue.center)
+        val ring=ghostRing(f,b,centre.x.roundToInt(),centre.y.roundToInt(),
+            (cue.radius*b.h).roundToInt(),shaft,null,true,overlap=true) ?: return null
+        val delta=ring-cue.center
+        val axis=V.direction(shaft)
+        val edge=minOf(ring.x,2-ring.x,ring.y,1-ring.y)
+        if (abs(edge-cue.radius)>cue.radius*.35 || abs(delta dot axis.normal())>cue.radius*.35 ||
+            (delta dot axis) !in cue.radius..2.5*cue.radius) return null
+        return ui.copy(aimAngle=shaft,aimOnly=true)
+    }
+
+    internal fun handAim(ui:Indicators)=!ui.placing && ui.meter!=null && (ui.contact!=null || ui.prohibited!=null) &&
+        ui.aimAngle!=null && ui.cueAngle!=null &&
+        abs(Math.IEEEremainder(ui.aimAngle-ui.cueAngle,360.0))<=2.0
+
     // The static placement hint leaves the left ivory crescent visible
     // and a pale glove extending diagonally past the rim. A drag halo or
     // an ordinary guide through a striped disk must not establish a cue.
@@ -681,16 +727,19 @@ internal object PoolVision {
         val pad=ceil(r*2).toInt()
         if (r<7 || x-pad<b.l || x+pad>=b.r || y-pad<b.t || y+pad>=b.b) return false
         var crescent=0
+        var upper=0
         var glove=0
         var rim=0
         fun at(u:Double,v:Double)=f[x+(r*u).roundToInt(),y+(r*v).roundToInt()]
         for (i in 0..4) for (j in 0..4) {
             if (ivory(at(-.77+i*.105,-.39+j*.195))) crescent++
+            // A nearly horizontal game line cuts through the left crescent.
+            if (ivory(at(-.72+i*.105,-.67+j*.085))) upper++
             val c=at(.91+i*.14,.52+j*.135)
             if (low(c)>142 && high(c)-low(c)<49 && red(c)<=blue(c)+6) glove++
         }
         for (i in -4..4) if (high(at(-1.02,i*.09))<145) rim++
-        return crescent>=10 && glove>=14 && rim>=4
+        return rim>=4 && (crescent>=10 && glove>=14 || upper>=10 && glove>=20)
     }
 
     /** A cyan marker touching the cue rim can erase the distance peak.
@@ -1023,6 +1072,7 @@ internal object PoolVision {
         var core=0
         var n=0
         var outerWhite=0
+        var oppositeWhite=0
         var ivory=0
         var cyanPixels=0
         var clothPixels=0
@@ -1042,7 +1092,13 @@ internal object PoolVision {
             if (glossy && red(c)>100 && red(c)>green(c)+50 && red(c)>blue(c)+45) redPixels++
             if (low(c)>152 && red(c)>=blue(c)+8 && red(c)-blue(c)<65) ivory++
             when {
-                white(c) -> { whites++; if (i*i+j*j>r*r*.46) outerWhite++ }
+                white(c) -> {
+                    whites++
+                    if (i*i+j*j>r*r*.46) {
+                        outerWhite++
+                        if (positionsOnly && glossy && white(f[x-i,y-j])) oppositeWhite++
+                    }
+                }
                 dark(c) -> blacks++
                 high(c)-low(c)>45 -> {
                     if (glossy && cyan(c)) cyanPixels++
@@ -1057,16 +1113,15 @@ internal object PoolVision {
         // A rotating number patch can be white even on a solid. A stripe
         // needs broad white coverage or white reaching the outer rim.
         val stripe=(fraction>.34 && edge>.045) || (fraction>.18 && edge>.16) ||
-            (glossy && fraction>.17 && edge>.13)
+            (glossy && fraction>.17 && edge>.13) ||
+            // Two thin caps on opposite sides survive a side-on stripe.
+            (edge>.09 && oppositeWhite>count*.035 && fraction-edge<.06)
         val number=when {
             (fraction>.68 || fraction>.53 && ivory>count*.35) && n<count*.10 && blacks<count*.22 -> 0
             glossy && fraction>.55 && ivory>count*.45 && edge>.17 && blacks<count*.22 &&
                 cyanPixels in 1..(count*.23).toInt() && n-cyanPixels<count*.08 -> 0
             glossy && fraction>.55 && ivory>count*.42 && blacks<count*.10 &&
                 edge>.16 && crossedIvory(f,x,y,r) -> 0
-            // Play uses one cue and physical obstacles. Skip all object
-            // palette and stripe decisions, including duplicate-number tests.
-            positionsOnly -> null
             blacks>count*.52 && n<count*.1 -> 8
             // A centre biased toward the blue shadow can include felt.
             // Require a separate dark core and limit non-felt chroma.
@@ -1076,7 +1131,10 @@ internal object PoolVision {
                 if (glossy && n>count*.55) PoolColour.solid(sr/n,sg/n,sb/n,edge) else null
             else -> {
                 val rgb=(sr/n shl 16) or (sg/n shl 8) or (sb/n)
-                val scores=(1..7).map {
+                var nearest=0
+                var best=Int.MAX_VALUE
+                var second=Int.MAX_VALUE
+                for (it in 1..7) {
                     val base=distance(rgb,palette[it])
                     // Amber highlights can shift yellow toward orange.
                     val shaded=when (it) {
@@ -1086,18 +1144,22 @@ internal object PoolVision {
                         7 -> 0x661b0e
                         else -> palette[it]
                     }
-                    it to when {
+                    val score=when {
                         glossy -> min(base,distance(rgb,shaded))
                         it==1 -> min(base,distance(rgb,0xffb916))
                         else -> base
                     }
-                }.sortedBy { it.second }
-                if (scores[0].second>140 || scores[1].second-scores[0].second<22) null
-                else scores[0].first + if (stripe) 8 else 0
+                    if (score<best) { second=best; best=score; nearest=it }
+                    else if (score<second) second=score
+                }
+                if (best>140 || second-best<22) null
+                else nearest + if (stripe) 8 else 0
             }
         }
-        return Reading(number,p,(r/h).coerceIn(.014,.04),if (number==null) .35 else min(.98,.61+rim*.014),
-            darkDisk=positionsOnly && number==null && blacks>count*.38 && n<count*.18)
+        val id=number.takeUnless { positionsOnly && it!=0 }
+        return Reading(id,p,(r/h).coerceIn(.014,.04),if (id==null) .35 else min(.98,.61+rim*.014),
+            darkDisk=positionsOnly && id==null && blacks>count*.38 && n<count*.18,
+            tint=number?.takeIf { positionsOnly && it!=0 && rim>=10 })
     }
 
     // The exposed yellow-to-red slot on both sides of the tip provides a

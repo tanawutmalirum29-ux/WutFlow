@@ -40,17 +40,17 @@ internal class PoolAutoAim {
 
     fun read(d:Detection,angle:Double,target:Int):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
-        val cue=d.known.singleOrNull { it.id==0 } ?: return AimStep.Abort
+        val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
         val change=prior?.let { abs(error(actual,it)) }
         prior=actual
         if (change==null || change>.12) { quiet=0;return AimStep.Wait }
         val diff=error(angle,actual)
         if (abs(diff)<=TOLERANCE) {
-            if (d.ui.prohibited!=null) { resetLock();return AimStep.Wait }
+            if (d.ui.aimOnly || d.ui.prohibited!=null) { resetLock();return AimStep.Wait }
             pending=null
             val ghost=d.ui.contact ?: run { quiet=0;return AimStep.Wait }
-            if (!resolved((ghost-cue.p).length(),d.table.h) ||
-                abs(error((ghost-cue.p).degrees(),actual))>.25 ||
+            if (!resolved((ghost-cue.center).length(),d.table.h) ||
+                abs(error((ghost-cue.center).degrees(),actual))>.25 ||
                 d.ui.cueAngle?.let { abs(error(it,actual))>2.0 }==true ||
                 target<0 || PoolFocus.direction(d)?.target!=target) return AimStep.Abort
             return if (++quiet>=3) AimStep.Locked else AimStep.Wait
@@ -75,27 +75,43 @@ internal class PoolAutoAim {
                 stalled=0
             }
         }
-        if (++moves>20) return AimStep.Abort
+        if (moves>=28) return AimStep.Abort
         val sensitivity=gain ?: 1.0
-        val limit=if (abs(sensitivity)<.2) 42.0 else 24.0
+        // Start with a probe. On a slow table a 24° command can yield
+        // only 3–7°. Use a longer chord while far from the target, then
+        // taper back to small feedback corrections near the final angle.
+        val limit=when {
+            gain==null || stalled!=0 -> 24.0
+            abs(diff)>22 && abs(sensitivity)<.55 -> 56.0
+            abs(sensitivity)<.4 -> 42.0
+            else -> 24.0
+        }
         val request=(diff*.85/sensitivity).coerceIn(-limit,limit)
         // A fine first correction can be shorter than the input dead zone.
         // Probe once with a visible stroke, then require an actual response.
         val turn=if (stalled==1 && abs(request)<6) 6.0.withSign(request) else request
         val b=d.table
-        fun valid(p:V)=minOf(p.x,2-p.x,p.y,1-p.y)>.09 &&
-            d.balls.none { (it.center-p).length()<it.radius*2 }
+        fun inside(p:V)=minOf(p.x,2-p.x,p.y,1-p.y)>.09
         // Prefer the axis behind the cue and a long lever for fine turns.
         for (radius in listOf(.72,.51,.35,.23)) for (shift in listOf(180,0,90,-90,135,-135,45,-45)) {
-            val from=cue.p+V.direction(actual+shift)*radius
-            val to=cue.p+V.direction(actual+shift+turn)*radius
+            val from=cue.center+V.direction(actual+shift)*radius
+            val to=cue.center+V.direction(actual+shift+turn)*radius
             // Keep the projected stroke under the accessibility service's
             // 40% screen-height bound, even for a long, slow correction.
-            val length=(to-from).length()*b.h
-            if (length !in .5..b.b*.38 || (0..8).any { !valid(from+(to-from)*(it/8.0)) }) continue
+            if (!inside(from) || !inside(to)) continue
+            val drag=LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to))
+            if ((drag.to-drag.from).length() !in .5..b.b*.38) continue
+            // Check the entire chord, including the space between samples.
+            val chord=to-from
+            if (d.balls.any {
+                val offset=it.center-from
+                val fraction=((offset dot chord)/(chord dot chord)).coerceIn(0.0,1.0)
+                (offset-chord*fraction).length()<it.radius*2
+            }) continue
+            moves++
             pending=actual to turn
             prior=null
-            return AimStep.Turn(LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to)))
+            return AimStep.Turn(drag)
         }
         return AimStep.Abort
     }

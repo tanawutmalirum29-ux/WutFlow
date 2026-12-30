@@ -32,7 +32,7 @@ internal object PoolShotPlanner {
         balls.filter { group.accepts(it.id) || it.id==8 && balls.all { a->a.id==0 || a.id==8 } }
 
     fun routes(balls:List<Ball>,holes:List<V>,group:LabGroup,obstacles:Set<Int>?=null,
-               contactOnly:Boolean=false):List<LabRoute> {
+               contactOnly:Boolean=false,bankRatio:Double=1.0,includeBanks:Boolean=true):List<LabRoute> {
         val cue=balls.singleOrNull { it.id==0 } ?: return emptyList()
         if (PoolMouths.read(holes)==null) return emptyList()
         val routes=mutableListOf<LabRoute>()
@@ -89,17 +89,26 @@ internal object PoolShotPlanner {
                     ray.length()+(aim-b.p).length()+(aim-hole).length(),ray.length(),bank)
             }
             add(hole,false)
-            // Mirror across the centre's rail plane. Simulation subsequently
-            // accounts for anisotropic losses and the actual mouth geometry.
+            if (!includeBanks) continue
+            // Unfold the rail at the ball centre. Tangential speed is
+            // retained more than normal speed on a rolling rebound. Also
+            // test the mirror for a ball still sliding at the cushion.
             for (axis in listOf(V(1.0,0.0),V(0.0,1.0))) {
                 val end=if (axis.x==1.0) 2.0 else 1.0
                 for (edge in listOf(r,end-r)) {
                     if (((b.p dot axis)-edge)*((hole dot axis)-edge)<=0) continue
-                    val path=hole+axis*(2*(edge-(hole dot axis)))-b.p
-                    val fraction=(edge-(b.p dot axis))/(path dot axis)
-                    if (fraction !in .08.. .92) continue
-                    val bounce=b.p+path*fraction
-                    if (holes.none { (it-bounce).length()<.12 }) add(bounce,true)
+                    val incoming=edge-(b.p dot axis)
+                    val outgoing=edge-(hole dot axis)
+                    val tangent=axis.normal()
+                    val across=(hole-b.p) dot tangent
+                    fun bank(ratio:Double) {
+                        val fraction=incoming/(incoming+outgoing*ratio)
+                        if (fraction !in .08.. .92) return
+                        val bounce=b.p+axis*incoming+tangent*(across*fraction)
+                        if (holes.none { (it-bounce).length()<.12 }) add(bounce,true)
+                    }
+                    bank(bankRatio)
+                    if (bankRatio!=1.0) bank(1.0)
                 }
             }
         }

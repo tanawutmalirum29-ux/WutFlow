@@ -54,6 +54,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             decision.put("lab_goal_deg",search?.winner?.route?.angle)
                 .put("lab_turn_deg",aim.command)
                 .put("lab_turns",aim.moves)
+                .put("lab_bank",search?.winner?.route?.bank)
         }
     }
 
@@ -219,6 +220,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 Stage.TRACK -> 30000
                 Stage.SPIN_OPEN,Stage.SPIN_VERIFY -> 2500
                 Stage.SEARCH -> 14000
+                Stage.AIM -> if (aim.moves>=12) 18000 else 12000
                 else -> 12000
             }) return abort(when(stage) {
                 Stage.WAIT -> status
@@ -234,6 +236,15 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 moving -> "รอให้ลูกหยุดนิ่ง"
                 else -> "มองไม่เห็นลูก • ปิดเมนูเกม"
             }
+            return null
+        }
+        // Manual placement invalidates a queued rotation.
+        // Wait for a fresh confirmation from the new position on this table.
+        if (d!=null && d.ui.placing && d.positionsOnly && settings.mode==LabMode.PLAY &&
+            (stage==Stage.SEARCH || stage==Stage.AIM) && reference?.let { sameTable(it,d) }==true) {
+            pending.set(null)
+            recheck(cueLost=true)
+            status="วางลูกขาวให้เสร็จก่อน"
             return null
         }
         if (stage!=Stage.SPIN_OPEN && stage!=Stage.SPIN_VERIFY && (d==null || d.ui.placing || d.balls.isEmpty()))
@@ -259,11 +270,11 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         }
         val previous=reference
         val positional=settings.mode==LabMode.PLAY && d.positionsOnly
-        // After a completed stroke, transient game captions may hide the
+        // Transient game captions and ball-in-hand hints may hide the
         // cue while the next aim is already in progress. Only a still
         // recognisable table qualifies. Drop every old target/lock and
         // wait for four fresh confirmed frames; never aim through a caption.
-        if (count>0 && positional && (stage==Stage.SEARCH || stage==Stage.AIM) &&
+        if (positional && (stage==Stage.SEARCH || stage==Stage.AIM) &&
             previous!=null && sameTable(previous,d) &&
             d.balls.none { it.number==0 && it.confidence>=.74 }) {
             return recheck(cueLost=true)
@@ -398,6 +409,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         }
         if ((spin-c.spin).length()>.10) return abort("สปินเปลี่ยน")
         status=if (aim.moves==0 && c.route.pocket==null) "เล็งชนตรง • ${c.percent}%"
+            else if (aim.moves==0 && c.route.bank) "ชิ่งลูกเป้า • ${c.percent}%"
             else if (aim.moves==0) "เล็ง • บนโต๊ะ ${d.balls.size} ลูก • ${c.percent}%"
             else "ปรับมุมครั้งที่ ${aim.moves} • ${c.percent}%"
         // A streamed frame can still show the pre-drag angle after Android
