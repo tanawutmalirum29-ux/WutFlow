@@ -240,24 +240,40 @@ class WgVision {
             }
             return result()
         }
-        // HOME has a red, right-pointing level-number button at the lower right.
+        // HOME has a right-pointing level-number button: red or warm gold with red edging.
         // Verify the silhouette and gold rim, read the changing level digits, and
         // corroborate with independent top HUD star and coin icons. Never match garden art.
-        val homeButtons=reds.filter{it.cx>p.w*.74 && it.cy>p.h*.68 &&
+        // Try the legacy red skin first; only pay for the mixed-color component pass if needed.
+        val homeButtons=sequence {
+            yieldAll(reds.asSequence().map { it to false })
+            yieldAll(p.components { c->red(c)||gold(c) }.asSequence().map { it to true })
+        }.filter{(it,_)->it.cx>p.w*.74 && it.cy>p.h*.68 &&
             it.w in (p.w*.045).toInt()..(p.w*.14).toInt() &&
             it.h in (p.h*.06).toInt()..(p.h*.18).toInt() &&
             it.w.toDouble()/it.h in .75..1.65 && it.n.toDouble()/(it.w*it.h) in .42.. .82}
-        for(button in homeButtons){
+        for((button,warm) in homeButtons){
+            fun bodyColor(c:Int)=red(c)||(warm&&gold(c))
+            if(warm){
+                // The warm variant must have both actual gold fill and red edging.
+                // Never substitute a pure yellow button or an unverified number.
+                var redCount=0;var goldCount=0
+                for(y in button.y..button.b)for(x in button.x..button.r){
+                    val c=p.rgb(x,y);if(red(c))redCount++;if(gold(c))goldCount++
+                }
+                if(redCount<button.n*.15 || goldCount<button.n*.45)continue
+            }
             val silhouette=listOf("01110000","00111100","01111110","10000111","10000011","11111110","11111100","11110000")
             var checks=0;var mismatch=0
             for(j in 0 until 8)for(i in 0 until 8){
                 // Ignore the changing white level text and optional upper-left x2 badge.
                 if(j in 2..5 && i in 1..6 || j<2 && i<2)continue
                 val x=(button.x+(i+.5)*button.w/8).toInt();val y=(button.y+(j+.5)*button.h/8).toInt()
-                if(red(p.rgb(x,y))!=(silhouette[j][i]=='1'))mismatch++
+                if(bodyColor(p.rgb(x,y))!=(silhouette[j][i]=='1'))mismatch++
                 checks++
             }
-            if(mismatch>checks*.22)continue
+            // The edge is animated and the gold fill changes sampling at the silhouette;
+            // keep the red-skin threshold unchanged and still require rim, OCR and both HUD icons.
+            if(mismatch>checks*(if(warm) .28 else .22))continue
             val rim=max(2,(button.h*.10).roundToInt())
             val ring=Box(button.x-rim,button.y-rim,button.r+rim,button.b+rim,0)
             var goldRim=0;var ringPixels=0
