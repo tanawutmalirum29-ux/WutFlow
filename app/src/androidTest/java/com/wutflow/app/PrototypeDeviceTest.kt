@@ -34,7 +34,14 @@ class PrototypeDeviceTest {
     private fun eventually(timeout: Long = 12_000, condition: () -> Boolean): Boolean {
         val end = SystemClock.elapsedRealtime() + timeout
         do {
-            if (condition()) return true
+            // Window redraw can invalidate the accessibility node between
+            // lookup and reading its enabled state. Repeat the same condition,
+            // without accepting a stale result or suppressing other failures.
+            try {
+                if (condition()) return true
+            } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+            }
             SystemClock.sleep(250)
         } while (SystemClock.elapsedRealtime() < end)
         return false
