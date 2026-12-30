@@ -18,6 +18,13 @@ internal data class PoolRoute(val points:List<V>,val end:String,val calibrated:B
             // The measured ghost ring may mark an outline we failed to
             // segment. Never project a different ball through that outline.
             if (d.ui.contact?.let { (it-ghost).length()>r*.8 }==true) return null
+            return rayFrom(d,p,r,v,setOf(index,d.balls.indexOfFirst { it.number==0 }))
+        }
+
+        /** Geometric continuation only. No predicted stop without pull. */
+        fun rayFrom(d:Detection,p:V,r:Double,v:V,skip:Set<Int>):PoolRoute? {
+            if(v==V.ZERO)return null
+            val margin=maxOf(.004,2.0/d.table.h)
             fun edge(x:Double,dx:Double,limit:Double)=when {
                 dx>1e-8 -> (limit-r-x)/dx
                 dx< -1e-8 -> (r-x)/dx
@@ -26,7 +33,7 @@ internal data class PoolRoute(val points:List<V>,val end:String,val calibrated:B
             var travel=minOf(edge(p.x,v.x,2.0),edge(p.y,v.y,1.0))
             var end="LIMIT"
             for ((i,b) in d.balls.withIndex()) {
-                if (i==index || b.number==0) continue
+                if(i in skip) continue
                 val delta=b.center-p
                 val along=delta dot v
                 val side=abs(delta dot v.normal())
@@ -64,7 +71,7 @@ internal data class PoolRoute(val points:List<V>,val end:String,val calibrated:B
 internal data class RouteDrawing(val table:Bounds,val width:Int,val height:Int,
     val route:PoolRoute,val measured:List<V> = emptyList(),val board:BoardPlan?=null,
     val aim:List<V> = emptyList(),val others:List<List<V>> = emptyList(),
-    val rolls:List<RollGuide> = emptyList()) {
+    val rolls:List<RollGuide> = emptyList(),val cueTail:List<V> = emptyList(),val guideCentre:V?=null) {
     val hasMotion get()=measured.size>1 || others.isNotEmpty()
 }
 
@@ -90,8 +97,8 @@ internal class RouteHistory {
             if (running) reset()
             val board=focus?.board
             val main=board?.lines?.firstOrNull { it.index==board.target } ?: board?.lines?.firstOrNull { it.cue }
-            val i=main?.index ?: focus?.target
-            val route=if (main==null) focus?.route else
+            val i=main?.index ?: focus?.target ?: d.balls.indexOfFirst { it.number==0 }.takeIf { it>=0 }
+            val route=if (main==null) focus?.route ?: focus?.let { PoolRoute(it.path,it.end) } else
                 PoolRoute(main.points,if (main.potted) "POCKET" else "STOP",requireNotNull(board).calibrated)
             if (focus==null || i==null || route==null || board!=null && main==null) {
                 if (focus!=null || d.ui.aimAngle!=null || d.ui.cueAngle!=null) reset()
@@ -103,7 +110,7 @@ internal class RouteHistory {
                 armed.aim.isNotEmpty() && (armed.aim.first()-focus.path.first()).length()<.01 &&
                 (armed.aim.last()-focus.path.last()).length()<.018) return armed
             last=ms
-            pending=RouteDrawing(d.table,w,h,route,board=board,aim=focus.path)
+            pending=RouteDrawing(d.table,w,h,route,board=board,aim=focus.path,cueTail=focus.cueTail,guideCentre=d.ui.guide?.centre)
             val follow=listOf(i)+(board?.lines?.map { it.index } ?: emptyList())
             trails=follow.distinct().map { k -> Trail(keys[k],d.balls[k].number==0,d.balls[k].center) }
             return pending

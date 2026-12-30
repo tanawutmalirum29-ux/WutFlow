@@ -15,8 +15,11 @@ internal data class Reading(val number: Int?, val center: V, val radius: Double,
 internal data class Indicators(
     val cueAngle: Double? = null, val aimAngle: Double? = null, val contact: V? = null,
     val power: Double? = null, val spin: V? = null, val meter: Bounds? = null,
-    val pull: Double? = null
+    val pull: Double? = null, val guide:WhiteContact? = null
 )
+/** Observed ghost ring and separate game-painted exit directions. Index
+ * belongs to this exact frame and is never a ball-number prediction. */
+internal data class WhiteContact(val target:Int,val centre:V,val cueExit:V?,val objectExit:V?)
 internal data class Detection(
     val table: Bounds, val pockets: List<V>, val balls: List<Reading>, val ui: Indicators,
     val surround:PoolSurround=PoolSurround()
@@ -451,7 +454,10 @@ internal object PoolVision {
         val cue=unique.singleOrNull { it.number==0 }
         scratch.mark(3)
         val surround=if (blueTable) PoolSurround.read(f,box) else PoolSurround()
-        return Detection(box,holes,unique,indicators(f,box,cue),surround).also(audit::observed).also { scratch.mark(4) }
+        val ui=indicators(f,box,cue)
+        val guide=if(cue!=null && ui.aimAngle!=null && ui.contact!=null)
+            whiteContact(f,box,unique,cue,ui.contact) else null
+        return Detection(box,holes,unique,ui.copy(guide=guide),surround).also(audit::observed).also { scratch.mark(4) }
     }
 
     private val rimDirections=List(32) { V.direction(it*11.25) }
@@ -774,25 +780,31 @@ internal object PoolVision {
     /** A short outlined white guide sometimes continues through the target.
      * Fit its centre line only if it agrees with the collision normal. The
      * guide is evidence of direction, never speed or a measured outcome. */
-    fun outgoing(f:Pixels,b:Bounds,target:Reading,ghost:V):V? {
-        val v=(target.center-ghost).unit()
+    fun outgoing(f:Pixels,b:Bounds,target:Reading,ghost:V):V? =
+        outlinedRay(f,b,target.center,target.radius,(target.center-ghost).unit(),true)
+
+    /** Fit one narrow, dark-edged painted branch outside its origin, not
+     * any bright ball number or the incoming shaft through the ghost. */
+    private fun outlinedRay(f:Pixels,b:Bounds,origin:V,radius:Double,v:V,objectLine:Boolean=false):V? {
+        if(v==V.ZERO)return null
         val n=v.normal()
-        val r=(target.radius*b.h).roundToInt()
+        val r=(radius*b.h).roundToInt()
         if (r<6) return null
-        val x=b.l+target.center.x*b.w/2
-        val y=b.t+target.center.y*b.h
+        val x=b.l+origin.x*b.w/2
+        val y=b.t+origin.y*b.h
         var count=0
         var along=0.0
         var side=0.0
         var sum=0.0
         var norm=0.0
         var scatter=0.0
+        var outer=0
         fun pixel(d:Int,t:Int):Int? {
             val i=(x+v.x*d+n.x*t).roundToInt()
             val j=(y+v.y*d+n.y*t).roundToInt()
             return if (i in 0 until f.w && j in 0 until f.h) f[i,j] else null
         }
-        for (d in r..r*7/2) {
+        for (d in (if(objectLine)max(2,r/4) else r)..r*3) {
             val half=r/2+d/4
             var start=0
             var stop=0
@@ -808,6 +820,7 @@ internal object PoolVision {
             }
             if (!outline(start,-1) || !outline(stop,1)) continue
             val m=(start+stop)*.5
+            if(d>=r*.65)outer++
             count++
             along+=d
             side+=m
@@ -815,13 +828,91 @@ internal object PoolVision {
             norm+=d*d
             scatter+=m*m
         }
-        if (count<max(7,r*3/4)) return null
+        if (count<max(5,r/2) || objectLine && outer<3) return null
         val denom=norm-along*along/count
         if (denom<count*3.0) return null
         val slope=(sum-along*side/count)/denom
         val deviation=(scatter-side*side/count-denom*slope*slope)/count
         if (abs(slope)>.36 || deviation>.9 || abs((side-along*slope)/count)>max(3.0,r*.33)) return null
         return (v+n*slope).unit()
+    }
+
+    private fun whiteContact(f:Pixels,b:Bounds,balls:List<Reading>,cue:Reading,ghost:V):WhiteContact? {
+        val incoming=(ghost-cue.center).unit()
+        val near=balls.indices.filter { i ->
+            val target=balls[i]
+            target!==cue && (target.center-cue.center dot incoming)>0 &&
+                abs((target.center-ghost).length()-cue.radius-target.radius)<=max(3.0/b.h,cue.radius*.45)
+        }
+        val index=near.singleOrNull() ?: return null
+        val target=balls[index]
+        val normal=(target.center-ghost).unit()
+        val tangent=normal.normal().let { if((it dot incoming)>=0)it else it*-1.0 }
+        val cueAxis=if((incoming dot tangent)>.11)outlinedRay(f,b,ghost,cue.radius,tangent) else null
+        val objectAxis=outgoing(f,b,target,ghost)
+        return WhiteContact(index,ghost,cueAxis,objectAxis)
+    }
+
+    /** Search the real outlined contact circle near the measured shaft.
+     * Both radial coverage and a hollow interior are required; the centre
+     * may be slightly off the initial one-degree heading. */
+    private fun ghostRing(f:Pixels,b:Bounds,x:Int,y:Int,r:Int,angle:Double,far:Int?,short:Boolean):V? {
+        val v=V.direction(angle);val n=v.normal()
+        val lo=if(short)max(r+3,2*r-3) else max(r+3,requireNotNull(far)-3*r)
+        val hi=if(short)8*r else 2*b.h
+        var best=Int.MIN_VALUE
+        var result:V?=null
+        val maxSide=max(3,r)
+        for(d in lo..hi)for(t in -maxSide..maxSide){
+            val cx=x+v.x*d+n.x*t;val cy=y+v.y*d+n.y*t
+            if(cx<b.l-r || cy<b.t-r || cx>b.r+r || cy>b.b+r)continue
+            fun at(px:Double,py:Double):Int {
+                val i=px.roundToInt();val j=py.roundToInt()
+                return if(i in 0 until f.w && j in 0 until f.h)f[i,j] else 0
+            }
+            // Quick cardinal prefilter avoids a full ring search on cloth.
+            var quick=0
+            for(k in 0 until 32 step 4) {
+                val dir=rimDirections[k]
+                if((max(2,r-2)..r+2).any { rr->white(at(cx+dir.x*rr,cy+dir.y*rr)) })quick++
+            }
+            if(quick<5)continue
+            var rim=0;var core=0;var outlined=0
+            for(k in 0 until 32){
+                val dir=rimDirections[k]
+                if(white(at(cx+dir.x*r*.52,cy+dir.y*r*.52)))core++
+                var found=false
+                for(rr in max(2,r-2)..r+2) {
+                    if(white(at(cx+dir.x*rr,cy+dir.y*rr))) {
+                        found=true
+                        if((1..3).any { e->high(at(cx+dir.x*(rr+e),cy+dir.y*(rr+e)))<116 }) outlined++
+                        break
+                    }
+                }
+                if(found)rim++
+            }
+            if(rim<21 || core>11 || outlined<12)continue
+            val heading=V(cx-x,cy-y).unit()
+            val span=V(cx-x,cy-y).length().roundToInt()
+            var support=0;var checked=0
+            for(back in r+2..min(3*r,span-r-1)) {
+                checked++
+                if((-1..1).any { off->white(at(cx-heading.x*back+heading.normal().x*off,cy-heading.y*back+heading.normal().y*off)) })support++
+            }
+            if(checked<3 || support*4<checked*3)continue
+            // A distant circle must be connected by the actual shaft, not
+            // another ball's number on a similar bearing.
+            var chain=0;var steps=0
+            val transverse=heading.normal()
+            for(a in r+2..span-r-1 step max(1,r/2)) {
+                steps++
+                if((-2..2).any { off->white(at(x+heading.x*a+transverse.x*off,y+heading.y*a+transverse.y*off)) })chain++
+            }
+            if(steps==0 || chain*4<steps*3)continue
+            val score=rim*5+outlined*2-core*3-abs(t)*2
+            if(score>best){best=score;result=b.point(cx,cy)}
+        }
+        return result
     }
 
     private fun indicators(f: Pixels,b: Bounds,cue: Reading?): Indicators {
@@ -861,31 +952,16 @@ internal object PoolVision {
             }
             return if (best>=r*4) heading.toDouble() to best else null
         }
-        val aim=if (white(f[(b.l+b.w/3),b.t+b.h/2]) &&
+        val coarse=if (white(f[(b.l+b.w/3),b.t+b.h/2]) &&
             white(f[b.l+b.w/4,b.t+b.h/3])) null else line(true)?.let { shaft(f,b,x,y,r,it) }
-        val cueAngle=line(false,aim?.let { (it.first+180)%360 })?.first?.let { (it+180)%360 }?.takeIf {
-            aim==null || abs((aim.first-it+540)%360-180)<6
+        val cueAngle=line(false,coarse?.let { (it.first+180)%360 })?.first?.let { (it+180)%360 }?.takeIf {
+            coarse==null || abs((coarse.first-it+540)%360-180)<6
         }
-        var contact: V?=null
-        if (aim!=null) {
-            val v=V.direction(aim.first)
-            var best=14
-            for (d in max(2*r,aim.second-2*r)..aim.second+r) {
-                val a=x+v.x*d
-                val c=y+v.y*d
-                var ring=0
-                for (k in 0 until 24) {
-                    for (radius in r-1..r+1) {
-                        val i=(a+radius*degrees[k*15].x).roundToInt()
-                        val j=(c+radius*degrees[k*15].y).roundToInt()
-                        if (i in b.l..b.r && j in b.t..b.b && white(f[i,j])) { ring++; break }
-                    }
-                }
-                if (ring>best && a in b.l.toDouble()..b.r.toDouble() && c in b.t.toDouble()..b.b.toDouble()) {
-                    contact=b.point(a,c); best=ring
-                }
-            }
-        }
+        // Near shots have too few shaft pixels for the long-line detector.
+        // The ring can promote the aim only when actual white pixels support it.
+        val contact=if(coarse!=null)ghostRing(f,b,x,y,r,coarse.first,coarse.second,false)
+            else cueAngle?.let { ghostRing(f,b,x,y,r,it,null,true) }
+        val aim=contact?.let { (it-cue.center).degrees().let { a->(a+360)%360 } } ?: coarse?.first
         // Red spin marker inside a measured white circle in the top right UI.
         var spin: V?=null
         val points=mutableListOf<V>()
@@ -918,6 +994,6 @@ internal object PoolVision {
                 spin=V((l-right)/diameter,(bottom-t)/diameter).takeIf { it.length()<=1 }
                     ?.let { if (it.length()<.10) V.ZERO else it }
         }
-        return controls.copy(cueAngle=cueAngle,aimAngle=aim?.first,contact=contact,spin=spin)
+        return controls.copy(cueAngle=cueAngle,aimAngle=aim,contact=contact,spin=spin)
     }
 }

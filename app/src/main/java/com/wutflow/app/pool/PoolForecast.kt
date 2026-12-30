@@ -48,8 +48,9 @@ internal class PoolForecast private constructor(
             }
             // Pull selects a bin of *earlier* observations. Speed never
             // comes from multiplying the current pull by a simulator scale.
+            val white=d.ui.guide?.let { g->balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) } }
             val path=PoolPhysics.play(balls,Shot(angle,pull,d.ui.spin ?: V.ZERO),model.k,
-                holes=holes,launch=launch)
+                holes=holes,launch=launch,white=white)
             if (!path.stopped) return null
             val rails=mutableMapOf<Int,Int>()
             for (e in path.events) if (e.kind==Impact.CUSHION && e.id in ids) rails.putIfAbsent(e.id,e.other)

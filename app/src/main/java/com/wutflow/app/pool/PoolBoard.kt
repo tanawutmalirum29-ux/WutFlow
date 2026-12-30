@@ -50,7 +50,8 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
             val balls=d.balls.mapIndexed { index,b ->
                 Ball(if (index==cue) 0 else next++,b.center,b.radius)
             }
-            val trace=PoolPhysics.play(balls,Shot(angle,pull,d.ui.spin ?: V.ZERO),model.k,holes=d.pockets)
+            val white=d.ui.guide?.let { g->balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) } }
+            val trace=PoolPhysics.play(balls,Shot(angle,pull,d.ui.spin ?: V.ZERO),model.k,holes=d.pockets,white=white)
             return if (trace.stopped) fromTrace(balls,trace,false) else null
         }
     }
