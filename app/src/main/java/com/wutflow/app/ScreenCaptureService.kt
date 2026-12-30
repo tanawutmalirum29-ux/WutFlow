@@ -644,11 +644,28 @@ class ScreenCaptureService : Service() {
                 if(!cancelled && blockedReason() == null) {
                     prepared = store.prepareCapture(frame,mode)
                     val p = requireNotNull(prepared)
-                    if(Build.VERSION.SDK_INT >= 29) gallery = runCatching { GalleryPublisher.stage(this,p) }.getOrNull()
+                    // The media provider can briefly be unavailable during
+                    // a cold launch. Retry only this exact prepared screenshot
+                    // on the writer thread; never repeat the camera capture.
+                    if(Build.VERSION.SDK_INT >= 29) {
+                        repeat(3) { attempt ->
+                            if(gallery == null && !cancelled && blockedReason() == null) {
+                                gallery = runCatching { GalleryPublisher.stage(this,p) }.getOrNull()
+                                if(gallery == null && attempt < 2) android.os.SystemClock.sleep(150L*(attempt+1))
+                            }
+                        }
+                    }
                     if(!cancelled && blockedReason() == null) {
                         published = store.publishCapture(p)
                         if(!cancelled && blockedReason() == null) {
-                            galleryOk = gallery?.let { runCatching { it.publish() }.getOrDefault(false) } ?: false
+                            repeat(3) { attempt ->
+                                if(!galleryOk && gallery != null && !cancelled && blockedReason() == null) {
+                                    // Retry the same MediaStore URI, not a new
+                                    // row, so a lost receipt cannot duplicate it.
+                                    galleryOk = gallery?.let { runCatching { it.publish() }.getOrDefault(false) } ?: false
+                                    if(!galleryOk && attempt < 2) android.os.SystemClock.sleep(150L*(attempt+1))
+                                }
+                            }
                         }
                     }
                 }
