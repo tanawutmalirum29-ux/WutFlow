@@ -12,6 +12,7 @@ import org.json.JSONObject
 internal class PoolStore(context: Context,dbName:String="pool.db") :
     SQLiteOpenHelper(context.applicationContext,dbName,null,2) {
     private val folder=context.applicationContext.filesDir
+    private val assets=context.applicationContext.assets
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE state (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE records (
@@ -69,7 +70,28 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
     fun pulls()=PullHistory(read("pull-history") ?: JSONObject())
     fun powerHistory()=PowerHistory(read("power-v1") ?: JSONObject())
     fun lastPower()=read("last-power")?.getString("text")
-    fun saveObserved(record: JSONObject,share:Boolean=false,linked:Boolean=false) = transaction {
+    private fun physicsExpertState():JSONObject=read("physics-expert-v1") ?: runCatching {
+        assets.open("wp-physics-expert-seed-v1.json").bufferedReader().use {
+            val seed=JSONObject(it.readText())
+            require(seed.getInt("schema")==1 && seed.getInt("active_outputs")==0)
+            seed.getJSONObject("state")
+        }
+    }.getOrDefault(JSONObject())
+    fun physicsExpertSummary():String {
+        val learner=PoolExpertTrainer(physicsExpertState())
+        return "WP Expert • หลักฐานจริง ${learner.exampleCount()} ค่า • เปิดใช้ผลเรียนรู้ ${learner.model().activeOutputs}/6"
+    }
+    fun physicsExpert()=PoolExpertTrainer(physicsExpertState()).model()
+    fun saveObserved(record: JSONObject,share:Boolean=false,linked:Boolean=false,expertSession:String?=null) = transaction {
+        if(expertSession!=null && record.optString("source")=="observation") {
+            val examples=PoolExpertEvidence.extract(record)
+            if(examples.isNotEmpty()) {
+                record.put("physics_session",expertSession).put("physics_examples",org.json.JSONArray(examples.map { it.json() }))
+                val trainer=PoolExpertTrainer(physicsExpertState())
+                write("physics-expert-v1",trainer.accept(expertSession,examples,model().k.cushion))
+                record.put("physics_expert_outputs",trainer.model().activeOutputs)
+            }
+        }
         val stroke=record.optJSONObject("stroke")
         val power=record.optJSONObject("power_action")
         val measured=power?.optString("status")=="MEASURED"

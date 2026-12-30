@@ -6,6 +6,7 @@ import org.json.JSONObject
 /** Read-only tracks use only measured positions and frame timestamps.
  * A disappearing ball is unresolved unless it was seen entering a pocket. */
 internal class PoolTracker(private val app: String, private val model: Model,
+                           private val expert:()->PoolExpertModel={ PoolExpertModel() },
                            private val calibration:()->PullHistory?={ null }) {
     private var draft:PoolForecast?=null
     private var forecast:PoolForecast?=null
@@ -143,7 +144,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             moving=true
             // Measured post-impact motion does not depend on a visible
             // power slider or a pre-shot aim forecast.
-            rolling=PoolRoll(model.k.cushion)
+            rolling=PoolRoll(model.k.cushion,expert())
             firstMs=oldMs
             val draw=meter.release(ms,before[0]?.p,current[0]?.p)
             val start=draw ?: requireNotNull(previousStable)

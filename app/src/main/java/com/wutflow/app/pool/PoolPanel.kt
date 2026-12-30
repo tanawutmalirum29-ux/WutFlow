@@ -42,6 +42,8 @@ internal class PoolObserver(
     private val preferences=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
     private var generation=0
     private var tracker: PoolTracker?=null
+    private val expertSession=java.util.UUID.randomUUID().toString()
+    private var expert:PoolExpertModel?=null
     private var clips=if (share) PoolScreenClip(context,store,settings=JSONObject()
         .put("target_pct",practice.target).put("live_route",preferences.getBoolean("live-route",true))) else null
     private var history:PullHistory?=null
@@ -55,7 +57,8 @@ internal class PoolObserver(
     }
     private var lastStroke=""
     private fun save(record:JSONObject) {
-        store.saveObserved(record,share=false,linked=share)
+        store.saveObserved(record,share=false,linked=share,expertSession=expertSession)
+        if(record.has("physics_examples")) expert=store.physicsExpert()
         clips?.shot(record)
         if (record.has("power_action")) powerHistory=store.powerHistory()
         record.optJSONObject("stroke")?.let {
@@ -94,7 +97,7 @@ internal class PoolObserver(
                 frame.getPixels(pixels,0,w,0,0,w,h)
                 val image=Pixels(w,h,pixels)
                 val wall=capturedAt
-                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model()) { history }.also { tracker=it }
+                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model(),expert={ expert ?: store.physicsExpert().also { expert=it } }) { history }.also { tracker=it }
                 var item:JSONObject?=null
                 val begin=System.nanoTime()
                 ink.clean(image,visible)
@@ -477,6 +480,7 @@ internal class PoolPanel(
         background({
             val r=store.progress().report().put("meter",store.pulls().summary())
             r.put("power_stats",store.powerHistory().summary()).put("last_power",store.lastPower())
+                .put("expert",store.physicsExpertSummary())
             store.comparison()?.let { r.put("comparison",it) }
             store.screenResult()?.let { r.put("screen_result",it) }
             val counts=store.delivery()
@@ -853,6 +857,7 @@ internal class PoolPanel(
                 val stage=report.optInt("stage",1)
                 note("สนามจำลอง • ขั้น $stage/10\n${PoolCourse.lessons[stage-1]}\n"+
                     "ทดลอง ${report.optInt("total",0)} • ผ่านเกณฑ์ใหม่ ${report.optInt("usable",0)} • ทบทวน ${report.optInt("failed",0)}")
+                note(report.optString("expert","WP Expert • รอหลักฐานเกมจริง"))
                 note(report.optString("screen_result","คำทายจากจอจริง • รอสอบเทียบไม้ซ้ายและแนวเล็ง"))
                 note(report.optString("meter","กำลังอ่านสถิติไม้ซ้าย"))
                 note("ฝึกแรงบนจอ • หน่วยระยะเป็นความสูงโต๊ะ ความเร็วต่อวินาที\n"+
