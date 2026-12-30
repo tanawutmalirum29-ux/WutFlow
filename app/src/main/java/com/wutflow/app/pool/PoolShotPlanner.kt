@@ -31,7 +31,7 @@ internal object PoolShotPlanner {
     fun targets(balls:List<Ball>,group:LabGroup):List<Ball> =
         balls.filter { group.accepts(it.id) || it.id==8 && balls.all { a->a.id==0 || a.id==8 } }
 
-    fun routes(balls:List<Ball>,holes:List<V>,group:LabGroup):List<LabRoute> {
+    fun routes(balls:List<Ball>,holes:List<V>,group:LabGroup,obstacles:Set<Int>?=null):List<LabRoute> {
         val cue=balls.singleOrNull { it.id==0 } ?: return emptyList()
         if (PoolMouths.read(holes)==null) return emptyList()
         val routes=mutableListOf<LabRoute>()
@@ -45,7 +45,9 @@ internal object PoolShotPlanner {
                     (b.p-p-u*((b.p-p) dot u).coerceIn(0.0,length)).length()<r+b.radius+.003
             }
         }
-        for (b in targets(balls,group)) for ((i,hole) in holes.withIndex()) {
+        val candidates=if (obstacles==null) targets(balls,group) else
+            balls.filter { it.id!=0 && (it.id !in obstacles || balls.size==2) }
+        for (b in candidates) for ((i,hole) in holes.withIndex()) {
             val r=b.radius
             fun add(aim:V,bank:Boolean) {
                 if (!clear(b.p,aim,r,b.id)) return

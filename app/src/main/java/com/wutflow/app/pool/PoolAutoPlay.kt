@@ -62,11 +62,17 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
      * a permission to shoot. A failed action cannot score a later shot. */
     fun complete(shot:JSONObject):Boolean {
         val action=shot.optJSONObject("power_action") ?: return false
-        if (stage==Stage.TRACK && reference?.packed==true) {
+        if (stage==Stage.TRACK && (reference?.packed==true || search?.byPosition==true)) {
+            // A settled result can start a fresh positional search. Do not
+            // train numbered endpoints or infer pots from missing labels.
+            val target=search?.winner?.percent ?: settings.cap
             val measured=action.optDouble("measured_pct")
-            if (action.optString("status")!="MEASURED" || action.optInt("target_pct")!=settings.cap ||
-                !measured.isFinite() || abs(measured-settings.cap)>2 || measured>settings.cap ||
-                !shot.has("actual_results")) stop("ยืนยันแรงเปิดโต๊ะไม่ได้ • ตรวจโต๊ะอีกครั้ง")
+            val after=shot.optJSONObject("actual_results")?.optJSONArray("balls")
+            if (action.optString("status")!="MEASURED" || action.optInt("target_pct")!=target ||
+                !measured.isFinite() || abs(measured-target)>2 || measured>settings.cap ||
+                after==null) stop("ยืนยันแรงหรือผลช็อตไม่ได้ • ตรวจโต๊ะอีกครั้ง")
+            else if ((0 until after.length()).none { after.getJSONArray(it).getInt(0)==0 })
+                stop("รอวางลูกขาวแล้วกดเริ่มอีกครั้ง")
             nextShot()
             return false
         }
@@ -98,13 +104,17 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
 
     private fun same(before:Detection,d:Detection):Boolean {
         if (before.packed!=d.packed) return false
-        if (before.packed && before.balls.any { a -> d.balls.none { (a.center-it.center).length()<a.radius*.34 } })
-            return false
         if (before.balls.size!=d.balls.size || before.pockets.any { p->d.pockets.none { (it-p).length()<.018 } }) return false
         val a=before.table
         val b=d.table
         if (maxOf(abs(a.t-b.t),abs(a.l-b.l),abs(a.r-b.r),abs(a.b-b.b))>3) return false
-        return before.known.all { ball->d.known.any { ball.id==it.id && (ball.p-it.p).length()<ball.radius*.34 } }
+        val matched=BooleanArray(d.balls.size)
+        for (ball in before.balls) {
+            val i=matchingDisk(d,ball) ?: return false
+            if (matched[i]) return false
+            matched[i]=true
+        }
+        return true
     }
 
     fun frame(image:Pixels,s:LabScreen,at:Long,d:Detection?,idle:Boolean,stableFrame:Boolean,
@@ -163,10 +173,13 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         val problem=when {
             d.packed && settings.group!=LabGroup.OPEN -> "เลือกโต๊ะเปิดในตั้งค่าเล่นอัตโนมัติ"
             d.packed && opening==null -> "ยืนยันลูกเรียงสามเหลี่ยมไม่ได้"
+            opening!=null && d.ui.contact==null -> "รอแนวเปิดโต๊ะและวงเล็ง"
             PoolMouths.read(d.pockets)==null -> "ให้เห็นครบทั้ง 6 หลุม"
-            d.known.none { it.id==0 } -> "ให้เห็นลูกขาวชัด ๆ"
+            d.balls.count { it.number==0 && it.confidence>=.74 }!=1 -> "ให้เห็นลูกขาวชัด ๆ"
             d.countConflict -> "จำนวนลูกไม่ตรงกับราง • เปิดโต๊ะเต็มจอ"
-            opening==null && !d.ready -> "อ่านลูกได้ ${d.known.size}/${d.balls.size} • อย่าให้มีอะไรบังโต๊ะ"
+            d.balls.size !in 2..16 -> "รอให้เห็นลูกขาวและลูกเป้า"
+            d.balls.any { it.radius !in .014.. .04 || it.center.x !in 0.0..2.0 || it.center.y !in 0.0..1.0 } ->
+                "รอให้เห็นขอบลูกชัด ๆ"
             d.table.h<260 -> "ภาพโต๊ะเล็กเกินไป • เปิดเกมเต็มจอ"
             d.ui.spin==null || d.ui.spin.length()>1 -> "ให้เห็นปุ่มสปินขวาบน"
             opening!=null && d.ui.spin.length()>.10 -> "ตั้งสปินกลางก่อนเปิดโต๊ะ"
@@ -228,7 +241,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             optimizer.step()
             if (!optimizer.done) return null
             val winner=optimizer.winner ?: return abort(
-                "ไม่มีทางแทงที่ปลอดภัยที่แรงนี้ • ลองปรับแรงหรือตรวจกลุ่มลูก")
+                "ไม่มีทางแทงที่ปลอดภัยที่แรงนี้ • ลองปรับแรง")
             practice.select(winner.percent)
             first=at
             if ((winner.spin-spin).length()>.10) {
@@ -250,8 +263,9 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             stage=Stage.AIM
         }
         if ((spin-c.spin).length()>.10) return abort("สปินเปลี่ยน")
-        status="เล็งลูก ${c.route.ball} • ${c.percent}% • ${count+1}/${settings.limit}"
-        when (val next=aim.read(d,c.route)) {
+        status="เล็ง • บนโต๊ะ ${d.balls.size} ลูก • ${c.percent}%"
+        val target=optimizer.target(d,c) ?: return abort("ตำแหน่งลูกเป้าเปลี่ยน")
+        when (val next=aim.read(d,c.route.angle,target)) {
             AimStep.Abort -> return abort("ยืนยันมุมไม่ได้")
             AimStep.Wait -> return null
             is AimStep.Turn -> return offer(LabAction.Rotate(s,at,next.path))
@@ -259,11 +273,13 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         }
         val plan=practice.currentPlan() ?: return null
         if (plan.frame!==d || !PoolAutoStroke.valid(plan,s,c.percent,c.route.angle,at,settings)) return abort("แถบแรงไม่ตรง")
-        val forecast=optimizer.freeze(d,c)
-        if (!PoolUncertainty.safe(forecast,c.route,settings.group)) return abort("วิถีจริงก่อนแทงเสี่ยงฟาวล์")
-        val t=LabTrial(settings,c,plan,forecast,model,optimizer.speed(c.percent),expert.activeOutputs,memory.scored)
-        dataset.begin(t,image)
-        trial=t
+        val forecast=optimizer.freeze(d,c) ?: return abort("ตำแหน่งลูกเปลี่ยน")
+        if (!optimizer.safe(forecast,c)) return abort("วิถีจริงก่อนแทงเสี่ยงฟาวล์")
+        if (!optimizer.byPosition) {
+            val t=LabTrial(settings,c,plan,forecast,model,optimizer.speed(c.percent),expert.activeOutputs,memory.scored)
+            dataset.begin(t,image)
+            trial=t
+        }
         first=at
         stage=Stage.TRACK
         status="รอลูกหยุด • ${c.percent}% • ${count+1}/${settings.limit}"

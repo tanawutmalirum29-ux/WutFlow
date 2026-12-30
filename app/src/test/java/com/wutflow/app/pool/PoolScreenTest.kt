@@ -19,6 +19,23 @@ class PoolScreenTest {
         assertNull(PoolColour.solid(115,115,115,.04))
     }
 
+    @Test fun staticHandNeedsExposedIvoryAnOuterGloveAndADarkRim() {
+        val b=Bounds(80,80,880,480)
+        val f=Pixels(960,540,IntArray(960*540) { 0x2889b2 })
+        val cue=Reading(null,V(.5,.5),.03,.35)
+        fun patch(x:Int,y:Int,w:Int,h:Int,c:Int) {
+            for (row in y until y+h) f.rgb.fill(c,row*f.w+x,row*f.w+x+w)
+        }
+        patch(290,285,10,11,0xe1e7ee)
+        assertFalse(PoolVision.handOnCue(f,b,cue))
+        patch(270,275,7,11,0xf5e3bf)
+        assertFalse(PoolVision.handOnCue(f,b,cue))
+        patch(268,275,1,11,0x353c41)
+        assertTrue(PoolVision.handOnCue(f,b,cue))
+        patch(290,285,10,11,0x2889b2)
+        assertFalse(PoolVision.handOnCue(f,b,cue))
+    }
+
     @Test fun animatedDialogIsNotAGreenBall() {
         val w=800
         val h=450

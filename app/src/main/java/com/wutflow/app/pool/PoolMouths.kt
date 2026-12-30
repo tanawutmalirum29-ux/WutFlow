@@ -69,6 +69,12 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
         val tip=V(middle+if (left) -SIDE_WIDTH else SIDE_WIDTH,if (top) 0.0 else 1.0)
         if (outward<=0.0) return tip
         if (abs(dir.x)<=outward) return null
+        // A near-parallel roll can brush the lip without entering the
+        // opening. If even the full gap allows less than 1/6 radius of
+        // penetration, use the straight cushion normal. A tiny error in
+        // the fitted centre must not turn a graze into a cross-table bank.
+        val depth=if (top) p.y else 1-p.y
+        if (depth>=r*5/6 && 2*SIDE_WIDTH*outward<abs(dir.x)*r/6) return null
         val offset=tip-p
         // The first intersection lies on the cloth side of this lip.
         if (abs(offset.x)*outward>abs(offset.y)*abs(dir.x) ||

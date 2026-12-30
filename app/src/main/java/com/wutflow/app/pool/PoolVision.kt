@@ -11,7 +11,8 @@ internal data class Bounds(val l: Int, val t: Int, val r: Int, val b: Int) {
     val h get() = b-t
     fun point(x: Double, y: Double) = V(2*(x-l)/w,(y-t)/h)
 }
-internal data class Reading(val number: Int?, val center: V, val radius: Double, val confidence: Double)
+internal data class Reading(val number: Int?, val center: V, val radius: Double, val confidence: Double,
+                            val darkDisk:Boolean=false)
 internal data class Indicators(
     val cueAngle: Double? = null, val aimAngle: Double? = null, val contact: V? = null,
     val power: Double? = null, val spin: V? = null, val meter: Bounds? = null,
@@ -23,7 +24,7 @@ internal data class Indicators(
 internal data class WhiteContact(val target:Int,val centre:V,val cueExit:V?,val objectExit:V?)
 internal data class Detection(
     val table: Bounds, val pockets: List<V>, val balls: List<Reading>, val ui: Indicators,
-    val surround:PoolSurround=PoolSurround()
+    val surround:PoolSurround=PoolSurround(),val positionsOnly:Boolean=false
 ) {
     val known get() = balls.mapNotNull { b -> b.number?.let { Ball(it,b.center,b.radius) } }
     val confidence = balls.minOfOrNull { it.confidence } ?: 0.0
@@ -323,7 +324,7 @@ internal object PoolVision {
             return distances
         }
     }
-    fun detect(f: Pixels,audit:FrameAudit,scratch:Scratch=Scratch()): Detection? {
+    fun detect(f: Pixels,audit:FrameAudit,scratch:Scratch=Scratch(),positionsOnly:Boolean=false): Detection? {
         if (f.w<200 || f.h<100 || f.w>4096 || f.h>4096) return audit.reject(FrameIssue.SIZE)
         if (resultPanel(f)) return audit.reject(FrameIssue.OVERLAY)
         val hist = IntArray(4096)
@@ -493,7 +494,7 @@ internal object PoolVision {
                 !pale -> min(radius,h*.031)
                 else -> radius
             }
-            val colour=classify(f,x,y,sampleRadius,p,h,rim,glossy,surface) ?: continue
+            val colour=classify(f,x,y,sampleRadius,p,h,rim,glossy,surface,positionsOnly) ?: continue
             if (glossy && (colour.number==null || colour.number==0) && caption(f,x,y,h)) continue
             val reading=if (h<190) colour.copy(radius=(radius/h).coerceIn(.014,.04)) else colour
             if (reading.number==0 && radius/h<.0215) balls+=reading.copy(number=null,confidence=.35)
@@ -513,12 +514,23 @@ internal object PoolVision {
         }
         val surround=if (!pale) PoolSurround.read(f,box) else PoolSurround()
         val recessed=glossy && recessedWells
-        if (recessed && surround.tray==0 && balls.size in 3..15) {
-            val cue=balls.singleOrNull { it.number==0 && it.center.x<1 }
+        if (recessed && surround.tray==0 && balls.size in 3..16 &&
+            (balls.size<16 || balls.none { it.number==0 })) {
+            val cue=balls.singleOrNull { it.center.x<1 && (it.number==0 ||
+                it.number==null && handOnCue(f,box,it)) }
             if (cue!=null && balls.all { it===cue || it.center.x in 1.44..1.78 && it.center.y in .34.. .66 }) {
                 openingDisks(f,box,surface)?.let { pack ->
+                    // A stationary hand hint covers part of the cue. Require the
+                    // real shaft, ring and rack before accepting that outline.
+                    val white=if (cue.number==0) cue else {
+                        val candidate=cue.copy(number=0,confidence=.80)
+                        val ui=indicators(f,box,candidate,null,surface)
+                        if (ui.placing || ui.cueAngle==null || ui.aimAngle==null || ui.contact==null ||
+                            abs(Math.IEEEremainder(ui.aimAngle-ui.cueAngle,360.0))>2.0) return@let
+                        candidate
+                    }
                     balls.clear()
-                    balls.add(cue)
+                    balls.add(white)
                     balls.addAll(pack)
                 }
             }
@@ -553,7 +565,8 @@ internal object PoolVision {
             lipDisk(f,box,balls,false,surface) else null
         if (lip!=null) balls+=lip
         // Duplicate identities are ambiguous even when both outlines are good.
-        val unique=balls.map { b ->
+        val unique=if (positionsOnly) balls.map { if (it.number==null || it.number==0) it else it.copy(number=null) }
+        else balls.map { b ->
             if (b.number!=null && balls.count { it.number==b.number }>1)
                 b.copy(number=null,confidence=.35) else b
         }
@@ -572,7 +585,7 @@ internal object PoolVision {
             overlap!=null -> ui.copy(aimAngle=null,cueAngle=null,contact=null,guide=null)
             else -> ui.copy(guide=guide)
         }
-        return Detection(box,holes,unique,measured,surround).also(audit::observed).also { scratch.mark(4) }
+        return Detection(box,holes,unique,measured,surround,positionsOnly).also(audit::observed).also { scratch.mark(4) }
     }
 
     /** Touching disks have no cloth between them. Use the lattice only
@@ -650,6 +663,29 @@ internal object PoolVision {
 
     private fun ivory(c:Int)=low(c)>152 && red(c)-blue(c) in 8..64 &&
         red(c)>=green(c)-5 && green(c)>blue(c)+3
+
+    // The static placement hint leaves the left ivory crescent visible
+    // and a pale glove extending diagonally past the rim. A drag halo or
+    // an ordinary guide through a striped disk must not establish a cue.
+    internal fun handOnCue(f:Pixels,b:Bounds,ball:Reading):Boolean {
+        if (ball.radius !in .025.. .034) return false
+        val x=(b.l+ball.center.x*b.w/2).roundToInt()
+        val y=(b.t+ball.center.y*b.h).roundToInt()
+        val r=ball.radius*b.h
+        val pad=ceil(r*2).toInt()
+        if (r<7 || x-pad<b.l || x+pad>=b.r || y-pad<b.t || y+pad>=b.b) return false
+        var crescent=0
+        var glove=0
+        var rim=0
+        fun at(u:Double,v:Double)=f[x+(r*u).roundToInt(),y+(r*v).roundToInt()]
+        for (i in 0..4) for (j in 0..4) {
+            if (ivory(at(-.77+i*.105,-.39+j*.195))) crescent++
+            val c=at(.91+i*.14,.52+j*.135)
+            if (low(c)>142 && high(c)-low(c)<49 && red(c)<=blue(c)+6) glove++
+        }
+        for (i in -4..4) if (high(at(-1.02,i*.09))<145) rim++
+        return crescent>=10 && glove>=14 && rim>=4
+    }
 
     /** A cyan marker touching the cue rim can erase the distance peak.
      * Search only for the last missing disk. Require two ivory rings,
@@ -973,7 +1009,7 @@ internal object PoolVision {
         return min(left,right)>=count*.05
     }
 
-    private fun classify(f: Pixels,x: Int,y: Int,r: Double,p: V,h: Int,rim: Int,glossy:Boolean,surface:Cloth): Reading? {
+    private fun classify(f: Pixels,x: Int,y: Int,r: Double,p: V,h: Int,rim: Int,glossy:Boolean,surface:Cloth,positionsOnly:Boolean): Reading? {
         var count=0
         var whites=0
         var blacks=0
@@ -1022,6 +1058,9 @@ internal object PoolVision {
                 cyanPixels in 1..(count*.23).toInt() && n-cyanPixels<count*.08 -> 0
             glossy && fraction>.55 && ivory>count*.42 && blacks<count*.10 &&
                 edge>.16 && crossedIvory(f,x,y,r) -> 0
+            // Play uses one cue and physical obstacles. Skip all object
+            // palette and stripe decisions, including duplicate-number tests.
+            positionsOnly -> null
             blacks>count*.52 && n<count*.1 -> 8
             // A centre biased toward the blue shadow can include felt.
             // Require a separate dark core and limit non-felt chroma.
@@ -1051,7 +1090,8 @@ internal object PoolVision {
                 else scores[0].first + if (stripe) 8 else 0
             }
         }
-        return Reading(number,p,(r/h).coerceIn(.014,.04),if (number==null) .35 else min(.98,.61+rim*.014))
+        return Reading(number,p,(r/h).coerceIn(.014,.04),if (number==null) .35 else min(.98,.61+rim*.014),
+            darkDisk=positionsOnly && number==null && blacks>count*.38 && n<count*.18)
     }
 
     // The exposed yellow-to-red slot on both sides of the tip provides a

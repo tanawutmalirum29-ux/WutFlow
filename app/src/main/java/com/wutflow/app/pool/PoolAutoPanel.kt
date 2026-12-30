@@ -32,7 +32,8 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
 
     private fun settings()=LabSettings(
         mode=LabMode.entries.getOrNull(prefs.getInt("lab-mode",0)) ?: LabMode.PLAY,
-        group=LabGroup.entries.getOrNull(prefs.getInt("lab-group",0)) ?: LabGroup.OPEN,
+        group=if (prefs.getInt("lab-mode",0)==LabMode.PLAY.ordinal) LabGroup.OPEN
+            else LabGroup.entries.getOrNull(prefs.getInt("lab-group",0)) ?: LabGroup.OPEN,
         cap=prefs.getInt("lab-cap",75).coerceIn(1,100),
         fixed=prefs.getBoolean("lab-fixed",false),
         limit=prefs.getInt("lab-limit",10).coerceIn(1,100),
@@ -179,7 +180,7 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
             LabMode.LAB -> "เน้นทดสอบช็อตที่ยังมีข้อมูลน้อยหรือทำนายพลาดบ่อย"
             LabMode.HYBRID -> "เน้นลงหลุม สลับทดลองตามสัดส่วนที่กำหนด"
         })
-        add(ui.button("เป้าหมาย • ${group.title}  ›",OverlayPanelViews.SURFACE) {
+        if (mode!=LabMode.PLAY) add(ui.button("เป้าหมาย • ${group.title}  ›",OverlayPanelViews.SURFACE) {
             prefs.edit { putInt("lab-group",(group.ordinal+1)%LabGroup.entries.size) }
             redraw()
         })

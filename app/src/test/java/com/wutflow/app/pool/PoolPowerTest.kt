@@ -38,6 +38,18 @@ class PoolPowerTest {
         for (bad in listOf(0,101)) assertTrue(runCatching { PowerGate(bad) }.isFailure)
     }
 
+    @Test fun automaticCeilingLeavesRoomForTheMeasuredTipOffset() {
+        val gate=PowerGate(75,75)
+        val plan=(1..4).map { i ->
+            gate.check(frame,idle,i*145L,i*145L,1024,576,1280,720,PowerHistory())
+        }.last()!!
+        assertEquals(75,plan.target)
+        assertEquals(328.75,plan.spanPx,.01)
+        assertEquals(239,plan.endY-plan.y)
+        assertTrue(plan.adjusted)
+        assertTrue((plan.endY-plan.y)/plan.spanPx*100+2.1<=75)
+    }
+
     @Test fun movingMissingAmbiguousOrRepositionedControlCannotArm() {
         val gate=PowerGate(50)
         var time=0L

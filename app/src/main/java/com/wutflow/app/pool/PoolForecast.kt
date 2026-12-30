@@ -50,12 +50,12 @@ internal class PoolForecast private constructor(
     companion object {
         /** Only use a painted first contact when saving the aligned
          * frame. Alternative candidates have no observed guide yet. */
-        fun lab(d:Detection,model:Model,shot:Shot,speed:Double?,expert:PoolExpertModel,aligned:Boolean):Trace {
-            require(d.ready && !d.packed)
+        fun lab(d:Detection,balls:List<Ball>,model:Model,shot:Shot,speed:Double?,expert:PoolExpertModel,aligned:Boolean):Trace {
+            require(balls.size==d.balls.size && !d.packed)
             val contact=if (aligned) d.ui.guide?.let { g ->
-                d.balls.getOrNull(g.target)?.number?.let { FirstWhiteContact(it,g.centre,g.cueExit,g.objectExit) }
+                balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) }
             } else null
-            return PoolPhysics.play(d.known,shot,model.k,holes=d.pockets,white=contact,
+            return PoolPhysics.play(balls,shot,model.k,holes=d.pockets,white=contact,
                 previewSpeed=speed,expert=expert)
         }
 

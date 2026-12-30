@@ -183,6 +183,56 @@ class PoolAutoPlayTest {
         assertTrue(saved.isEmpty())
     }
 
+    @Test fun unnumberedTargetsStayMatchedThroughReorderingAndAnotherShot() {
+        val d=frame.copy(positionsOnly=true,balls=listOf(frame.balls[0],
+            frame.balls[1].copy(number=null,confidence=.35)))
+        assertFalse(d.ready)
+        assertEquals(FrameIssue.OK,FrameAudit().apply { observed(d) }.issue)
+        repeat(2) {
+            val action=(0..59).firstNotNullOfOrNull { i ->
+                step(if (i%2==0) d else d.copy(balls=d.balls.reversed()))
+            } as LabAction.Shoot
+            assertTrue(lab.claim(action,time))
+            lab.delivered(true,time)
+            val power=action.plan.target
+            val record=JSONObject().put("failed_cases","uncertain")
+                .put("power_action",JSONObject().put("target_pct",power)
+                    .put("measured_pct",power).put("status","MEASURED"))
+                .put("actual_results",PoolData.detection(d,1024,576))
+            assertFalse(lab.complete(record))
+            assertFalse(record.has("lab"))
+            assertEquals(it==0,lab.running)
+        }
+        assertTrue(saved.isEmpty())
+        assertEquals(0,memory.trials)
+    }
+
+    @Test fun unnumberedObstaclesBlockAndMotionRevokesThePlan() {
+        val white=frame.balls.first()
+        val objectBall=frame.balls.last().copy(number=null,confidence=.35)
+        val blocker=objectBall.copy(center=V(1.0,.52),darkDisk=true)
+        val blocked=frame.copy(positionsOnly=true,balls=listOf(white,objectBall,blocker))
+        val bodies=blocked.balls.mapIndexed { i,b -> Ball(i,b.center,b.radius) }
+        val open=PoolShotPlanner.routes(bodies,blocked.pockets,LabGroup.OPEN,setOf(2))
+        assertTrue(open.none { it.ball==2 || it.pocket==1 && !it.bank })
+        val d=blocked.copy(balls=blocked.balls.dropLast(1))
+        repeat(4) { assertNull(step(d)) }
+        assertEquals("SEARCH",lab.stageName)
+        assertNull(step(d.copy(balls=listOf(white,objectBall.copy(center=V(1.0,.30))))))
+        assertFalse(lab.running)
+    }
+
+    @Test fun countAndCueRemainRequiredWhenAllObjectsAreAnonymous() {
+        val disk=frame.balls.last().copy(number=null,confidence=.35)
+        val d=frame.copy(positionsOnly=true,balls=listOf(frame.balls.first(),disk))
+        repeat(8) { assertNull(step(d.copy(surround=PoolSurround(tray=0)))) }
+        assertTrue(lab.label.contains("จำนวน"))
+        repeat(8) { assertNull(step(d.copy(balls=listOf(disk)))) }
+        assertTrue(lab.label.contains("ลูกขาว"))
+        repeat(8) { assertNull(step(d.copy(ui=d.ui.copy(placing=true)))) }
+        assertEquals("WAIT",lab.stageName)
+    }
+
     @Test fun groupsBlockersAndEarlyEight() {
         assertEquals(270.0,route.angle,1e-6)
         assertTrue(PoolShotPlanner.routes(frame.known,frame.pockets,LabGroup.STRIPE).isEmpty())
