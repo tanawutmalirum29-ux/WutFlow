@@ -11,6 +11,9 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private var forecast:PoolForecast?=null
     private var drawnMs=0L
     private var leadMs=0L
+    private val workspace=PoolVision.Scratch()
+    private val tracks=PoolTracks()
+    private var contacts=PoolContacts()
     private val meter=PullMeter()
     private val pockets=PocketHistory()
     private var motion:CueMotion?=null
@@ -34,81 +37,100 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private var record: JSONObject?=null
     private var lastPixels: Pixels?=null
     private var cached: Detection?=null
+    private var cachedAudit=FrameAudit()
     var audit=FrameAudit()
         private set
     private var retries=0
     var evaluations=0
         private set
 
-    fun feed(f: Pixels,ms: Long,wall: Long): JSONObject? {
+    fun feed(f: Pixels,ms: Long,wall: Long,blank:Boolean=false): JSONObject? {
         val prev=lastPixels
         // Exact pixel equality, not an integer hash collision. This single
         // in-memory frame dies with the observation session.
-        val raw=if (prev?.w==f.w && prev.h==f.h && f.rgb.contentEquals(prev.rgb)) cached
-            else {
-                audit=FrameAudit()
-                PoolVision.detect(f,audit).also { cached=it; lastPixels=f; evaluations++ }
+        val raw=when {
+            blank -> { audit=FrameAudit().apply { issue=FrameIssue.BLANK }; null }
+            prev?.w==f.w && prev.h==f.h && f.rgb.contentEquals(prev.rgb) -> {
+                audit=cachedAudit
+                cached
             }
+            else -> {
+                audit=FrameAudit()
+                PoolVision.detect(f,audit,workspace).also { cached=it; cachedAudit=audit; lastPixels=f; evaluations++ }
+            }
+        }
+        return observe(raw,ms,wall,f.w,f.h)
+    }
+
+    internal fun observe(raw:Detection?,ms:Long,wall:Long,width:Int,height:Int):JSONObject? {
         val dt=ms-lastMs
         val prior=last
-        if (prior==null || raw==null || dt !in 1..2000 || !sameTable(prior.table,raw.table)) {
+        val same=prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
+        if (!same) tracks.reset()
+        // A visible table with no readable disks is also a gap. Keep
+        // the previous matches privately, never draw them on this frame.
+        val measured=if (raw==null || raw.balls.isEmpty()) raw else tracks.update(raw,ms,moving)
+        latest=measured
+        if (measured!=null) audit.observed(measured)
+        if (!same || measured==null || measured.balls.isEmpty()) {
             meter.reset()
             pockets.reset()
             draft=null
         }
-        val d=if (raw==null || moving) raw else meter.measure(raw,ms)
-        latest=d
-        // Four or five measured pockets still support cue motion. The
-        // complete-table gate remains mandatory for scoring and pots.
-        if (d==null || d.known.isEmpty()) {
-            meter.reset()
-            previousStable=null
-            // Show measured outlines, including uncertain identities, but
-            // never use a partial rack to infer a pot or train the model.
-            confirmed=d
+        if (measured==null || measured.balls.isEmpty()) {
+            confirmed=measured
             stable=0
             retries++
-            status=if (d==null) "หลักฐานไม่พอ • ${audit.issue.label} • กำลังตรวจเพิ่ม"
-                else "อ่านได้ ${d.known.size}/${d.balls.size} ลูก • กำลังตรวจเพิ่ม"
+            status="หลักฐานไม่พอ • ${audit.issue.label} • กำลังตรวจเพิ่ม"
             if (moving) {
                 lost=true
+                contacts.gap()
                 motion?.point((ms-firstMs).toInt(),null,false)
             }
-            if (retries>=3) {
+            if (!same || retries>=3) {
+                tracks.reset()
                 last=null
                 previousStable=null
                 return finish(true)
             }
             return null
         }
+        val gap=retries>0
         retries=0
-        val previousPocket=pockets.observe(d,ms)
         val oldMs=lastMs
         lastMs=ms
-        last=d
-        if (prior==null || dt !in 1..2000 || !sameTable(prior.table,d.table)) {
+        if (!same) {
             stable=0
             confirmed=null
             previousStable=null
             status="กำลังยืนยันโต๊ะ"
+            last=meter.measure(measured,ms)
+            latest=last
+            pockets.observe(measured,ms)
             return finish(true)
         }
-        fun reliable(frame: Detection)=frame.known.filter { ball ->
-            frame.balls.any { it.number==ball.id && it.confidence>=.74 }
+        fun reliable(frame: Detection)=frame.balls.mapNotNull { b ->
+            b.number?.takeIf { b.confidence>=.74 }?.let { Ball(it,b.center,b.radius) }
         }.associateBy { it.id }
         val before=reliable(prior)
-        val current=reliable(d)
-        val uncertain=!prior.ready || !d.ready
-        val movementThreshold=maxOf(.005,2.1/d.table.h)
-        val changed=current.any { (id,b) -> before[id]?.let { (it.p-b.p).length()>movementThreshold }==true } ||
-            (!uncertain && current.keys!=before.keys)
-        stable=if (changed) 0 else stable+1
-        confirmed=if (stable>=2 || moving) d else null
+        val current=reliable(measured)
+        val uncertain=!prior.ready || !measured.ready
+        val movementThreshold=maxOf(.006,2.7/measured.table.h)
+        val changed=tracks.moved || (!uncertain && current.keys!=before.keys)
+        // Never let the first moving frame replace the pre-release draw.
+        val d=if (moving || changed) measured else meter.measure(measured,ms)
+        latest=d
+        last=d
+        val previousPocket=pockets.observe(d,ms)
+        stable=if (changed || gap || tracks.incomplete || prior.balls.size!=d.balls.size) 0 else stable+1
+        confirmed=if (stable>=2 || moving || current.isEmpty()) d else null
         if (!moving && changed && previousStable!=null) {
             moving=true
             firstMs=oldMs
             val draw=meter.release(ms,before[0]?.p,current[0]?.p)
             val start=draw ?: requireNotNull(previousStable)
+            lost=gap || !start.ready
+            if (!gap && prior.ready) contacts.observe(0,before,prior.pockets,prior.table.h)
             val pull=draw?.ui?.pull
             if (pull!=null) {
                 motion=CueMotion(pull,requireNotNull(before[0]).p)
@@ -117,10 +139,12 @@ internal class PoolTracker(private val app: String, private val model: Model,
             }
             draft=null
             meter.reset()
-            record=PoolData.base(app,model,"observation",f.w,f.h,wall-dt)
-                .put("observations",PoolData.detection(start,f.w,f.h))
+            record=PoolData.base(app,model,"observation",width,height,wall-dt)
+                .put("observations",PoolData.detection(start,width,height))
             for (b in reliable(start).values) trace.put(Sample(0,b.id,b.p,V.ZERO).json())
-            if (trace.length()==0) { moving=false; record=null; return null }
+            // Anonymous disks still move. Keep tracking them for the
+            // screen trace without inventing ids for a numbered trajectory.
+            if (trace.length()==0) record=null
         }
         if (!moving && stable>=2) {
             previousStable=d
@@ -136,6 +160,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             }
         }
         status=when {
+            moving && uncertain -> "กำลังติดตาม • ระบุได้ ${current.size}/${d.balls.size} ลูก • ${audit.issue.label}"
             uncertain -> "${audit.issue.label} • ระบุได้ ${current.size}/${d.balls.size} ลูก"
             moving -> "กำลังติดตาม • ${d.balls.size} ลูก"
             stable>=2 -> "หยุดนิ่ง • ${d.balls.size} ลูก"
@@ -151,11 +176,18 @@ internal class PoolTracker(private val app: String, private val model: Model,
             }
             return null
         }
+        if (!gap && !tracks.incomplete && d.pockets.size==6) {
+            val visible=current.filterValues { b ->
+                d.balls.none { it.number==null && (it.center-b.p).length()<b.radius*4 }
+            }
+            contacts.observe((ms-firstMs).toInt(),visible,d.pockets,d.table.h)
+        }
+        else contacts.gap()
         val cue=current[0]
-        val clear=cue!=null && d.balls.none { it.number!=0 && (it.center-cue.p).length()<3*cue.radius } &&
+        val clear=cue!=null && !gap && d.balls.none { it.number!=0 && (it.center-cue.p).length()<3*cue.radius } &&
             current.none { (id,b) -> id!=0 && before[id]?.let { (it.p-b.p).length()>movementThreshold }==true }
         motion?.point((ms-firstMs).toInt(),cue?.p,clear)
-        if (uncertain || forecast?.frame?.ready==false || current.keys.any { it !in before } || dt>500) lost=true
+        if (gap || tracks.incomplete || uncertain || forecast?.frame?.ready==false || current.keys.any { it !in before }) lost=true
         for ((id,b) in before) if (id !in current) {
             if (!uncertain && d.pockets.any { (it-b.p).length()<=b.radius*2.6 }) misses[id]=1
             else lost=true
@@ -166,15 +198,45 @@ internal class PoolTracker(private val app: String, private val model: Model,
         }
         for ((id,b) in current) {
             val a=before[id] ?: continue
+            if (gap) continue
             val velocity=(b.p-a.p)*(1000.0/dt)
             trace.put(Sample((ms-firstMs).toInt(),id,b.p,velocity).json())
         }
         if (stable>=3 || ms-firstMs>25000 || trace.length()>2000) {
-            record?.put("actual_results",PoolData.detection(d,f.w,f.h))
+            record?.put("actual_results",PoolData.detection(d,width,height))
             previousStable=if (stable>=3) d else null
             return finish(stable<3)
         }
         return null
+    }
+
+    fun focus(finished:JSONObject?=null):PoolFocus? {
+        val frame=latest ?: return null
+        if (finished!=null || moving || stable<2) return null
+        return draft?.takeIf { it.frame==frame }?.focus ?: PoolFocus.direction(frame)
+    }
+
+    /** Snapshot at capture time. Plans belong to stationary frames only.
+     * The shot UUID links the later, separately queued observation. */
+    fun decision(us:Long,finished:JSONObject?,focus:PoolFocus?=focus(finished)):JSONObject {
+        val current=latest
+        val plan=draft?.takeIf { !moving && it.frame==current && stable>=2 }
+        val state=when {
+            current==null || current.balls.isEmpty() -> "RETRY"
+            finished!=null -> if (finished.has("actual_results")) "END" else "INTERRUPTED"
+            moving -> "TRACK"
+            stable<2 -> "CONFIRM"
+            plan!=null -> "FORECAST"
+            (current.ui.pull ?: 0.0)<.035 -> "WAIT_PULL"
+            calibration()?.launch(requireNotNull(current.ui.pull))==null -> "CALIBRATE"
+            current.pockets.size<6 -> "CHECK_POCKETS"
+            else -> "CHECK_AIM"
+        }
+        return JSONObject().put("state",state).put("scan_us",us).put("stable",stable)
+            .put("tracks",JSONArray(if (current==null || current.balls.isEmpty()) emptyList<Int>() else tracks.keys))
+            .put("shot_id",(finished ?: record)?.getString("id"))
+            .put("focus",focus?.json())
+            .put("plan",plan?.json(0)?.apply { remove("lead_ms") })
     }
 
     private fun sameTable(a: Bounds,b: Bounds): Boolean {
@@ -195,6 +257,8 @@ internal class PoolTracker(private val app: String, private val model: Model,
                 if (complete) last?.let { prediction.compare(shot,it,potted) }
             }
         }
+        if (contacts.result().length()>0) record?.put("observed_contacts",contacts.result())
+        contacts=PoolContacts()
         forecast=null
         motion=null
         val out=record?.put("trajectories",trace)?.put("potted",JSONArray(if (complete) potted.toList() else emptyList<Int>()))

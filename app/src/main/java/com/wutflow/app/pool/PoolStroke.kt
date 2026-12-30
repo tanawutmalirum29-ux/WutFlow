@@ -51,8 +51,7 @@ internal class PullMeter {
         val at=anchor ?: return null
         if (frame==null || ms-drawnAt !in 1..350 || before==null || after==null ||
             (at-before).length()>.012 || (after-before).length()<.005) return null
-        val direction=frame.ui.aimAngle ?: frame.ui.cueAngle
-        if (direction!=null && abs(((after-before).degrees()-direction+540)%360-180)>18) return null
+        // Direction disagreement is a forecast error, not a reason to discard the prediction.
         return frame
     }
 }
@@ -66,7 +65,7 @@ internal class CueMotion(private val pull:Double, start:V) {
     private var speed:Double?=null
     private var drag:Double?=null
     private var lastDirection:V?=null
-    private var firstMovingAt=0
+    private val straight=mutableListOf<Pair<Int,V>>()
     private var continuous=true
     private var samples=0
     private var unobstructed=true
@@ -77,15 +76,12 @@ internal class CueMotion(private val pull:Double, start:V) {
         if (rate>10) continuous=false
         unobstructed=unobstructed && clear
         val direction=(pos-last).unit()
-        if (samples==0) firstMovingAt=ms
         if (lastDirection?.let { (direction dot it)<.985 }==true || ms-elapsed>200 || step<=.005)
             unobstructed=false
         if (samples==1 && unobstructed) speed=rate
-        // The velocities are centred on two adjacent sampling intervals.
-        // Only use slowing straight-line travel, before any contact or stop.
-        if (samples==2 && unobstructed) speed?.let {
-            val loss=(it-rate)*2000/(ms-firstMovingAt)
-            if (loss>.05 && loss<=10) drag=loss
+        if (unobstructed && straight.size<10) {
+            straight+=ms to pos
+            if (straight.size>=5) drag=deceleration()
         }
         lastDirection=direction
         if (step>.004) travel+=step
@@ -93,6 +89,35 @@ internal class CueMotion(private val pull:Double, start:V) {
         elapsed=ms
         last=pos
     }
+    // Fit distance = v*t - drag*t²/2 to post-release samples only.
+    // Short adjacent differences amplify a single compressed pixel.
+    private fun deceleration():Double? {
+        val (start,origin)=straight.first()
+        if (straight.last().first-start<300) return null
+        val axis=(straight.last().second-origin).unit()
+        var tt=0.0
+        var t3=0.0
+        var t4=0.0
+        var tx=0.0
+        var ttx=0.0
+        for ((ms,p) in straight) {
+            val t=(ms-start)/1000.0
+            val x=(p-origin) dot axis
+            tt+=t*t; t3+=t*t*t; t4+=t*t*t*t
+            tx+=t*x; ttx+=t*t*x
+        }
+        val det=tt*t4-t3*t3
+        if (det<=1e-10) return null
+        val v=(t4*tx-t3*ttx)/det
+        val loss=2*(t3*tx-tt*ttx)/det
+        if (loss !in .05..10.0 || v !in .0..10.0) return null
+        for ((ms,p) in straight) {
+            val t=(ms-start)/1000.0
+            if (v<loss*t || (p-origin-axis*((v-loss*t/2)*t)).length()>.012) return null
+        }
+        return loss
+    }
+
     fun result(complete:Boolean):JSONObject {
         val out=JSONObject().put("pull",pull.rounded()).put("samples",samples)
         if (complete && continuous && samples>=3) {

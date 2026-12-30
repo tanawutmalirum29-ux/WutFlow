@@ -1,0 +1,51 @@
+package com.wutflow.app.pool
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.DataInputStream
+import java.nio.ByteBuffer
+
+/** Offline JVM entry point. Feed the exact same decoded BGRA frames to either
+ * revision. Input timestamps, never labels or recorded detections, drive WP. */
+fun main(args:Array<String>) {
+    val input=DataInputStream(System.`in`.buffered())
+    for (path in args) {
+        val trace=JSONObject(File(path).readText())
+        val event=trace.getJSONArray("events").getJSONObject(0)
+        val clip=event.getJSONObject("data")
+        require(trace.getJSONObject("settings").getString("game_id")=="pool" &&
+            event.getString("type")=="pool_screen" && clip.getString("source")=="screen")
+        val resolution=clip.getJSONArray("resolution")
+        val w=resolution.getInt(0)
+        val h=resolution.getInt(1)
+        val bytes=ByteArray(w*h*4)
+        val rgb=ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+        val frames=clip.getJSONArray("frames")
+        val history=PullHistory()
+        val tracker=PoolTracker(clip.getString("app_version"),parseModel(clip.getJSONObject("model_versions"))) { history }
+        val rows=JSONArray()
+        val shots=JSONArray()
+        for (i in 0 until frames.length()) {
+            input.readFully(bytes)
+            val pixels=IntArray(w*h)
+            rgb.rewind()
+            rgb.get(pixels)
+            val f=Pixels(w,h,pixels)
+            val ms=frames.getJSONArray(i).getLong(0)
+            val wall=clip.getLong("time_ms")+ms
+            val begin=System.nanoTime()
+            val shot=tracker.feed(f,ms,wall)
+            val elapsed=System.nanoTime()-begin
+            rows.put(JSONArray().put(ms).put(tracker.latest?.let { PoolData.detection(it,w,h) } ?: JSONObject.NULL)
+                .put(tracker.audit.issue.name).put(elapsed).put(tracker.moving))
+            if (shot!=null) {
+                shots.put(shot)
+                shot.optJSONObject("stroke")?.takeIf { it.optBoolean("cue_continuous") }?.let(history::accept)
+            }
+        }
+        tracker.finish(true)?.let { shots.put(it) }
+        println(JSONObject().put("id",File(path).nameWithoutExtension).put("rows",rows).put("shots",shots))
+    }
+    check(input.read()==-1)
+}

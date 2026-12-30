@@ -78,6 +78,7 @@ internal data class PoolSurround(
                 }
                 if (centre<0 || score<32) return null
                 var count=0
+                var space=false
                 for (index in 0 until 15) {
                     val y=bottom-(2*radius*index).roundToInt()
                     var ink=0
@@ -92,9 +93,14 @@ internal data class PoolSurround(
                         if (bright(c)<24) black++
                     }
                     when {
-                        ink>=12 || black>=16 && ink>=2 -> count++
-                        dark>=17 && black<14 -> return count
-                        else -> return null
+                        ink>=12 || black>=16 && ink>=2 -> {
+                            // A ball travelling down the channel above a gap
+                            // is not evidence of a settled stack.
+                            if (space) return null
+                            count++
+                        }
+                        dark>=17 && black<14 -> space=true
+                        !space -> return null
                     }
                 }
                 return count

@@ -164,6 +164,72 @@ class PoolTrainingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(trace(dict(row,failed_cases='uncertain')))
 
+    def test_continuous_clip_decisions_keep_frame_alignment_and_pre_shot_values(self):
+        frame = observation()['observations']
+        frame.update(pull=.5, aim_deg=18)
+        plan = dict(angle_deg=18, speed=1.2, samples=4, end=[[0, .5, .4, .03]],
+                    potted=[], first_rail=[])
+        decision = dict(state='FORECAST', scan_us=815, stable=3, tracks=[4], plan=plan)
+        item = dict(id=str(uuid.uuid4()), source='screen', time_ms=1200, app_version='0.14.4',
+                    resolution=[1024, 576], model_versions=pool.BASELINE, encode_ms=105,
+                    frames=[[0, frame], [67, None]], usable=False, failed_cases='uncertain',
+                    session_id=str(uuid.uuid4()), part=0, session_ms=0, first_frame=0,
+                    diagnostics=[['OK', 63, 1, None], ['DETECTOR', 0, 0, None]],
+                    decisions=[decision, None])
+        capture = trace(item)
+        capture['events'][0]['type'] = 'pool_screen'
+        check(capture)
+        for bad in [[decision], [dict(decision, tracks=[]), None],
+                    [dict(decision, plan=dict(plan, lead_ms=90)), None],
+                    [dict(decision, state='TRACK'), None], [dict(decision, note='free text'), None]]:
+            item['decisions'] = bad
+            with self.assertRaises(ValueError):
+                check(capture)
+
+    def test_focus_geometry_and_explicit_review_stay_separate_from_forecasts(self):
+        frame = observation()['observations']
+        frame.update(aim_deg=0)
+        frame['balls'].append([-1, .6, .4, .03, .35])
+        focus = dict(basis='AIM', end='BALL', path=[[.3,.4],[.57,.4]], target_index=1, touch=[.585,.4])
+        decision = dict(state='WAIT_PULL', scan_us=850, stable=4, tracks=[4,8], focus=focus)
+        mark = dict(frame=3, kind='TARGET', point=[.6,.4])
+        item = dict(id=str(uuid.uuid4()), source='screen', time_ms=2400, app_version='0.14.4',
+                    resolution=[1024,576], model_versions=pool.BASELINE, encode_ms=80,
+                    frames=[[0,frame]], usable=False, failed_cases='uncertain',
+                    session_id=str(uuid.uuid4()), part=1, session_ms=1200, first_frame=10,
+                    diagnostics=[['IDENTITY',63,2,None]], decisions=[decision], focus_review=mark)
+        capture = trace(item)
+        capture['events'][0]['type']='pool_screen'
+        (self.folder/'1.json').write_text(json.dumps(capture))
+        report=pool.process(self.folder, self.out, pool.BASELINE, '1.2.0')
+        result=json.loads((self.out/'observations'/(item['id']+'.json')).read_text())
+        self.assertEqual(0, report['usable'])
+        self.assertEqual(0, report['screen_forecasts'])
+        self.assertEqual([decision], result['decisions'])
+        self.assertEqual(mark, result['focus_review'])
+        for bad in [dict(mark,frame=10),dict(mark,kind='MATCH'),dict(mark,point=[2,1]),dict(mark,note='bad')]:
+            item['focus_review']=bad
+            with self.assertRaises(ValueError):
+                check(capture)
+        item['focus_review']=dict(frame=1,kind='MATCH')
+        check(capture)
+        for bad in [dict(focus,basis='PLAN'),dict(focus,target_index=0),dict(focus,target_index=2),
+                    dict(focus,path=[[0,0],[1,1]]),dict(focus,number=2)]:
+            decision['focus']=bad
+            with self.assertRaises(ValueError):
+                check(capture)
+        decision.update(focus=focus,state='TRACK')
+        with self.assertRaises(ValueError):
+            check(capture)
+
+    def test_measured_contacts_require_matching_track_samples(self):
+        row = observation()
+        row["trajectories"] += [[80, 0, .04, .4, -1, 0], [80, 8, .07, .4, 0, 0]]
+        check(trace(dict(row, observed_contacts=[[80, 1, 0, 0], [80, 0, 0, 8]])))
+        for event in [[80, 0, 0, 0], [80, 1, 0, 4], [80, 0, 0, 3], [79, 1, 0, 0], [80, 2, 0, 1]]:
+            with self.assertRaises(ValueError):
+                check(trace(dict(row, observed_contacts=[event])))
+
     def test_conflicting_uuid_stops_before_export(self):
         row = observation()
         for i in range(2):

@@ -1,0 +1,110 @@
+package com.wutflow.app.pool
+
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+/** A diagnostic of the current heading. No alternative angles, target selection
+ * or inputs. All indices address that exact frame, including anonymous balls. */
+internal data class PoolFocus(
+    val basis:String, val end:String, val path:List<V>, val target:Int?=null, val touch:V?=null
+) {
+    fun json():JSONObject=JSONObject().put("basis",basis).put("end",end)
+        .put("path",JSONArray(path.map { it.xy() })).put("target_index",target)
+        .put("touch",touch?.xy())
+
+    companion object {
+        /** Only the part of the frozen physics forecast before the first
+         * interaction. The surface contact differs from the cue centre. */
+        fun fromTrace(balls:List<Ball>,trace:Trace):PoolFocus {
+            val event=trace.events.firstOrNull { it.id==0 || it.kind==Impact.BALL && it.other==0 }
+            val points=trace.path.filter { it.id==0 && (event==null || it.ms<=event.ms) }
+            // Retain curvature and both endpoints, with bounded trace cost.
+            val steps=minOf(8,points.lastIndex).coerceAtLeast(1)
+            val line=(0..steps).map { points[it*points.lastIndex/steps].p }
+            val index=if (event?.kind==Impact.BALL) {
+                val other=if (event.id==0) event.other else event.id
+                balls.indexOfFirst { it.id==other }.takeIf { it>=0 }
+            } else null
+            return PoolFocus("PLAN",event?.kind?.name ?: "STOP",line,index,event?.contact)
+        }
+
+        /** Straight projection of the measured direction, without any
+         * assumption about speed or whether the cue reaches the endpoint. */
+        fun direction(d:Detection):PoolFocus? {
+            val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return null
+            val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
+            val v=V.direction(angle)
+            val p=cue.center
+            val r=cue.radius
+            fun edge(x:Double,dx:Double,limit:Double)=when {
+                dx>1e-8 -> (limit-r-x)/dx
+                dx< -1e-8 -> (r-x)/dx
+                else -> Double.POSITIVE_INFINITY
+            }
+            val boundary=minOf(edge(p.x,v.x,2.0),edge(p.y,v.y,1.0))
+            if (!boundary.isFinite() || boundary<=0) return null
+            val tolerance=maxOf(.004,2.0/d.table.h)
+            var nearest=boundary
+            var index:Int?=null
+            var uncertain=Double.POSITIVE_INFINITY
+            for ((i,b) in d.balls.withIndex()) {
+                if (b===cue) continue
+                val delta=b.center-p
+                val forward=delta dot v
+                if (forward<=0) continue
+                val side=abs(delta dot v.normal())
+                val radius=r+b.radius
+                if (side>radius+tolerance) continue
+                val distance=(forward-sqrt(maxOf(0.0,radius*radius-side*side))).coerceAtLeast(0.0)
+                if (distance>boundary+tolerance) continue
+                if (side>=radius-tolerance || abs(distance-nearest)<=tolerance)
+                    uncertain=minOf(uncertain,distance)
+                if (distance<nearest) { nearest=distance; index=i }
+            }
+            val basis=if (d.ui.aimAngle!=null) "AIM" else "CUE"
+            if (uncertain<=nearest+tolerance || nearest<=tolerance)
+                return PoolFocus(basis,"UNCERTAIN",listOf(p,p+v*minOf(uncertain,nearest)))
+            val centre=p+v*nearest
+            val target=index?.let { d.balls[it] }
+            val touch=target?.let { centre+(it.center-centre).unit()*r }
+            return PoolFocus(basis,if (target==null) "LIMIT" else "BALL",listOf(p,centre),index,touch)
+        }
+    }
+}
+
+/** Immutable samples retained only within the active session. The UI never
+ * draws into the capture. A short-lived candidate bridges meter release. */
+internal data class FocusFrame(val pixels:Pixels,val detection:Detection,val focus:PoolFocus?,
+                               val index:Long,val ms:Long)
+
+internal class FocusHistory {
+    var current:FocusFrame?=null
+        private set
+    var before:FocusFrame?=null
+        private set
+    private var candidate:FocusFrame?=null
+    private var running=false
+
+    fun update(frame:FocusFrame?,moving:Boolean) {
+        current=frame
+        if (moving && !running) {
+            before=candidate?.takeIf { frame!=null && frame.ms-it.ms in 1..350 &&
+                frame.pixels.w==it.pixels.w && frame.pixels.h==it.pixels.h &&
+                sameTable(frame.detection.table,it.detection.table) }
+        }
+        running=moving
+        if (frame==null || moving || frame.focus!=null) candidate=frame?.takeIf { !moving && it.focus!=null }
+        else if (candidate?.let { frame.ms-it.ms>350 }==true) candidate=null
+    }
+
+    private fun sameTable(a:Bounds,b:Bounds):Boolean {
+        val drift=maxOf(3,a.h/120)
+        return abs(a.l-b.l)<=drift && abs(a.t-b.t)<=drift &&
+            abs(a.r-b.r)<=drift && abs(a.b-b.b)<=drift
+    }
+
+    fun pause() { candidate=null; running=false }
+    fun reset() { current=null; before=null; pause() }
+}

@@ -229,7 +229,9 @@ def process(folder, output, old, version):
             frame_issues.update(audit[0] for audit in row.get('diagnostics', []))
             write(output/'observations'/(key+'.json'), dict(time_ms=row['time_ms'], frames=row['frames'],
                   resolution=row['resolution'], usable=False, session_id=row.get('session_id'),
-                  part=row.get('part'), diagnostics=row.get('diagnostics'), encode_ms=row['encode_ms']))
+                  part=row.get('part'), diagnostics=row.get('diagnostics'), encode_ms=row['encode_ms'],
+                  first_frame=row.get('first_frame'), session_ms=row.get('session_ms'),
+                  decisions=row.get('decisions'), focus_review=row.get('focus_review')))
             write(output/'model_versions'/(key+'.json'), row['model_versions'])
             continue
         if 'forecast' in row:

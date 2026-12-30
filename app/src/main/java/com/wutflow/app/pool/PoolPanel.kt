@@ -18,7 +18,7 @@ import com.wutflow.app.OverlayPanelViews
 import com.wutflow.app.ScreenCaptureService
 import org.json.JSONObject
 
-/** One owner per MediaProjection grant, with at most one outstanding bitmap. */
+/** One owner per MediaProjection grant, with a bounded capture queue. */
 internal class PoolObserver(
     private val context:Context,
     private val store: PoolStore,
@@ -26,6 +26,7 @@ internal class PoolObserver(
     private val update: (Detection?,String)->Unit
 ) {
     private val main=Handler(Looper.getMainLooper())
+    val images=FocusHistory()
     private var tracker: PoolTracker?=null
     private var clips=if (share) PoolScreenClip(context,store) else null
     private var history:PullHistory?=null
@@ -52,6 +53,7 @@ internal class PoolObserver(
     fun receive(frame: Bitmap,stamp: Long,blank:Boolean=false,next: (Long)->Unit) {
         // Already handed-off samples must drain before the close task.
         if (closed) { frame.recycle(); return }
+        val capturedAt=System.currentTimeMillis()
         GameSession.poolWorker.execute {
             val result=runCatching {
                 val w=frame.width
@@ -59,11 +61,12 @@ internal class PoolObserver(
                 val pixels=IntArray(w*h)
                 frame.getPixels(pixels,0,w,0,0,w,h)
                 val image=Pixels(w,h,pixels)
-                val wall=System.currentTimeMillis()
+                val wall=capturedAt
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model()) { history }.also { tracker=it }
                 var item:JSONObject?=null
+                val begin=System.nanoTime()
                 val audit=try {
-                    item=t.feed(image,stamp,wall)
+                    item=t.feed(image,stamp,wall,blank)
                     t.audit
                 } catch (e:Exception) {
                     // The clip belongs to the capture session, even when
@@ -73,7 +76,10 @@ internal class PoolObserver(
                 }
                 val d=if (blank || tracker==null) null else t.latest
                 val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
-                clips?.append(image,stamp,wall,d,evidence)
+                val us=(System.nanoTime()-begin)/1000L
+                val focus=tracker?.focus(item)
+                clips?.append(image,stamp,wall,d,evidence,tracker?.decision(us,item,focus))
+                val sample=d?.let { FocusFrame(image,it,focus,captured,stamp) }
                 captured++
                 if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
                 item?.let(::save)
@@ -81,17 +87,20 @@ internal class PoolObserver(
                 val estimate=d?.ui?.pull?.let { stats.estimate(it) }
                 val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable" else null
                 val detail=if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
-                Triple(d,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),t.moving)
+                Triple(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),t.moving)
             }
             frame.recycle()
             main.post {
                 if (closed) return@post
-                result.fold({ (d,status,moving) ->
+                result.fold({ (sample,status,moving) ->
+                    images.update(sample,moving)
+                    val d=sample?.detection
                     observationStatus=status
                     update(d,status)
                     next(when {
+                        moving -> 35L
                         d==null -> 200L
-                        moving || d.ui.meter!=null -> 35L
+                        d.ui.meter!=null -> 35L
                         !d.ready -> 175L
                         // Allow for compositor refresh and detection inside the
                         // 500 ms continuity window even on a still table.
@@ -105,9 +114,17 @@ internal class PoolObserver(
         }
     }
 
-    fun flush() {
+    fun mark(frame:Long,kind:String,point:V?) {
         if (!share || closed) return
+        GameSession.poolWorker.execute { clips?.mark(frame,kind,point) }
+    }
+
+    fun flush() {
+        if (closed) return
+        images.pause()
         GameSession.poolWorker.execute {
+            runCatching { tracker?.finish(true)?.let(::save) }
+            tracker=null
             runCatching { clips?.close() }.onFailure {
                 runCatching { store.transfer("ปิดคลิปไม่สำเร็จ • ตรวจพื้นที่ว่างและตัวเข้ารหัส",-1) }
             }
@@ -117,6 +134,7 @@ internal class PoolObserver(
     fun close() {
         if (closed) return
         closed=true
+        images.reset()
         GameSession.poolWorker.execute {
             runCatching { tracker?.finish(true)?.let(::save) }
             runCatching { clips?.close() }.onFailure {
@@ -194,6 +212,19 @@ internal class PoolPanel(
     private var page=Page.HOME
     private var sharePractice=false
     private var monitor:TextView?=null
+    private var mini:FocusMini?=null
+    private var reviewing:FocusFrame?=null
+
+    fun reviewWindow(resume:()->Unit):View? {
+        val frame=reviewing ?: return null
+        val owner=observer ?: return null
+        fun leave() { reviewing=null; redraw() }
+        fun read() { reviewing=null; resume() }
+        return focusReview(context,ui,frame,owner.share,::leave,::read) { kind,point ->
+            owner.mark(frame.index,kind,point)
+            read()
+        }
+    }
     private var transferLabel:TextView?=null
     private var compact="กำลังรอโต๊ะ"
     private var origin=""
@@ -211,9 +242,22 @@ internal class PoolPanel(
             }
         }
     }
-    fun bindMonitor(label:TextView) {
+    fun bindMonitor(label:TextView):View {
         monitor=label
         label.text=compact
+        if (!prefs.getBoolean("focus-mini",true)) return label
+        // Keep the existing input and drag target across the whole strip.
+        val dp=context.resources.displayMetrics.density
+        label.setPadding((46*dp).toInt(),0,(4*dp).toInt(),0)
+        return android.widget.FrameLayout(context).apply {
+            addView(label,android.widget.FrameLayout.LayoutParams(-1,-1))
+            val preview=FocusMini(context)
+            mini=preview
+            addView(preview,android.widget.FrameLayout.LayoutParams((38*dp).toInt(),(19*dp).toInt(),
+                android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START).apply {
+                marginStart=(5*dp).toInt()
+            })
+        }
     }
     private var training=false
     private var iteration=0
@@ -390,6 +434,8 @@ internal class PoolPanel(
             val pull=d?.ui?.pull?.let { " • ดึง ${(it*100).toInt()}%" }.orEmpty()
             val tray=d?.surround?.tray?.let { " ราง $it" }.orEmpty()
             val counts=if (d==null) "กำลังหาโต๊ะ" else "บนโต๊ะ ${d.balls.size}$tray • หลุม ${d.pockets.size}/6"
+            val sample=observer?.images?.current
+            mini?.update(sample)
             val line="$mode • $counts$pull"
             if (compact!=line) { compact=line; monitor?.text=line }
             message(line+"\n"+text)
@@ -398,6 +444,7 @@ internal class PoolPanel(
         requestCapture()
     }
     fun endObservation(reason: String) {
+        reviewing=null
         observer?.close()
         observer=null
         message(reason)
@@ -406,6 +453,8 @@ internal class PoolPanel(
     fun detach() {
         statusLabel=null
         monitor=null
+        mini?.update(null)
+        mini=null
         transferLabel=null
         main.removeCallbacks(poll)
     }
@@ -419,6 +468,7 @@ internal class PoolPanel(
         detach()
         latest=null
         detection=null
+        reviewing=null
         GameSession.poolWorker.execute { store.close() }
     }
 
@@ -448,15 +498,24 @@ internal class PoolPanel(
                         else -> show(Page.CONSENT)
                     }
                 }
+                observer?.let { owner ->
+                    fun inspect(frame:FocusFrame?) {
+                        if (frame==null) message("ไม่มีภาพโต๊ะที่อ่านได้ • ย่อแผงเพื่อรับภาพใหม่")
+                        else { reviewing=frame; redraw() }
+                    }
+                    action("ตรวจเส้นบนภาพล่าสุด") { inspect(owner.images.current) }
+                    action("ตรวจภาพก่อนลูกเคลื่อน") { inspect(owner.images.before) }
+                }
                 action("สนามฝึก",observer==null) { show(Page.PRACTICE) }
                 action("ผลการเรียนรู้") { show(Page.RESULTS) }
                 action("ตั้งค่า") { show(Page.MODEL) }
             }
             Page.CONSENT -> {
-                note("ส่งทั้งจอแบบไม่มีเสียง รวมภาพที่อ่านไม่ได้และการแจ้งเตือน พร้อม JSON ไป Cloudflare R2 ส่วนตัว WutFlow ของผู้พัฒนา เฉพาะครั้งนี้")
+                note("ส่งคลิปเต็มจอต่อเนื่องแบบไม่มีเสียง รวมภาพที่อ่านไม่ได้และการแจ้งเตือน พร้อมเวลา ผลคำนวณและการตัดสินใจของ WP ใน JSON ไป Cloudflare R2 ส่วนตัว WutFlow ของผู้พัฒนา เฉพาะครั้งนี้")
                 action("เริ่มและส่งทั้งหมด",accent=true) { observe(true) }
                 action("สังเกตในเครื่อง") { observe(false) }
                 note("ในเครื่องจะไม่ส่งคลิป • ย่อแผงเพื่ออ่าน ขยายเพื่อพัก หยุดก่อนออกจากเกม")
+                note("แนวในแถบ WP • ฟ้าอ่านมุม ทองคาดจากแรง • แตะแถบเพื่อตรวจเส้นบนภาพพัก")
             }
             Page.PRACTICE -> {
                 fun start(share:Boolean) {
@@ -549,6 +608,11 @@ internal class PoolPanel(
             }
             Page.MODEL -> {
                 note("WP $version • CPU • รุ่นทางการ $official • ตั้งค่าแยกจาก WF")
+                val showMini=prefs.getBoolean("focus-mini",true)
+                action(if (showMini) "ซ่อนแนวในแถบ WP" else "แสดงแนวในแถบ WP") {
+                    prefs.edit().putBoolean("focus-mini",!showMini).apply()
+                    redraw()
+                }
                 note(updateStatus)
                 val idle=!training && observer==null
                 if(!idle)note("หยุดฝึกหรือหยุดสังเกตก่อนอัปเดต")

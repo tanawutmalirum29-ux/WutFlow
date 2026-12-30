@@ -83,11 +83,52 @@ function report(r) {
     num(c.old_error,0,10); num(c.new_error,0,10);
   }
 }
+function forecast(f,frame,stationary,uncertain) {
+  fields(f,'angle_deg speed samples end potted first_rail'+(stationary?'':' lead_ms'),'drag previous_pocket first_hit');
+  if ('previous_pocket' in f) {
+    check(frame.holes.length===5 && uncertain);
+    point(f.previous_pocket);
+  }
+  int(f.samples,3,2147483647); if (!stationary) int(f.lead_ms,1,350);
+  num(f.angle_deg,0,360); num(f.speed,0,10); optional(f,'drag',0,10);
+  check(f.angle_deg===(frame.aim_deg ?? frame.cue_deg));
+  positions(f.end); potted(f.potted);
+  const known=new Set(frame.balls.filter(b=>b[0]>=0 && b[4]>=.74).map(b=>b[0]));
+  if ('first_hit' in f) { int(f.first_hit,1,15); check(known.has(f.first_hit)); }
+  check(f.end.some(b=>b[0]===0) && f.end.every(b=>known.has(b[0])) && f.potted.every(n=>known.has(n)));
+  array(f.first_rail,0,16).forEach(r=>{array(r,2); check(known.has(r[0])); int(r[1],0,3);});
+}
+// The focus belongs to the same stationary frame. Its target is a
+// zero-based outline index, never an inferred number or a global track ID.
+function focus(f,frame,decision) {
+  fields(f,'basis end path','target_index touch');
+  check(frame && decision.stable>=2 && !['RETRY','TRACK','CONFIRM','INTERRUPTED'].includes(decision.state));
+  check(['PLAN','AIM','CUE'].includes(f.basis) && (f.basis==='PLAN')===('plan' in decision));
+  if (f.basis==='PLAN') check(['BALL','CUSHION','POCKET','STOP'].includes(f.end));
+  else {
+    check(['BALL','LIMIT','UNCERTAIN'].includes(f.end));
+    check(f.basis==='AIM' ? 'aim_deg' in frame : !('aim_deg' in frame) && 'cue_deg' in frame);
+  }
+  const cue=frame.balls.filter(b=>b[0]===0 && b[4]>=.74);
+  check(cue.length===1);
+  array(f.path,2,f.basis==='PLAN'?9:2).forEach(point);
+  check(f.path[0][0]===cue[0][1] && f.path[0][1]===cue[0][2]);
+  check(('target_index' in f)===(f.end==='BALL'));
+  if (f.end==='BALL') {
+    int(f.target_index,0,frame.balls.length-1);
+    check(frame.balls[f.target_index][0]!==0 && 'touch' in f);
+    if (decision.plan && 'first_hit' in decision.plan)
+      check(frame.balls[f.target_index][0]===decision.plan.first_hit);
+  }
+  check(('touch' in f)===['BALL','CUSHION','POCKET'].includes(f.end));
+  if ('touch' in f) point(f.touch);
+}
+
 function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
     fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
-           'diagnostics session_id part');
+           'diagnostics session_id part session_ms first_frame decisions focus_review');
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
     let t=-1;
@@ -106,6 +147,40 @@ function record(o) {
         if (box!==null) array(box,4).forEach((v,j)=>int(v,0,o.resolution[j%2]));
       });
     }
+    if ('decisions' in o || 'session_ms' in o || 'first_frame' in o || 'focus_review' in o) {
+      check('diagnostics' in o);
+      int(o.session_ms,0,Number.MAX_SAFE_INTEGER);
+      int(o.first_frame,0,Number.MAX_SAFE_INTEGER);
+      if (o.part===0) check(o.session_ms===0 && o.first_frame===0);
+      if ('focus_review' in o) {
+        const r=o.focus_review;
+        fields(r,'frame kind','point');
+        check(o.part>0);
+        int(r.frame,0,o.first_frame-1);
+        check(['MATCH','CUE','TARGET','POINT'].includes(r.kind));
+        check(('point' in r)===(r.kind!=='MATCH'));
+        if ('point' in r) numbers(r.point,2);
+      }
+      const states=new Set(['RETRY','END','INTERRUPTED','TRACK','CONFIRM','FORECAST',
+                            'WAIT_PULL','CALIBRATE','CHECK_POCKETS','CHECK_AIM']);
+      array(o.decisions,o.frames.length).forEach((d,i)=>{
+        if (d===null) return;
+        fields(d,'state scan_us stable tracks','shot_id plan focus');
+        check(states.has(d.state));
+        int(d.scan_us,0,Number.MAX_SAFE_INTEGER);
+        int(d.stable,0,2147483647);
+        const frame=o.frames[i][1];
+        array(d.tracks,frame?.balls.length ?? 0).forEach(key=>int(key,0,2147483647));
+        check(new Set(d.tracks).size===d.tracks.length);
+        if ('shot_id' in d) check(typeof d.shot_id==='string' && uuid.test(d.shot_id));
+        check(('plan' in d)===(d.state==='FORECAST'));
+        if ('plan' in d) {
+          check(d.stable>=2 && frame?.pull>=.035 && !('shot_id' in d));
+          forecast(d.plan,frame,true,true);
+        }
+        if ('focus' in d) focus(d.focus,frame,d);
+      });
+    }
     for (const frame of o.frames) {
       const [ms,d]=array(frame,2);
       int(ms,t+1,Number.MAX_SAFE_INTEGER);
@@ -114,7 +189,7 @@ function record(o) {
       if (d!==null) observed(d);
     }
   } else if (o.source==='observation') {
-    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch');
+    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts');
     if (Object.hasOwn(o,'stroke')) {
       const s=o.stroke;
       fields(s,'pull samples','speed travel cue_continuous drag');
@@ -129,18 +204,7 @@ function record(o) {
     if ('forecast' in o) {
       check('stroke' in o && o.stroke.pull>=.035);
       const f=o.forecast;
-      fields(f,'angle_deg speed samples lead_ms end potted first_rail','drag previous_pocket');
-      if ('previous_pocket' in f) {
-        check(o.observations.holes.length===5 && o.failed_cases==='uncertain');
-        point(f.previous_pocket);
-      }
-      int(f.samples,3,2147483647); int(f.lead_ms,1,350);
-      num(f.angle_deg,0,360); num(f.speed,0,10); optional(f,'drag',0,10);
-      check(f.angle_deg===(o.observations.aim_deg ?? o.observations.cue_deg));
-      positions(f.end); potted(f.potted);
-      const known=new Set(o.observations.balls.filter(b=>b[0]>=0 && b[4]>=.74).map(b=>b[0]));
-      check(f.end.some(b=>b[0]===0) && f.end.every(b=>known.has(b[0])) && f.potted.every(n=>known.has(n)));
-      array(f.first_rail,0,16).forEach(r=>{array(r,2); check(known.has(r[0])); int(r[1],0,3);});
+      forecast(f,o.observations,false,o.failed_cases==='uncertain');
     }
     if ('endpoint_errors' in o || 'pot_mismatch' in o) {
       check('forecast' in o && 'actual_results' in o && o.failed_cases==='none');
@@ -151,6 +215,16 @@ function record(o) {
     observed(o.observations);
     if (Object.hasOwn(o,'actual_results')) observed(o.actual_results);
     path(o.trajectories); potted(o.potted);
+    if ('observed_contacts' in o) {
+      const seen=new Set(o.trajectories.map(([ms,id])=>ms*16+id));
+      let last=0;
+      array(o.observed_contacts,1,64).forEach(e=>{
+        const [ms,kind,id,other]=array(e,4);
+        int(ms,last,60000); last=ms;
+        int(kind,0,1); int(id,0,15); int(other,0,kind===0?15:3);
+        check(seen.has(ms*16+id) && (kind!==0 || (other!==id && seen.has(ms*16+other))));
+      });
+    }
   } else {
     check(o.source==='simulator');
     fields(o,base+' stage bin table holes hits expected screenshots errors passed','training_reports review_of');

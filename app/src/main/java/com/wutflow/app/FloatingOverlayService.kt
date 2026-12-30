@@ -665,6 +665,19 @@ class FloatingOverlayService : Service() {
             mountWindow(live.root,layout,null)
             return
         }
+        if (pool && expanded) {
+            val review=wp?.reviewWindow { expanded=false; showOverlay() }
+            if (review!=null) {
+                val layout=WindowManager.LayoutParams(screenWidth,screenHeight,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT).apply {
+                    gravity=Gravity.CENTER
+                    title="WutFlow WP review"
+                }
+                mountWindow(review,layout,null)
+                return
+            }
+        }
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
         val bubble = if (pool) 48 else if (harvest != null) listOf(72, 80, 88)[scale] else listOf(48, 56, 64)[scale]
         val watching=pool && wp?.observer!=null
@@ -754,7 +767,7 @@ class FloatingOverlayService : Service() {
             }
             addView(stop, FrameLayout.LayoutParams(dp(34), dp(23), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin=dp(4) })
         }
-        return button(if (pool) "WP" else "W", ink) {
+        val bubble=button(if (pool) "WP" else "W", ink) {
             expanded = true
             menu.dismissEditor()
             showOverlay()
@@ -770,10 +783,10 @@ class FloatingOverlayService : Service() {
                 textSize=11f
                 setAutoSizeTextTypeUniformWithConfiguration(8,12,1,android.util.TypedValue.COMPLEX_UNIT_SP)
                 background=ui.shape(ink,12,OverlayPanelViews.ACCENT)
-                wp?.bindMonitor(this)
             }
             dragHandle(this)
         }
+        return if (pool && wp?.observer!=null) wp?.bindMonitor(bubble) ?: bubble else bubble
     }
 
     private fun stopHarvest(reason: String) {
