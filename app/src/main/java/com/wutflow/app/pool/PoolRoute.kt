@@ -100,7 +100,13 @@ internal class RouteHistory {
         running=true
         last=ms
         val match=d.balls.getOrNull(keys.indexOfFirst { it==key })
-        if (match==null || match.number==0 || number!=null && match.number!=null && match.number!=number) {
+        // The aiming guide can cover the white rim before release. A
+        // stationary, mutually matched disk changing from solid to its
+        // stripe partner is an uncertain identity, not a new trajectory.
+        val id=match?.number
+        if (match!=null && actual.size==1 && (match.center-actual.first()).length()<match.radius*.4 &&
+            id!=null && number?.let { abs(it-id)==8 }==true) number=null
+        if (match==null || id==0 || number!=null && id!=null && id!=number) {
             reset()
             return null
         }

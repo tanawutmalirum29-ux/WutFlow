@@ -68,6 +68,31 @@ class PoolRouteTest {
         assertNull(step(1100))
     }
 
+    @Test fun rememberedPathIsTiedToTheExactReleaseAndReusesTheOriginalImage() {
+        val h=RouteHistory()
+        val review=FocusHistory()
+        val d=table(0.0,target)
+        val f=focus(d)
+        val pixels=Pixels(800,400,IntArray(800*400))
+        fun step(ms:Long,t:Reading,moving:Boolean) {
+            val current=d.copy(balls=listOf(cue,t))
+            val aim=if (moving) null else f
+            val guide=h.update(current,800,400,ms,aim,listOf(0,1),moving)
+            review.update(FocusFrame(pixels,current,aim,ms,ms,guide),moving)
+        }
+        step(0,target,false)
+        step(80,target.copy(number=13),true)
+        step(160,ball(.92,.5,13),true)
+        step(240,ball(1.1,.5,13),true)
+        step(320,ball(1.1,.5,13),false)
+        val stored=requireNotNull(review.before)
+        assertSame(pixels,stored.pixels)
+        assertSame(f.route,stored.guide?.route)
+        assertEquals(listOf(target.center,V(.92,.5),V(1.1,.5)),stored.guide?.measured)
+        review.reset()
+        assertNull(review.before)
+    }
+
     @Test fun guideSuppressionPreservesOriginalForReplayAndLeavesOtherPixelsAlone() {
         val route=requireNotNull(focus(table(0.0,target)).route)
         val d=RouteDrawing(box,800,400,route)

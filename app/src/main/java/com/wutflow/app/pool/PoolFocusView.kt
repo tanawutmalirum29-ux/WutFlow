@@ -165,6 +165,9 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
                         }
                         pen.pathEffect=null
                     }
+                    sample.guide?.measured?.zipWithNext { a,b ->
+                        stroke(GuideInk.OBSERVED) { canvas.drawLine(x(a),y(a),x(b),y(b),pen) }
+                    }
                     focus.touch?.let { cross(it,predicted) }
                     d.ui.contact?.let { cross(it,measured) }
                 }
@@ -210,7 +213,7 @@ internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,s
         gravity=Gravity.CENTER
         textSize=12f
         setTextColor(OverlayPanelViews.GOLD)
-        text="ฟ้า = ลูกขาว   ทอง = จุดชน   ชมพู = วิถีลูกเป้า (เส้นประบอกทิศ)"
+        text="ทอง = จุดชน   ชมพู = วิถีคาด (ประบอกทิศ)   เขียว = ตำแหน่งที่ตามได้"
     }
     val toolbar=LinearLayout(context).apply { orientation=LinearLayout.HORIZONTAL }
     content.addView(status)

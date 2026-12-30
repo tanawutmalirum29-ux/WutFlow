@@ -100,6 +100,14 @@ internal class FocusHistory {
                 frame.pixels.w==it.pixels.w && frame.pixels.h==it.pixels.h &&
                 sameTable(frame.detection.table,it.detection.table) }
         }
+        val observed=frame?.guide
+        val frozen=before
+        if (moving && frozen!=null && observed!=null && observed.measured.size>1 &&
+            observed.route===frozen.focus?.route) {
+            // Keep the same pre-shot pixels. New measured points must come
+            // from the exact prediction frozen at release.
+            before=frozen.copy(guide=observed)
+        }
         running=moving
         if (frame==null || moving || frame.focus!=null) candidate=frame?.takeIf { !moving && it.focus!=null }
         else if (candidate?.let { frame.ms-it.ms>350 }==true) candidate=null

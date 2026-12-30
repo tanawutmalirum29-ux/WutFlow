@@ -39,8 +39,8 @@ def load(receipt):
     return record
 
 
-def replay(paths, records, classpath):
-    command = ['java', '-cp', classpath, 'com.wutflow.app.pool.PoolReplayReviewKt',
+def replay(paths, records, classpath, continuous=False):
+    command = ['java', *(['-Dwp.replay.session=true'] if continuous else []), '-cp', classpath, 'com.wutflow.app.pool.PoolReplayReviewKt',
                *(str(p.with_suffix('.json')) for p in paths)]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as runner:
         for p, record in zip(paths, records):
@@ -55,6 +55,44 @@ def replay(paths, records, classpath):
         runner.stdin.close()
         if runner.wait():
             raise RuntimeError('JVM failed')
+
+
+def route_errors(rows, labels, radius=7):
+    """Manual [target_x, target_y, later_x, later_y] in original pixels.
+    Only use the first unobstructed leg. No points from the output overlay.
+    """
+    missing = set(labels)
+    counts = Counter()
+    deviations = []
+    for row in rows:
+        ms = str(row[0])
+        if ms not in missing:
+            continue
+        missing.remove(ms)
+        x, y, u, v = labels[ms]
+        if not all(math.isfinite(n) for n in (x, y, u, v)) or math.hypot(u-x, v-y) < 4 * radius:
+            raise ValueError('short or invalid object displacement')
+        counts['labelled'] += 1
+        if len(row) < 8 or not row[7] or not row[1]:
+            counts['abstained'] += 1
+            continue
+        l, t, r, b = row[1]['table']
+        points = [(l+a*(r-l), t+c*(b-t)) for a, c in row[7]['path']]
+        px, py = points[0]
+        if math.hypot(x-px, y-py) > radius:
+            counts['wrong_target'] += 1
+            continue
+        end = next(((a, c) for a, c in points[1:] if math.hypot(a-px, c-py) > 2), None)
+        if not end:
+            counts['abstained'] += 1
+            continue
+        expected = math.atan2(v-y, u-x)
+        predicted = math.atan2(end[1]-py, end[0]-px)
+        deviations.append(abs(math.degrees(math.remainder(predicted-expected, math.tau))))
+    if missing:
+        raise ValueError('route labels without a matching timestamp')
+    return dict(counts, compared=len(deviations), angle_error_deg=deviations,
+                mean_angle_deg=statistics.mean(deviations) if deviations else None)
 
 
 def score(rows, labels, radius=7):
@@ -160,11 +198,12 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--classpath', required=True)
     parser.add_argument('--split', choices=('development', 'train', 'validation', 'test'), required=True)
+    parser.add_argument('--session', action='store_true', help='require consecutive parts in one split and preserve track history')
     args = parser.parse_args()
     paths = select(args.folder, args.split)
     records = [load(p) for p in paths]
     args.output.mkdir(mode=0o700, exist_ok=False)
-    for i, result in enumerate(replay(paths, records, args.classpath)):
+    for i, result in enumerate(replay(paths, records, args.classpath, args.session)):
         p, rec = paths[i], records[i]
         rows = result['rows']
         result['counts'] = Counter(row[2] for row in rows)
@@ -177,6 +216,9 @@ def main():
                 if values:
                     result['stage_ms'][stage] = dict(n=len(values), p50=statistics.median(values),
                                                      p95=values[math.ceil(.95*len(values))-1])
+        directions = p.with_suffix('.routes')
+        if directions.exists():
+            result['routes'] = route_errors(pixels(rows, rec['resolution']), json.loads(directions.read_text()))
         labels = p.with_suffix('.labels')
         if labels.exists():
             result['metrics'] = score(pixels(rows, rec['resolution']), json.loads(labels.read_text()))
