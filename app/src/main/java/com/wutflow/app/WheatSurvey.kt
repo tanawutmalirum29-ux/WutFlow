@@ -110,6 +110,16 @@ internal object WheatSurvey {
         return verifyLocal(f,mask,field)
     }
 
+    // Audit only: a physical plot can be seen without authorizing a route.
+    // Leave unresolved cells unknown, never infer maturity or a seed species.
+    fun auditTiles(f:HarvestFrame,mask:ScanBox?,field:VisibleWheatField):List<WheatTile> =
+        field.points.map{p->
+            if(!VisibleWheatVision.inside(f,p,field.tileW,field.tileH,mask))WheatTile.UNKNOWN
+            else tile(f,p,field.tileW,field.tileH,true).let{
+                if(it==WheatTile.UNKNOWN && PlantingVision.foliage(f,p,field.tileW,field.tileH))WheatTile.GREEN else it
+            }
+        }
+
     fun verifyLocal(f:HarvestFrame,mask:ScanBox?,field:VisibleWheatField):WheatObservation? {
         val sowing=when {
             VisibleWheatVision.empty(f,field,mask)==field.tileCount -> true
