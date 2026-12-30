@@ -30,6 +30,21 @@ class ReleaseTests(unittest.TestCase):
             base_min=json.loads((old/"manifest.json").read_text())["min_app_version_code"]
             pointer.write_bytes(encode({"schema":base_schema,"version":base,"min_app_version_code":base_min}))
             self.assertFalse(prepare(root))
+            if data.get("layout_only"):
+                candidate=root/"tools/ai-candidates"/version/"layout.json"
+                original=candidate.read_bytes()
+                no_change=json.loads((old/"layout.json").read_text())
+                no_change["version"]=version
+                candidate.write_bytes(encode(no_change))
+                with self.assertRaisesRegex(ValueError,"must change geometry"):
+                    prepare(root)
+                candidate.write_bytes(original)
+                correction=root/"tools/ai-release-request.json"
+                original_request=correction.read_bytes()
+                correction.write_bytes(encode(dict(data,reviewed=["invalid.wfai"])))
+                with self.assertRaisesRegex(ValueError,"layout-only cannot modify"):
+                    prepare(root)
+                correction.write_bytes(original_request)
             if data.get("remove_reviewed_ids"):
                 correction=root/"tools/ai-release-request.json"
                 original=correction.read_bytes()
@@ -58,6 +73,9 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual({p.name:p.read_bytes() for p in old.iterdir()},old_files)
             self.assertEqual((dest/"embeddings.bin").read_bytes(),(old/"embeddings.bin").read_bytes())
             self.assertEqual(load(dest/"reviewed.wfai")[0],load(old/"reviewed.wfai")[0])
+            if data.get("layout_only"):
+                self.assertEqual((dest/"reviewed.wfai").read_bytes(),(old/"reviewed.wfai").read_bytes())
+                self.assertEqual((dest/"labels.json").read_bytes(),(old/"labels.json").read_bytes())
             removed=set(data.get("remove_reviewed_ids",[]))
             if removed:
                 import collections,hashlib
