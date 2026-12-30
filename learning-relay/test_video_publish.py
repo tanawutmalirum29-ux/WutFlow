@@ -1,3 +1,4 @@
+from test_review_clip import ReviewTests
 """Regression tests for the one intake, separate private destinations policy."""
 import datetime
 import hashlib

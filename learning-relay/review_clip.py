@@ -2,14 +2,11 @@
 """Read only an explicitly requested game's private Cloudflare clips.
 No upload, delete, acknowledgement, public URL, or automatic training.
 """
-import argparse, hashlib, json, os, re, subprocess, tempfile, urllib.request, urllib.parse
+import argparse, hashlib, json, os, re, subprocess, tempfile, urllib.error, urllib.parse
 from pathlib import Path
 BASE='https://wutflow-learning-inbox.tanawutmalirum29.workers.dev/review/v2/video/'
 ID=re.compile(r'^[a-f0-9]{32}$'); HASH=re.compile(r'^[a-f0-9]{64}$')
 CHUNK=8*1048576
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self,*args,**kwargs): return None
-
 def read_token(path):
     p=Path(path)
     if not p.is_file() or p.stat().st_mode&0o077: raise ValueError('private read-token file required')
@@ -18,12 +15,24 @@ def read_token(path):
     return value
 
 def get(game,route,token,max_bytes):
+    # curl works on managed/cloud computers with their configured HTTPS proxy.
+    # Bearer secret goes via stdin, not process arguments or logs.
     url=BASE+game+'/'+route
-    req=urllib.request.Request(url,headers={'Authorization':'Bearer '+token})
-    with urllib.request.build_opener(NoRedirect()).open(req,timeout=60) as r:
-        b=r.read(max_bytes+1)
+    with tempfile.TemporaryDirectory() as tmp:
+        body=Path(tmp)/'body';headers=Path(tmp)/'headers'
+        args=['curl','-sS','--no-location','--max-time','60','--max-filesize',str(max_bytes),
+              '-D',str(headers),'-o',str(body),'-w','%{http_code}','--config','-',url]
+        config='header = '+json.dumps('Authorization: Bearer '+token)+'\n'
+        result=subprocess.run(args,input=config,text=True,capture_output=True,check=True)
+        code=int(result.stdout)
+        if code!=200:raise urllib.error.HTTPError(url,code,'review request rejected',None,None)
+        b=body.read_bytes()
         if len(b)>max_bytes:raise ValueError('response exceeds protocol bound')
-        return b,r.headers
+        from email.parser import Parser
+        # Proxies may prepend an HTTP CONNECT header block; use the final one.
+        blocks=headers.read_text().strip().split('\n\n')
+        h=Parser().parsestr(blocks[-1].partition('\n')[2])
+        return b,h
 
 def items(game,token):
     cursor=None;seen=set()
