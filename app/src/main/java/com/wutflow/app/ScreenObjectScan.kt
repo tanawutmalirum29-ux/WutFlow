@@ -475,6 +475,20 @@ internal class ScreenObjectScan(
         val verifyBed = confirming && !annotationsVisible && expectedDrag == null &&
             !wasMoving && !maskChanged && dirty.isEmpty() && registration?.stable == true &&
             visual.count { it.box.hint != ScanHint.LAYOUT && it.label.category != "crop" } >= 2
+        // When two independent fixed landmarks remain visible and the
+        // complete scene is unchanged, a caller confirming the same bed
+        // needs fresh local crop evidence, not unrelated model proposals.
+        // Texture tracking and layout registration ran on this very frame.
+        // Keep all pending work; any movement/change restores discovery.
+        val fixed=visual.filter{it.box.hint!=ScanHint.LAYOUT &&
+            it.label.category in setOf("building","machine","animal") && it.layoutPoint!=null}
+        if(verifyBed && registration?.anchors?.let{it>=3}==true &&
+            fixed.map{it.layoutPoint!!.slot}.distinct().size>=3 &&
+            fixed.map{it.label.id}.distinct().size>=2) {
+            tracks=followed
+            displayed=visual
+            return displayed
+        }
         val budget=if(lastMoving || verifyBed)minOf(12,maxChecks) else maxChecks
         val priority=followed.filterNot { it.visible }.sortedBy { it.verified }
             .take(minOf(if(pan!=null || wasMoving) 4 else 12,budget))

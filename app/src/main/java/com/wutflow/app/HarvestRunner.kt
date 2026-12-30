@@ -706,11 +706,17 @@ internal class HarvestRunner(
         val completed = dragCompletedAt
         request.scanFrames++
         worker.execute {
+            val startedAnalysis=SystemClock.elapsedRealtime()
+            val confirming=active.confirming
             val result = runCatching {
                 val pixels = IntArray(fw * fh)
                 bitmap.getPixels(pixels, 0, fw, 0, 0, fw, fh)
                 active.inspect(HarvestFrame(fw, fh, pixels), controls, System.currentTimeMillis(), taken, completed, controls)
             }
+            if(request.record)request.trace.event("vision_cycle",active.point.number,JSONObject()
+                .put("analysis_ms",SystemClock.elapsedRealtime()-startedAnalysis)
+                .put("frame_age_ms",SystemClock.elapsedRealtime()-taken)
+                .put("confirming",confirming),sample=true)
             bitmap.recycle()
             main.post {
                 if (!valid() || !HarvestAccess.foreground()) { end(lost); return@post }

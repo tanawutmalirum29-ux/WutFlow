@@ -43,6 +43,20 @@ class PlantingVisionTest {
         }
     }
 
+    @Test fun completePageFastPathRequiresEveryDistinctSeedAndNoConflictingBadge() {
+        val pairs=Crop.entries.mapIndexed{i,crop->
+            ScanBox(30+i*60,100,40,40) to seed(crop)
+        }
+        val badges=pairs.associate{(box,_)->box to SeedBadge(box.x+20,120,null)}
+        assertTrue(PlantingVision.fullSeedPage(pairs,badges))
+        assertFalse(PlantingVision.fullSeedPage(pairs.dropLast(1),badges))
+        assertFalse(PlantingVision.fullSeedPage(pairs.dropLast(1)+
+            (pairs.last().first to pairs.first().second),badges))
+        val alternate=pairs.first().first.copy(w=42)
+        assertFalse(PlantingVision.fullSeedPage(pairs+(alternate to pairs.last().second),
+            badges+(alternate to badges.getValue(pairs.first().first))))
+    }
+
     @Test fun oneContextCannotAuthorizeAnother() {
         assertNull(PlantingVision.fieldLabel(Crop.entries.map(::seed)))
         assertNull(PlantingVision.fieldLabel(listOf(ripe(Crop.CARROT, .899))))

@@ -217,7 +217,16 @@ internal object PlantingVision {
         if(page!=null && page.page!=1)return null
         val otherIcons = if (page != null) {
             val related=pageIconProbes(f,page.anchor?:p,page,mask)
-            val results = classify(f, related.keys.toList())
+            // Check the two best-ranked scales at each badge first.
+            // A complete five-label page, with no equal or conflicting
+            // badges, is strong independent evidence; do not classify
+            // redundant smaller crops. An incomplete/ambiguous page still
+            // evaluates every remaining proposal on the same fresh frame.
+            val groups=related.entries.groupBy{it.value}
+            val initial=groups.values.flatMap{it.take(2).map{entry->entry.key}}
+            val first=classify(f,initial)
+            val results=if(fullSeedPage(first,related))first else
+                first+classify(f,related.keys.filterNot{it in initial})
             val match = uniqueSeed(crop, results, related)
             if (match != null) return match.copy(stock = null)
             // A detected target rejected by uniqueSeed is ambiguous. When
@@ -265,7 +274,7 @@ internal object PlantingVision {
             }
         }
         val ordered=badges.sortedBy{abs(it.cx-p.x)+abs(it.cy-p.y)}
-        return listOf(1.4,1.18,1.6,.95).flatMap{factor->
+        return listOf(1.4,1.6,1.18,.95).flatMap{factor->
             val radius=(unit*factor).toInt().coerceAtLeast(10)
             ordered.map{b->ScanBox(b.cx-radius,b.cy-radius,radius*2,radius*2,ScanHint.PRODUCT) to b}
         }.filter{(box,_)->box.fits(f.w,f.h)&&mask?.overlaps(box)!=true}.toMap()
@@ -273,6 +282,16 @@ internal object PlantingVision {
 
     private fun isMenuEvidence(hit: Candidate) = hit.cosine >= .90 &&
         (SeedPickerKnowledge.isLabel(hit.label) || InventoryKnowledge.isLabel(hit.label))
+
+    internal fun fullSeedPage(results:List<Pair<ScanBox,Candidate>>,badges:Map<ScanBox,SeedBadge>):Boolean {
+        val locations=badges.values.toSet()
+        if(locations.size!=SeedPickerKnowledge.ids.size)return false
+        val byBadge=results.filter{(box,hit)->box in badges && isMenuEvidence(hit)}
+            .groupBy{badges.getValue(it.first)}
+        if(byBadge.keys!=locations)return false
+        val labels=byBadge.values.map{hits->hits.map{it.second.label.id}.distinct().singleOrNull()}
+        return labels.none{it==null} && labels.toSet()==SeedPickerKnowledge.ids
+    }
 
     internal fun uniqueSeed(crop: Crop, results: List<Pair<ScanBox, Candidate>>,
                             badges: Map<ScanBox, SeedBadge>): Tool? {

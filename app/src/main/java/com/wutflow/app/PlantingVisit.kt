@@ -417,7 +417,15 @@ internal class PlantingVisit(
         if (++navigationFrames > 40) return fail(PlotPhase.LOST, now)
         val picker = CameraPanSafety.picker(f, mask)
         val matches = if (picker == null) scan(f, mask, search.expectedDrag, confirming) else emptyList()
-        val beds = if (picker == null) WheatSurvey.read(f, mask) else emptyList()
+        // On the confirmation frame, independently remeasure the small
+        // already-located plot first. The navigator still checks the fresh
+        // landmark fit; a missing/moved footprint falls back to full survey.
+        val fastBed = if(picker==null && confirming && search.expectedDrag==null) previous?.let{prior->
+            PlantingVision.measure(f,mask,prior.bounds(),prior.shape,prior)
+                ?.takeIf{prior.stable(it)}
+                ?.let{WheatSurvey.verifyLocal(f,mask,it)}
+        } else null
+        val beds = if(picker==null) fastBed?.let{listOf(it)}?:WheatSurvey.read(f,mask) else emptyList()
         // Use the existing landmark fit, pan verification and grass safety, but
         // never delegate an action to the wheat-only choice function.
         val reading = search.observe(f, mask, matches, beds, picker, controls) { emptyList() }
@@ -520,7 +528,7 @@ internal class PlantingVisit(
                 // independent from class confidence; prefer detail recovery.
                 val complete=field.points.all{VisibleWheatVision.inside(f,it,field.tileW,field.tileH,mask)}
                 return recover(f,mask,ActiveVision.Observation(field.bounds(),0.0,
-                    complete=complete,detail=field.tileW>=f.h*.045 && local.state!=PlantingVision.State.UNCLEAR,
+                    complete=complete,detail=field.tileW>=f.h*.045 && (!complete || local.state!=PlantingVision.State.UNCLEAR),
                     conflict=result!=local),now,elapsed)
             }
             // One extra capture for a first clear observation right at the limit.
