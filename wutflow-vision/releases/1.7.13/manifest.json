@@ -1,0 +1,56 @@
+{
+  "ai_version": "1.7.13",
+  "count": 2,
+  "database_version": "1.7.13",
+  "files": {
+    "LICENSE": {
+      "bytes": 12224,
+      "sha256": "be07b0ae2fab85a774804dd1bcaf7fb18ff5d6aa169bce0e5e451b245b632054"
+    },
+    "embeddings.bin": {
+      "bytes": 4608,
+      "sha256": "2d2962b914b6e9aa74f7f8a478502f63edd360aa9eb783d4366c9105b4cb6bbc"
+    },
+    "labels.json": {
+      "bytes": 9033,
+      "sha256": "7d18ce8e7cb4d6f1a6b49f0c5ed8f289a930bc3dd741d7b674214d3ceee0642e"
+    },
+    "layout.json": {
+      "bytes": 4615,
+      "sha256": "c70829b420679d67045afadaa17de5349c8dc80c0b962aa3ca10b2563a80d92d"
+    },
+    "model.tflite": {
+      "bytes": 1893852,
+      "sha256": "f136606991d6b69cba4b2977bbe690296576d77ca268ae515553a150b3dec8b6"
+    },
+    "objects.json": {
+      "bytes": 236,
+      "sha256": "5c01aa386a5656bec620b9a5c16c6e75d4027ae06dc75a0b80e6deb7faed7c09"
+    },
+    "preprocessing.json": {
+      "bytes": 327,
+      "sha256": "f14a6517a152eaca536b76a9f0682cf9634b6e1111e7b829f60ffbbda5a7f71b"
+    },
+    "proposals.json": {
+      "bytes": 668,
+      "sha256": "c4a22f0768554692a05a691c2113931c4913dbc67395ddcd66286bab3b85c763"
+    },
+    "reviewed.wfai": {
+      "bytes": 4319074,
+      "sha256": "60a476cb74ec711e6cd9b1ffaadfd107a4e48e17ea51abee553ce418fc44a954"
+    },
+    "thresholds.json": {
+      "bytes": 55,
+      "sha256": "37f520880a5695f8e86ba2f576737ebc414c2690f891ad3f5a2f2214cbbc606f"
+    }
+  },
+  "min_app_version_code": 53,
+  "model": {
+    "embedding_dimension": 576,
+    "model_checksum": "f136606991d6b69cba4b2977bbe690296576d77ca268ae515553a150b3dec8b6",
+    "model_id": "mobilenetv3-small",
+    "model_version": "1.0.0",
+    "preprocessing_version": "rgb-nearest-v1"
+  },
+  "schema": 1
+}
