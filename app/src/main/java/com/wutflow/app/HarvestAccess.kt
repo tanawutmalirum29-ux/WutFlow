@@ -2,6 +2,8 @@ package com.wutflow.app
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.graphics.Path
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityEvent
@@ -9,16 +11,26 @@ import java.lang.ref.WeakReference
 
 /** No external intent, imported file, or saved flow can dispatch gestures. */
 class HarvestAccess : AccessibilityService() {
-    override fun onServiceConnected() { instance = WeakReference(this) }
+    override fun onServiceConnected() {
+        instance = WeakReference(this); wgWindowEpoch++
+        // Window metadata (owner/geometry only) lets WG reject taps intercepted
+        // by a foreign overlay or payment window. No child text is collected.
+        runCatching { serviceInfo=serviceInfo.apply {
+            flags=flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            eventTypes=eventTypes or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        } }
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event?.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED)wgWindowEpoch++
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.packageName?.toString() != GAME)
             onWindowChange?.invoke()
     }
 
-    override fun onInterrupt() { onLost?.invoke() }
+    override fun onInterrupt() { wgWindowEpoch++;onLost?.invoke() }
     override fun onDestroy() {
         if (instance.get() === this) {
             instance.clear()
+            wgWindowEpoch++
             onLost?.invoke()
         }
         super.onDestroy()
@@ -50,6 +62,57 @@ class HarvestAccess : AccessibilityService() {
             val service = instance.get() ?: return false
             return runCatching { service.rootInActiveWindow?.packageName?.toString() == service.packageName }
                 .getOrDefault(false)
+        }
+
+        // WG is a separate explicit runtime. It cannot use the WF gesture
+        // methods and never dispatches outside the selected Gardenscapes window.
+        @Volatile private var wgWindowEpoch=0L
+        internal fun wgGeneration()=wgWindowEpoch
+        internal fun wgForeground(): Boolean {
+            val service=instance.get() ?: return false
+            if(GameSession.switching || Game.selected(service)!=Game.GARDENSCAPES)return false
+            return runCatching {
+                val root=service.rootInActiveWindow ?: return false
+                val rect=Rect();root.getBoundsInScreen(rect)
+                val screen=service.resources.displayMetrics
+                root.packageName?.toString()==Game.GARDENSCAPES.packageName &&
+                    rect.width()>=screen.widthPixels*.88 && rect.height()>=screen.heightPixels*.82
+            }.getOrDefault(false)
+        }
+        internal fun wgPerform(points:List<OverlayPoint>, finished:(Boolean)->Unit):Boolean {
+            val service=instance.get() ?: return false
+            if(points.size !in 1..2 || !wgForeground())return false
+            val clear=runCatching {
+                val root=service.rootInActiveWindow ?: return false
+                val gameWindowId=root.windowId
+                val windows=service.windows
+                val gameWindow=windows.firstOrNull { it.id==gameWindowId && it.type==AccessibilityWindowInfo.TYPE_APPLICATION }
+                    ?: return false
+                val hit=Rect(points.minOf{it.x}-6,points.minOf{it.y}-6,points.maxOf{it.x}+7,points.maxOf{it.y}+7)
+                // Reject any higher-layer foreign window intersecting the gesture
+                // (including partial overlays). The collapsed own bubble is
+                // additionally checked by the independent WG dispatch gate.
+                windows.none { window ->
+                    if(window.id==gameWindowId || window.layer<=gameWindow.layer) false
+                    else {
+                        val bounds=Rect();window.getBoundsInScreen(bounds)
+                        Rect.intersects(bounds,hit)
+                    }
+                }
+            }.getOrDefault(false)
+            if(!clear || !wgForeground())return false
+            val path=Path().apply {
+                moveTo(points[0].x.toFloat(),points[0].y.toFloat())
+                if(points.size==2)lineTo(points[1].x.toFloat(),points[1].y.toFloat())
+            }
+            val gesture=GestureDescription.Builder().addStroke(
+                GestureDescription.StrokeDescription(path,0L,if(points.size==1)74L else 330L)).build()
+            return runCatching {
+                service.dispatchGesture(gesture,object:GestureResultCallback(){
+                    override fun onCompleted(gestureDescription:GestureDescription?)=finished(true)
+                    override fun onCancelled(gestureDescription:GestureDescription?)=finished(false)
+                },null)
+            }.getOrDefault(false)
         }
 
         internal fun pinch(gesture: Pinch, finished: (Boolean) -> Unit): Boolean {
