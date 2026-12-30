@@ -4,10 +4,16 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from review_pool import pixels, score, select, route_errors
+from review_pool import pixels, score, select, route_errors, match_pts
 
 
 class ReviewTest(unittest.TestCase):
+    def test_sampled_report_still_matches_full_video_timestamps(self):
+        record=dict(frames=[[0,None],[300,None]],captured_frames=4,frame_indices=[0,3])
+        match_pts(record,[0,100,200,300])
+        with self.assertRaisesRegex(ValueError,'timestamps'):
+            match_pts(record,[0,300])
+
     def test_target_leg_uses_screen_aspect_and_counts_abstentions(self):
         rows = [[0, dict(table=[0,0,1,1]), None,None,None,None,None,
                  dict(path=[[.5,.5],[.75,1]])], [80,None]]

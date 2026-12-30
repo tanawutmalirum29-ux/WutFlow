@@ -30,13 +30,20 @@ def load(receipt):
     if [stream['width'], stream['height']] != record['resolution']:
         raise ValueError('resolution mismatch')
     pts = [round(float(frame['best_effort_timestamp_time'])*1000) for frame in info['frames']]
-    times = [ms for ms, _ in record['frames']]
-    # PoolScreenClip appends an encoder hold for a single captured frame.
-    if len(times) == 1 and pts == [0, 100]:
-        pts.pop()
-    if len(times) != len(pts) or any(abs(a-b) > 1 for a, b in zip(pts, times)):
-        raise ValueError('MP4 timestamps do not match JSON')
+    match_pts(record, pts)
     return record
+
+
+def match_pts(record, pts):
+    times = [ms for ms, _ in record['frames']]
+    count = record.get('captured_frames', len(times))
+    # PoolScreenClip appends an encoder hold for a single captured frame.
+    if count == 1 and pts == [0, 100]:
+        pts = pts[:1]
+    indices = record.get('frame_indices', list(range(len(times))))
+    if len(pts) != count or len(indices) != len(times) or any(
+            n < 0 or n >= len(pts) or abs(pts[n]-t) > 1 for n,t in zip(indices,times)):
+        raise ValueError('MP4 timestamps do not match JSON')
 
 
 def replay(paths, records, classpath, continuous=False):
@@ -44,8 +51,12 @@ def replay(paths, records, classpath, continuous=False):
                *(str(p.with_suffix('.json')) for p in paths)]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as runner:
         for p, record in zip(paths, records):
+            indices = record.get('frame_indices')
+            select_filter = []
+            if indices is not None and len(indices) != record['captured_frames']:
+                select_filter = ['-vf', 'select=' + '+'.join(f'eq(n\\,{i})' for i in indices)]
             subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-protocol_whitelist', 'file,pipe',
-                            '-i', p.with_suffix('.mp4'), '-map', '0:v:0', '-fps_mode', 'passthrough', '-enc_time_base', '1:1000',
+                            '-i', p.with_suffix('.mp4'), '-map', '0:v:0', *select_filter, '-fps_mode', 'passthrough', '-enc_time_base', '1:1000',
                             '-frames:v', str(len(record['frames'])), '-pix_fmt', 'bgra', '-f', 'rawvideo', '-'],
                            stdout=runner.stdin, check=True)
             result = json.loads(runner.stdout.readline())
