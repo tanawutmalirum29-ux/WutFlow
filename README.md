@@ -1,4 +1,4 @@
-# WutFlow 0.14.3
+# WutFlow 0.14.4
 
 ## เลือกเกม
 
@@ -15,7 +15,7 @@
 
 WF: รองรับถั่วดำ/มะเขือเทศสุก, เทียบเครื่องอ้างอิงกับแปลงที่มองเห็น และแปลง 7 รูป L/T (AI 1.7.13).
 
-[คู่มือ WP](docs/WP_TH.md) • [การเปลี่ยนแปลง 0.14.3](docs/releases/0.14.3.md) • [รุ่นที่เผยแพร่แล้ว](https://github.com/tanawutmalirum29-ux/WutFlow/releases/latest)
+[คู่มือ WP](docs/WP_TH.md) • [การเปลี่ยนแปลง 0.14.4](docs/releases/0.14.4.md) • [รุ่นที่เผยแพร่แล้ว](https://github.com/tanawutmalirum29-ux/WutFlow/releases/latest)
 
 **ตรวจคลิปจากเกมจริง:** อ่านจาก Cloudflare โดยตรง แยก WF/WP ไม่ต้องรอ GitHub ดู [คู่มือขอสิทธิ์และอ่านคลิป](docs/CLIP_REVIEW_TH.md)
 

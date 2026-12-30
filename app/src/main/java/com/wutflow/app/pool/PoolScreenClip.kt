@@ -18,6 +18,9 @@ internal class PoolScreenClip(
 ):Closeable {
     private val session=java.util.UUID.randomUUID().toString()
     private var part=0
+    private var sessionStart:Long?=null
+    private var index=0L
+    private lateinit var decisions:JSONArray
     private var first:Pixels?=null
     private lateinit var diagnostics:JSONArray
     private var encoder:PoolEncoder?=null
@@ -31,24 +34,30 @@ internal class PoolScreenClip(
 
     fun append(f:Pixels,ms:Long,wall:Long,d:Detection?,audit:FrameAudit=FrameAudit().apply {
         if (d==null) issue=FrameIssue.BOUNDS else observed(d)
-    }) {
+    },decision:JSONObject?=null) {
         val reading=d?.let { PoolData.detection(it,f.w,f.h) } ?: JSONObject.NULL
         val box=audit.box
         // Parallel to frames, even for a completely unrecognised session.
         // Bits 0..5 are measured mouths, top row then bottom, left to right.
         val diagnostic=JSONArray().put(audit.issue.name).put(audit.mask).put(audit.candidates)
             .put(if (box==null) JSONObject.NULL else JSONArray(listOf(box.l,box.t,box.r,box.b)))
-        val cost=reading.toString().toByteArray().size+diagnostic.toString().toByteArray().size+30
+        val cost=reading.toString().toByteArray().size+diagnostic.toString().toByteArray().size+decision.toString().toByteArray().size+40
         // Empty readings are tiny. Flush on elapsed time as well so an
         // all-miss session goes out while the user is still observing.
-        if (encoder!=null && (size+cost>190_000 || ms<=last || ms-start>=12_000)) close()
+        if (encoder!=null && (size+cost>190_000 || ms<=last || ms-start>=12_000)) {
+            finish(if (ms>last) ms else last+100)
+        }
         val begin=SystemClock.elapsedRealtime()
         if (encoder==null) {
             frames=JSONArray()
             diagnostics=JSONArray()
+            decisions=JSONArray()
+            if (sessionStart==null) sessionStart=ms
             item=PoolData.base(BuildConfig.VERSION_NAME,store.model(),"screen",f.w,f.h,wall)
                 .put("usable",false).put("failed_cases","uncertain").put("frames",frames)
                 .put("diagnostics",diagnostics).put("session_id",session).put("part",part++)
+                .put("session_ms",ms-requireNotNull(sessionStart)).put("first_frame",index)
+                .put("decisions",decisions)
             file=path(context,item)
             check(!file.exists())
             start=ms
@@ -61,6 +70,8 @@ internal class PoolScreenClip(
             first=if (frames.length()==0) f else null
             frames.put(JSONArray().put(ms-start).put(reading))
             diagnostics.put(diagnostic)
+            decisions.put(decision ?: JSONObject.NULL)
+            index++
             size+=cost
             last=ms
             encoding+=SystemClock.elapsedRealtime()-begin
@@ -73,7 +84,9 @@ internal class PoolScreenClip(
         }
     }
 
-    override fun close() {
+    override fun close()=finish(last+100)
+
+    private fun finish(end:Long) {
         val output=encoder ?: return
         encoder=null
         val begin=SystemClock.elapsedRealtime()
@@ -82,7 +95,7 @@ internal class PoolScreenClip(
                 // Give a single-frame recording a real playback duration.
                 // This is an encoder hold, never another observation.
                 first?.let { out.write(it,100_000) }
-                out.finish(if (first==null) (last-start+100)*1000 else 200_000)
+                out.finish(if (first==null) (end-start)*1000 else 200_000)
             }
             PoolReplay.duration(file)
             store.saveScreen(item.put("encode_ms",encoding+SystemClock.elapsedRealtime()-begin))

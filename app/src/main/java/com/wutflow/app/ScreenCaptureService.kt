@@ -263,6 +263,10 @@ class ScreenCaptureService : Service() {
     private var captureMode = CaptureMode.NORMAL
     private var runner: HarvestRunner? = null
     private var poolObserver: com.wutflow.app.pool.PoolObserver?=null
+    // Shared WP capture runs on the projection clock, not the detector's
+    // retry policy. Bound outstanding bitmaps even on a slow encoder.
+    private var poolPending=0
+    private var poolDue=0L
     private val poolTimeout=Runnable {
         if (FloatingOverlayService.poolPaused()) {
             received=true
@@ -603,14 +607,21 @@ class ScreenCaptureService : Service() {
                 main.postDelayed(poolFrame,250)
             } else {
                 val stamp=if (lastLiveStamp>0) lastLiveStamp/1_000_000 else android.os.SystemClock.elapsedRealtime()
+                val warm=Build.VERSION.SDK_INT>=29 &&
+                    (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0)>=PowerManager.THERMAL_STATUS_MODERATE
+                if (observer.share) {
+                    poolPending++
+                    poolDue=android.os.SystemClock.uptimeMillis()+if (warm) 150L else 64L
+                    if (poolPending<3) main.postAtTime(poolFrame,poolDue)
+                }
                 observer.receive(frame,stamp,blank) { delay ->
-                    if (!cancelled && !destroyed) {
+                    if (!cancelled && !destroyed && observer===poolObserver) {
                         if (delay<0) fail(observer.failure ?: "บันทึกภาพ WP ไม่สำเร็จ")
-                        else {
-                            val warm=Build.VERSION.SDK_INT>=29 &&
-                                (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0)>=PowerManager.THERMAL_STATUS_MODERATE
-                            main.postDelayed(poolFrame,if (warm) delay*3 else delay)
-                        }
+                        else if (observer.share) {
+                            // Only the transition out of backpressure needs
+                            // to resume capture. Never queue two timers.
+                            if (poolPending-- == 3) main.postAtTime(poolFrame,poolDue)
+                        } else main.postDelayed(poolFrame,if (warm) delay*3 else delay)
                     }
                 }
             }

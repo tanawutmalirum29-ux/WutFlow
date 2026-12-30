@@ -9,12 +9,13 @@ import kotlin.math.roundToInt
 internal class PoolForecast private constructor(
     val frame:Detection, private val launch:MeasuredLaunch,
     private val angle:Double, private val end:List<Ball>, private val down:Set<Int>,
-    private val rails:Map<Int,Int>, private val previousPocket:V?
+    private val rails:Map<Int,Int>, private val previousPocket:V?, private val firstHit:Int?
 ) {
     fun json(lead:Long)=JSONObject().put("angle_deg",angle).put("speed",launch.speed.rounded())
         .put("samples",launch.samples).put("drag",launch.drag?.rounded()).put("lead_ms",lead)
         .put("end",JSONArray(end.map { it.json() })).put("potted",JSONArray(down.toList()))
         .put("previous_pocket",previousPocket?.xy())
+        .put("first_hit",firstHit)
         .put("first_rail",JSONArray(rails.map { JSONArray(listOf(it.key,it.value)) }))
 
     fun compare(shot:JSONObject,after:Detection,potted:Set<Int>) {
@@ -51,7 +52,9 @@ internal class PoolForecast private constructor(
             if (!path.stopped) return null
             val rails=mutableMapOf<Int,Int>()
             for (e in path.events) if (e.kind==Impact.CUSHION && e.id in ids) rails.putIfAbsent(e.id,e.other)
-            return PoolForecast(d,launch,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails,previousPocket)
+            val first=path.events.firstOrNull { it.kind==Impact.BALL && (it.id==0 || it.other==0) }
+            val hit=first?.let { if (it.id==0) it.other else it.id }?.takeIf { it in ids }
+            return PoolForecast(d,launch,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails,previousPocket,hit)
         }
 
         /** Only display comparisons in WP, after the stroke. Distances use
@@ -74,6 +77,17 @@ internal class PoolForecast private constructor(
             val lines=mutableListOf("คำทายล่าสุดก่อนแทง • ดึง $pull% • อิงความเร็วจาก ${f.getInt("samples")} ครั้ง",
                 "$drag • ตำแหน่งวัดจากซ้ายและบน")
             if (f.has("previous_pocket")) lines+="อิง 1 หลุมจากภาพก่อนหน้า"
+            if (!obs.has("spin")) lines+="อ่านสปินไม่ได้ • คำนวณโดยสมมติว่าตีกลาง"
+            if (f.has("first_hit")) lines+="คาดว่าลูกขาวชนลูก ${f.getInt("first_hit")} ก่อน"
+            shot.optJSONArray("observed_contacts")?.let { events ->
+                for (i in 0 until minOf(6,events.length())) {
+                    val event=events.getJSONArray(i)
+                    val name=if (event.getInt(2)==0) "ลูกขาว" else "ลูก ${event.getInt(2)}"
+                    val other=event.getInt(3)
+                    val target=if (event.getInt(1)==0) "ลูก $other" else "ขอบ"+listOf("ซ้าย","ขวา","บน","ล่าง")[other]
+                    lines+="ภาพที่ ${event.getInt(0)} ms • $name อาจชน$target"
+                }
+            }
             if (errors==null) lines+="ติดตามไม่ครบ • ยังไม่ให้คะแนน"
             for ((id,b) in end) {
                 val predicted=if (id in down) "ลงหลุม" else b.xy()

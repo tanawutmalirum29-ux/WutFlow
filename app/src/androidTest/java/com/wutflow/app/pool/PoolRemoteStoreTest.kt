@@ -35,10 +35,12 @@ class PoolRemoteStoreTest {
                 PoolStore(context,captureName).use { store ->
                     var scheduled=0
                     val start=android.os.SystemClock.elapsedRealtime()
+                    val tracker=PoolTracker("0.14.4",PoolCourse.baseline)
                     PoolScreenClip(context,store) { scheduled++ }.use { clip ->
                         repeat(10) { i ->
                             val f=PracticeTable.render(listOf(Ball(0,V(.4+i*.04,.5))),256)
-                            clip.append(f,500L+i*80,1000L+i*80,if (i==0) null else PoolVision.detect(f))
+                            val result=tracker.feed(f,500L+i*80,1000L+i*80,blank=i==0)
+                            clip.append(f,500L+i*80,1000L+i*80,tracker.latest,tracker.audit,tracker.decision(100,result))
                         }
                     }
                     val elapsed=android.os.SystemClock.elapsedRealtime()-start
@@ -55,7 +57,12 @@ class PoolRemoteStoreTest {
                         assertEquals(10,data.getJSONArray("frames").length())
                         assertEquals(10,data.getJSONArray("diagnostics").length())
                         assertTrue(data.getJSONArray("frames").getJSONArray(0).isNull(1))
-                        assertEquals("BOUNDS",data.getJSONArray("diagnostics").getJSONArray(0).getString(0))
+                        assertEquals(0L,data.getLong("session_ms"))
+                        assertEquals(0L,data.getLong("first_frame"))
+                        assertEquals(10,data.getJSONArray("decisions").length())
+                        assertEquals("RETRY",data.getJSONArray("decisions").getJSONObject(0).getString("state"))
+                        assertEquals(1,data.getJSONArray("decisions").getJSONObject(1).getJSONArray("tracks").length())
+                        assertEquals("BLANK",data.getJSONArray("diagnostics").getJSONArray(0).getString(0))
                         assertEquals(720L,data.getJSONArray("frames").getJSONArray(9).getLong(0))
                         assertTrue(PoolReplay.duration(movie)>=720)
                         assertArrayEquals(bytes,store.nextBatch())

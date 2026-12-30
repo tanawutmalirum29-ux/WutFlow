@@ -18,7 +18,7 @@ import com.wutflow.app.OverlayPanelViews
 import com.wutflow.app.ScreenCaptureService
 import org.json.JSONObject
 
-/** One owner per MediaProjection grant, with at most one outstanding bitmap. */
+/** One owner per MediaProjection grant, with a bounded capture queue. */
 internal class PoolObserver(
     private val context:Context,
     private val store: PoolStore,
@@ -52,6 +52,7 @@ internal class PoolObserver(
     fun receive(frame: Bitmap,stamp: Long,blank:Boolean=false,next: (Long)->Unit) {
         // Already handed-off samples must drain before the close task.
         if (closed) { frame.recycle(); return }
+        val capturedAt=System.currentTimeMillis()
         GameSession.poolWorker.execute {
             val result=runCatching {
                 val w=frame.width
@@ -59,11 +60,12 @@ internal class PoolObserver(
                 val pixels=IntArray(w*h)
                 frame.getPixels(pixels,0,w,0,0,w,h)
                 val image=Pixels(w,h,pixels)
-                val wall=System.currentTimeMillis()
+                val wall=capturedAt
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model()) { history }.also { tracker=it }
                 var item:JSONObject?=null
+                val begin=System.nanoTime()
                 val audit=try {
-                    item=t.feed(image,stamp,wall)
+                    item=t.feed(image,stamp,wall,blank)
                     t.audit
                 } catch (e:Exception) {
                     // The clip belongs to the capture session, even when
@@ -73,7 +75,8 @@ internal class PoolObserver(
                 }
                 val d=if (blank || tracker==null) null else t.latest
                 val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
-                clips?.append(image,stamp,wall,d,evidence)
+                val us=(System.nanoTime()-begin)/1000L
+                clips?.append(image,stamp,wall,d,evidence,tracker?.decision(us,item))
                 captured++
                 if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
                 item?.let(::save)
@@ -90,8 +93,9 @@ internal class PoolObserver(
                     observationStatus=status
                     update(d,status)
                     next(when {
+                        moving -> 35L
                         d==null -> 200L
-                        moving || d.ui.meter!=null -> 35L
+                        d.ui.meter!=null -> 35L
                         !d.ready -> 175L
                         // Allow for compositor refresh and detection inside the
                         // 500 ms continuity window even on a still table.
@@ -106,8 +110,10 @@ internal class PoolObserver(
     }
 
     fun flush() {
-        if (!share || closed) return
+        if (closed) return
         GameSession.poolWorker.execute {
+            runCatching { tracker?.finish(true)?.let(::save) }
+            tracker=null
             runCatching { clips?.close() }.onFailure {
                 runCatching { store.transfer("ปิดคลิปไม่สำเร็จ • ตรวจพื้นที่ว่างและตัวเข้ารหัส",-1) }
             }
@@ -453,7 +459,7 @@ internal class PoolPanel(
                 action("ตั้งค่า") { show(Page.MODEL) }
             }
             Page.CONSENT -> {
-                note("ส่งทั้งจอแบบไม่มีเสียง รวมภาพที่อ่านไม่ได้และการแจ้งเตือน พร้อม JSON ไป Cloudflare R2 ส่วนตัว WutFlow ของผู้พัฒนา เฉพาะครั้งนี้")
+                note("ส่งคลิปเต็มจอต่อเนื่องแบบไม่มีเสียง รวมภาพที่อ่านไม่ได้และการแจ้งเตือน พร้อมเวลา ผลคำนวณและการตัดสินใจของ WP ใน JSON ไป Cloudflare R2 ส่วนตัว WutFlow ของผู้พัฒนา เฉพาะครั้งนี้")
                 action("เริ่มและส่งทั้งหมด",accent=true) { observe(true) }
                 action("สังเกตในเครื่อง") { observe(false) }
                 note("ในเครื่องจะไม่ส่งคลิป • ย่อแผงเพื่ออ่าน ขยายเพื่อพัก หยุดก่อนออกจากเกม")
