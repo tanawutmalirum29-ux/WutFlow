@@ -317,19 +317,43 @@ class PrototypeDeviceTest {
             }
             display(.53)
             wpBubble()
-            SystemClock.sleep(2300)
+            val observation=requireNotNull(FloatingOverlayService.poolObserver())
+            // Do not move a fixture ball until the real projection pipeline
+            // has confirmed a stationary start. A fixed sleep is racy under
+            // emulator CPU load.
+            assertTrue("WP confirms a still table",eventually(12_000) {
+                observation.observationStatus.startsWith("หยุดนิ่ง")
+            })
             wpMemory("WP observation")
             shot("wp-observe-before")
             assertTrue("Status must leave all six pockets visible",
                 device.wait(Until.hasObject(By.textContains("หลุม 6/6")),8000))
             display(.74)
-            SystemClock.sleep(450)
+            assertTrue("WP sees the moving ball",eventually(8_000) {
+                observation.observationStatus.startsWith("กำลังติดตาม")
+            })
             display(.97)
             PoolStore(context).use { db ->
                 assertTrue("Motion did not reach SQLite",eventually(15_000) { db.count("local")>0 })
                 assertNull(db.nextBatch())
                 assertEquals(0,db.progress().total)
-                assertTrue(db.history().first().endsWith("หยุดแล้ว"))
+                val record=db.readableDatabase.rawQuery("SELECT payload FROM records ORDER BY seq DESC LIMIT 1",null).use {
+                    assertTrue(it.moveToFirst());org.json.JSONObject(it.getString(0))
+                }
+                assertFalse("Live observation cannot train without review",record.getBoolean("usable"))
+                val end=record.getJSONObject("actual_results").getJSONArray("balls")
+                val cue=(0 until end.length()).map{end.getJSONArray(it)}.single{it.getInt(0)==0}
+                assertEquals(.97/2,cue.getDouble(1),.05)
+                val failed=record.getString("failed_cases")
+                if(failed=="uncertain") {
+                    val data=record.getJSONArray("trajectories")
+                    val times=(0 until data.length()).map{data.getJSONArray(it).getInt(0)}.distinct().sorted()
+                    assertTrue("A slow capture must document the real gap",times.zipWithNext().any{(a,b)->b-a>500})
+                    assertTrue(db.history().first().endsWith("ข้อมูลไม่ครบ"))
+                } else {
+                    assertEquals("none",failed)
+                    assertTrue(db.history().first().endsWith("หยุดแล้ว"))
+                }
             }
             val owner=java.lang.ref.WeakReference(FloatingOverlayService.poolObserver())
             assertNotNull(owner.get())

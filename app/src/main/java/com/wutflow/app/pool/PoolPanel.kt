@@ -39,6 +39,10 @@ internal class PoolObserver(
         }
     }
     @Volatile private var closed=false
+    // Expose the same observed status already shown in the panel for the
+    // device smoke test to synchronize with actual fresh frames.
+    @Volatile var observationStatus:String="รอภาพโต๊ะ"
+        private set
     var failure:String?=null
         private set
     private var misses=0
@@ -66,6 +70,7 @@ internal class PoolObserver(
             main.post {
                 if (closed) return@post
                 result.fold({ (d,status,moving) ->
+                    observationStatus=status
                     update(d,status)
                     misses=if (d==null) misses+1 else 0
                     next(when {

@@ -80,6 +80,8 @@ class PoolCoreTest {
         assertEquals(4,tracker.evaluations)
         val item=requireNotNull(out)
         assertEquals("observation",item.getString("source"))
+        assertEquals("none",item.getString("failed_cases"))
+        assertTrue(item.has("actual_results"))
         assertFalse(item.getBoolean("usable"))
         val track=item.getJSONArray("trajectories")
         assertEquals(100,track.getJSONArray(2).getInt(0))
