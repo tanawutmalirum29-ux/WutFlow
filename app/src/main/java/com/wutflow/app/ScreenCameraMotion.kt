@@ -187,16 +187,44 @@ internal object ScreenCameraMotion {
         }
         return shrunkBest>=.57 && shrunkBest-stationaryBest>=.10
     }
-    fun estimate(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,drag:OverlayPoint?=null):ScreenPan? {
-        if(old.w!=now.w || old.h!=now.h || now.w<240 || now.h<135)return null
-        val a=reduced(old);val b=reduced(now)
+    /** Geometric upper bound on the evidence that can survive a proposed
+     * pan. This is NOT proof of motion: the fresh frame still has to satisfy
+     * exactly the same pixel and quadrant tests in refineDrag. */
+    internal class PanOverlap(private val w:Int,private val h:Int,
+                              private val mask:ScanBox?,private val sources:List<OverlayPoint>) {
+        fun supports(dx:Int,dy:Int):Boolean {
+            if(sources.size<80)return false
+            val counts=IntArray(4)
+            for(p in sources) {
+                val x=p.x+dx;val y=p.y+dy
+                if(x !in 6*w/W until 154*w/W || y !in 5*h/H until 85*h/H ||
+                    mask!=null && x in mask.x until mask.right && y in mask.y until mask.bottom)continue
+                val q=(if(p.x>=w/2)1 else 0)+(if(p.y>=h/2)2 else 0)
+                counts[q]++
+            }
+            return counts.sum()>=sources.size*.55 && counts.count{it>=15}>=3
+        }
+    }
+
+    private fun motionPoints(f:HarvestFrame,a:IntArray,mask:ScanBox?):List<Int> {
         val points=ArrayList<Int>(600)
         for(y in 10 until 80 step 4)for(x in 16 until 145 step 4) {
             val p=y*W+x
-            val fx=x*now.w/W;val fy=y*now.h/H
+            val fx=x*f.w/W;val fy=y*f.h/H
             if(mask!=null && fx in mask.x until mask.right && fy in mask.y until mask.bottom)continue
             if(difference(a[p],a[p+1])+difference(a[p],a[p+W])>=35)points+=p
         }
+        return points
+    }
+
+    fun panOverlap(f:HarvestFrame,mask:ScanBox?):PanOverlap =
+        PanOverlap(f.w,f.h,mask,motionPoints(f,reduced(f),mask)
+            .map{OverlayPoint(it%W*f.w/W,it/W*f.h/H)})
+
+    fun estimate(old:HarvestFrame,now:HarvestFrame,mask:ScanBox?,drag:OverlayPoint?=null):ScreenPan? {
+        if(old.w!=now.w || old.h!=now.h || now.w<240 || now.h<135)return null
+        val a=reduced(old);val b=reduced(now)
+        val points=motionPoints(old,a,mask)
         if(points.size<80)return null
         fun score(dx:Int,dy:Int):Double {
             var total=0.0;var count=0

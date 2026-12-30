@@ -24,6 +24,17 @@ internal class CameraPanCalibration(private val initialGain:Double=1.12) {
         if(gains.size>11)gains.removeFirst()
     }
     companion object {
+        internal fun evidenceBounded(proposed:OverlayPoint,normal:OverlayPoint,upperGain:Double,
+                                     overlap:ScreenCameraMotion.PanOverlap):OverlayPoint {
+            val minimum=hypot(normal.x.toDouble(),normal.y.toDouble())
+            return (20 downTo 1).asSequence().map{n->
+                OverlayPoint((proposed.x*n/20.0).roundToInt(),(proposed.y*n/20.0).roundToInt())
+            }.firstOrNull{d->
+                hypot(d.x.toDouble(),d.y.toDouble())>=minimum &&
+                    overlap.supports((d.x*upperGain).roundToInt(),(d.y*upperGain).roundToInt())
+            }?:normal
+        }
+
         fun command(dx:Double,dy:Double,width:Int,height:Int,gain:Double,reach:Double,length:Double=1.0):OverlayPoint {
             val x=dx/gain;val y=dy/gain
             val factor=maxOf(1.0,kotlin.math.abs(x)/(width*reach),kotlin.math.abs(y)/(height*reach))

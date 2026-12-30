@@ -37,4 +37,21 @@ class CameraPanCalibrationTest {
         val near=CameraPanCalibration.command(35.0,-20.0,1024,576,1.12,.34)
         assertTrue(abs(near.x)<35 && abs(near.y)<20)
     }
+    @Test fun diagonalKeepsVerifierOverlapButCardinalCanRemainLong(){
+        // Coordinate lattice only: this is a coverage proof, not a rendered
+        // image, inference/training example, or assertion of camera motion.
+        val w=1024;val h=576
+        val points=(10 until 80 step 4).flatMap{y->
+            (16 until 145 step 4).map{x->OverlayPoint(x*w/160,y*h/90)}
+        }
+        val overlap=ScreenCameraMotion.PanOverlap(w,h,null,points)
+        assertFalse(overlap.supports(390,219))
+        assertTrue(overlap.supports(390,0))
+        val long=OverlayPoint(348,196)
+        val safe=CameraPanCalibration.evidenceBounded(long,OverlayPoint(205,115),1.24,overlap)
+        assertTrue(hypot(safe.x.toDouble(),safe.y.toDouble())<hypot(long.x.toDouble(),long.y.toDouble()))
+        assertTrue(overlap.supports((safe.x*1.24).toInt(),(safe.y*1.24).toInt()))
+        val cardinal=OverlayPoint(310,0)
+        assertEquals(cardinal,CameraPanCalibration.evidenceBounded(cardinal,OverlayPoint(205,0),1.24,overlap))
+    }
 }

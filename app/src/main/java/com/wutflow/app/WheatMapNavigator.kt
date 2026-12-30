@@ -127,11 +127,22 @@ internal object WheatMapNavigator {
         val world=CameraPanSafety.worldObjects(matches)+beds.filter{b->
             b.tiles.any{it!=WheatTile.UNKNOWN}
         }.map{it.box}
+        // A long diagonal can move most of the shared texture off-screen.
+        // Before extending past the original drag, use the verifier's current
+        // texture lattice to find the longest leg that retains evidence.
+        // Use the high observed real-clip gain (1.24) as a buffer, then
+        // still require independent motion in the next fresh frame.
+        val proposed=CameraPanCalibration.command(dx,dy,f.w,f.h,gain,reach)
+        val normal=CameraPanCalibration.command(dx,dy,f.w,f.h,gain,.20)
+        val overlap=if(reach>.20)ScreenCameraMotion.panOverlap(f,mask) else null
+        val upperGain=maxOf(1.24,gain)
+        val base=if(overlap==null)proposed else
+            CameraPanCalibration.evidenceBounded(proposed,normal,upperGain,overlap)
         // Move as far toward the measured goal as safe visible endpoints
         // allow, compensating for actual drag-to-camera displacement.
         for(fallback in listOf(false,true)){
             for(length in listOf(1.0,.72,.50)){
-                val delta=CameraPanCalibration.command(dx,dy,f.w,f.h,gain,reach,length)
+                val delta=OverlayPoint((base.x*length).roundToInt(),(base.y*length).roundToInt())
                 val mx=delta.x;val my=delta.y
                 if(hypot(mx.toDouble(),my.toDouble())<f.h*.05)continue
                 for(start in CameraPanSafety.grassPoints(f)){
