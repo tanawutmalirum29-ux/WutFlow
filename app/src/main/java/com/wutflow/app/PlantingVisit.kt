@@ -37,6 +37,7 @@ internal class PlantingVisit(
     private var sow = false
     private var lastTool: PlantingVision.Tool? = null
     private var dragged = false
+    private var sowAfterHarvest = false
     private var attempts = 0
     private var confirmed = 0
     private var actionStarted = 0L
@@ -155,7 +156,7 @@ internal class PlantingVisit(
         val bed = lock
         if (bed == null) return navigate(f, mask, now, elapsed, controls)
         if(dragged)return if(sow)verifySow(f,mask,now,elapsed,completedAt,bed)
-            else verifyHarvest(f,mask,now,elapsed,completedAt,bed)
+            else continueAfterHarvest(f,mask,now,elapsed,completedAt,bed)
         val shift = ScreenCameraMotion.estimate(bed.frame, f, mask)
         val field = if (shift != null) bed.field.translated(shift.dx, shift.dy) else bed.field
         val clear = field.points.all { VisibleWheatVision.inside(f, it, field.tileW, field.tileH, mask) }
@@ -270,6 +271,10 @@ internal class PlantingVisit(
         // Keep both-frame tool confirmation; this does not authorize a drag.
         if(sow && same && pager?.page==1) {
             lock=WheatBedLock(actionField,f)
+            // Reward sprites can obscure the initial post-harvest frame.
+            // Use the fresh, verified seed-picker view as a baseline instead
+            // of pretending that an obscured plot was observed bare.
+            if(bareBeforeSow==null && sowAfterHarvest)bareBeforeSow=lock
             traceCheck?.invoke("seed_picker_registered",true,pager.page,attempts)
         }
         if(sow) {
@@ -370,48 +375,46 @@ internal class PlantingVisit(
         return Step.Again
     }
 
-    private fun verifyHarvest(f:HarvestFrame,mask:ScanBox?,now:Long,elapsed:Long,completedAt:Long,bed:WheatBedLock):Step {
+    /** The user authorizes assuming a completed, full mathematical route
+     * harvested the plot. Do not wait for the floating crop/XP rewards or
+     * for all-soil votes. A cancelled gesture never closes the crop.
+     * Camera registration is still required before any new tap. */
+    private fun continueAfterHarvest(f:HarvestFrame,mask:ScanBox?,now:Long,elapsed:Long,completedAt:Long,bed:WheatBedLock):Step {
+        if(completedAt<=0L)return if(++attempts>=3)Step.End(plan.awaitHarvestCheck(now),true) else Step.Again
+        plan=plan.empty(now).timed(false,elapsed-actionStarted)
+        traceCheck?.invoke("harvest_route_completed",true,null,bed.field.tileCount)
+        if(!plan.active)return Step.End(plan,true)
+        sow=true;dragged=false;sowAfterHarvest=true;maturityProbe=false;priorProbeCandidate=false
+        recovery.nextAction();recovering=false;recoveringPan=null;relocatedSow=false
+        attempts=0;confirmed=0;previous=null;lastState=null;lastTool=null;previousPage=null
+        pendingPage=null;pageArea=null;pageWait=0;pageCeiling=6;topUp=false;allowedVacancies=null
+        sowStarted=0;bareBeforeSow=null;sowVotes.clear();lastSowFrame=null
         val panel=SowResultEvidence.growthPanel(f)
         val reg=PostActionView.register(actionReference?:bed,f,mask,actionToolArea,panel)
-        val field=reg?.field?:bed.field
-        // A physically remeasured full empty bed at the same registered
-        // footprint can also prove the result, even with reward sprites.
-        val bare=VisibleWheatVision.vacancies(f,field,mask)
-        val measured=if(reg==null && bare.size==field.tileCount)
-            VisibleWheatVision.fields(f,mask).singleOrNull{candidate->
-                field.sameFootprint(candidate) && abs(candidate.tileW-field.tileW)<=field.tileW/6 &&
-                field.points.zip(candidate.points).all{(a,b)->abs(a.x-b.x)+abs(a.y-b.y)<=field.tileW/4}
-            }else null
-        val anchor=reg!=null || measured!=null
-        val observedField=measured?:field
-        val clear=observedField.points.all{VisibleWheatVision.inside(f,it,observedField.tileW,observedField.tileH,mask) &&
-            panel?.overlaps(ScanBox(it.x-observedField.tileW/2,it.y-observedField.tileH/2,observedField.tileW,observedField.tileH))!=true}
-        val verified=anchor && clear && completedAt>0 &&
-            VisibleWheatVision.empty(f,observedField,mask)==observedField.tileCount
-        if(reg!=null && !bed.field.stable(observedField)){
-            lock=WheatBedLock(observedField,f);previous=null;confirmed=0
-        }
-        confirmed=if(verified && previous?.stable(observedField)==true)confirmed+1 else if(verified)1 else 0
-        previous=observedField
-        traceCheck?.invoke("verify_harvest",verified,null,confirmed)
-        if(confirmed>=2){
-            recovery.observe(elapsed,1.0,true)
-            return Step.End(plan.empty(now).timed(false,elapsed-actionStarted),true)
-        }
-        val retries=++attempts
-        // Reward animations are transient: recheck their cleared result, and
-        // use a new view only if visibility/registration is genuinely lost.
-        if(retries>=5 && (!clear || !anchor && ScreenCameraMotion.estimate(bed.frame,f,mask)!=null) &&
-            !recovery.exhausted(elapsed)){
-            recovery.observe(elapsed,bare.size.toDouble()/field.tileCount,false)
-            return recover(f,mask,ActiveVision.Observation(observedField.bounds(),bare.size.toDouble()/field.tileCount,
-                panel,complete=clear,steady=anchor),now,elapsed)
-        }
-        if(retries>=10 && (confirmed==0 || retries>=12)){
-            recovery.observe(elapsed,bare.size.toDouble()/field.tileCount,false)
-            return Step.End(plan.awaitHarvestCheck(now),true)
-        }
-        return Step.Again
+        // Independent geometric remeasurement is also acceptable if the
+        // field remains in the same place. No test of empty/harvested cells.
+        val field=reg?.field?:PlantingVision.measure(f,mask,bed.field.bounds(),bed.field.shape,bed.field)
+            ?.takeIf{bed.field.sameFootprint(it) &&
+                abs(it.tileW-bed.field.tileW)<=bed.field.tileW/6 &&
+                it.points.zip(bed.field.points).all{(a,b)->abs(a.x-b.x)+abs(a.y-b.y)<=bed.field.tileW/4}}
+        actionReference=null;actionToolArea=null
+        return if(field!=null)openNextSeed(f,mask,field,panel,elapsed)
+            ?:run{restartMap();Step.Again}
+        else {restartMap();Step.Again}
+    }
+
+    private fun openNextSeed(f:HarvestFrame,mask:ScanBox?,field:VisibleWheatField,panel:ScanBox?,elapsed:Long):Step.Open? {
+        if(!field.points.all{VisibleWheatVision.inside(f,it,field.tileW,field.tileH,mask)})return null
+        // Prefer the normal leftmost eligible route start; never tap the
+        // growth panel/premium button or a floating app control.
+        selected=field.points.indices.sortedBy{field.points[it].x}.firstOrNull{i->
+            val p=field.points[i]
+            field.harvestRoute(i).distinct().size==field.tileCount &&
+                panel?.overlaps(ScanBox(p.x-8,p.y-8,17,17))!=true
+        }?:return null
+        lock=WheatBedLock(field,f)
+        actionStarted=elapsed;attempts=0;lastTool=null;previous=null
+        return Step.Open(field.points[selected],true,plan)
     }
 
     private fun navigate(f: HarvestFrame, mask: ScanBox?, now: Long, elapsed: Long, controls: ScanBox?): Step {
@@ -452,6 +455,12 @@ internal class PlantingVisit(
                     recover(f,mask,ActiveVision.Observation(reading.projected,0.0,complete=false),now,elapsed)
                 else recheck(now)
             } else Step.Navigate(reading)
+        }
+        if(sowAfterHarvest && plan.phase==PlotPhase.EMPTY){
+            // A camera change after the harvest requires re-localization,
+            // not another maturity or all-bare classifier pass.
+            if(previous?.stable(field)!=true){previous=field;return Step.Navigate(reading)}
+            return openNextSeed(f,mask,field,SowResultEvidence.growthPanel(f),elapsed)?:recheck(now)
         }
         if(recovering && plan.phase==PlotPhase.HARVESTING){
             val stable=previous?.stable(field)==true

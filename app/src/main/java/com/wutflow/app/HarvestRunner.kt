@@ -473,7 +473,7 @@ internal class HarvestRunner(
         main.postDelayed(timeout,4500)
         FloatingOverlayService.wheatProgress(request,if(pinch.enlarge)tr("ซูมเข้า","Zoom in") else tr("ซูมออก","Zoom out"))
         if(request.record)request.trace.event("zoom",request.plotNumber,
-            pathTrace(gesture.first,dw,dh).put("second",JSONArray(gesture.second.map{JSONArray(listOf(it.x,it.y))})).put("enlarge",pinch.enlarge))
+            pathTrace(gesture.first,dw,dh).put("second",JSONArray(gesture.second.map{JSONArray(listOf(it.x,it.y))})).put("enlarge",pinch.enlarge).put("duration_ms",HarvestAccess.PINCH_DURATION_MS))
         FloatingOverlayService.suspendPerformanceGesture(request,gesture.first+gesture.second)
         screenScanner.resetCamera()
         if (!valid() || !HarvestAccess.pinch(gesture) { ok ->
@@ -483,7 +483,7 @@ internal class HarvestRunner(
             FloatingOverlayService.restorePerformance(request)
             if (valid()) {
                 if (!ok) end(tr("การซูมถูกยกเลิก","Zoom cancelled"))
-                else next(540)
+                else next(300)
             }
         }) end(lost)
     }
@@ -565,6 +565,9 @@ internal class HarvestRunner(
         val action=if(tap)"open_tool" else if(sowing)"sow" else "harvest"
         if(request.record)request.trace.event(action,request.plotNumber,pathTrace(path,dw,dh).put("sowing",sowing))
         FloatingOverlayService.suspendPerformanceGesture(request,path)
+        // A completed harvest must not be mistaken for completion of the
+        // following sow. Reset before submitting every new full drag.
+        if(!tap && request.mode==HarvestMode.PLANTING)dragCompletedAt=0L
         if(!valid() || !HarvestAccess.perform(path,durationMs=2000L){ok->
             if(request.record)request.trace.event("gesture_result",request.plotNumber,JSONObject().put("action",action).put("ok",ok))
             FloatingOverlayService.restorePerformance(request)
@@ -582,10 +585,12 @@ internal class HarvestRunner(
                         }
                     }
                 } else production.gestureCompleted(points.size,sowing,SystemClock.elapsedRealtime())
-                val check=if(tap)tr("ตรวจเครื่องมือ","Check tool")else tr("ตรวจผล","Verify")
+                val immediateSow=request.mode==HarvestMode.PLANTING && !tap && !sowing
+                val check=if(tap)tr("ตรวจเครื่องมือ","Check tool")else if(immediateSow)
+                    tr("เตรียมปลูกต่อ","Prepare next planting") else tr("ตรวจผล","Verify")
                 FloatingOverlayService.wheatProgress(request,check)
                 guide(check,fw,fh,dw,dh)
-                next(if(tap)360 else 720)}
+                next(if(tap)360 else if(immediateSow)140 else 720)}
                 else {
                     val waiting=if(request.mode==HarvestMode.WHEAT_LOOP && sowing && HarvestAccess.foreground())production.sowingFailed(SystemClock.elapsedRealtime()) else null
                     if(waiting!=null)waitForGrowth(waiting.remainingMs)
@@ -864,7 +869,8 @@ internal class HarvestRunner(
                             ShopVisit.Kind.RESET_LEFT,ShopVisit.Kind.NEXT_PAGE->tr("เลื่อนหน้าร้าน","Shop page")
                             else->tr("หาร้านริมทาง","Find roadside shop")
                         };FloatingOverlayService.wheatProgress(request,shopStatus)
-                        if(request.record)request.trace.event("shop_action",null,pathTrace(routes.flatten(),dw,dh).put("action",step.kind.name))
+                        if(request.record)request.trace.event("shop_action",null,pathTrace(routes.flatten(),dw,dh).put("action",step.kind.name)
+                            .apply{if(pinch!=null)put("duration_ms",HarvestAccess.PINCH_DURATION_MS)})
                         FloatingOverlayService.suspendPerformanceGesture(request,routes.flatten())
                         val done:(Boolean)->Unit={ok->
                             FloatingOverlayService.restorePerformance(request)
