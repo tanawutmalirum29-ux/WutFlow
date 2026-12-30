@@ -43,7 +43,7 @@ internal class PoolClipTrace {
     fun shot(record:JSONObject,ms:Long) {
         shotCount++
         val summary=JSONObject().put("t_ms",ms)
-        for(key in listOf("id","time_ms","failed_cases","usable","lab","potted","stroke","power_action","impact",
+        for(key in listOf("id","time_ms","failed_cases","usable","lab","lab_recovery","potted","stroke","power_action","impact",
             "observed_contacts","forecast","actual_results","roll_predictions","physics_session","physics_examples","physics_expert_outputs")) {
             record.opt(key)?.let { summary.put(key,it) }
         }

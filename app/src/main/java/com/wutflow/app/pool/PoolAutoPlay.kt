@@ -36,6 +36,9 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     private var stable=0
     private var spinFrames=0
     private var previousSpin:V?=null
+    // Failed completed shots are observational evidence, not a reason to
+    // terminate a session or reuse coordinates from the previous shot.
+    private var recovering=false
 
     fun report(decision:JSONObject) {
         val current=stageName
@@ -84,18 +87,33 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
      * a permission to shoot. A failed action cannot score a later shot. */
     fun complete(shot:JSONObject):Boolean {
         val action=shot.optJSONObject("power_action") ?: return false
-        if (stage==Stage.TRACK && (reference?.packed==true || search?.byPosition==true)) {
+        if (!running || stage!=Stage.TRACK) return false
+        if (reference?.packed==true || search?.byPosition==true) {
             // A settled result can start a fresh positional search. Do not
             // train numbered endpoints or infer pots from missing labels.
             val target=search?.winner?.percent ?: settings.cap
             val measured=action.optDouble("measured_pct")
             val after=shot.optJSONObject("actual_results")?.optJSONArray("balls")
-            if (action.optString("status")!="MEASURED" || action.optInt("target_pct")!=target ||
-                !measured.isFinite() || abs(measured-target)>2 || measured>settings.cap ||
-                after==null) stop("ยืนยันแรงหรือผลช็อตไม่ได้ • ตรวจโต๊ะอีกครั้ง")
-            else if ((0 until after.length()).none { after.getJSONArray(it).getInt(0)==0 })
-                stop("รอวางลูกขาวแล้วกดเริ่มอีกครั้ง")
-            nextShot()
+            val powerFailed=action.optString("status")!="MEASURED" ||
+                action.optInt("target_pct")!=target || !measured.isFinite() ||
+                abs(measured-target)>2 || measured>settings.cap
+            val cueMissing=after==null ||
+                (0 until after.length()).none { after.getJSONArray(it).getInt(0)==0 }
+            // No post-shot result means dispatch/motion itself was not
+            // confirmed. Never fire another stroke on that evidence alone.
+            if (after==null) {
+                stop("ยืนยันการเคลื่อนหลังแทงไม่ได้ • ตรวจโต๊ะอีกครั้ง",LabStop.CHECK)
+            }
+            val reason=when {
+                after==null -> "NO_SHOT_EVIDENCE"
+                powerFailed -> "POWER"
+                cueMissing -> "CUE_REACQUIRE"
+                shot.optString("failed_cases")!="none" -> "UNCERTAIN"
+                else -> "FRESH_TABLE"
+            }
+            shot.put("lab_recovery",JSONObject().put("reason",reason)
+                .put("continue",after!=null && count+1<settings.limit).put("learn",false))
+            nextShot(recover=after!=null)
             return false
         }
         val t=trial ?: return false
@@ -106,13 +124,21 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         trial=null
         val pots=shot.optJSONArray("potted")
         val end=pots!=null && (0 until pots.length()).any { !settings.group.accepts(pots.getInt(it)) }
-        if (!result.learn) stop("หลักฐานไม่ครบ • ${result.reason}")
-        else if (result.scratch || end || 8 in t.trace.potted) stop("จบการทดลอง • ตรวจโต๊ะใหม่")
-        nextShot()
-        return result.learn
+        val observed=shot.optJSONObject("actual_results")?.optJSONArray("balls")!=null
+        // Keep the failed attempt and its measured control error in the
+        // report, without treating it as a valid physics-learning example.
+        if (!observed) stop("ยืนยันการเคลื่อนหลังแทงไม่ได้ • ตรวจโต๊ะอีกครั้ง",LabStop.CHECK)
+        else if (pots!=null && (0 until pots.length()).any { pots.getInt(it)==8 })
+            stop("จบเกม • ตรวจโต๊ะใหม่")
+        else if (!result.learn || result.scratch || end) shot.put("lab_recovery",
+            JSONObject().put("reason",if (result.scratch || end) "FOUL_OR_TURN" else result.reason)
+                .put("continue",count+1<settings.limit).put("learn",false))
+        nextShot(recover=observed && (!result.learn || result.scratch || end))
+        return result.learn && !result.scratch && !end
     }
 
-    private fun nextShot() {
+    private fun nextShot(recover:Boolean=false) {
+        recovering=recover
         count++
         if (count>=settings.limit) stop("ครบ $count ช็อต",LabStop.LIMIT)
         stage=Stage.WAIT
@@ -146,18 +172,19 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (!s.valid || image.w!=s.w || image.h!=s.h || screen?.let { it!=s }==true)
             return abort("เปิดเกมเต็มจอแนวนอน แล้วแชร์ทั้งหน้าจอ")
         screen=s
-        // Projection and encoder startup can stall before the game is visible.
-        // No action or search exists here. Start the four-frame check over
-        // without extending the deadline or admitting out-of-order frames.
+        // Projection startup or post-shot recovery can stall before a
+        // fresh table is visible. Restart confirmation without ever
+        // admitting out-of-order frames or issuing a stale action.
         val starting=stage==Stage.WAIT && count==0
+        val reacquiring=stage==Stage.WAIT && recovering
         if (last!=0L && at-last !in 1..500) {
-            if (!starting || at<=last) return abort("ภาพขาดช่วง",LabStop.VISION)
+            if ((!starting && !reacquiring) || at<=last) return abort("ภาพขาดช่วง",LabStop.VISION)
             stable=0
             reference=null
         }
         last=at
         if (first==0L) first=at
-        if (at-first>when(stage) {
+        if (!reacquiring && at-first>when(stage) {
                 Stage.TRACK -> 30000
                 Stage.SPIN_OPEN,Stage.SPIN_VERIFY -> 2500
                 Stage.SEARCH -> 14000
@@ -167,7 +194,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 Stage.AIM -> "ยืนยันแนวเล็งหรือแรงไม่ทัน"
                 else -> "ยืนยันภาพไม่ทัน"
             },LabStop.TIMEOUT)
-        if (starting && (d==null || d.ui.placing || d.balls.isEmpty() || moving)) {
+        if ((starting || reacquiring) && (d==null || d.ui.placing || d.balls.isEmpty() || moving)) {
             stable=0
             reference=null
             status=when {
@@ -246,6 +273,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             stable++
             status="ตรวจโต๊ะ $stable/4"
             if (stable<4) return null
+            recovering=false
             first=at
             if (opening!=null) {
                 if (!opening.reaches(d,settings.cap,model,history)) return abort("แรงไม่ถึงลูกหน้า • ลองเพิ่มแรง")
