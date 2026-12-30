@@ -129,6 +129,16 @@ internal object CameraPanSafety {
         // A flat brown overlay is not evidence of a real road.
         return earth*100>=n*85 && maxLight-minLight>=15
     }
+    /** Optional preference only, not an exclusion from the map. A camera
+     * pinch should start away from a known selectable crop when feasible. */
+    fun cropContact(f:HarvestFrame,p:OverlayPoint):Boolean {
+        val w=maxOf(24,f.h/10)
+        return PlantingVision.foliage(f,p,w,w/2)
+    }
+    fun cropAreas(matches:List<ScanMatch>,beds:List<WheatObservation> = emptyList()):List<ScanBox> =
+        (matches.filter{it.label.category=="crop" && it.label.kind!=Place.MENU &&
+            it.box.hint!=ScanHint.PRODUCT}.map{it.box}+
+            beds.filter{b->b.tiles.any{it!=WheatTile.EMPTY && it!=WheatTile.UNKNOWN}}.map{it.box}).distinct()
     fun interactive(matches:List<ScanMatch>):List<ScanBox> = matches.filter{m->
         m.label.kind==Place.MENU || m.box.hint==ScanHint.PRODUCT ||
             m.label.category in setOf("product","menu","tool","seed","ui")

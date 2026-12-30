@@ -88,12 +88,12 @@ internal class PlantingVisit(
         navigationFrames=0;attempts=0
         sowVotes.clear();lastSowFrame=null;confirmed=0
     }
-    private fun recover(f:HarvestFrame,mask:ScanBox?,observation:ActiveVision.Observation,now:Long,elapsed:Long):Step {
+    private fun recover(f:HarvestFrame,mask:ScanBox?,observation:ActiveVision.Observation,now:Long,elapsed:Long,cameraBeds:List<WheatObservation> = emptyList()):Step {
         // Recompute obstacles only when recovery is actually needed; do
         // not keep old scan boxes after a picker recentered the camera.
         val fresh=scan(f,mask,null,true)
         val blocked=CameraPanSafety.interactive(fresh)+listOfNotNull(observation.obstruction,CameraPanSafety.picker(f,mask),actionToolArea)
-        val move=recovery.choose(f,mask,observation,blocked,elapsed)
+        val move=recovery.choose(f,mask,observation,blocked,elapsed,CameraPanSafety.cropAreas(fresh,cameraBeds))
             ?:return if(plan.phase==PlotPhase.SOWING)Step.End(plan.awaitSowCheck(now,sowStarted),true) else recheck(now)
         recovering=true;lastRecoveryAt=elapsed
         val bed=lock
@@ -452,7 +452,7 @@ internal class PlantingVisit(
             return if (++attempts >= 6) {
                 recovery.observe(elapsed,0.0,false)
                 if(!recovery.exhausted(elapsed) && reading.projected!=null)
-                    recover(f,mask,ActiveVision.Observation(reading.projected,0.0,complete=false),now,elapsed)
+                    recover(f,mask,ActiveVision.Observation(reading.projected,0.0,complete=false),now,elapsed,beds)
                 else recheck(now)
             } else Step.Navigate(reading)
         }
@@ -539,7 +539,7 @@ internal class PlantingVisit(
                 val complete=field.points.all{VisibleWheatVision.inside(f,it,field.tileW,field.tileH,mask)}
                 return recover(f,mask,ActiveVision.Observation(field.bounds(),0.0,
                     complete=complete,detail=field.tileW>=f.h*.045 && (!complete || local.state!=PlantingVision.State.UNCLEAR),
-                    conflict=result!=local),now,elapsed)
+                    conflict=result!=local),now,elapsed,beds)
             }
             // One extra capture for a first clear observation right at the limit.
             return if (++attempts >= 6 && (!confirming || attempts > 6)) fail(PlotPhase.UNCLEAR, now)

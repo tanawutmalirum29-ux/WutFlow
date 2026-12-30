@@ -37,7 +37,7 @@ class HarvestAccess : AccessibilityService() {
     companion object {
         const val GAME = "com.supercell.hayday"
         // Both fingers move and release well before the game recognizes a hold.
-        internal const val PINCH_DURATION_MS = 180L
+        internal const val PINCH_DURATION_MS = CameraGestureTiming.PINCH_MS
         private var instance = WeakReference<HarvestAccess>(null)
         val connected get() = instance.get() != null
         internal var onWindowChange: (() -> Unit)? = null
@@ -69,6 +69,27 @@ class HarvestAccess : AccessibilityService() {
                     override fun onCompleted(gestureDescription: GestureDescription?) = finished(true)
                     override fun onCancelled(gestureDescription: GestureDescription?) = finished(false)
                 }, null)
+            }.getOrDefault(false)
+        }
+
+        /** Camera-only immediate straight swipe, separate from the 650ms+
+         * minimum for deliberately held crop/stock drags. No leading tap,
+         * wait, zero-length leg or continued stroke. */
+        internal fun pan(points:List<OverlayPoint>,displayHeight:Int,finished:(Boolean)->Unit):Boolean {
+            val service=instance.get()?:return false
+            if(points.size!=2 || points[0]==points[1] || !service.inGame() || displayHeight<=0)return false
+            val (a,b)=points
+            val path=Path().apply{
+                moveTo(a.x.toFloat(),a.y.toFloat())
+                lineTo(b.x.toFloat(),b.y.toFloat())
+            }
+            val gesture=GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path,0L,CameraGestureTiming.panMs(points,displayHeight))).build()
+            return runCatching{
+                service.dispatchGesture(gesture,object:GestureResultCallback(){
+                    override fun onCompleted(gestureDescription:GestureDescription?)=finished(true)
+                    override fun onCancelled(gestureDescription:GestureDescription?)=finished(false)
+                },null)
             }.getOrDefault(false)
         }
 
