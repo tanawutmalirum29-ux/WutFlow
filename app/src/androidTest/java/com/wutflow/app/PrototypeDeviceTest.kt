@@ -284,6 +284,53 @@ class PrototypeDeviceTest {
     }
 
     @Test fun poolObservation() {
+        // Production smoke verifies the actual Android capture lifecycle
+        // without manufacturing any table images or accuracy claims.
+        try {
+            main(debug=false)
+            device.setOrientationLeft()
+            assertTrue(eventually { device.displayWidth>device.displayHeight })
+            instrumentation.startActivitySync(Intent(context,MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
+            click("8 Ball Pool • WP")
+            click("เปิดหน้าต่าง WP")
+            wpBubble().click()
+            click("เริ่ม")
+            if (!device.hasObject(By.text("สังเกตในเครื่อง"))) {
+                device.findObject(By.clazz("android.widget.ScrollView").scrollable(true).hasDescendant(By.text("‹ เมนู WP")))
+                    ?.scroll(androidx.test.uiautomator.Direction.DOWN,.5f)
+            }
+            click("สังเกตในเครื่อง")
+            consent()
+            assertTrue("Android projection starts",eventually { ScreenCaptureService.active })
+            val owner=java.lang.ref.WeakReference(requireNotNull(FloatingOverlayService.poolObserver()))
+            // No pool table on the real app page; never manufacture one.
+            assertTrue("Non-table screen cannot produce a trusted detection",eventually(8_000) {
+                owner.get()?.observationStatus?.startsWith("หลักฐานไม่พอ")==true
+            })
+            PoolStore(context).use { db ->
+                assertEquals(0,db.count("local"))
+                assertNull(db.nextBatch())
+                assertEquals(0,db.progress().total)
+            }
+            wpBubble().click()
+            click("หยุด")
+            assertTrue("Projection stops",eventually { !ScreenCaptureService.active })
+            assertNull(FloatingOverlayService.poolObserver())
+            assertNull(VisionBrain.state)
+            assertTrue("WP observation session released",eventually {
+                Runtime.getRuntime().gc();owner.get()==null
+            })
+        } finally {
+            instrumentation.runOnMainSync { FloatingOverlayService.stop(context) }
+            device.unfreezeRotation()
+        }
+    }
+
+    /** Optional synthetic table replay, not selected by release CI. */
+    @Test fun poolSyntheticObservation() {
+        org.junit.Assume.assumeTrue("Synthetic image replay is opt-in",
+            InstrumentationRegistry.getArguments().getString("syntheticImages")=="true")
         try {
             // Pixel Launcher is portrait-only on a freshly cleared guest.
             main(debug=false)

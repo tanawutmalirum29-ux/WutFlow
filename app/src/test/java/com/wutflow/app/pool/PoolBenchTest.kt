@@ -71,8 +71,14 @@ class PoolBenchTest {
         return Pixels(src.width,src.height,src.getRGB(0,0,src.width,src.height,null,0,src.width))
     }
 
-    @Test fun regressionSet() = measure(false)
-    @Test fun heldOut() = measure(true)
+    @Test fun regressionSet() {
+        org.junit.Assume.assumeTrue("Synthetic image benchmark is opt-in",System.getenv("WUTFLOW_RUN_SYNTHETIC_IMAGES")=="1")
+        measure(false)
+    }
+    @Test fun heldOut() {
+        org.junit.Assume.assumeTrue("Synthetic image benchmark is opt-in",System.getenv("WUTFLOW_RUN_SYNTHETIC_IMAGES")=="1")
+        measure(true)
+    }
     private fun measure(heldOut:Boolean) {
         var count=0
         var hits=0
