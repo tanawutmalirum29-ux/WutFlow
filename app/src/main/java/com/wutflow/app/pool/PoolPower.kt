@@ -213,7 +213,7 @@ internal class PowerPractice(target:Int) {
         val state=when {
             a==null -> if (ready==null) waitReason else "พร้อม"
             a.cancelled -> "ยกเลิก"
-            a.movement!=0L -> "ติดตาม"
+            a.movement!=0L -> "รอลูกหยุด"
             a.release!=0L -> "ปล่อยแล้ว"
             a.hold!=0L -> "ค้าง"
             else -> "ดึง"
@@ -223,6 +223,7 @@ internal class PowerPractice(target:Int) {
     }
     @Synchronized fun available()=ready!=null && active==null
     @Synchronized fun hint()=when {
+        active?.movement?.let { it!=0L }==true -> "กำลังตรวจว่าลูกหยุดครบ"
         active!=null -> "รอช็อตนี้จบก่อน"
         ready!=null -> "รอภาพล่าสุด"
         else -> waitReason
@@ -283,7 +284,8 @@ internal class PowerPractice(target:Int) {
         }
         a.sample(now,stamp,gauge)
         val timeout=now-a.start>p.dragMs+p.holdMs+1200 && a.movement==0L
-        if (a.cancelled || timeout || now-a.start>30_000 || a.invalid && a.movement!=0L) {
+        val endedWithoutRecord=a.movement!=0L && !moving && shot==null
+        if (a.cancelled || timeout || endedWithoutRecord || now-a.start>30_000 || a.invalid && a.movement!=0L) {
             return finish(null,base,if (a.cancelled) "CANCELLED" else "MISSED")
         }
         if (shot!=null && a.movement!=0L) finish(shot,base,null)

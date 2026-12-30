@@ -94,6 +94,25 @@ class PoolPowerTest {
         assertEquals("MISSED",missing.sample(3500)!!.getJSONObject("power_action").getString("status"))
     }
 
+    @Test fun aLostMotionRecordReleasesTheAttemptButDoesNotArmTheNextOne() {
+        val session=arm()
+        val plan=requireNotNull(session.begin(1250))
+        session.held(plan,1850)
+        session.released(plan,2150,true)
+        session.sample(2210,null,true)
+        assertTrue(session.label().contains("รอลูกหยุด"))
+        assertFalse(session.available())
+        val result=requireNotNull(session.sample(2450,null,false))
+        assertEquals("MISSED",result.getJSONObject("power_action").getString("status"))
+        assertFalse(result.getBoolean("usable"))
+        repeat(3) {
+            session.sample(2530L+it*80)
+            assertFalse(session.available())
+        }
+        session.sample(2770)
+        assertTrue(session.available())
+    }
+
     private fun trial(first:Double?,second:Double?,gap:Long=80):JSONObject {
         val s=arm()
         val p=requireNotNull(s.begin(1250))

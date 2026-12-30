@@ -8,6 +8,7 @@ import kotlin.math.abs
 internal class PoolMouths private constructor(private val holes:List<V>,private val slots:IntArray) {
     companion object {
         private const val CORNER_WIDTH=.074
+        private const val SIDE_WIDTH=.058
         fun read(holes:List<V>):PoolMouths? {
             if (holes.size!=6) return null
             val slots=IntArray(6){ -1 }
@@ -53,6 +54,28 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
         return minOf(edge(p.x,v.x,2.0),edge(p.y,v.y,1.0))
     }
 
+    /** After a missed side pocket, a shallow approach can reach the
+     * round end of the cushion, not the straight rail. Only allow travel
+     * inside that gap when the swept disk actually intersects the lip
+     * before its centre can leave the cloth. */
+    fun sideJaw(p:V,dir:V,r:Double):V? {
+        val top=p.y<.5
+        val outward=if (top) -dir.y else dir.y
+        if (!recessed) return null
+        val middle=holes[slots[if (top) 1 else 4]].x
+        if (abs(p.x-middle)>=SIDE_WIDTH) return null
+        // Keep the same curved boundary on the way back out of the gap.
+        val left=if (outward>0) dir.x<0 else p.x<middle
+        val tip=V(middle+if (left) -SIDE_WIDTH else SIDE_WIDTH,if (top) 0.0 else 1.0)
+        if (outward<=0.0) return tip
+        if (abs(dir.x)<=outward) return null
+        val offset=tip-p
+        // The first intersection lies on the cloth side of this lip.
+        if (abs(offset.x)*outward>abs(offset.y)*abs(dir.x) ||
+            abs(offset dot dir.normal())>=r) return null
+        return tip
+    }
+
     /** Test at first contact of the ball centre with a cushion (one radius
      * inside the cloth). A side shot must clear both lips from there to
      * the rail. A corner has a diagonal opening joining adjacent rails. */
@@ -67,11 +90,11 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
             // Measured half width ~.058. Keep a ball-radius clearance
             // at the inner lip, accounting for the bevel towards the well.
             val crossing=offset+dir.x*y/dy
-            if (abs(offset)<.058-.8*r && abs(crossing)<.055-.35*r) return i
+            if (abs(offset)<SIDE_WIDTH-.8*r && abs(crossing)<.055-.35*r) return i
             // A cut back towards the centre can clear the bevel even if
             // the near rim overhangs slightly. Require the *whole* ball to
             // clear the far lip. A parallel graze cannot use this margin.
-            if (offset*dir.x<0 && abs(offset)<.058-.65*r && abs(crossing)<.055-.72*r) return i
+            if (offset*dir.x<0 && abs(offset)<SIDE_WIDTH-.65*r && abs(crossing)<.055-.72*r) return i
         }
         val left=p.x<1
         val dx=if (left) -dir.x else dir.x
