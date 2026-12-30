@@ -10,6 +10,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ConcurrentHashMap
 
 internal data class RecordedClip(val uri:Uri,val bytes:Long,val duration:Long,val trace:String="") {
     companion object {
@@ -50,9 +51,11 @@ internal class VideoInbox(private val context:Context) {
         private fun MessageDigest.hex()=digest().hex()
     }
     private fun checkCancelled(cancel:AtomicBoolean){if(cancel.get())throw IOException("cancelled")}
-    private fun api(path:String,method:String,token:String,body:ByteArray?=null,hash:String?=null):JSONObject {
+    private fun api(path:String,method:String,token:String,body:ByteArray?=null,hash:String?=null,
+                    attempts:Int=2,stop:AtomicBoolean?=null,active:MutableSet<HttpURLConnection>?=null):JSONObject {
         var last:Exception?=null
-        repeat(2) {
+        repeat(attempts) {
+            if(stop?.get()==true)throw IOException("cancelled")
             val conn=(URL(ENDPOINT+path).openConnection() as HttpURLConnection).apply{
                 instanceFollowRedirects=false;connectTimeout=12_000;readTimeout=25_000
                 requestMethod=method
@@ -64,15 +67,23 @@ internal class VideoInbox(private val context:Context) {
                     doOutput=true;setFixedLengthStreamingMode(body.size)
                 }
             }
+            active?.add(conn)
             try{
-                if(body!=null)conn.outputStream.use{it.write(body)}
+                if(stop?.get()==true)throw IOException("cancelled")
+                if(body!=null)conn.outputStream.use{out->
+                    var offset=0
+                    while(offset<body.size){
+                        if(stop?.get()==true)throw IOException("cancelled")
+                        val n=minOf(64*1024,body.size-offset);out.write(body,offset,n);offset+=n
+                    }
+                }
                 val code=conn.responseCode
                 if(code in 200..299) return JSONObject(requireNotNull(conn.inputStream).use{it.limited(4096)}.decodeToString())
                 if(code in 400..499)throw Rejected(code)
                 last=IOException("HTTP $code")
             }catch(e:Rejected){throw e}
             catch(e:Exception){last=e}
-            finally{conn.disconnect()}
+            finally{active?.remove(conn);conn.disconnect()}
         }
         throw IOException("upload unavailable",last)
     }
@@ -148,18 +159,27 @@ internal class VideoInbox(private val context:Context) {
             check(ticket.getString("state")=="uploading")
             val replay=MessageDigest.getInstance("SHA-256")
             open().use{input->
-                for(i in 0 until count){
+                val active=ConcurrentHashMap.newKeySet<HttpURLConnection>()
+                AdaptiveUpload.run(count,size,cancel,limit={
+                    val runtime=Runtime.getRuntime()
+                    AdaptiveUpload.memoryWidth(runtime.maxMemory()-runtime.totalMemory()+runtime.freeMemory(),CHUNK)
+                },load={i ->
                     checkCancelled(cancel)
                     val n=minOf(CHUNK.toLong(),size-i.toLong()*CHUNK).toInt()
                     val bytes=ByteArray(n);var offset=0
-                    while(offset<n){val r=input.read(bytes,offset,n-offset);if(r<=0)throw IOException("changed");offset+=r}
+                    while(offset<n){checkCancelled(cancel);val read=input.read(bytes,offset,n-offset);if(read<=0)throw IOException("changed");offset+=read}
                     if(i==0)check(bytes.size>=12&&String(bytes,4,4,Charsets.US_ASCII)=="ftyp")
                     replay.update(bytes)
+                    bytes
+                },send={i,bytes,stop ->
                     val part=bytes.sha256()
-                    val receipt=api("/$id/chunk/$i","PUT",token,bytes,part)
-                    check(receipt.getBoolean("accepted")&&receipt.getInt("index")==i&&receipt.getString("sha256")==part)
-                    progress(((i+1L)*100/count).toInt().coerceAtMost(99))
-                }
+                    AdaptiveUpload.retryChunk(check={
+                        if(stop.get()||cancel.get())throw IOException("cancelled")
+                    },transient={e -> e !is Rejected || e.code in setOf(408,429)}) {
+                        val receipt=api("/$id/chunk/$i","PUT",token,bytes,part,attempts=1,stop=stop,active=active)
+                        check(receipt.getBoolean("accepted")&&receipt.getInt("index")==i&&receipt.getString("sha256")==part)
+                    }
+                },progress=progress,onAbort={active.forEach{it.disconnect()}})
                 check(input.read()==-1&&replay.hex()==sha)
             }
             checkCancelled(cancel)

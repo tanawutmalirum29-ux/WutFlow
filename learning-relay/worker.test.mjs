@@ -203,3 +203,22 @@ test('direct review lists only requested game, exact bytes, no ack or deletion',
   assert.equal((await (await worker.fetch(req(base+'list','GET',scopes[game]),v)).json()).items.length,1);
  }
 });
+
+test('V2 accepts parallel out-of-order parts and an idempotent retry before finish',async()=>{
+ const bucket=fakeBucket(),v={...env(),VIDEO_BUCKET:bucket},id='6'.repeat(32);
+ const first=mp4(LARGE_CHUNK),second=Buffer.alloc(LARGE_CHUNK,4),tail=Buffer.alloc(64,5);
+ const total=first.length+second.length+tail.length,digest=await sha256(Buffer.concat([first,second,tail]));
+ assert.equal((await beginLarge(v,id,total,digest)).status,201);
+ const concurrent=await Promise.all([putLarge(v,id,2,tail),putLarge(v,id,0,first)]);
+ assert.deepEqual(concurrent.map(x=>x.status),[201,201]);
+ assert.equal((await worker.fetch(req('/v2/video/'+id+'/finish','POST',videoAuth),v)).status,409);
+ assert.equal((await putLarge(v,id,0,first)).status,200);
+ assert.equal((await putLarge(v,id,1,second)).status,201);
+ assert.equal((await worker.fetch(req('/v2/video/'+id+'/finish','POST',videoAuth),v)).status,200);
+ const metadata=await (await worker.fetch(req('/admin/v2/video/next','GET',auth),v)).json();
+ assert.equal(metadata.sha256,digest);assert.equal(metadata.bytes,total);assert.equal(bucket.objects.size,3);
+ for(const [i,bytes] of [first,second,tail].entries()){
+  const part=await worker.fetch(req('/admin/v2/video/'+id+'/chunk/'+i,'GET',auth),v);
+  assert.equal(await sha256(Buffer.from(await part.arrayBuffer())),await sha256(bytes));
+ }
+});
