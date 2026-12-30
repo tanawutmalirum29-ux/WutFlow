@@ -118,7 +118,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         val current=reliable(measured)
         val uncertain=!prior.ready || !measured.ready
         val movementThreshold=maxOf(.006,2.7/measured.table.h)
-        val changed=tracks.moved || (!uncertain && current.keys!=before.keys)
+        val changed=tracks.moved || (!uncertain && current.size!=before.size)
         // Never let the first moving frame replace the pre-release draw.
         val d=if (moving || changed) measured else meter.measure(measured,ms)
         latest=d

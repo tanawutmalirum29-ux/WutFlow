@@ -70,10 +70,9 @@ internal class RouteHistory {
     private var pending:RouteDrawing?=null
     private var last=0L
     private var key:Int?=null
-    private var number:Int?=null
     private var running=false
     private val actual=mutableListOf<V>()
-    fun reset() { pending=null; actual.clear(); key=null; number=null; running=false }
+    fun reset() { pending=null; actual.clear(); key=null; running=false }
     fun update(d:Detection?,w:Int,h:Int,ms:Long,focus:PoolFocus?,keys:List<Int>,moving:Boolean):RouteDrawing? {
         val prior=pending
         if (d==null || d.balls.isEmpty() || keys.size!=d.balls.size) { reset(); return null }
@@ -89,7 +88,6 @@ internal class RouteHistory {
                 return null
             }
             key=keys[i]
-            number=d.balls[i].number
             last=ms
             pending=RouteDrawing(d.table,w,h,route)
             actual.clear()
@@ -100,13 +98,9 @@ internal class RouteHistory {
         running=true
         last=ms
         val match=d.balls.getOrNull(keys.indexOfFirst { it==key })
-        // The aiming guide can cover the white rim before release. A
-        // stationary, mutually matched disk changing from solid to its
-        // stripe partner is an uncertain identity, not a new trajectory.
-        val id=match?.number
-        if (match!=null && actual.size==1 && (match.center-actual.first()).length()<match.radius*.4 &&
-            id!=null && number?.let { abs(it-id)==8 }==true) number=null
-        if (match==null || id==0 || number!=null && id!=null && id!=number) {
+        // Only the cue is special. Ignore all object-ball classifications,
+        // even if a number changes or disappears during a continuous track.
+        if (match==null || match.number==0) {
             reset()
             return null
         }

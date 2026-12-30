@@ -82,8 +82,8 @@ class PoolRouteTest {
         }
         step(0,target,false)
         step(80,target.copy(number=13),true)
-        step(160,ball(.92,.5,13),true)
-        step(240,ball(1.1,.5,13),true)
+        step(160,ball(.92,.5,null),true)
+        step(240,ball(1.1,.5,7),true)
         step(320,ball(1.1,.5,13),false)
         val stored=requireNotNull(review.before)
         assertSame(pixels,stored.pixels)
@@ -91,6 +91,25 @@ class PoolRouteTest {
         assertEquals(listOf(target.center,V(.92,.5),V(1.1,.5)),stored.guide?.measured)
         review.reset()
         assertNull(review.before)
+    }
+
+    @Test fun anonymousAndMisnumberedObjectsKeepTheSamePhysicalPath() {
+        fun sequence(ids:List<Int?>):Pair<PoolRoute?,List<Int>> {
+            val tracker=PoolTracker("0.14.8",PoolCourse.baseline)
+            for (i in 0..3) {
+                val d=table(0.0,ball(.8,.5,ids[i]),ball(1.0,.5,ids[3-i]))
+                tracker.observe(d,i*80L,1000+i*80L,800,400)
+            }
+            assertFalse(tracker.moving)
+            val route=tracker.focus()?.route
+            val keys=tracker.trackKeys
+            tracker.observe(table(0.0,ball(.98,.5,ids[0]),ball(.83,.5,ids[1])),320,1320,800,400)
+            assertEquals(listOf(keys[0],keys[2],keys[1]),tracker.trackKeys)
+            return route to tracker.trackKeys
+        }
+        val anonymous=sequence(listOf(null,null,null,null))
+        assertNotNull(anonymous.first)
+        assertEquals(anonymous,sequence(listOf(3,4,9,12)))
     }
 
     @Test fun guideSuppressionPreservesOriginalForReplayAndLeavesOtherPixelsAlone() {

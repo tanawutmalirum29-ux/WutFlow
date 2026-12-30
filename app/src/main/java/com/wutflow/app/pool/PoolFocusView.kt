@@ -185,7 +185,7 @@ private fun FocusFrame.description():String {
         else -> "ฟ้า • แนวเล็งเท่านั้น"
     }
     val result=when(f.end) {
-        "BALL" -> "ลูก "+(f.target?.let { detection.balls[it].number } ?: "?")
+        "BALL" -> "ลูกเป้าที่กำลังเล็ง"
         "LIMIT" -> "ถึงขอบถ้าแรงพอ"
         "POCKET" -> "เข้าหลุม"
         "CUSHION" -> "กระทบขอบ"
