@@ -219,10 +219,17 @@ def process(folder, output, old, version):
     if not rows:
         raise ValueError('no WP batches')
     output.mkdir(parents=True, exist_ok=True)
+    frame_issues = collections.Counter()
+    missing_frames = 0
+    screen_frames = 0
     for key, row in rows.items():
         if row['source'] == 'screen':
+            screen_frames += len(row['frames'])
+            missing_frames += sum(frame[1] is None for frame in row['frames'])
+            frame_issues.update(audit[0] for audit in row.get('diagnostics', []))
             write(output/'observations'/(key+'.json'), dict(time_ms=row['time_ms'], frames=row['frames'],
-                                                           resolution=row['resolution'], usable=False))
+                  resolution=row['resolution'], usable=False, session_id=row.get('session_id'),
+                  part=row.get('part'), diagnostics=row.get('diagnostics'), encode_ms=row['encode_ms']))
             write(output/'model_versions'/(key+'.json'), row['model_versions'])
             continue
         if 'forecast' in row:
@@ -250,6 +257,7 @@ def process(folder, output, old, version):
     candidate, comparison = fit(sim, validated_model(old), version)
     report = dict(game_id='pool', total_records=len(rows), simulator_experiments=len(sim), observed_tracks=sum(r['source'] == 'observation' for r in rows.values()),
                   screen_segments=sum(r['source'] == 'screen' for r in rows.values()),
+                  screen_frames=screen_frames, unreadable_frames=missing_frames, frame_issues=dict(frame_issues),
                   measured_pulls=sum('stroke' in r for r in rows.values()),
                   screen_forecasts=sum('forecast' in r for r in rows.values()),
                   compared_forecasts=sum('endpoint_errors' in r for r in rows.values()),

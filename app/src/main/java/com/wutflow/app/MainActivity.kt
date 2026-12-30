@@ -50,14 +50,15 @@ class MainActivity : Activity() {
         if (startingOverlay && !opened) overlayError()
         startingOverlay = false
         render()
-        if (opened && !debug && !pool) enterGame()
+        if (opened && (!debug || pool)) enterGame(Game.selected(this))
     }
 
-    private fun enterGame() {
-        val game = packageManager.getLaunchIntentForPackage(HarvestAccess.GAME)
-        if (game != null && runCatching { startActivity(game) }.isSuccess) return
-        Toast.makeText(this, tr("เปิด W แล้ว • เปิด Hay Day บน Android เครื่องนี้",
-            "W is ready. Open Hay Day on this Android device."), Toast.LENGTH_SHORT).show()
+    private fun enterGame(selected: Game) {
+        val intent = packageManager.getLaunchIntentForPackage(selected.packageName)
+        if (intent != null && runCatching { startActivity(intent) }.isSuccess) return
+        val bubble = if (selected == Game.POOL) "WP" else "W"
+        Toast.makeText(this, tr("เปิด $bubble แล้ว • เปิด ${selected.launchTitle} บน Android เครื่องนี้",
+            "$bubble is ready. Open ${selected.launchTitle} on this Android device."), Toast.LENGTH_SHORT).show()
     }
 
     private var observed = ObservedFarm()
@@ -284,7 +285,7 @@ class MainActivity : Activity() {
     private fun poolHome(body: LinearLayout,ui: LauncherViews) {
         val running=FloatingOverlayService.isRunning()
         card(body,"WP • สนามฝึก 8 Ball Pool") {
-            addBlock(label("ฝึกกับโต๊ะจำลองในเครื่อง หรือเปิดเกมด้วยตนเองแล้วเลือกสังเกตจากปุ่ม WP ระบบอ่านภาพเมื่อคุณอนุญาตและไม่ส่งคำสั่งแตะเกม",14f,subtle))
+            addBlock(label("เปิด WP แล้วเข้า 8 Ball Pool โดยอัตโนมัติเมื่อมีเกมในเครื่อง เลือกสังเกตจากปุ่ม WP หรือฝึกในเครื่อง ระบบอ่านภาพเมื่อคุณอนุญาตและไม่ส่งคำสั่งแตะเกม",14f,subtle))
             addBlock(button(if (running) "ปิดหน้าต่าง WP" else "เปิดหน้าต่าง WP",true) {
                 if (running) FloatingOverlayService.stop(this@MainActivity) else startOverlay()
             }.apply { isEnabled=!startingOverlay && !importing })
@@ -415,7 +416,7 @@ class MainActivity : Activity() {
             when {
                 !running -> startOverlay()
                 debug -> FloatingOverlayService.stop(this)
-                else -> enterGame()
+                else -> enterGame(Game.HAYDAY)
             }
         }, 10)
         if (!debug && running) launch.addBlock(button(tr("ปิดหน้าต่าง W", "Close W")) {

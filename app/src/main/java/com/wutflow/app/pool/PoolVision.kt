@@ -18,11 +18,14 @@ internal data class Indicators(
     val pull: Double? = null
 )
 internal data class Detection(
-    val table: Bounds, val pockets: List<V>, val balls: List<Reading>, val ui: Indicators
+    val table: Bounds, val pockets: List<V>, val balls: List<Reading>, val ui: Indicators,
+    val surround:PoolSurround=PoolSurround()
 ) {
     val known get() = balls.mapNotNull { b -> b.number?.let { Ball(it,b.center,b.radius) } }
     val confidence = balls.minOfOrNull { it.confidence } ?: 0.0
-    val ready get() = pockets.size == 6 && confidence >= .74 && known.size == balls.size &&
+    // A rail estimate is only a cross-check, never a source of pot labels.
+    val countConflict get() = surround.tray?.let { it+balls.size!=16 }==true
+    val ready get() = !countConflict && pockets.size == 6 && confidence >= .74 && known.size == balls.size &&
         known.map { it.id }.distinct().size == balls.size
 }
 
@@ -145,8 +148,47 @@ internal object PoolVision {
         return best
     }
 
-    fun detect(f: Pixels): Detection? {
-        if (f.w<200 || f.h<100 || f.w>4096 || f.h>4096) return null
+    /** The red lip and a white guide can split the dark component. Seek
+     * a large dark core bounded by a lighter exterior. Never fill in a
+     * pocket just because a symmetric table would have one there. */
+    private fun shadow(f:Pixels,x:Int,y:Int,h:Int,horizontal:Int,vertical:Int):V? {
+        var best=0
+        var point:V?=null
+        val step=max(1,h/100)
+        for (dx in (if (horizontal==0) -2..2 else -1..5)) for (dy in -1..6) {
+            val cx=x+dx*step*(if (horizontal==0) 1 else horizontal)
+            val cy=y+dy*step*vertical
+            if (cx !in 0 until f.w || cy !in 0 until f.h || !dark(f[cx,cy])) continue
+            val radius=h*(if (horizontal==0) .044 else .051)
+            var core=0
+            var edge=0
+            var black=0
+            for (k in 0 until 24) {
+                val a=k*PI/12
+                val ux=radius*cos(a)
+                val uy=radius*sin(a)
+                fun at(t:Double):Int? {
+                    val i=(cx+ux*t).roundToInt()
+                    val j=(cy+uy*t).roundToInt()
+                    return if (i in 0 until f.w && j in 0 until f.h) high(f[i,j]) else null
+                }
+                val c=at(.78) ?: continue
+                if (c<88) core++
+                if ((at(.46) ?: 255)<41) black++
+                if (c<88 && (at(1.42) ?: 0)>max(95,c+45)) edge++
+            }
+            val score=core+black+edge*2-abs(dx)-abs(dy)
+            if (core>=17 && black>=13 && edge>=9 && score>best) {
+                best=score
+                point=V(cx.toDouble(),cy.toDouble())
+            }
+        }
+        return point
+    }
+
+    fun detect(f:Pixels):Detection?=detect(f,FrameAudit())
+    fun detect(f: Pixels,audit:FrameAudit): Detection? {
+        if (f.w<200 || f.h<100 || f.w>4096 || f.h>4096) return audit.reject(FrameIssue.SIZE)
         val hist = IntArray(4096)
         var most = 0
         var cloth = 0
@@ -159,7 +201,7 @@ internal object PoolVision {
             if (++hist[key]>most) { most=hist[key]; cloth=c }
         }
         val pale=neutral>f.w*f.h/34
-        if (!pale && most< f.w*f.h/1400) return null
+        if (!pale && most< f.w*f.h/1400) return audit.reject(FrameIssue.CLOTH)
         val blueTable=blueCloth(cloth)
         val redTable=red(cloth)>green(cloth)*3 && red(cloth)>blue(cloth)*3
         val greenTable=green(cloth)>red(cloth)+40 && green(cloth)>blue(cloth)+24
@@ -190,22 +232,31 @@ internal object PoolVision {
             }
             return best.takeUnless { it.isEmpty() }
         }
-        val xs = band(cols) ?: return null
-        val ys = band(rows) ?: return null
+        val xs = band(cols) ?: return audit.reject(FrameIssue.BOUNDS)
+        val ys = band(rows) ?: return audit.reject(FrameIssue.BOUNDS)
         val outer = Bounds(xs.first,ys.first,min(f.w-1,xs.last),min(f.h-1,ys.last))
-        if (outer.h < 95 || outer.w < f.w*.44) return null
+        audit.box=outer
+        if (outer.h < 95 || outer.w < f.w*.44) return audit.reject(FrameIssue.SHAPE)
         val seam=inside(f,outer)
         // Projection bands are inclusive. On small tables a single pixel
         // of width error is already a large fraction of the ball radius.
         val box=if (seam==outer && outer.h<190 && outer.r+1<f.w && outer.b+1<f.h)
             outer.copy(r=outer.r+1,b=outer.b+1) else seam
         val h = box.h
-        if (h<95 || box.w.toDouble()/h !in 1.76..2.24 || box.w < f.w*.44) return null
+        audit.box=box
+        if (h<95 || box.w.toDouble()/h !in 1.76..2.24 || box.w < f.w*.44) return audit.reject(FrameIssue.SHAPE)
         val holes=mutableListOf<V>()
-        for (y in listOf(box.t,box.b)) for (x in listOf(box.l,(box.l+box.r)/2,box.r)) {
-            pocket(f,x,y,h)?.let { holes+=box.point(it.x,it.y) }
+        for ((row,y) in listOf(box.t,box.b).withIndex()) {
+            for ((column,x) in listOf(box.l,(box.l+box.r)/2,box.r).withIndex()) {
+                val centre=pocket(f,x,y,h) ?: if (blueTable)
+                    shadow(f,x,y,h,column-1,2*row-1) else null
+                if (centre!=null) {
+                    audit.mask=audit.mask or (1 shl (row*3+column))
+                    holes+=box.point(centre.x,centre.y)
+                }
+            }
         }
-        if (holes.size<4) return null
+        if (holes.size<4) return audit.reject(FrameIssue.POCKETS)
         // Chamfer distance peaks retain individual centres when balls touch.
         val w = box.w
         val dist = IntArray(w*h)
@@ -238,8 +289,12 @@ internal object PoolVision {
             if (d < h*.057 || d>h*.12 || d<dist[i-1] || d<=dist[i+1] ||
                 d<dist[i-w] || d<=dist[i+w]) continue
             candidates += i
-            if (candidates.size>150) return null
+            if (candidates.size>150) {
+                audit.candidates=candidates.size
+                return audit.reject(FrameIssue.CLUTTER)
+            }
         }
+        audit.candidates=candidates.size
         val balls = mutableListOf<Reading>()
         for (i in candidates.sortedByDescending { dist[it] }) {
             val x=box.l+i%w
@@ -272,7 +327,7 @@ internal object PoolVision {
             val typical=balls.map { it.radius }.sorted()[balls.size/2]
             balls.removeAll { it.radius<typical*.80 && (it.center.y<.05 || it.center.y>.95 ||
                 it.center.x<.05 || it.center.x>1.95) }
-            if (balls.size>16) return null
+            if (balls.size>16) return audit.reject(FrameIssue.CLUTTER)
         }
         // Duplicate identities are ambiguous even when both outlines are good.
         val unique=balls.map { b ->
@@ -280,7 +335,8 @@ internal object PoolVision {
                 b.copy(number=null,confidence=.35) else b
         }
         val cue=unique.singleOrNull { it.number==0 }
-        return Detection(box,holes,unique,indicators(f,box,cue))
+        val surround=if (blueTable) PoolSurround.read(f,box) else PoolSurround()
+        return Detection(box,holes,unique,indicators(f,box,cue),surround).also(audit::observed)
     }
 
     private fun smallDisks(dist:IntArray,w:Int,h:Int):Map<Int,Double> {

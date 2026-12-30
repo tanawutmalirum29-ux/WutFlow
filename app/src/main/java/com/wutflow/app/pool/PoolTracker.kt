@@ -12,6 +12,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private var drawnMs=0L
     private var leadMs=0L
     private val meter=PullMeter()
+    private val pockets=PocketHistory()
     private var motion:CueMotion?=null
     var latest: Detection?=null
         private set
@@ -33,6 +34,8 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private var record: JSONObject?=null
     private var lastPixels: Pixels?=null
     private var cached: Detection?=null
+    var audit=FrameAudit()
+        private set
     private var retries=0
     var evaluations=0
         private set
@@ -42,16 +45,22 @@ internal class PoolTracker(private val app: String, private val model: Model,
         // Exact pixel equality, not an integer hash collision. This single
         // in-memory frame dies with the observation session.
         val raw=if (prev?.w==f.w && prev.h==f.h && f.rgb.contentEquals(prev.rgb)) cached
-            else PoolVision.detect(f).also { cached=it; lastPixels=f; evaluations++ }
+            else {
+                audit=FrameAudit()
+                PoolVision.detect(f,audit).also { cached=it; lastPixels=f; evaluations++ }
+            }
         val dt=ms-lastMs
         val prior=last
         if (prior==null || raw==null || dt !in 1..2000 || !sameTable(prior.table,raw.table)) {
             meter.reset()
+            pockets.reset()
             draft=null
         }
         val d=if (raw==null || moving) raw else meter.measure(raw,ms)
         latest=d
-        if (d==null || d.pockets.size!=6 || d.known.isEmpty()) {
+        // Four or five measured pockets still support cue motion. The
+        // complete-table gate remains mandatory for scoring and pots.
+        if (d==null || d.known.isEmpty()) {
             meter.reset()
             previousStable=null
             // Show measured outlines, including uncertain identities, but
@@ -59,7 +68,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             confirmed=d
             stable=0
             retries++
-            status=if (d==null) "หลักฐานไม่พอ • กำลังตรวจเพิ่ม"
+            status=if (d==null) "หลักฐานไม่พอ • ${audit.issue.label} • กำลังตรวจเพิ่ม"
                 else "อ่านได้ ${d.known.size}/${d.balls.size} ลูก • กำลังตรวจเพิ่ม"
             if (moving) {
                 lost=true
@@ -73,6 +82,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             return null
         }
         retries=0
+        val previousPocket=pockets.observe(d,ms)
         val oldMs=lastMs
         lastMs=ms
         last=d
@@ -119,13 +129,14 @@ internal class PoolTracker(private val app: String, private val model: Model,
             val pull=d.ui.pull
             if (pull!=null && pull>=.035) {
                 drawnMs=ms
-                if (draft?.frame!=d) draft=calibration()?.launch(pull)?.let {
-                    PoolForecast.make(d,model,it)
+                if (d.pockets.size<6 && previousPocket==null) draft=null
+                else if (draft?.frame!=d) draft=calibration()?.launch(pull)?.let {
+                    PoolForecast.make(d,model,it,previousPocket)
                 }
             }
         }
         status=when {
-            uncertain -> "ตรวจเพิ่ม • ระบุได้ ${current.size}/${d.balls.size} ลูก"
+            uncertain -> "${audit.issue.label} • ระบุได้ ${current.size}/${d.balls.size} ลูก"
             moving -> "กำลังติดตาม • ${d.balls.size} ลูก"
             stable>=2 -> "หยุดนิ่ง • ${d.balls.size} ลูก"
             else -> "กำลังตรวจซ้ำ"
@@ -135,6 +146,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             if (pull!=null && pull>=.035) status+=when {
                 draft?.frame==d -> " • บันทึกคำทายก่อนแทง"
                 calibration()?.launch(pull)==null -> " • รอสอบเทียบ"
+                d.pockets.size<6 && previousPocket==null -> " • รอภาพหลุมเพิ่ม"
                 else -> " • รอแนวเล็งชัด"
             }
             return null

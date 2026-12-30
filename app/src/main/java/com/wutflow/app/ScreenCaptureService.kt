@@ -555,6 +555,7 @@ class ScreenCaptureService : Service() {
         val image = try { source.acquireLatestImage() } catch(e: Exception) { null } ?: return
         var bitmap: Bitmap? = null
         var readFailed = false
+        var blank=false
         try {
             if ((captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH || captureMode==CaptureMode.POOL) && image.timestamp > 0) {
                 if (image.timestamp <= lastLiveStamp) return
@@ -564,7 +565,8 @@ class ScreenCaptureService : Service() {
             plane.buffer.rewind()
             if (!FrameSample.visibleRgba(plane.buffer,width,height,plane.rowStride,plane.pixelStride)) {
                 blankFrames++
-                return
+                if (captureMode!=CaptureMode.POOL || poolObserver?.share!=true) return
+                blank=true
             }
             val paddedWidth = plane.rowStride / plane.pixelStride
             check(paddedWidth >= width)
@@ -601,9 +603,9 @@ class ScreenCaptureService : Service() {
                 main.postDelayed(poolFrame,250)
             } else {
                 val stamp=if (lastLiveStamp>0) lastLiveStamp/1_000_000 else android.os.SystemClock.elapsedRealtime()
-                observer.receive(frame,stamp) { delay ->
+                observer.receive(frame,stamp,blank) { delay ->
                     if (!cancelled && !destroyed) {
-                        if (delay<0) fail(observer.failure ?: "อ่านโต๊ะไม่ชัด • หยุดสังเกต")
+                        if (delay<0) fail(observer.failure ?: "บันทึกภาพ WP ไม่สำเร็จ")
                         else {
                             val warm=Build.VERSION.SDK_INT>=29 &&
                                 (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0)>=PowerManager.THERMAL_STATUS_MODERATE

@@ -16,6 +16,10 @@ internal class PoolScreenClip(
     private val store:PoolStore,
     private val onQueued:()->Unit={ PoolUploadJob.schedule(context) }
 ):Closeable {
+    private val session=java.util.UUID.randomUUID().toString()
+    private var part=0
+    private var first:Pixels?=null
+    private lateinit var diagnostics:JSONArray
     private var encoder:PoolEncoder?=null
     private var start=0L
     private var last=0L
@@ -25,15 +29,26 @@ internal class PoolScreenClip(
     private lateinit var item:JSONObject
     private lateinit var frames:JSONArray
 
-    fun append(f:Pixels,ms:Long,wall:Long,d:Detection?) {
+    fun append(f:Pixels,ms:Long,wall:Long,d:Detection?,audit:FrameAudit=FrameAudit().apply {
+        if (d==null) issue=FrameIssue.BOUNDS else observed(d)
+    }) {
         val reading=d?.let { PoolData.detection(it,f.w,f.h) } ?: JSONObject.NULL
-        val cost=reading.toString().toByteArray().size+24
-        if (encoder!=null && (size+cost>190_000 || ms<=last)) close()
+        val box=audit.box
+        // Parallel to frames, even for a completely unrecognised session.
+        // Bits 0..5 are measured mouths, top row then bottom, left to right.
+        val diagnostic=JSONArray().put(audit.issue.name).put(audit.mask).put(audit.candidates)
+            .put(if (box==null) JSONObject.NULL else JSONArray(listOf(box.l,box.t,box.r,box.b)))
+        val cost=reading.toString().toByteArray().size+diagnostic.toString().toByteArray().size+30
+        // Empty readings are tiny. Flush on elapsed time as well so an
+        // all-miss session goes out while the user is still observing.
+        if (encoder!=null && (size+cost>190_000 || ms<=last || ms-start>=12_000)) close()
         val begin=SystemClock.elapsedRealtime()
         if (encoder==null) {
             frames=JSONArray()
+            diagnostics=JSONArray()
             item=PoolData.base(BuildConfig.VERSION_NAME,store.model(),"screen",f.w,f.h,wall)
                 .put("usable",false).put("failed_cases","uncertain").put("frames",frames)
+                .put("diagnostics",diagnostics).put("session_id",session).put("part",part++)
             file=path(context,item)
             check(!file.exists())
             start=ms
@@ -43,11 +58,14 @@ internal class PoolScreenClip(
         }
         try {
             requireNotNull(encoder).write(f,(ms-start)*1000)
+            first=if (frames.length()==0) f else null
             frames.put(JSONArray().put(ms-start).put(reading))
+            diagnostics.put(diagnostic)
             size+=cost
             last=ms
             encoding+=SystemClock.elapsedRealtime()-begin
         } catch (e:Throwable) {
+            first=null
             val failed=encoder
             encoder=null
             try { failed?.close() } finally { file.delete() }
@@ -60,13 +78,19 @@ internal class PoolScreenClip(
         encoder=null
         val begin=SystemClock.elapsedRealtime()
         try {
-            output.use { it.finish((last-start+100)*1000) }
+            output.use { out ->
+                // Give a single-frame recording a real playback duration.
+                // This is an encoder hold, never another observation.
+                first?.let { out.write(it,100_000) }
+                out.finish(if (first==null) (last-start+100)*1000 else 200_000)
+            }
             PoolReplay.duration(file)
             store.saveScreen(item.put("encode_ms",encoding+SystemClock.elapsedRealtime()-begin))
         } catch (e:Throwable) {
             file.delete()
             throw e
         }
+        finally { first=null }
         onQueued()
     }
 

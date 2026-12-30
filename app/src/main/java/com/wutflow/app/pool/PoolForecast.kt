@@ -9,11 +9,12 @@ import kotlin.math.roundToInt
 internal class PoolForecast private constructor(
     val frame:Detection, private val launch:MeasuredLaunch,
     private val angle:Double, private val end:List<Ball>, private val down:Set<Int>,
-    private val rails:Map<Int,Int>
+    private val rails:Map<Int,Int>, private val previousPocket:V?
 ) {
     fun json(lead:Long)=JSONObject().put("angle_deg",angle).put("speed",launch.speed.rounded())
         .put("samples",launch.samples).put("drag",launch.drag?.rounded()).put("lead_ms",lead)
         .put("end",JSONArray(end.map { it.json() })).put("potted",JSONArray(down.toList()))
+        .put("previous_pocket",previousPocket?.xy())
         .put("first_rail",JSONArray(rails.map { JSONArray(listOf(it.key,it.value)) }))
 
     fun compare(shot:JSONObject,after:Detection,potted:Set<Int>) {
@@ -31,10 +32,11 @@ internal class PoolForecast private constructor(
     }
 
     companion object {
-        fun make(d:Detection,model:Model,launch:MeasuredLaunch):PoolForecast? {
+        fun make(d:Detection,model:Model,launch:MeasuredLaunch,previousPocket:V?=null):PoolForecast? {
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
             val pull=d.ui.pull ?: return null
-            if (d.pockets.size!=6 || d.balls.size !in 1..16 || pull<.035) return null
+            val holes=d.pockets+listOfNotNull(previousPocket)
+            if (holes.size!=6 || d.balls.size !in 1..16 || pull<.035) return null
             val known=d.balls.filter { it.number!=null && it.confidence>=.74 }
             val ids=known.map { requireNotNull(it.number) }.toSet()
             if (0 !in ids || ids.size!=known.size) return null
@@ -45,11 +47,11 @@ internal class PoolForecast private constructor(
             // Pull selects a bin of *earlier* observations. Speed never
             // comes from multiplying the current pull by a simulator scale.
             val path=PoolPhysics.play(balls,Shot(angle,pull,d.ui.spin ?: V.ZERO),model.k,
-                holes=d.pockets,launch=launch)
+                holes=holes,launch=launch)
             if (!path.stopped) return null
             val rails=mutableMapOf<Int,Int>()
             for (e in path.events) if (e.kind==Impact.CUSHION && e.id in ids) rails.putIfAbsent(e.id,e.other)
-            return PoolForecast(d,launch,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails)
+            return PoolForecast(d,launch,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails,previousPocket)
         }
 
         /** Only display comparisons in WP, after the stroke. Distances use
@@ -71,6 +73,7 @@ internal class PoolForecast private constructor(
             val drag=if (f.has("drag")) "ความหน่วงจากจอ" else "ความหน่วงจำลอง"
             val lines=mutableListOf("คำทายล่าสุดก่อนแทง • ดึง $pull% • อิงความเร็วจาก ${f.getInt("samples")} ครั้ง",
                 "$drag • ตำแหน่งวัดจากซ้ายและบน")
+            if (f.has("previous_pocket")) lines+="อิง 1 หลุมจากภาพก่อนหน้า"
             if (errors==null) lines+="ติดตามไม่ครบ • ยังไม่ให้คะแนน"
             for ((id,b) in end) {
                 val predicted=if (id in down) "ลงหลุม" else b.xy()

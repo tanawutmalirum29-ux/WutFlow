@@ -408,7 +408,7 @@ class PrototypeDeviceTest {
             shot("wp-observe-after")
             click("ผลการเรียนรู้")
             click("ผลตรวจจับล่าสุด")
-            assertTrue(device.wait(Until.hasObject(By.textContains("ลูก 2/16")),5000))
+            assertTrue(device.wait(Until.hasObject(By.textContains("บนโต๊ะ 2 ลูก")),5000))
             shot("wp-latest-diagram")
             click("‹ เมนู WP")
             click("หยุด")
