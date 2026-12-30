@@ -9,6 +9,15 @@ internal object GuideInk {
     const val CUE=0xff13eeff.toInt()
     const val SECONDARY=0xffffb724.toInt()
     const val OBSERVED=0xff28ff54.toInt()
+    // Display only. Avoid pure white (game guide) and neon green (observations).
+    private val palette=intArrayOf(CUE,0xffffdc35.toInt(),0xff3652ff.toInt(),0xffff3347.toInt(),
+        0xffb258ff.toInt(),0xffff8225.toInt(),0xff008952.toInt(),0xff9c2944.toInt(),0xff181523.toInt())
+    fun colour(number:Int?,fallback:Int):Int = when {
+        number==null -> fallback
+        number in 0..8 -> palette[number]
+        number in 9..15 -> palette[number-8]
+        else -> fallback
+    }
     fun width(table:Bounds)=max(1.5,table.h*.006)
     fun pixel(table:Bounds,p:V)=V(table.l+p.x*table.w/2,table.t+p.y*table.h)
 
@@ -19,7 +28,7 @@ internal object GuideInk {
             // A live measured continuation supersedes the earlier aim model.
             // Always render it as a provisional route, not an observed trail.
             for (line in d.rolls) {
-                val color=if(line.ball==0) CUE else PREDICTED
+                val color=if(d.byBall) colour(line.ball,PREDICTED) else if(line.ball==0) CUE else PREDICTED
                 polyline(line.path,t,color,draw)
                 val end=pixel(t,line.path.last())
                 val r=t.h*line.radius
@@ -28,10 +37,12 @@ internal object GuideInk {
         } else if (plan==null) {
             // The game's white incoming line is already visible.
             if(d.guideCentre==null)polyline(d.aim,t,CUE,draw)
-            if(d.route.points!=d.aim)polyline(d.route.points,t,PREDICTED,draw)
+            if(d.route.points!=d.aim)polyline(d.route.points,t,if (d.byBall) colour(d.primaryNumber,PREDICTED) else PREDICTED,draw)
             polyline(d.cueTail,t,CUE,draw)
         } else for (line in plan.lines) {
-            val color=when { line.cue -> CUE; line.index==plan.target -> PREDICTED; else -> SECONDARY }
+            val number=if (d.byBall) d.numbers.getOrNull(line.index) else null
+            val fallback=if (line.index==plan.target) PREDICTED else SECONDARY
+            val color=if (line.cue) CUE else colour(number,fallback)
             val ghost=d.guideCentre
             val points=if(line.cue && ghost!=null) {
                 val nearest=line.points.indices.minByOrNull{(line.points[it]-ghost).length()}
@@ -42,7 +53,7 @@ internal object GuideInk {
                     emptyList() // endpoint marker still shows a short stop
                 else line.points
             } else line.points
-            polyline(points,t,color,draw)
+            polyline(points,t,color,draw,number!=null && number in 9..15)
             val end=pixel(t,line.points.last())
             val r=t.h*line.radius
             if (line.potted) {
@@ -74,14 +85,23 @@ internal object GuideInk {
         for (path in d.others) polyline(path,t,OBSERVED,draw)
     }
     val ring=(0..20).map { V.direction(it*18.0) }
-    inline fun polyline(points:List<V>,table:Bounds,color:Int,draw:(V,V,Int)->Unit) {
+    inline fun polyline(points:List<V>,table:Bounds,color:Int,draw:(V,V,Int)->Unit,striped:Boolean=false) {
         for (i in 1 until points.size) {
             val a=pixel(table,points[i-1])
             val b=pixel(table,points[i])
             val axis=(b-a).unit()
             // Leave the ball and the game's short contact guide uncovered.
             val start=if (i==1 && color!=OBSERVED) a+axis*min(table.h*.038,(b-a).length()*.5) else a
-            draw(start,b,color)
+            if (!striped) draw(start,b,color) else {
+                // The mask and both displays must see the same gaps.
+                val length=(b-start).length()
+                val unit=width(table)
+                var offset=0.0
+                while (offset<length) {
+                    draw(start+axis*offset,start+axis*min(length,offset+4*unit),color)
+                    offset+=6*unit
+                }
+            }
         }
     }
 }

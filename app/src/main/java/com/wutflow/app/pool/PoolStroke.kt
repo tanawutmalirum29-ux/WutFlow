@@ -131,10 +131,26 @@ internal class CueMotion(private val pull:Double, start:V) {
  * or mark observations as labelled training data. */
 internal class PullHistory(val data:JSONObject=JSONObject()) {
     private fun key(pull:Double)=(pull*10).roundToInt().toString()
+    private fun fineIndex(pull:Double)=(pull*20).roundToInt()
+
     fun accept(stroke:JSONObject) {
         if (!stroke.has("speed") || !stroke.has("travel")) return
-        val bin=key(stroke.getDouble("pull"))
+        val pull=stroke.getDouble("pull")
+        if (pull !in 0.0..1.0) return
+        val bin=key(pull)
         val row=data.optJSONObject(bin) ?: JSONObject()
+        add(row,stroke)
+        // Keep the original aggregate for older installations and the
+        // summary. Only new observations have a known finer interval.
+        val fine=row.optJSONObject("fine") ?: JSONObject()
+        val k=fineIndex(pull).toString()
+        val sample=fine.optJSONObject(k) ?: JSONObject()
+        add(sample,stroke)
+        row.put("fine",fine.put(k,sample))
+        data.put(bin,row)
+    }
+
+    private fun add(row:JSONObject,stroke:JSONObject) {
         val n=row.optInt("n",0)+1
         for (k in listOf("speed","travel")) {
             val old=row.optDouble(k,0.0)
@@ -150,13 +166,26 @@ internal class PullHistory(val data:JSONObject=JSONObject()) {
             row.put("dragN",count).put("drag",mean)
                 .put("dragVar",row.optDouble("dragVar",0.0)+(value-old)*(value-mean))
         }
-        data.put(bin,row.put("n",n))
+        row.put("n",n)
     }
     private fun reliable(row:JSONObject,k:String,n:Int)=n>=3 &&
         row.getDouble(k+"Var")/(n-1)<=.09*row.getDouble(k)*row.getDouble(k)
 
-    fun launch(pull:Double):MeasuredLaunch? {
-        val row=data.optJSONObject(key(pull)) ?: return null
+    private fun interval(pull:Double):JSONObject? {
+        val broad=data.optJSONObject(key(pull)) ?: return null
+        val fine=broad.optJSONObject("fine") ?: return broad
+        val k=fineIndex(pull)
+        val local=fine.optJSONObject(k.toString())
+        if (local!=null && local.optInt("n")>=3) return local
+        // Pulls near opposite edges (e.g. .46 and .54) used to select
+        // exactly the same speed. Wait for local evidence in that case.
+        if (fine.has((k-2).toString()) || fine.has((k+2).toString())) return null
+        return broad
+    }
+
+    fun launch(pull:Double):MeasuredLaunch? = interval(pull)?.let(::measured)
+
+    private fun measured(row:JSONObject):MeasuredLaunch? {
         val n=row.getInt("n")
         if (!reliable(row,"speed",n)) return null
         val drag=if (reliable(row,"drag",row.optInt("dragN",0))) row.getDouble("drag") else null
@@ -166,16 +195,17 @@ internal class PullHistory(val data:JSONObject=JSONObject()) {
     fun summary():String {
         val rows=(0..10).mapNotNull { i ->
             val bin=data.optJSONObject(i.toString()) ?: return@mapNotNull null
-            val sample=estimate(i/10.0) ?: "วัดได้ ${bin.getInt("n")} ครั้ง • รอข้อมูลที่สอดคล้องกัน"
+            val sample=description(bin) ?: "วัดได้ ${bin.getInt("n")} ครั้ง • รอข้อมูลที่สอดคล้องกัน"
             "ดึงราว ${i*10}% • $sample"
         }
         return if (rows.isEmpty()) "ไม้ซ้าย • รอภาพดึง ปล่อย และลูกขาววิ่งต่อเนื่อง" else
             "ไม้ซ้าย • ความเร็วและระยะลูกขาวจากภาพที่วัดได้\n"+rows.joinToString("\n")
     }
-    fun estimate(pull:Double):String? {
-        val row=data.optJSONObject(key(pull)) ?: return null
+    fun estimate(pull:Double):String? = interval(pull)?.let(::description)
+
+    private fun description(row:JSONObject):String? {
         val n=row.getInt("n")
-        if (launch(pull)==null) return null
+        if (measured(row)==null) return null
         val distance=if (reliable(row,"travel",n)) " • วิ่ง ≈ %.2f เท่าความสูงโต๊ะ".format(row.getDouble("travel")) else ""
         return "ดึงใกล้เคียง $n ครั้ง • ≈ %.2f ความสูงโต๊ะ/วิ".format(row.getDouble("speed"))+distance
     }

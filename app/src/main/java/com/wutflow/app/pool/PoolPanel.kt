@@ -122,7 +122,8 @@ internal class PoolObserver(
                         w,h,screenW,screenH,stats,decision,item,::untracked)?.let(::save)
                 }
                 clips?.append(image,capturedTick,d,evidence,decision)
-                val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,drawing) }
+                val display=drawing?.copy(byBall=preferences.getBoolean("route-by-ball",false))
+                val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,display) }
                 captured++
                 if (evidence.issue==FrameIssue.OVERLAY) overlayFrames++
                 else if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
@@ -765,7 +766,13 @@ internal class PoolPanel(
                     prefs.edit().putBoolean("live-route",!live).apply()
                     redraw()
                 }
-                note("ประ = ทิศ • ข้าวหลามตัด = จุดชน • วง = จุดหยุดตามแรง • กากบาท = คาดว่าลงหลุม • ประมาณ = ยังไม่สอบเทียบความเร็ว")
+                val byBall=prefs.getBoolean("route-by-ball",false)
+                action(if (byBall) "กลับไปใช้สีเส้นเดิม" else "ใช้สีเส้นตามลูก") {
+                    prefs.edit().putBoolean("route-by-ball",!byBall).apply()
+                    redraw()
+                }
+                if (byBall) note("แผนตามแรง • ลูกเต็มเส้นทึบ ลูกลายเส้นประ ขาวใช้ฟ้า ลูกไม่ทราบเบอร์ใช้สีเดิม")
+                note("ก่อนดึง เส้นประ = ทิศ • ข้าวหลามตัด = จุดชน • วง = จุดหยุดตามแรง • กากบาท = คาดว่าลงหลุม • ประมาณ = ยังไม่สอบเทียบความเร็ว")
                 val showMini=prefs.getBoolean("focus-mini",true)
                 action(if (showMini) "ซ่อนแนวในแถบ WP" else "แสดงแนวในแถบ WP") {
                     prefs.edit().putBoolean("focus-mini",!showMini).apply()

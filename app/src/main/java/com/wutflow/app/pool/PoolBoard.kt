@@ -29,7 +29,11 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
                     }
                 }
                 val end=trace.end.single { it.id==b.id }.p
-                if ((end-points.last()).length()>.002) points+=end else if (points.size>1) points[points.lastIndex]=end
+                // A disk already on the lip can drop on the next tick.
+                // Keep the pocket marker even with no visible travel.
+                if ((end-points.last()).length()>.002 || points.size==1 && b.id in trace.potted)
+                    points+=end
+                else if (points.size>1) points[points.lastIndex]=end
                 if (points.size<2) null else BoardLine(index,b.id==0,b.radius,points,b.id in trace.potted)
             }
             // Surface points differ from both ball centres. Preserve every

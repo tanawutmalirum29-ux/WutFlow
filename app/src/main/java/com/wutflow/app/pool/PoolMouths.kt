@@ -59,7 +59,16 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
         val left=p.x<1
         val dx=if (left) -dir.x else dir.x
         val x=if (left) p.x else 2-p.x
-        if (minOf(dx,dy)<-.05 || dx+dy<=0 || maxOf(x,y)>CORNER_WIDTH) return -1
+        if (dx+dy<=0 || maxOf(x,y)>CORNER_WIDTH) return -1
+        // A ball running along the cushion can clip the bevel even when
+        // drifting slightly away. Check clearance at the cloth edge too.
+        // Allow at most a sixth of a radius of outward travel to that edge.
+        if (dy<0 && (-dy*x>dx*r/6 || y-dy*x/dx>CORNER_WIDTH-.25*r)) return -1
+        if (dx<0 && (-dx*y>dy*r/6 || x-dx*y/dy>CORNER_WIDTH-.25*r)) return -1
+        // A stationary ball can already overhang the jaw. Only an
+        // inward impact through the opening takes it into the well.
+        if (minOf(x,y)<.25*r && x+y<=1.5*r && dx>0 && dy>0)
+            return slots[row+if(left) 0 else 2]
         if ((x<=r+1e-8 && dx>0) || (y<=r+1e-8 && dy>0)) {
             val travel=maxOf(0.0,x+y-CORNER_WIDTH)/(dx+dy)
             if (minOf(x-dx*travel,y-dy*travel)>.25*r) return slots[row+if(left) 0 else 2]
