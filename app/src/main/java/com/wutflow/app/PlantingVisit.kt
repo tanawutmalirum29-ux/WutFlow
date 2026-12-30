@@ -12,7 +12,8 @@ internal class PlantingVisit(
     private val classify: (HarvestFrame, List<ScanBox>) -> List<Pair<ScanBox, Candidate>> = VisionBrain::plantingHints,
     private val trace:(PlantingVision.Observation,VisibleWheatField)->Unit={_,_->},
     private val traceCheck:((String,Boolean,Int?,Int)->Unit)?=null,
-    private val recovery:ActiveVision.Session=ActiveVision.Session()
+    private val recovery:ActiveVision.Session=ActiveVision.Session(),
+    private val cameraCalibration:CameraPanCalibration=CameraPanCalibration()
 ) {
     sealed interface Step {
         data class Navigate(val reading: WheatSearch.Reading) : Step
@@ -26,7 +27,7 @@ internal class PlantingVisit(
     }
 
     private val template=template
-    private var search = WheatSearch(template, point)
+    private var search = WheatSearch(template, point,cameraCalibration)
     private var plan = initial
     private var navigationFrames = 0
     private var previous: VisibleWheatField? = null
@@ -79,7 +80,7 @@ internal class PlantingVisit(
         else plan.copy(phase=PlotPhase.UNCLEAR,wake=now+5_000L*(1L shl plan.failures.coerceIn(0,3)),
         failures=(plan.failures+1).coerceAtMost(3),checkedAt=now,similarity=null),lock!=null)
     private fun restartMap() {
-        search=WheatSearch(template,point);lock=null;previous=null;lastState=null
+        search=WheatSearch(template,point,cameraCalibration);lock=null;previous=null;lastState=null
         priorProbeCandidate=false;maturityProbe=false;probePanelVotes=0
         actionReference=null;actionToolArea=null
         lastTool=null;previousPage=null;pendingPage=null;pageArea=null
