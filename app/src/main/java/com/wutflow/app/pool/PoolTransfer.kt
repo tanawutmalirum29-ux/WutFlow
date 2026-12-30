@@ -7,10 +7,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Process-local view only. Durable queue state lives in PoolStore. No View,
  * Context, identifiers, video data or credentials are retained here. */
 internal class PoolTransfer(val kind:String,val records:Int,val jsonBytes:Int,val queuedAtStart:Int,
-                            private val cancelled:AtomicBoolean) {
+                            private val cancelled:AtomicBoolean,val screenId:String?=null) {
     @Volatile var meter:UploadMeter?=null
     @Volatile private var finished:Long?=null
     val active get()=finished==null && !cancelled.get()
+    fun cancelScreen(id:String) { if (screenId==id) cancelled.set(true) }
     fun finish() { meter?.pause(); finished=System.nanoTime() }
     fun visible()=finished?.let { System.nanoTime()-it<5_000_000_000L } ?: true
     fun display():Display {

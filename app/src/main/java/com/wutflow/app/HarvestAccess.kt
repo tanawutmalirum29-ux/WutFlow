@@ -6,6 +6,9 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.graphics.Path
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import java.lang.ref.WeakReference
 
@@ -48,8 +51,13 @@ class HarvestAccess : AccessibilityService() {
 
     companion object {
         const val GAME = "com.supercell.hayday"
-        // Both fingers move and release well before the game recognizes a hold.
-        internal const val PINCH_DURATION_MS = CameraGestureTiming.PINCH_MS
+        // Capture the device timing once per gesture so the recorded duration
+        // is the exact one used by both simultaneously-starting strokes.
+        internal fun pinchTiming():CameraGestureTiming.PinchTiming {
+            val hz=runCatching{instance.get()?.getSystemService(DisplayManager::class.java)
+                ?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate}.getOrNull()
+            return CameraGestureTiming.pinchTiming(Build.VERSION.SDK_INT,hz)
+        }
         private var instance = WeakReference<HarvestAccess>(null)
         val connected get() = instance.get() != null
         internal var onWindowChange: (() -> Unit)? = null
@@ -115,7 +123,7 @@ class HarvestAccess : AccessibilityService() {
             }.getOrDefault(false)
         }
 
-        internal fun pinch(gesture: Pinch, finished: (Boolean) -> Unit): Boolean {
+        internal fun pinch(gesture:Pinch,timing:CameraGestureTiming.PinchTiming=pinchTiming(),finished:(Boolean)->Unit):Boolean {
             val service = instance.get() ?: return false
             if (!service.inGame()) return false
             val builder = GestureDescription.Builder()
@@ -125,7 +133,7 @@ class HarvestAccess : AccessibilityService() {
                     moveTo(a.x.toFloat(),a.y.toFloat())
                     lineTo(b.x.toFloat(),b.y.toFloat())
                 }
-                builder.addStroke(GestureDescription.StrokeDescription(path,0L,PINCH_DURATION_MS))
+                builder.addStroke(GestureDescription.StrokeDescription(path,0L,timing.durationMs))
             }
             return runCatching {
                 service.dispatchGesture(builder.build(), object : GestureResultCallback() {

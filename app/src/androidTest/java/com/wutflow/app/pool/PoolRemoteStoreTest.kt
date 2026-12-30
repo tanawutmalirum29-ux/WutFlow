@@ -116,19 +116,19 @@ class PoolRemoteStoreTest {
             context.deleteDatabase(captureName)
             try {
                 PoolStore(context,captureName).use { store ->
-                    var scheduled=0
+                    var saved:PoolClipOffer?=null
                     val start=android.os.SystemClock.elapsedRealtime()
                     val tracker=PoolTracker("0.14.4",PoolCourse.baseline)
-                    PoolScreenClip(context,store) { scheduled++ }.use { clip ->
+                    PoolScreenClip(context,store) { saved=it }.use { clip ->
                         repeat(12) { i ->
                             val f=PracticeTable.render(listOf(Ball(0,V(.4+i*.04,.5))),256)
                             val dt=if (i<10) i*80 else 12000+(i-10)*97
                             val result=tracker.feed(f,500L+dt,1000L+dt,blank=i==0 || i==10)
                             clip.append(f,500L+dt,1000L+dt,tracker.latest,tracker.audit,tracker.decision(100,result))
                         }
-                        // Pause the same session and reference an already sealed
-                        // frame in the next part, without changing the first two.
-                        clip.close()
+                        // Panel review does not seal or upload the recording.
+                        assertEquals(0,store.count("queued"))
+                        assertNull(store.nextBatch())
                         clip.mark(1,"TARGET",V(1.5,.6))
                         val frame=PracticeTable.render(listOf(Ball(0,V(.4,.5))),256)
                         val still=Detection(Bounds(32,32,544,288),PoolPhysics.pockets,
@@ -155,64 +155,53 @@ class PoolRemoteStoreTest {
                         }
                     }
                     val elapsed=android.os.SystemClock.elapsedRealtime()-start
-                    assertEquals(3,scheduled)
+                    val offer=requireNotNull(saved)
                     assertEquals(0,store.progress().total)
-                    assertEquals(3,store.count("queued"))
+                    assertEquals(0,store.count("queued"))
+                    assertEquals(1,store.count("local"))
+                    assertNull(store.nextBatch())
+                    // Generic record consent cannot send a full-display recording.
+                    store.confirm(store.lastId())
+                    assertNull(store.nextBatch())
+                    store.confirmScreen(offer.id)
+                    assertEquals(1,store.count("queued"))
                     val bytes=requireNotNull(store.nextBatch())
-                    val event=JSONObject(bytes.decodeToString()).getJSONArray("events").getJSONObject(0)
+                    val events=JSONObject(bytes.decodeToString()).getJSONArray("events")
+                    assertEquals(1,events.length())
+                    val event=events.getJSONObject(0)
                     assertEquals("pool_screen",event.getString("type"))
                     val data=event.getJSONObject("data")
                     val movie=PoolScreenClip.path(context,data)
                     try {
                         assertFalse(data.getBoolean("usable"))
-                        assertEquals(10,data.getJSONArray("frames").length())
-                        assertEquals(10,data.getJSONArray("diagnostics").length())
+                        assertEquals(14,data.getJSONArray("frames").length())
+                        assertEquals(14,data.getJSONArray("diagnostics").length())
+                        assertEquals(14,data.getJSONArray("decisions").length())
+                        assertEquals(14L,data.getLong("captured_frames"))
                         assertTrue(data.getJSONArray("frames").getJSONArray(0).isNull(1))
                         assertEquals(0L,data.getLong("session_ms"))
                         assertEquals(0L,data.getLong("first_frame"))
-                        assertEquals(10,data.getJSONArray("decisions").length())
                         assertEquals("RETRY",data.getJSONArray("decisions").getJSONObject(0).getString("state"))
-                        assertEquals(1,data.getJSONArray("decisions").getJSONObject(1).getJSONArray("tracks").length())
                         assertEquals("BLANK",data.getJSONArray("diagnostics").getJSONArray(0).getString(0))
-                        assertEquals(720L,data.getJSONArray("frames").getJSONArray(9).getLong(0))
-                        assertTrue(PoolReplay.duration(movie)>=720)
-                        assertArrayEquals(bytes,store.nextBatch())
-                        val report=java.io.File(context.filesDir,"qa-device").apply { mkdirs() }
-                        java.io.File(report,"wp-encode.txt").writeText(
-                            "First part, 10 frames, 576x320, MediaCodec + mux ${data.getLong("encode_ms")} ms, full run $elapsed ms, ${movie.length()} B")
-                    } finally { movie.delete() }
-                    val key=bytes.sha256()
-                    check(store.received(key,JSONObject().put("key",key)))
-                    val secondBatch=requireNotNull(store.nextBatch())
-                    val next=JSONObject(secondBatch.decodeToString())
-                        .getJSONArray("events").getJSONObject(0).getJSONObject("data")
-                    val second=PoolScreenClip.path(context,next)
-                    try {
-                        assertEquals(data.getString("session_id"),next.getString("session_id"))
-                        assertEquals(1,next.getInt("part"))
-                        assertEquals(12000L,next.getLong("session_ms"))
-                        assertEquals(10L,next.getLong("first_frame"))
-                        val frames=next.getJSONArray("frames")
-                        assertEquals(2,frames.length())
-                        assertEquals(0L,frames.getJSONArray(0).getLong(0))
-                        assertTrue(frames.getJSONArray(0).isNull(1))
-                        assertEquals("RETRY",next.getJSONArray("decisions").getJSONObject(0).getString("state"))
-                        assertEquals(97L,frames.getJSONArray(1).getLong(0))
-                        assertTrue(PoolReplay.duration(second)>=97)
-                    } finally { second.delete() }
-                    val digest=secondBatch.sha256()
-                    store.received(digest,JSONObject().put("key",digest))
-                    val third=JSONObject(requireNotNull(store.nextBatch()).decodeToString())
-                        .getJSONArray("events").getJSONObject(0).getJSONObject("data")
-                    try {
-                        assertFalse(data.has("focus_review"))
-                        assertFalse(next.has("focus_review"))
-                        assertEquals(12L,third.getLong("first_frame"))
-                        val mark=third.getJSONObject("focus_review")
+                        assertEquals(12000L,data.getJSONArray("frames").getJSONArray(10).getLong(0))
+                        assertEquals(14090L-500L,data.getJSONArray("frames").getJSONArray(13).getLong(0))
+                        assertTrue(PoolReplay.duration(movie)>=13000)
+                        val mark=data.getJSONArray("focus_reviews").getJSONObject(0)
                         assertEquals(1L,mark.getLong("frame"))
                         assertEquals("TARGET",mark.getString("kind"))
                         assertEquals(.75,mark.getJSONArray("point").getDouble(0),.0001)
-                    } finally { PoolScreenClip.path(context,third).delete() }
+                        assertArrayEquals(bytes,store.nextBatch())
+                        store.pauseScreen(offer.id)
+                        assertNull(store.nextBatch())
+                        store.confirmScreen(offer.id)
+                        assertArrayEquals(bytes,store.nextBatch())
+                        val key=bytes.sha256()
+                        check(store.received(key,JSONObject().put("key",key)))
+                        assertNull(store.nextBatch())
+                        val report=java.io.File(context.filesDir,"qa-device").apply { mkdirs() }
+                        java.io.File(report,"wp-encode.txt").writeText(
+                            "One clip, 14 frames, 576x320, MediaCodec + mux ${data.getLong("encode_ms")} ms, full run $elapsed ms, ${movie.length()} B")
+                    } finally { movie.delete() }
                 }
             } finally { context.deleteDatabase(captureName) }
             val original=PoolCourse.baseline
