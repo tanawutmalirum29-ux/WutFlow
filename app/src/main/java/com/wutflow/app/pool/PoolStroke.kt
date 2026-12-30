@@ -82,7 +82,7 @@ internal class CueMotion(private val pull:Double, start:V) {
     fun result(complete:Boolean):JSONObject {
         val out=JSONObject().put("pull",pull.rounded()).put("samples",samples)
         if (complete && continuous && samples>=3) {
-            out.put("travel",travel.rounded()).put("speed",speed?.rounded())
+            out.put("cue_continuous",true).put("travel",travel.rounded()).put("speed",speed?.rounded())
         }
         return out
     }
@@ -104,6 +104,15 @@ internal class PullHistory(val data:JSONObject=JSONObject()) {
             row.put(k,mean).put(k+"Var",row.optDouble(k+"Var",0.0)+delta*(stroke.getDouble(k)-mean))
         }
         data.put(bin,row.put("n",n))
+    }
+    fun summary():String {
+        val rows=(0..10).mapNotNull { i ->
+            val bin=data.optJSONObject(i.toString()) ?: return@mapNotNull null
+            val sample=estimate(i/10.0) ?: "วัดได้ ${bin.getInt("n")} ครั้ง • รอข้อมูลที่สอดคล้องกัน"
+            "ดึงราว ${i*10}% • $sample"
+        }
+        return if (rows.isEmpty()) "ไม้ซ้าย • รอภาพดึง ปล่อย และลูกขาววิ่งต่อเนื่อง" else
+            "ไม้ซ้าย • ความเร็วและระยะลูกขาวจากภาพที่วัดได้\n"+rows.joinToString("\n")
     }
     fun estimate(pull:Double):String? {
         val row=data.optJSONObject(key(pull)) ?: return null

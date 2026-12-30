@@ -83,7 +83,7 @@ internal class VideoInbox(private val context:Context) {
         }
     }
 
-    /** A WP replay is rendered solely from opted-in numeric positions. Keep
+    /** A WP upload uses an opted-in replay or a full-screen clip. Keep
      * the session secret local across retries, including a lost finish receipt. */
     fun submitReplay(movie:java.io.File,duration:Long,trace:String,cancel:AtomicBoolean,
                      progress:(Int)->Unit):JSONObject {

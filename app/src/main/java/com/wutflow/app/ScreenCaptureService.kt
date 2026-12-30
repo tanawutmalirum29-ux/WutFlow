@@ -263,7 +263,13 @@ class ScreenCaptureService : Service() {
     private var captureMode = CaptureMode.NORMAL
     private var runner: HarvestRunner? = null
     private var poolObserver: com.wutflow.app.pool.PoolObserver?=null
-    private val poolTimeout=Runnable { fail("ไม่พบเฟรมใหม่ • หยุดสังเกต") }
+    private val poolTimeout=Runnable {
+        if (FloatingOverlayService.poolPaused()) {
+            received=true
+            resumePoolWhenReady()
+        } else fail("ไม่พบเฟรมใหม่ • หยุดสังเกต")
+    }
+    private fun resumePoolWhenReady() { main.postDelayed(poolFrame,250) }
     private val poolRefresh=Runnable {
         if (!cancelled && !destroyed && !received && poolObserver!=null && !FloatingOverlayService.poolPaused()) {
             val r=reader
@@ -597,7 +603,7 @@ class ScreenCaptureService : Service() {
                 val stamp=if (lastLiveStamp>0) lastLiveStamp/1_000_000 else android.os.SystemClock.elapsedRealtime()
                 observer.receive(frame,stamp) { delay ->
                     if (!cancelled && !destroyed) {
-                        if (delay<0) fail("อ่านโต๊ะไม่ชัด • หยุดสังเกต")
+                        if (delay<0) fail(observer.failure ?: "อ่านโต๊ะไม่ชัด • หยุดสังเกต")
                         else {
                             val warm=Build.VERSION.SDK_INT>=29 &&
                                 (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0)>=PowerManager.THERMAL_STATUS_MODERATE

@@ -49,6 +49,17 @@ class PoolCoreTest {
         assertNull(PoolVision.detect(Pixels(640,320,IntArray(640*320) { 0x169c88 })))
     }
 
+    @Test fun compactSmallDisksAreNotDoubleCounted() {
+        val balls=listOf(Ball(0,V(.42,.45)),Ball(8,V(.74,.44)),Ball(3,V(1.22,.7)),Ball(1,V(1.46,.23)))
+        for (h in listOf(112,128,160)) {
+            val image=PracticeTable.render(balls,h)
+            val d=requireNotNull(PoolVision.detect(image))
+            assertEquals(6,d.pockets.size)
+            assertEquals(balls.size,d.balls.size)
+            for (b in balls) assertTrue(d.balls.any { (it.center-b.p).length()<.018 })
+        }
+    }
+
     @Test fun noInventedPocketsOrUnjustifiedPositions() {
         val f=PracticeTable.render(listOf(Ball(0,V(.8,.42))))
         for (y in 20..60) for (x in 340..380) f.rgb[y*f.w+x]=0x86513c

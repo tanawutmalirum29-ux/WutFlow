@@ -36,14 +36,21 @@ class PoolUploadJob : JobService() {
                     val inbox=VideoInbox(applicationContext)
                     try {
                         if (params.jobId==POLL) {
+                            var failure:Exception?=null
                             for (receipt in db.receipts()) {
                                 if (task.cancel.get()) break
                                 val key=receipt.getString("key")
-                                if (inbox.checkReplay(key,receipt.getString("sha256"),receipt.getLong("bytes"))) {
-                                    db.stored(receipt)
-                                    inbox.forgetReplay(key)
-                                } else checkAgain=true
+                                try {
+                                    if (inbox.checkReplay(key,receipt.getString("sha256"),receipt.getLong("bytes"))) {
+                                        db.stored(receipt)
+                                        inbox.forgetReplay(key)
+                                    } else checkAgain=true
+                                } catch (e:Exception) {
+                                    // One missing receipt must not hide later verified deliveries.
+                                    failure=e
+                                }
                             }
+                            failure?.let { throw it }
                         } else {
                             while (!task.cancel.get()) {
                                 val bytes=db.nextBatch() ?: break

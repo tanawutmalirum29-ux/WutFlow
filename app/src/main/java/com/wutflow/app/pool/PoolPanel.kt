@@ -39,6 +39,8 @@ internal class PoolObserver(
         }
     }
     @Volatile private var closed=false
+    var failure:String?=null
+        private set
     private var misses=0
 
     fun receive(frame: Bitmap,stamp: Long,next: (Long)->Unit) {
@@ -73,7 +75,7 @@ internal class PoolObserver(
                         else -> 350L
                     })
                 }, {
-                    update(null,"อ่านหรือบันทึกภาพไม่ได้ • ตรวจพื้นที่ว่างและตัวเข้ารหัส")
+                    failure="อ่านหรือบันทึกภาพไม่ได้ • ตรวจพื้นที่ว่างและตัวเข้ารหัส"
                     next(-1L)
                 })
             }
@@ -224,7 +226,7 @@ internal class PoolPanel(
     private fun refresh() {
         confirmReady=false
         background({
-            val r=store.progress().report()
+            val r=store.progress().report().put("meter",store.pulls().summary())
             store.comparison()?.let { r.put("comparison",it) }
             val counts=store.delivery()
             if (store.receipts().isNotEmpty()) PoolUploadJob.schedule(context,true)
@@ -343,7 +345,7 @@ internal class PoolPanel(
             if (d!=null) detection=d
             val pull=d?.ui?.pull?.let { " • ดึง ${(it*100).toInt()}%" }.orEmpty()
             val counts=if (d==null) "รอโต๊ะ" else "ลูก ${d.balls.size}/16 • หลุม ${d.pockets.size}/6"
-            val line=(if (share) "● ส่งทั้งจอ" else "WP")+pull+"\n"+counts
+            val line=(if (share) "● ส่งทั้งจอ" else "WP")+pull+" • "+counts
             if (compact!=line) { compact=line; monitor?.text=line }
             message(counts+pull+"\n"+text)
         }
@@ -466,7 +468,8 @@ internal class PoolPanel(
             Page.STATS -> {
                 val stage=report.optInt("stage",1)
                 note("สนามจำลอง • ขั้น $stage/10\n${PoolCourse.lessons[stage-1]}\n"+
-                    "ทดลอง ${report.optInt("total",0)} • ใช้ฝึกได้ ${report.optInt("usable",0)} • ทบทวน ${report.optInt("failed",0)}")
+                    "ทดลอง ${report.optInt("total",0)} • ผ่านเกณฑ์ใหม่ ${report.optInt("usable",0)} • ทบทวน ${report.optInt("failed",0)}")
+                note(report.optString("meter","กำลังอ่านสถิติไม้ซ้าย"))
                 fun metric(key: String)=report.opt(key)?.toString() ?: "ยังไม่มีข้อมูล"
                 note("ตรวจลูก ${metric("detection_accuracy")}\nคลาดเคลื่อนเฉลี่ย\n"+
                     "มุม ${metric("angle_deg")}° • แรง ${metric("power")}\nสะท้อน ${metric("rail_deg")}° • ตำแหน่ง ${metric("final")}")

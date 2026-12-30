@@ -194,7 +194,11 @@ internal object PoolVision {
         val ys = band(rows) ?: return null
         val outer = Bounds(xs.first,ys.first,min(f.w-1,xs.last),min(f.h-1,ys.last))
         if (outer.h < 95 || outer.w < f.w*.44) return null
-        val box=inside(f,outer)
+        val seam=inside(f,outer)
+        // Projection bands are inclusive. On small tables a single pixel
+        // of width error is already a large fraction of the ball radius.
+        val box=if (seam==outer && outer.h<190 && outer.r+1<f.w && outer.b+1<f.h)
+            outer.copy(r=outer.r+1,b=outer.b+1) else seam
         val h = box.h
         if (h<95 || box.w.toDouble()/h !in 1.76..2.24 || box.w < f.w*.44) return null
         val holes=mutableListOf<V>()
@@ -224,7 +228,11 @@ internal object PoolVision {
             if (dist[i]!=0) dist[i]=min(dist[i],min(min(dist[i+1],dist[i+w])+3,
                 min(dist[i+w-1],dist[i+w+1])+4))
         }
-        val candidates = mutableListOf<Int>()
+        // Tiny compressed balls may have no unique distance peak. For a
+        // single compact component measure its area and centroid instead.
+        // Keep the distance transform for contacts and elongated components.
+        val compact=if (h<190) smallDisks(dist,w,h) else emptyMap()
+        val candidates = compact.keys.toMutableList()
         for (i in w+1 until dist.size-w-1) {
             val d=dist[i]
             if (d < h*.057 || d>h*.12 || d<dist[i-1] || d<=dist[i+1] ||
@@ -237,7 +245,7 @@ internal object PoolVision {
             val x=box.l+i%w
             val y=box.t+i/w
             val p=box.point(x.toDouble(),y.toDouble())
-            val radius=dist[i]/3.0
+            val radius=compact[i] ?: (dist[i]/3.0)
             if (holes.any { (it-p).length()<.043 } || balls.any { (it.center-p).length()<max(.047,it.radius*1.56) }) continue
             var rim=0
             for (k in 0 until 32) {
@@ -248,8 +256,13 @@ internal object PoolVision {
             }
             if (rim<10) continue
             // Sample inside the ball, excluding the dark shadow on glossy cloth.
-            val sampleRadius=if (blueTable) min(radius,h*.031) else radius
-            val reading=classify(f,x,y,sampleRadius,p,h,rim)
+            val sampleRadius=when {
+                h<190 -> min(radius,h*.023)
+                blueTable -> min(radius,h*.031)
+                else -> radius
+            }
+            val colour=classify(f,x,y,sampleRadius,p,h,rim)
+            val reading=if (h<190) colour.copy(radius=(radius/h).coerceIn(.014,.04)) else colour
             if (reading.number==0 && radius/h<.0215) balls+=reading.copy(number=null,confidence=.35)
             else balls+=reading
         }
@@ -268,6 +281,46 @@ internal object PoolVision {
         }
         val cue=unique.singleOrNull { it.number==0 }
         return Detection(box,holes,unique,indicators(f,box,cue))
+    }
+
+    private fun smallDisks(dist:IntArray,w:Int,h:Int):Map<Int,Double> {
+        val seen=BooleanArray(dist.size)
+        val queue=IntArray(dist.size)
+        val disks=mutableMapOf<Int,Double>()
+        for (start in dist.indices) {
+            if (seen[start] || dist[start]==0) continue
+            var n=0
+            fun visit(index:Int) {
+                if (dist[index]!=0 && !seen[index]) { seen[index]=true; queue[n++]=index }
+            }
+            visit(start)
+            var k=0
+            var left=w
+            var right=0
+            var top=h
+            var bottom=0
+            var sx=0
+            var sy=0
+            while (k<n) {
+                val i=queue[k++]
+                val x=i%w
+                val y=i/w
+                left=min(left,x); right=max(right,x)
+                top=min(top,y); bottom=max(bottom,y)
+                sx+=x; sy+=y
+                visit(i-1); visit(i+1); visit(i-w); visit(i+w)
+            }
+            val radius=sqrt(n/PI)
+            val width=right-left+1
+            val height=bottom-top+1
+            if (radius !in h*.018..h*.039 || n<width*height*.48 ||
+                min(width,height)<max(width,height)*.58) continue
+            val mid=((sy+n/2)/n)*w+(sx+n/2)/n
+            if (dist[mid]==0) continue
+            repeat(n) { dist[queue[it]]=0 }
+            disks[mid]=radius
+        }
+        return disks
     }
 
     private fun classify(f: Pixels,x: Int,y: Int,r: Double,p: V,h: Int,rim: Int): Reading {

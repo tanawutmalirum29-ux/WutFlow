@@ -58,7 +58,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
     fun pulls()=PullHistory(read("pull-history") ?: JSONObject())
     fun saveObserved(record: JSONObject,share:Boolean=false) = transaction {
         val stroke=record.optJSONObject("stroke")
-        if (stroke!=null && record.getString("failed_cases")=="none" && stroke.has("speed")) {
+        if (stroke!=null && stroke.optBoolean("cue_continuous") && stroke.has("speed")) {
             val history=pulls()
             history.accept(stroke)
             write("pull-history",history.data)

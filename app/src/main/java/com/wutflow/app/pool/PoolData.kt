@@ -167,7 +167,7 @@ internal class Progress(val state: JSONObject = JSONObject()) {
         add("total")
         add("hits",record.getInt("hits"))
         add("expected",record.getInt("expected"))
-        if (!failed && passed && record.getBoolean("usable")) add("usable")
+        if (!failed && passed && record.getBoolean("usable")) add("verified_usable")
         for (key in listOf("angle_deg","power","rail_deg","final")) {
             if (errors.has(key)) {
                 add(key+"_n")
@@ -186,7 +186,7 @@ internal class Progress(val state: JSONObject = JSONObject()) {
     }
 
     fun report(): JSONObject {
-        val result=JSONObject().put("total",total).put("usable",state.optInt("usable",0))
+        val result=JSONObject().put("total",total).put("usable",state.optInt("verified_usable",0))
             .put("stage",stage).put("failed",state.optInt("failed",0))
             .put("recommend_bin",bin()).put("last_failure",state.optString("last_failure","").ifEmpty { null })
         val n=state.optInt("expected",0)

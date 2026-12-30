@@ -8,8 +8,10 @@ import kotlin.math.roundToInt
 class PoolStrokeTest {
     // Draw the left control outside the cloth. The white tip travels down
     // while the lower endpoint remains fixed. No power metadata is supplied.
-    private fun scene(x:Double,pull:Double?,h:Int=320):Pixels {
-        val board=PracticeTable.render(listOf(Ball(0,V(x,.45)),Ball(2,V(1.8,.76))),h)
+    private fun scene(x:Double,pull:Double?,h:Int=320,duplicate:Boolean=false):Pixels {
+        val balls=mutableListOf(Ball(0,V(x,.45)),Ball(2,V(1.8,.76)))
+        if (duplicate) balls.add(Ball(2,V(1.6,.72)))
+        val board=PracticeTable.render(balls,h)
         val extra=h/2
         val w=board.w+extra
         val rgb=IntArray(w*board.h){0x1c273e}
@@ -55,6 +57,29 @@ class PoolStrokeTest {
             assertFalse(shot.getBoolean("usable"))
             assertFalse(shot.has("screenshots"))
         }
+    }
+
+    @Test fun unlabelledDistantBallDoesNotInvalidateTheCueOrConfirmAPot() {
+        val tracker=PoolTracker("0.14.0",PoolCourse.baseline)
+        var ms=100L
+        fun feed(x:Double,pull:Double?=null):JSONObject? {
+            ms+=80
+            return tracker.feed(scene(x,pull,duplicate=true),ms,ms+5000)
+        }
+        repeat(3) { feed(.4,0.0) }
+        feed(.4,.51)
+        feed(.44)
+        feed(.52)
+        feed(.58)
+        repeat(2) { feed(.58) }
+        val shot=requireNotNull(feed(.58))
+        val stroke=shot.getJSONObject("stroke")
+        assertTrue(stroke.getBoolean("cue_continuous"))
+        assertEquals(.51,stroke.getDouble("pull"),.02)
+        assertEquals(1.0,stroke.getDouble("speed"),.07)
+        assertEquals("uncertain",shot.getString("failed_cases"))
+        assertEquals(0,shot.getJSONArray("potted").length())
+        assertFalse(shot.getBoolean("usable"))
     }
 
     @Test fun twoVisibleSlotEdgesAllowAnAlreadyDrawnTip() {

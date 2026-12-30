@@ -1,5 +1,6 @@
 // Pool records have a closed vocabulary. A confirmed crop, arbitrary metadata,
-// credentials, raw device screenshot or video can never become a pool batch.
+// credentials or encoded video can never become a numeric pool batch.
+// Opted-in screen clips are separate MP4 files with unlabelled frame data.
 const version = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const colors = new Set([0x925b38,0x137f8a,0x101119,0xfafafa,0xf7d12a,0x274abb,
@@ -99,10 +100,11 @@ function record(o) {
     fields(o,base+' potted','actual_results stroke');
     if (Object.hasOwn(o,'stroke')) {
       const s=o.stroke;
-      fields(s,'pull samples','speed travel');
+      fields(s,'pull samples','speed travel cue_continuous');
       num(s.pull); int(s.samples,0,10000);
       check(s.pull===o.observations.pull);
-      if ('travel' in s || 'speed' in s) check(o.failed_cases==='none' && s.samples>=3);
+      if ('cue_continuous' in s) check(s.cue_continuous===true);
+      if ('travel' in s || 'speed' in s) check(s.cue_continuous===true && s.samples>=3);
       optional(s,'speed',0,10);
       optional(s,'travel',0,1000);
     }

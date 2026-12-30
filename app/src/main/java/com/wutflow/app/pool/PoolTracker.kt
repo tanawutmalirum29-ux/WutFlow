@@ -53,7 +53,10 @@ internal class PoolTracker(private val app: String, private val model: Model) {
             retries++
             status=if (d==null) "หลักฐานไม่พอ • กำลังตรวจเพิ่ม"
                 else "อ่านได้ ${d.known.size}/${d.balls.size} ลูก • กำลังตรวจเพิ่ม"
-            if (moving) lost=true
+            if (moving) {
+                lost=true
+                motion?.point((ms-firstMs).toInt(),null,false)
+            }
             if (retries>=3) {
                 last=null
                 previousStable=null
@@ -105,7 +108,7 @@ internal class PoolTracker(private val app: String, private val model: Model) {
         }
         if (!moving) return null
         val cue=current[0]
-        val clear=cue!=null && current.values.none { it.id!=0 && (it.p-cue.p).length()<3*cue.radius } &&
+        val clear=cue!=null && d.balls.none { it.number!=0 && (it.center-cue.p).length()<3*cue.radius } &&
             current.none { (id,b) -> id!=0 && before[id]?.let { (it.p-b.p).length()>movementThreshold }==true }
         motion?.point((ms-firstMs).toInt(),cue?.p,clear)
         if (uncertain || current.keys.any { it !in before } || dt>500) lost=true
@@ -139,7 +142,9 @@ internal class PoolTracker(private val app: String, private val model: Model) {
 
     fun finish(interrupted: Boolean): JSONObject? {
         val complete=!lost && !interrupted
-        motion?.let { record?.put("stroke",it.result(complete)) }
+        // An unresolved colour elsewhere on the table does not erase the
+        // observed cue path. Keep the whole shot quarantined regardless.
+        motion?.let { record?.put("stroke",it.result(!interrupted)) }
         motion=null
         val out=record?.put("trajectories",trace)?.put("potted",JSONArray(if (complete) potted.toList() else emptyList<Int>()))
             ?.put("failed_cases",if (lost || interrupted) "uncertain" else "none")
