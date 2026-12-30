@@ -23,6 +23,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                                val landmarks:List<ScanMatch>,val goal:CameraGoal)
     private var pending:Pending?=null
     private var glide:ScreenPan?=null
+    private var glideView:HarvestFrame?=null
     private var reacquireBearing = false
     private var progressFrom: CameraGoal? = null
     private var suspect = 0
@@ -73,6 +74,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         zoomVotes = 0
         stationary = 0
         glide = null
+        glideView = null
         menuClearFrames = 0
         unreadableFrames = 0
         registration = null
@@ -113,7 +115,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         if(picker!=null){
             menuClearFrames=0
             pending?.let{avoid+=CameraPanSafety.failedStart(f,it.start)}
-            pending=null;stationary=0;glide=null;progressFrom=null;heldBearing=null;bearingFrames=0;boardSighted=false
+            pending=null;stationary=0;glide=null;glideView=null;progressFrom=null;heldBearing=null;bearingFrames=0;boardSighted=false
             recoveryZoom=null;unlocatedFrame=null;unlocatedVotes=0
             if(dismissals>0 && menuWait++<3)
                 return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PICKER)
@@ -149,20 +151,32 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             // this measurement: reacquire a fresh independent layout.
             val extended = if (motion == null) !ScreenCameraMotion.stationary(previous.frame,f,mask)
                 else !aligned(previous.delta,motion) && aligned(previous.delta,motion,true)
+            val priorGlide = glide
+            val priorGlideView = glideView
+            glide = null
+            glideView = null
             if (extended) {
                 val measured = CameraGlide.measure(previous.frame,f,mask,previous.delta)
-                if (motion != null && (measured == null ||
-                        abs(motion.dx-measured.dx)+abs(motion.dy-measured.dy) > maxOf(6,f.h/60)))
-                    return Reading(WheatMapNavigator.Step.Inspect,Status.WRONG_WAY)
-                motion = measured
+                val settled = if (measured == null)
+                    CameraGlide.confirmSettled(priorGlide,priorGlideView,motion,f,mask) else null
+                val corroborated = measured ?: settled
+                if (motion != null && (corroborated == null ||
+                        abs(motion.dx-corroborated.dx)+abs(motion.dy-corroborated.dy) > maxOf(6,f.h/60))) {
+                    // An abstention is not evidence that the camera moved in
+                    // the wrong direction. Wait for up to five fresh frames;
+                    // never issue another input while the result is uncertain.
+                    return Reading(WheatMapNavigator.Step.Inspect,
+                        if (++stationary >= 5) Status.WRONG_WAY else Status.CHECK_PAN,
+                        motion=motion,recoveryReason="PAN_EVIDENCE_DISAGREES")
+                }
+                motion = corroborated
             }
-            val priorGlide = glide
-            glide = null
             if (motion != null && extended) {
                 if (!aligned(previous.delta,motion,true)) return Reading(WheatMapNavigator.Step.Inspect,Status.WRONG_WAY)
                 if (priorGlide == null || abs(priorGlide.dx-motion.dx)+abs(priorGlide.dy-motion.dy) > maxOf(4,f.h/80)) {
                     if (++stationary >= 5) return Reading(WheatMapNavigator.Step.Inspect,Status.NO_MOTION)
                     glide = motion
+                    glideView = f
                     return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PAN,motion=motion)
                 }
             }

@@ -58,4 +58,20 @@ class CameraGlideTest {
         val next = CameraPanCalibration.command(-1000.0,0.0,w,h,cal.gain,.34)
         assertTrue(abs(next.x)*cal.gain <= w*.34*1.24+2)
     }
+
+    @Test fun settledStrongNormalReadMayCorroborateAnIndependentGlideAbstention() {
+        // The owner's short clip measured (60,-105) independently, then
+        // the independent tracker abstained despite a fresh (58,-106) read.
+        val first=scene(58,-106)
+        val second=scene(58,-106)
+        val prior=ScreenPan(60,-105,.61)
+        val normal=ScreenPan(58,-106,.76)
+        val confirmed=CameraGlide.confirmSettled(prior,first,normal,second,null)
+        assertEquals(ScreenPan(58,-106,.61),confirmed)
+        assertNull(CameraGlide.confirmSettled(null,first,normal,second,null))
+        assertNull(CameraGlide.confirmSettled(prior,first,normal.copy(score=.54),second,null))
+        assertNull(CameraGlide.confirmSettled(prior,first,normal.copy(dx=-58),second,null))
+        assertNull(CameraGlide.confirmSettled(prior,first,normal,scene(58,-130),null))
+        assertNull(CameraGlide.confirmSettled(prior,first,normal,second,ScanBox(0,0,w,h)))
+    }
 }
