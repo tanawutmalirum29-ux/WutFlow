@@ -42,6 +42,7 @@ class ShopVisitTest {
         val hits=(cows+point).map{p->val w=(p.w*fit.scale).roundToInt();val h=(p.h*fit.scale).roundToInt()
             val shop=p.id=="building.shop";val id=Identity(p.id,p.name,p.name,if(shop)"building" else "animal",if(shop)Place.SHOP else Place.COW_PEN)
             ScanMatch(ScanBox((fit.x(p)-w*.5).roundToInt(),(fit.y(p)-h*.5).roundToInt(),w,h,if(shop)ScanHint.OBJECT else ScanHint.COW,p.id),id,.96)}
+        init { drawStand(f,hits.single{it.label.id=="building.shop"}.box) }
         var now=1_000_000L;var adAt=0L
         val v=ShopVisit(template,{adAt}){_,_,_->hits}
         fun board(vararg states:ShopVision.SlotState,end:Boolean=true,signature:Long=1):ShopVision.Reading {
