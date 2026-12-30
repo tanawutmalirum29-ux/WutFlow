@@ -52,7 +52,8 @@ internal class VideoInbox(private val context:Context) {
     }
     private fun checkCancelled(cancel:AtomicBoolean){if(cancel.get())throw IOException("cancelled")}
     private fun api(path:String,method:String,token:String,body:ByteArray?=null,hash:String?=null,
-                    attempts:Int=2,stop:AtomicBoolean?=null,active:MutableSet<HttpURLConnection>?=null):JSONObject {
+                    attempts:Int=2,stop:AtomicBoolean?=null,active:MutableSet<HttpURLConnection>?=null,
+                    meter:UploadMeter?=null,index:Int=-1):JSONObject {
         var last:Exception?=null
         repeat(attempts) {
             if(stop?.get()==true)throw IOException("cancelled")
@@ -71,11 +72,7 @@ internal class VideoInbox(private val context:Context) {
             try{
                 if(stop?.get()==true)throw IOException("cancelled")
                 if(body!=null)conn.outputStream.use{out->
-                    var offset=0
-                    while(offset<body.size){
-                        if(stop?.get()==true)throw IOException("cancelled")
-                        val n=minOf(64*1024,body.size-offset);out.write(body,offset,n);offset+=n
-                    }
+                    UploadMeter.writeBody(out,body,stop,meter,index)
                 }
                 val code=conn.responseCode
                 if(code in 200..299) return JSONObject(requireNotNull(conn.inputStream).use{it.limited(4096)}.decodeToString())
@@ -98,10 +95,11 @@ internal class VideoInbox(private val context:Context) {
     /** A WP upload uses an opted-in replay or a full-screen clip. Keep
      * the session secret local across retries, including a lost finish receipt. */
     fun submitReplay(movie:java.io.File,duration:Long,trace:String,cancel:AtomicBoolean,
-                     progress:(Int)->Unit):JSONObject {
+                     meter:UploadMeter):JSONObject {
         require(JSONObject(trace).getJSONObject("settings").getString("game_id")=="pool")
         val key=trace.toByteArray().sha256()
-        return upload(movie.length(),duration,trace,cancel,progress,key) { movie.inputStream() }
+        check(meter.size==movie.length())
+        return upload(meter.size,duration,trace,cancel,{},key,meter) { movie.inputStream() }
     }
 
     /** The existing V2 finish operation is an idempotent, authenticated receipt
@@ -120,16 +118,22 @@ internal class VideoInbox(private val context:Context) {
     }
 
     private fun upload(size:Long,duration:Long,metadata:String,cancel:AtomicBoolean,progress:(Int)->Unit,
-                       sessionKey:String?,open:()->java.io.InputStream):JSONObject {
+                       sessionKey:String?,meter:UploadMeter?=null,open:()->java.io.InputStream):JSONObject {
         require(size>=32 && duration>0)
-        val digest=MessageDigest.getInstance("SHA-256")
-        var length=0L
-        open().use { input ->
+        // A single WP part fits in the same bounded buffer the sender
+        // already needs. Hash and send those exact bytes without a second
+        // file read. Large files and content URIs keep the streaming path.
+        val single=if(sessionKey!=null && size<=CHUNK) open().use { input ->
+            readUploadPart(input,size.toInt(),cancel,true)
+        } else null
+        val sha=single?.sha256() ?: open().use { input ->
+            val digest=MessageDigest.getInstance("SHA-256")
             val b=ByteArray(64*1024)
+            var length=0L
             while(true){checkCancelled(cancel);val n=input.read(b);if(n<0)break;length+=n;require(length<=size);digest.update(b,0,n)}
+            check(length==size)
+            digest.hex()
         }
-        check(length==size)
-        val sha=digest.hex()
         val trace=metadata.toByteArray(Charsets.UTF_8)
         require(trace.isNotEmpty()&&trace.size<=RecordingTrace.MAX_BYTES)
         val traceSha=trace.sha256()
@@ -162,7 +166,7 @@ internal class VideoInbox(private val context:Context) {
             }
             check(ticket.getString("state")=="uploading")
             val replay=MessageDigest.getInstance("SHA-256")
-            open().use{input->
+            (if (single==null) open() else null).use{input->
                 val active=ConcurrentHashMap.newKeySet<HttpURLConnection>()
                 AdaptiveUpload.run(count,size,cancel,limit={
                     val runtime=Runtime.getRuntime()
@@ -170,21 +174,24 @@ internal class VideoInbox(private val context:Context) {
                 },load={i ->
                     checkCancelled(cancel)
                     val n=minOf(CHUNK.toLong(),size-i.toLong()*CHUNK).toInt()
-                    val bytes=ByteArray(n);var offset=0
-                    while(offset<n){checkCancelled(cancel);val read=input.read(bytes,offset,n-offset);if(read<=0)throw IOException("changed");offset+=read}
+                    val bytes=single ?: readUploadPart(requireNotNull(input),n,cancel).also { replay.update(it) }
                     if(i==0)check(bytes.size>=12&&String(bytes,4,4,Charsets.US_ASCII)=="ftyp")
-                    replay.update(bytes)
                     bytes
                 },send={i,bytes,stop ->
-                    val part=bytes.sha256()
+                    val part=if(single!=null) sha else bytes.sha256()
                     AdaptiveUpload.retryChunk(check={
                         if(stop.get()||cancel.get())throw IOException("cancelled")
-                    },transient={e -> e !is Rejected || e.code in setOf(408,429)}) {
-                        val receipt=api("/$id/chunk/$i","PUT",token,bytes,part,attempts=1,stop=stop,active=active)
+                    },transient={e ->
+                        val retry=e !is Rejected || e.code in setOf(408,429)
+                        if (retry) meter?.retry(i)
+                        retry
+                    }) {
+                        val receipt=api("/$id/chunk/$i","PUT",token,bytes,part,attempts=1,stop=stop,active=active,meter=meter,index=i)
                         check(receipt.getBoolean("accepted")&&receipt.getInt("index")==i&&receipt.getString("sha256")==part)
+                        meter?.verifiedPart(i,bytes.size)
                     }
                 },progress=progress,onAbort={active.forEach{it.disconnect()}})
-                check(input.read()==-1&&replay.hex()==sha)
+                if (input!=null) check(input.read()==-1&&replay.hex()==sha)
             }
             checkCancelled(cancel)
             val done=api("/$id/finish","POST",token)

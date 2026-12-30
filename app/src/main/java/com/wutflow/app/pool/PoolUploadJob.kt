@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.SystemClock
 import com.wutflow.app.VideoInbox
+import com.wutflow.app.UploadMeter
 import com.wutflow.app.sha256
 import org.json.JSONObject
 import java.io.File
@@ -100,27 +101,39 @@ class PoolUploadJob : JobService() {
     private fun send(db:PoolStore,inbox:VideoInbox,bytes:ByteArray,cancel:AtomicBoolean) {
         val key=bytes.sha256()
         val text=bytes.decodeToString()
-        val first=JSONObject(text).getJSONArray("events").getJSONObject(0).getJSONObject("data")
+        val events=JSONObject(text).getJSONArray("events")
+        val first=events.getJSONObject(0).getJSONObject("data")
         val screen=first.getString("source")=="screen"
         val movie=if (screen) PoolScreenClip.path(this,first) else File(noBackupFilesDir,"wp-$key.mp4")
-        val start=SystemClock.elapsedRealtime()
-        db.transfer(if (screen) "ตรวจคลิปเต็มจอ" else "เตรียมภาพจำลอง",0)
-        val duration=if (screen) PoolReplay.duration(movie) else PoolReplay.prepare(movie,text)
-        val upload=SystemClock.elapsedRealtime()
-        db.transfer("กำลังส่ง",0)
-        val ticket=inbox.submitReplay(movie,duration,text,cancel) { db.transfer("กำลังส่ง",it) }
-        val receipt=JSONObject().put("key",key).put("sha256",ticket.getString("sha256"))
-            .put("bytes",ticket.getLong("bytes")).put("at",System.currentTimeMillis())
-            .put("remote",ticket.getString("state")).put("checked_at",System.currentTimeMillis())
-            .put("encode_ms",first.optLong("encode_ms",upload-start))
-            .put("send_ms",SystemClock.elapsedRealtime()-upload)
-        db.received(key,receipt)
-        if (ticket.getString("state")=="stored") {
-            db.stored(receipt)
-            inbox.forgetReplay(key)
-        } else schedule(applicationContext,true)
-        movie.delete()
-        db.transfer("ส่งไปเซิร์ฟเวอร์แล้ว",100)
+        val kind=when {
+            screen -> "คลิปจอ"
+            (0 until events.length()).all { events.getJSONObject(it).getJSONObject("data").optString("source")=="observation" } -> "สังเกต"
+            else -> "ชุดข้อมูล"
+        }
+        val live=PoolTransfer(kind,events.length(),bytes.size,db.count("queued"),cancel)
+        PoolTransfer.current=live
+        try {
+            val start=SystemClock.elapsedRealtime()
+            val duration=if (screen) PoolReplay.duration(movie) else PoolReplay.prepare(movie,text)
+            val upload=SystemClock.elapsedRealtime()
+            val meter=UploadMeter(movie.length())
+            live.meter=meter
+            val ticket=inbox.submitReplay(movie,duration,text,cancel,meter)
+            val receipt=JSONObject().put("key",key).put("sha256",ticket.getString("sha256"))
+                .put("bytes",ticket.getLong("bytes")).put("at",System.currentTimeMillis())
+                .put("remote",ticket.getString("state")).put("checked_at",System.currentTimeMillis())
+                .put("encode_ms",first.optLong("encode_ms",upload-start))
+                .put("send_ms",SystemClock.elapsedRealtime()-upload)
+            if (!db.received(key,receipt)) return
+            meter.received()
+            if (ticket.getString("state")=="stored") {
+                db.stored(receipt)
+                inbox.forgetReplay(key)
+            } else schedule(applicationContext,true)
+            movie.delete()
+        } finally {
+            live.finish()
+        }
     }
 
     override fun onStopJob(params:JobParameters):Boolean {

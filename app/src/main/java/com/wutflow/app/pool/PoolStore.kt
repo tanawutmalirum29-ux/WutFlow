@@ -256,11 +256,13 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             }
         }
         val waiting=count("queued")
-        val current=if (state!=null && (waiting>0 || pending>0 || state.optInt("percent")<0))
-            "\n${state.getString("message")}"+if (state.optInt("percent")>=0) " ${state.getInt("percent")}%" else "" else ""
+        // Old progress snapshots can outlive a killed job. Only show a
+        // persisted failure or the last acknowledged size after restart.
+        val current=if (state!=null && state.optInt("percent")<0 && waiting>0 && PoolTransfer.current?.active!=true)
+            "\n"+state.getString("message") else ""
         val times=receipt?.takeIf { it.has("at") && it.has("encode_ms") && it.has("send_ms") }?.let {
             val elapsed=it.optLong("wait_ms",(System.currentTimeMillis()-it.getLong("at")).coerceAtLeast(0))
-            "\nชุดล่าสุด • สร้าง MP4 ${it.getLong("encode_ms")} ms • ส่ง ${it.getLong("send_ms")} ms • ${if (it.has("wait_ms")) "ปิดคิวใน" else "หลังส่ง"} ${elapsed/1000} วิ"
+            "\nชุดล่าสุด"+(if (it.has("bytes")) " • "+PoolTransfer.amount(it.getLong("bytes"),it.getLong("bytes")) else "")+" • สร้าง MP4 ${it.getLong("encode_ms")} ms • ส่ง ${it.getLong("send_ms")} ms • ${if (it.has("wait_ms")) "ปิดคิวใน" else "หลังส่ง"} ${elapsed/1000} วิ"
         }.orEmpty()
         val capture=read("last-screen")?.let { "\nคลิปล่าสุด • "+it.getString("summary") }.orEmpty()
         val screen=sources["screen"] ?: 0
@@ -298,12 +300,14 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
     fun received(hash: String,receipt:JSONObject)=transaction { db ->
         require(receipt.getString("key")==hash)
         db.rawQuery("SELECT 1 FROM outbox WHERE digest=?",arrayOf(hash)).use {
-            if (!it.moveToFirst()) return@transaction
+            if (!it.moveToFirst()) return@transaction false
         }
         write("receipt-$hash",receipt)
         write("last-delivery",receipt)
+        db.execSQL("DELETE FROM state WHERE name='transfer'")
         db.execSQL("UPDATE records SET sharing='received' WHERE batch=? AND sharing='queued'",arrayOf(hash))
         db.execSQL("DELETE FROM outbox WHERE digest=?",arrayOf(hash))
+        true
     }
 
     fun stored(receipt:JSONObject)=transaction { db ->

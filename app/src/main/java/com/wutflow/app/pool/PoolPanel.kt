@@ -12,6 +12,7 @@ import android.os.PowerManager
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.ProgressBar
 import com.wutflow.app.BuildConfig
 import com.wutflow.app.GameSession
 import com.wutflow.app.OverlayPanelViews
@@ -251,7 +252,43 @@ internal class PoolPanel(
         }
     }
     private var transferLabel:TextView?=null
+    private var uploadLabel:TextView?=null
+    private var uploadBar:ProgressBar?=null
+    private var shortUpload:String?=null
     private var compact="กำลังรอโต๊ะ"
+    // Read only the latest in-memory counter. No network, SQLite writes,
+    // panel rebuild or retained stream of 64 KiB progress callbacks.
+    private val updateUpload=object:Runnable {
+        override fun run() {
+            if (closed || monitor==null && uploadLabel==null) return
+            val live=PoolTransfer.current?.takeIf { it.visible() }
+            val d=live?.display()
+            val label=uploadLabel
+            if (label!=null) {
+                val text=d?.detail.orEmpty()
+                if (label.text.toString()!=text) label.text=text
+                label.visibility=if (d==null) View.GONE else View.VISIBLE
+                uploadBar?.apply {
+                    visibility=if (d?.percent==null) View.GONE else View.VISIBLE
+                    progress=d?.percent ?: 0
+                }
+            }
+            if (shortUpload!=d?.tag) {
+                shortUpload=d?.tag
+                monitor?.text=stripText()
+            }
+            main.postDelayed(this,if(live==null) 400L else 150L)
+        }
+    }
+    private fun stripText():String {
+        val tag=shortUpload ?: return compact
+        // Preserve the shot information on the single-line monitor.
+        return (if (observer?.share==true) "● " else "")+tag+" • "+compact.substringAfter(" • ",compact)
+    }
+    private fun watchUpload() {
+        main.removeCallbacks(updateUpload)
+        updateUpload.run()
+    }
     private var origin=""
     private var lastIssue=""
     private val poll=object:Runnable {
@@ -269,7 +306,8 @@ internal class PoolPanel(
     }
     fun bindMonitor(label:TextView):View {
         monitor=label
-        label.text=compact
+        watchUpload()
+        label.text=stripText()
         if (!prefs.getBoolean("focus-mini",true)) return label
         // Keep the existing input and drag target across the whole strip.
         val dp=context.resources.displayMetrics.density
@@ -470,7 +508,7 @@ internal class PoolPanel(
                 route.board!=null -> "$mode • ประมาณ$pull"
                 else -> "$mode • เส้นประบอกทิศ$pull"
             }
-            if (compact!=line) { compact=line; monitor?.text=line }
+            if (compact!=line) { compact=line; monitor?.text=stripText() }
             message(line+"\n"+text)
         }
         message("รอสิทธิ์อ่านหน้าจอ")
@@ -489,6 +527,10 @@ internal class PoolPanel(
         mini?.update(null)
         mini=null
         transferLabel=null
+        uploadLabel=null
+        uploadBar=null
+        shortUpload=null
+        main.removeCallbacks(updateUpload)
         main.removeCallbacks(poll)
     }
     fun close() {
@@ -520,6 +562,15 @@ internal class PoolPanel(
         }
         fun diagram(balls: List<Ball>,holes: List<V>,run: Run?=null) =
             add(Diagram(context,balls,holes,run),(144*context.resources.displayMetrics.density).toInt())
+        if (page==Page.HOME || page==Page.SEND) {
+            add(ui.note("",true).also { uploadLabel=it })
+            add(ProgressBar(context,null,android.R.attr.progressBarStyleHorizontal).also {
+                it.max=100
+                it.isIndeterminate=false
+                uploadBar=it
+            })
+            watchUpload()
+        }
         add(ui.note(status,true).also { statusLabel=it })
         if (page!=Page.HOME) action("‹ เมนู WP") { show(Page.HOME) }
         when (page) {
@@ -539,6 +590,7 @@ internal class PoolPanel(
                     action("ตรวจเส้นบนภาพล่าสุด") { inspect(owner.images.current) }
                     action("ตรวจภาพก่อนลูกเคลื่อน") { inspect(owner.images.before) }
                 }
+                action("คิวส่ง • Cloudflare") { show(Page.SEND) }
                 action("สนามฝึก",observer==null) { show(Page.PRACTICE) }
                 action("ผลการเรียนรู้") { show(Page.RESULTS) }
                 action("ตั้งค่า") { show(Page.MODEL) }
@@ -627,7 +679,7 @@ internal class PoolPanel(
             Page.HISTORY -> note(history.joinToString("\n").ifEmpty { "ยังไม่มีประวัติ" })
             Page.SEND -> {
                 add(ui.note(summary).also { transferLabel=it })
-                main.postDelayed(poll,1500)
+                main.post(poll)
                 note("ส่งรายการในเครื่องถึงรอบนี้ รวมรอบผิด ทั้งข้อมูลตัวเลขและภาพจำลองเข้า Cloudflare R2 ส่วนตัว คลิปเต็มจอส่งเฉพาะเมื่อเลือกเริ่มและส่งทั้งหมด")
                 action("ยืนยันส่งชุดนี้",confirmReady && lastId>0,true) {
                     val upTo=lastId
