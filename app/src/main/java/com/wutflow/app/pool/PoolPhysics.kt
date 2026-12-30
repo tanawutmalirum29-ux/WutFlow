@@ -197,7 +197,9 @@ internal object PoolPhysics {
     /** A step travels less than half a radius even on a full-power break.
      * Projection of overlaps prevents repeated impulses on separating pairs. */
     fun play(initial: List<Ball>, shot: Shot, model: Coefficients,
-             hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null, white:FirstWhiteContact?=null): Trace {
+             hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null, white:FirstWhiteContact?=null,
+             previewSpeed:Double?=null, firstContactOnly:Boolean=false): Trace {
+        require(previewSpeed==null || launch==null && previewSpeed>0 && previewSpeed<=10)
         require(initial.size in 1..16 && initial.map { it.id }.distinct().size == initial.size)
         require(initial.all { it.id in 0..15 && it.p.x in 0.0..2.0 && it.p.y in 0.0..1.0 && it.radius in .014..0.04 })
         require(shot.angle.isFinite() && shot.power in 0.0..1.0 && shot.spin.length() <= 1.00001)
@@ -206,7 +208,7 @@ internal object PoolPhysics {
         val screenRoll=mouths!=null && launch?.drag==null
         val bodies = initial.map { Body(it) }
         val cue = bodies.single { it.start.id == 0 }
-        val speedAtRelease=launch?.speed ?: (shot.power * model.speed)
+        val speedAtRelease=launch?.speed ?: previewSpeed ?: (shot.power * model.speed)
         if (speedAtRelease>0) cue.v = V.direction(shot.angle) * speedAtRelease
         cue.spin = shot.spin
         val rate = max(hz, ceil(max(model.speed,speedAtRelease) * 2 / initial.minOf { it.radius }).toInt())
@@ -411,13 +413,22 @@ internal object PoolPhysics {
                                 if(axis!=null && body.v.length()>1e-8 && axis.length()>.99 &&
                                     (body.v.unit() dot axis.unit())>=.80)body.v=axis.unit()*body.v.length()
                             }
-                            lock(cue,observed.cueExit)
+                            // A short cue stub may already include the
+                            // onset of follow. Do not apply that deflection
+                            // twice when the object branch is also visible.
+                            if (!screenRoll || observed.objectExit==null ||
+                                observed.cueExit?.let { abs(it dot n)<.10 }==true)
+                                lock(cue,observed.cueExit)
                             lock(target,observed.objectExit)
                         }
                     }
                     events += Event(time,Impact.BALL,a.start.id,b.start.id,a.p+n*a.start.radius,before,a.v)
                     sample(a)
                     sample(b)
+                    // A tight rack admits an incoming path and first touch.
+                    // Do not fabricate a spread or treat contact as a stop.
+                    if (firstContactOnly) return Trace(path,events,bodies.map { it.start.copy(p=it.p) },
+                        bodies.filter { it.down }.mapTo(mutableSetOf()) { it.start.id },time,false)
                 }
             }
             moving = bodies.any { it.v != V.ZERO }

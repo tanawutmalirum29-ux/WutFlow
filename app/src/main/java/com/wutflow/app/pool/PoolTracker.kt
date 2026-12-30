@@ -8,6 +8,7 @@ import org.json.JSONObject
 internal class PoolTracker(private val app: String, private val model: Model,
                            private val expert:()->PoolExpertModel={ PoolExpertModel() },
                            private val calibration:()->PullHistory?={ null }) {
+    private val preview=PoolPreview(model)
     private var draft:PoolForecast?=null
     private var forecast:PoolForecast?=null
     private var drawnMs=0L
@@ -254,19 +255,31 @@ internal class PoolTracker(private val app: String, private val model: Model,
         return null
     }
 
-    fun focus(finished:JSONObject?=null):PoolFocus? {
+    /** A user-selected strength can preview a fresh aiming frame immediately.
+     * It cannot arm the gate, create observations or replace the frozen draft. */
+    fun preview(percent:Int,finished:JSONObject?=null):PoolFocus? {
+        val d=latest
+        if (finished!=null || moving || d==null || d.ui.placing || audit.issue==FrameIssue.OVERLAY ||
+            percent !in 1..100) {
+            preview.reset()
+            return null
+        }
+        return preview.update(d,percent,previousPocket,calibration(),lastPixels)
+    }
+
+    fun focus(finished:JSONObject?=null,estimate:Boolean=true):PoolFocus? {
         val frame=latest ?: return null
         if (finished!=null || moving || stable<2) return null
         draft?.takeIf { it.frame==frame }?.let { return it.focus }
         val direction=PoolFocus.direction(frame,lastPixels) ?: return null
-        if (direction.end=="UNCERTAIN" || direction.end=="BALL" && direction.route==null) return direction
+        if (!estimate || direction.end=="UNCERTAIN" || direction.end=="BALL" && direction.route==null) return direction
         val board=BoardPlan.estimate(frame,model,previousPocket) ?: return direction
         return direction.copy(board=board)
     }
 
     /** Snapshot at capture time. Plans belong to stationary frames only.
      * The shot UUID links the later, separately queued observation. */
-    fun decision(us:Long,finished:JSONObject?,focus:PoolFocus?=focus(finished)):JSONObject {
+    fun decision(us:Long,finished:JSONObject?,focus:PoolFocus?=focus(finished),preview:BoardPlan?=null):JSONObject {
         val current=latest
         val plan=draft?.takeIf { !moving && it.frame==current && stable>=2 }
         val state=when {
@@ -283,7 +296,15 @@ internal class PoolTracker(private val app: String, private val model: Model,
         return JSONObject().put("state",state).put("scan_us",us).put("stable",stable)
             .put("tracks",JSONArray(if (current==null || current.balls.isEmpty()) emptyList<Int>() else tracks.keys))
             .put("shot_id",(finished ?: record)?.getString("id"))
-            .put("focus",focus?.json())
+            .put("focus",focus?.takeUnless { it.basis=="PREVIEW" }?.json())
+            .put("preview",preview?.takeIf { it.previewPct!=null && current!=null && !moving &&
+                finished==null && it.lines.isNotEmpty() }?.let { plan ->
+                JSONObject().put("target_pct",plan.previewPct).put("history",plan.fromHistory)
+                    .put("contact_only",plan.contactOnly).put("target_index",plan.target)
+                    .put("paths",JSONArray(plan.lines.map { line ->
+                        JSONArray().put(line.index).put(line.points.last().xy()).put(line.potted)
+                    }))
+            })
             .put("roll_paths",rollGuides.takeIf { it.isNotEmpty() }?.let { lines -> JSONArray(lines.map { line ->
                 JSONObject().put("ball",line.ball).put("track",line.track).put("path",JSONArray(line.path.map { it.xy() }))
             }) })

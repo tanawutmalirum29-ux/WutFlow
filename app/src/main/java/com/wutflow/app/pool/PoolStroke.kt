@@ -185,6 +185,38 @@ internal class PullHistory(val data:JSONObject=JSONObject()) {
 
     fun launch(pull:Double):MeasuredLaunch? = interval(pull)?.let(::measured)
 
+    /** Display only. Power is a fraction of the active gauge, whereas
+     * the stored pull is a fraction of the entire shaft. Interpolate
+     * between reliable 5% anchors so single percent changes still move
+     * the line. Reject contradictory calibration instead of reversing
+     * the power slider. No preview is ever fed back to accept(). */
+    fun previewSpeed(percent:Int,fullSpeed:Double):Double? {
+        require(percent in 1..100)
+        var lastPct=0
+        var lastSpeed=0.0
+        var speed:Double?=null
+        val used=mutableSetOf<JSONObject>()
+        for (pct in 5..100 step 5) {
+            val pull=pct*.01*GaugeSample.ACTIVE_FRACTION
+            val broad=data.optJSONObject(key(pull)) ?: continue
+            // Do not interpolate the same broad bin as two measurements.
+            val row=broad.optJSONObject("fine")?.optJSONObject(fineIndex(pull).toString())
+                ?: broad.takeUnless { it.has("fine") } ?: continue
+            if (!used.add(row)) continue
+            val sample=measured(row) ?: continue
+            if (sample.speed !in .001..10.0) return null
+            if (lastSpeed>=sample.speed) return null
+            if (speed==null && percent<=pct)
+                speed=lastSpeed+(sample.speed-lastSpeed)*(percent-lastPct)/(pct-lastPct)
+            lastPct=pct
+            lastSpeed=sample.speed
+        }
+        if (lastPct==0) return null
+        if (speed!=null) return speed
+        val top=if (fullSpeed>lastSpeed) fullSpeed else minOf(10.0,lastSpeed*100/lastPct)
+        return lastSpeed+(top-lastSpeed)*(percent-lastPct)/(100-lastPct)
+    }
+
     private fun measured(row:JSONObject):MeasuredLaunch? {
         val n=row.getInt("n")
         if (!reliable(row,"speed",n)) return null

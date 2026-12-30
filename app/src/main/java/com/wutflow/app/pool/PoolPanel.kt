@@ -35,6 +35,7 @@ internal class PoolObserver(
 ) {
     private val main=Handler(Looper.getMainLooper())
     val images=FocusHistory()
+    val cadence=PoolCadence()
     private val guide=PoolGuideWindow(context)
     private val routes=RouteHistory()
     private val ink=GuideMask()
@@ -97,6 +98,8 @@ internal class PoolObserver(
                 val image=Pixels(w,h,pixels)
                 val wall=capturedAt
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model(),expert={ expert ?: store.physicsExpert().also { expert=it } }) { history }.also { tracker=it }
+                val stats=history ?: store.pulls().also { history=it }
+                val target=practice.target
                 var item:JSONObject?=null
                 val begin=System.nanoTime()
                 ink.clean(image,visible)
@@ -111,24 +114,25 @@ internal class PoolObserver(
                 }
                 val d=if (blank || tracker==null) null else t.latest
                 val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
-                val focus=tracker?.focus(item)
+                val focus=tracker?.preview(target,item)
+                val observed=if (clips!=null) tracker?.focus(item,estimate=false) else null
                 val drawing=routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
-                val decision=if (clips!=null) tracker?.decision(us,item,focus) else null
+                val decision=if (clips!=null) tracker?.decision(us,item,observed,drawing?.board) else null
                 practice.let { session ->
                     val stats=powerHistory ?: store.powerHistory().also { powerHistory=it }
                     session.frame(d,t.gauge.takeIf { d!=null },t.confirmed!=null,t.moving,stamp,capturedTick,
                         w,h,screenW,screenH,stats,decision,item,::untracked)?.let(::save)
                 }
                 clips?.append(image,capturedTick,d,evidence,decision)
-                val display=drawing?.copy(byBall=preferences.getBoolean("route-by-ball",false))
+                val display=drawing?.copy(byBall=preferences.getBoolean("route-by-ball",false),
+                    disks=d?.balls.orEmpty())
                 val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,display) }
                 captured++
                 if (evidence.issue==FrameIssue.OVERLAY) overlayFrames++
                 else if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
                 item?.let(::save)
-                val stats=history ?: store.pulls().also { history=it }
                 val estimate=d?.ui?.pull?.let { stats.estimate(it) }
                 val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable • หน้าผลเกม $overlayFrames" else null
                 val detail=if (evidence.issue==FrameIssue.OVERLAY) "หน้าผลเกม • รอโต๊ะ"
@@ -144,6 +148,8 @@ internal class PoolObserver(
                         next(200L)
                         return@post
                     }
+                    cadence.complete(SystemClock.elapsedRealtime()-elapsed,
+                        moving || sample?.focus!=null || sample?.detection?.ui?.meter!=null)
                     images.update(sample,moving)
                     val show=preferences.getBoolean("live-route",true)
                     val drawn=guide.update(sample?.guide?.takeIf { show })
@@ -151,9 +157,9 @@ internal class PoolObserver(
                     observationStatus=if (drawn) status else "แสดงวิถีบนจอไม่ได้ • ตรวจขนาดภาพและสิทธิ์หน้าต่างลอย"
                     update(d,observationStatus)
                     next(when {
-                        moving -> 35L
-                        d==null -> 200L
-                        d.ui.meter!=null -> 35L
+                        moving -> cadence.localDelay()
+                        d==null -> 160L
+                        d.ui.meter!=null || show && sample?.focus!=null -> cadence.localDelay()
                         !d.ready -> 175L
                         // Allow for compositor refresh and detection inside the
                         // 500 ms continuity window even on a still table.
@@ -524,8 +530,13 @@ internal class PoolPanel(
             mini?.update(sample)
             shotWindow.refresh(practice.available())
             val line=if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
+            val plan=sample?.focus?.board?.takeIf { prefs.getBoolean("live-route",true) }
             val info=when {
                 d==null -> "รอโต๊ะ"
+                plan?.previewPct!=null -> {
+                    val type=if (plan.contactOnly) "ชนแรก" else "ทาย"
+                    "$type ${plan.previewPct}% • ${d.balls.size} ลูก"
+                }
                 else -> "บนโต๊ะ ${d.balls.size} • หลุม ${d.pockets.size}/6"
             }
             if (compact!=line || detail!=info) {
@@ -772,7 +783,7 @@ internal class PoolPanel(
                     redraw()
                 }
                 if (byBall) note("แผนตามแรง • ลูกเต็มเส้นทึบ ลูกลายเส้นประ ขาวใช้ฟ้า ลูกไม่ทราบเบอร์ใช้สีเดิม")
-                note("ก่อนดึง เส้นประ = ทิศ • ข้าวหลามตัด = จุดชน • วง = จุดหยุดตามแรง • กากบาท = คาดว่าลงหลุม • ประมาณ = ยังไม่สอบเทียบความเร็ว")
+                note("เล็งแล้วทายตามแรงเป้าทันที • ข้าวหลามตัด = จุดชน • วง = จุดหยุด • กากบาท = คาดว่าลงหลุม • ถ้าหลักฐานไม่พอจะแสดงเฉพาะทิศหรือซ่อนเส้น")
                 val showMini=prefs.getBoolean("focus-mini",true)
                 action(if (showMini) "ซ่อนแนวในแถบ WP" else "แสดงแนวในแถบ WP") {
                     prefs.edit().putBoolean("focus-mini",!showMini).apply()
