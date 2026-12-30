@@ -14,6 +14,14 @@ internal data class GaugeSample(val rest:Bounds,val tip:Int,val idle:Boolean,val
     }
 }
 
+internal fun powerBarHint(ui:Indicators,idle:Boolean):String? = when {
+    (ui.pull ?: 0.0)>.015 -> "ปล่อยไม้กลับด้านบน"
+    ui.meter==null -> "ไม่เห็นแถบแรงซ้าย"
+    !idle -> "พบแถบแรงซ้าย • รอยืนยันขอบ"
+    ui.pull==null -> "รอแถบแรงซ้ายนิ่ง"
+    else -> null
+}
+
 internal class PoolGauge {
     private var origin:Bounds?=null
     private var last=0L
@@ -31,9 +39,9 @@ internal class PoolGauge {
 
         // A near-full shaft alone is not an idle bar. Check both rails,
         // top to bottom, and distinguish the dim rest state from a short pull.
-        fun rails(m:Bounds,idle:Boolean):Boolean {
+        fun rails(m:Bounds,idle:Boolean,adjust:Int=0):Boolean {
             val x=(m.l+m.r)/2
-            val offset=(m.h*.025).roundToInt()
+            val offset=(m.h*.025).roundToInt()+adjust
             if (offset<3 || x-offset<0 || x+offset>=b.l || m.t<0 || m.b>=f.h) return false
             for (side in listOf(x-offset,x+offset)) {
                 var votes=0
@@ -45,13 +53,18 @@ internal class PoolGauge {
                     if (r in (if (idle) 28..83 else 84..255) && blue<r*.52 &&
                         (i>2 || g>r*.52) && (i<8 || g<r*.35)) votes++
                 }
-                if (votes<7) return false
+                if (votes<(if (adjust==0) 7 else 9)) return false
             }
             return true
         }
+        // Rounding can move the narrow scale one pixel in or out. Only
+        // accept a neighbouring pair when both rails agree at every sample
+        // and the normal columns do not show an active pull.
+        fun resting(m:Bounds)=rails(m,true) ||
+            (!rails(m,false) && (rails(m,true,-1) || rails(m,true,1)))
         val shaft=d.ui.meter
         if (shaft!=null && shaft.h in (b.h*.62).toInt()..(b.h*.86).toInt() &&
-            shaft.t-b.t in 0..(b.h*.21).toInt() && rails(shaft,true)) {
+            shaft.t-b.t in 0..(b.h*.21).toInt() && resting(shaft)) {
             // The tip can already be moving while both rails still look
             // dim. Never re-zero partway down the same fixed slot.
             val ref=origin

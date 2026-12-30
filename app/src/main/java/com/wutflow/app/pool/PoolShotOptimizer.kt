@@ -72,7 +72,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     fun speed(pct:Int)=memory.curve.at(pct.toDouble())?.speed ?: history.previewSpeed(pct,model.k.speed)
 
     init {
-        require(!d.packed && !d.countConflict && bodies.size in 2..16 && bodies.count { it.id==0 }==1)
+        require(!d.packed && bodies.size in 2..16 && bodies.count { it.id==0 }==1)
         val routes=PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles)
             .filter { PoolAutoAim.resolved(it.approach,d.table.h) }
         // Cover distinct targets before taking alternate routes.

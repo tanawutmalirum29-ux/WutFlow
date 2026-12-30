@@ -222,15 +222,27 @@ class PoolAutoPlayTest {
         assertFalse(lab.running)
     }
 
-    @Test fun countAndCueRemainRequiredWhenAllObjectsAreAnonymous() {
+    @Test fun cueAndPlacementRemainRequiredWhenAllObjectsAreAnonymous() {
         val disk=frame.balls.last().copy(number=null,confidence=.35)
         val d=frame.copy(positionsOnly=true,balls=listOf(frame.balls.first(),disk))
-        repeat(8) { assertNull(step(d.copy(surround=PoolSurround(tray=0)))) }
-        assertTrue(lab.label.contains("จำนวน"))
         repeat(8) { assertNull(step(d.copy(balls=listOf(disk)))) }
         assertTrue(lab.label.contains("ลูกขาว"))
         repeat(8) { assertNull(step(d.copy(ui=d.ui.copy(placing=true)))) }
         assertEquals("WAIT",lab.stageName)
+    }
+
+    @Test fun aWrongTrayDoesNotStopPlayAndAnOutlineChangeReplans() {
+        val disk=frame.balls.last().copy(number=null,confidence=.35)
+        val d=frame.copy(positionsOnly=true,balls=listOf(frame.balls.first(),disk),surround=PoolSurround(tray=0))
+        assertTrue(d.countConflict)
+        repeat(4) { assertNull(step(d)) }
+        assertEquals("SEARCH",lab.stageName)
+        assertNull(step(d.copy(balls=d.balls+disk.copy(center=V(.4,.4))),stable=false))
+        assertEquals("WAIT",lab.stageName)
+        assertTrue(lab.running)
+        val shot=(1..60).firstNotNullOfOrNull { step(d) }
+        assertTrue(lab.label,shot is LabAction.Shoot)
+        assertTrue(saved.isEmpty())
     }
 
     @Test fun groupsBlockersAndEarlyEight() {

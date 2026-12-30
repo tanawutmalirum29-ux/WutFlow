@@ -400,9 +400,10 @@ internal class PoolPanel(
             // A bottom toast covers the middle pocket long enough to
             // invalidate a stationary preview. Use the existing strip.
             main.removeCallbacks(clearShotHint)
-            shotHint=reason
+            // A live readiness hint must not hide a newly ready W for 1.5 s.
+            shotHint=reason?.takeUnless { it==owner.practice.hint() && !owner.practice.available() }
             monitor?.text=stripText()
-            if (reason!=null) main.postDelayed(clearShotHint,1500L)
+            if (shotHint!=null) main.postDelayed(clearShotHint,1500L)
             shotWindow.refresh(false)
         }
     }
@@ -826,7 +827,7 @@ internal class PoolPanel(
                         val s=d.surround
                         note("รางขวา ${s.tray ?: "–"} • ไอคอนบนซ้าย ${s.leftGroup ?: "–"} ขวา ${s.rightGroup ?: "–"}\n"+
                             "ไอคอนกลุ่มไม่นับเพิ่ม • – ยังอ่านไม่ได้")
-                        if (d.countConflict) note("จำนวนลูกยังไม่สอดคล้องกัน • รอตรวจจากภาพถัดไป")
+                        if (d.countConflict) note("ยอดในรางอาจคลาดเคลื่อน")
                     }
                     diagram(d.balls.map { Ball(it.number ?: -1,it.center,it.radius) },d.pockets)
                     val u=d.ui

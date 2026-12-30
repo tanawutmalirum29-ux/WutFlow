@@ -164,7 +164,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 else -> 12000
             }) return abort(when(stage) {
                 Stage.WAIT -> status
-                Stage.AIM -> "ยืนยันแนวเล็งหรือแรงไม่ได้ • เปิดแถบแรงซ้ายแล้วลองใหม่"
+                Stage.AIM -> "ยืนยันแนวเล็งหรือแรงไม่ทัน"
                 else -> "ยืนยันภาพไม่ทัน"
             },LabStop.TIMEOUT)
         if (starting && (d==null || d.ui.placing || d.balls.isEmpty() || moving)) {
@@ -192,21 +192,37 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (d==null || d.ui.placing || d.balls.isEmpty()) return abort("อ่านโต๊ะไม่ได้",LabStop.VISION)
         if (stage==Stage.TRACK) return null
         if (moving) return abort("โต๊ะเคลื่อนก่อนยิง",LabStop.MOVED)
+        // A changing outline count can invalidate a path, never the session.
+        // Discard the stale plan and recheck fresh positions before acting.
+        val previous=reference
+        if (previous!=null && stage!=Stage.WAIT && previous.balls.size!=d.balls.size &&
+            settings.mode==LabMode.PLAY && d.balls.any { it.number==0 && it.confidence>=.74 }) {
+            val cue=previous.balls.single { it.number==0 }
+            if (matchingDisk(d,cue)==null) return abort("ลูกขาวเคลื่อนก่อนยิง",LabStop.MOVED)
+            stage=Stage.WAIT
+            reference=null
+            stable=0
+            search=null
+            aim=PoolAutoAim()
+            first=at
+            status="ตรวจแนวแทงใหม่"
+            return null
+        }
         val opening=if (count==0 && settings.group==LabGroup.OPEN) PoolOpening.read(d) else null
+        val bar=powerBarHint(d.ui,idle)
         val problem=when {
             d.packed && settings.group!=LabGroup.OPEN -> "เลือกโต๊ะเปิดในตั้งค่าเล่นอัตโนมัติ"
             d.packed && opening==null -> "ยืนยันลูกเรียงสามเหลี่ยมไม่ได้"
             opening!=null && d.ui.contact==null -> "รอแนวเปิดโต๊ะและวงเล็ง"
             PoolMouths.read(d.pockets)==null -> "ให้เห็นครบทั้ง 6 หลุม"
             d.balls.count { it.number==0 && it.confidence>=.74 }!=1 -> "ให้เห็นลูกขาวชัด ๆ"
-            d.countConflict -> "จำนวนลูกไม่ตรงกับราง • เปิดโต๊ะเต็มจอ"
             d.balls.size !in 2..16 -> "รอให้เห็นลูกขาวและลูกเป้า"
             d.balls.any { it.radius !in .014.. .04 || it.center.x !in 0.0..2.0 || it.center.y !in 0.0..1.0 } ->
                 "รอให้เห็นขอบลูกชัด ๆ"
             d.table.h<260 -> "ภาพโต๊ะเล็กเกินไป • เปิดเกมเต็มจอ"
             d.ui.spin==null || d.ui.spin.length()>1 -> "ให้เห็นปุ่มสปินขวาบน"
             opening!=null && d.ui.spin.length()>.10 -> "ตั้งสปินกลางก่อนเปิดโต๊ะ"
-            !idle || (d.ui.pull ?: 1.0)>.015 -> "เปิดแถบแรงซ้าย • ปล่อยไม้ไว้"
+            bar!=null -> bar
             d.ui.aimAngle==null -> "ให้เห็นเส้นเล็งสีขาว"
             !stableFrame -> "รอให้ภาพโต๊ะนิ่ง"
             else -> null

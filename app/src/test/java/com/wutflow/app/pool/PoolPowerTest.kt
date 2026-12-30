@@ -169,6 +169,27 @@ class PoolPowerTest {
         assertFalse(checkRow(line,line,line,line,line))
     }
 
+    @Test fun adjacentScaleNeedsBothRailsAndCannotOverrideABrightPull() {
+        val pixels=Pixels(1024,576,IntArray(1024*576))
+        fun scale(x:Int,bright:Boolean=false) {
+            for (i in 1..9) pixels.rgb[(rest.t+rest.h*i/10)*1024+x]=
+                if (bright) (if (i<=4) 0xeec400 else 0xee1100)
+                else (if (i<=4) 0x453900 else 0x450800)
+        }
+        fun read()=PoolGauge().read(pixels,frame,100)
+        scale(33)
+        assertNull(read())
+        scale(49)
+        assertEquals(idle,read())
+        scale(34,true)
+        scale(48,true)
+        assertNull(read())
+        assertNull(powerBarHint(frame.ui,true))
+        assertTrue(powerBarHint(frame.ui,false)!!.contains("ขอบ"))
+        assertTrue(powerBarHint(frame.ui.copy(meter=null),false)!!.contains("ไม่เห็น"))
+        assertTrue(powerBarHint(frame.ui.copy(pull=.2),false)!!.contains("ปล่อย"))
+    }
+
     @Test fun dimStartOfThePullCannotMoveTheIdleOrigin() {
         // Isolated rail probes for the two dim states. No game image.
         val rgb=IntArray(1024*576)
