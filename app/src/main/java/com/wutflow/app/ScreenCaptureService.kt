@@ -263,7 +263,22 @@ class ScreenCaptureService : Service() {
     private var captureMode = CaptureMode.NORMAL
     private var runner: HarvestRunner? = null
     private var poolObserver: com.wutflow.app.pool.PoolObserver?=null
-    private val poolTimeout=Runnable { fail("ไม่พบเฟรมใหม่ • หยุดสังเกต") }
+    private val poolTimeout=Runnable {
+        if (FloatingOverlayService.poolPaused()) {
+            received=true
+            resumePoolWhenReady()
+        } else fail("ไม่พบเฟรมใหม่ • หยุดสังเกต")
+    }
+    private fun resumePoolWhenReady() { main.postDelayed(poolFrame,250) }
+    private val poolRefresh=Runnable {
+        if (!cancelled && !destroyed && !received && poolObserver!=null && !FloatingOverlayService.poolPaused()) {
+            val r=reader
+            if (r!=null) runCatching {
+                display?.surface=null
+                display?.surface=r.surface
+            }.onFailure { fail("เชื่อมภาพ WP ไม่สำเร็จ") }
+        }
+    }
     private val poolFrame=object : Runnable {
         override fun run() {
             if (cancelled || destroyed) return
@@ -278,7 +293,12 @@ class ScreenCaptureService : Service() {
             received=false
             blankFrames=0
             main.postDelayed(poolTimeout,4000)
-            beginFrame()
+            // Hold one virtual display and reader. Reconnect the surface only
+            // if the compositor stopped delivering frames on a still screen.
+            if (reader==null) beginFrame() else {
+                main.postDelayed(poolRefresh,90)
+                reader?.let(::captureFrame)
+            }
         }
     }
     private var teacher: LiveTeacher? = null
@@ -498,7 +518,7 @@ class ScreenCaptureService : Service() {
         val ratio = min(1.0,limit/max(d.widthPixels,d.heightPixels))
         width = (d.widthPixels*ratio).roundToInt().coerceAtLeast(1)
         height = (d.heightPixels*ratio).roundToInt().coerceAtLeast(1)
-        if (liveRequest?.record == true) {
+        if (liveRequest?.record == true || captureMode==CaptureMode.POOL && poolObserver?.share==true) {
             // H.264 encoders on cloud Android commonly require macroblock alignment.
             width = (width / 16).coerceAtLeast(1) * 16
             height = (height / 16).coerceAtLeast(1) * 16
@@ -568,8 +588,9 @@ class ScreenCaptureService : Service() {
         val frame = bitmap ?: return
         if(cancelled) { frame.recycle(); return }
         received = true
-        detachReader()
+        if (captureMode!=CaptureMode.POOL) detachReader()
         if (captureMode==CaptureMode.POOL) {
+            main.removeCallbacks(poolRefresh)
             main.removeCallbacks(poolTimeout)
             val observer=poolObserver
             if (observer==null || observer!==FloatingOverlayService.poolObserver()) {
@@ -582,7 +603,7 @@ class ScreenCaptureService : Service() {
                 val stamp=if (lastLiveStamp>0) lastLiveStamp/1_000_000 else android.os.SystemClock.elapsedRealtime()
                 observer.receive(frame,stamp) { delay ->
                     if (!cancelled && !destroyed) {
-                        if (delay<0) fail("อ่านโต๊ะไม่ชัด • หยุดสังเกต")
+                        if (delay<0) fail(observer.failure ?: "อ่านโต๊ะไม่ชัด • หยุดสังเกต")
                         else {
                             val warm=Build.VERSION.SDK_INT>=29 &&
                                 (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0)>=PowerManager.THERMAL_STATUS_MODERATE
@@ -623,11 +644,28 @@ class ScreenCaptureService : Service() {
                 if(!cancelled && blockedReason() == null) {
                     prepared = store.prepareCapture(frame,mode)
                     val p = requireNotNull(prepared)
-                    if(Build.VERSION.SDK_INT >= 29) gallery = runCatching { GalleryPublisher.stage(this,p) }.getOrNull()
+                    // The media provider can briefly be unavailable during
+                    // a cold launch. Retry only this exact prepared screenshot
+                    // on the writer thread; never repeat the camera capture.
+                    if(Build.VERSION.SDK_INT >= 29) {
+                        repeat(3) { attempt ->
+                            if(gallery == null && !cancelled && blockedReason() == null) {
+                                gallery = runCatching { GalleryPublisher.stage(this,p) }.getOrNull()
+                                if(gallery == null && attempt < 2) android.os.SystemClock.sleep(150L*(attempt+1))
+                            }
+                        }
+                    }
                     if(!cancelled && blockedReason() == null) {
                         published = store.publishCapture(p)
                         if(!cancelled && blockedReason() == null) {
-                            galleryOk = gallery?.let { runCatching { it.publish() }.getOrDefault(false) } ?: false
+                            repeat(3) { attempt ->
+                                if(!galleryOk && gallery != null && !cancelled && blockedReason() == null) {
+                                    // Retry the same MediaStore URI, not a new
+                                    // row, so a lost receipt cannot duplicate it.
+                                    galleryOk = gallery?.let { runCatching { it.publish() }.getOrDefault(false) } ?: false
+                                    if(!galleryOk && attempt < 2) android.os.SystemClock.sleep(150L*(attempt+1))
+                                }
+                            }
                         }
                     }
                 }
@@ -710,7 +748,8 @@ class ScreenCaptureService : Service() {
         val notification = Notification.Builder(this,CHANNEL)
             .setContentTitle("WutFlow • Screen Capture")
             .setContentText(when (captureMode) {
-                CaptureMode.POOL -> "WP • อ่านภาพโต๊ะ • แตะหยุดเพื่อปิด"
+                CaptureMode.POOL -> if (poolObserver?.share==true) "WP • บันทึกและส่งทั้งจอ • แตะหยุดเพื่อปิด"
+                    else "WP • อ่านทั้งจอในเครื่อง • แตะหยุดเพื่อปิด"
                 CaptureMode.TEACH -> "สอน AI สด • อ่านหน้าจอเมื่อสั่งให้ทาย"
                 CaptureMode.HARVEST -> if (liveRequest?.record == true) "● อัดหน้าจอพร้อมกรอบ AI • แตะหยุดเพื่อบันทึก"
                     else "กำลังตรวจภาพแปลง • แตะหยุดเพื่อปิด"
@@ -771,6 +810,9 @@ class ScreenCaptureService : Service() {
         releaseProjection()
         if (lease.releaseActive(leaseToken)) FloatingOverlayService.restoreAfterCapture(this)
         leaseToken = 0L
+        main.removeCallbacks(poolFrame)
+        main.removeCallbacks(poolTimeout)
+        main.removeCallbacks(poolRefresh)
         poolObserver?.let { FloatingOverlayService.poolEnded(it,endStatus) }
         poolObserver=null
         liveRequest?.let { FloatingOverlayService.harvestEnded(it,endStatus) }

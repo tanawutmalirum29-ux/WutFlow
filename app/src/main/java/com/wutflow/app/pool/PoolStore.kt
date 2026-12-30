@@ -48,19 +48,34 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
     fun count(status: String)=readableDatabase.rawQuery(
         "SELECT COUNT(*) FROM records WHERE sharing=?",arrayOf(status)).use { it.moveToFirst(); it.getInt(0) }
 
-    private fun add(item: JSONObject,summary: String) {
+    private fun add(item: JSONObject,summary: String,share:Boolean=false) {
         val payload=item.toString()
         check(payload.toByteArray().size<=198_000)
-        writableDatabase.execSQL("INSERT INTO records(id,summary,payload) VALUES(?,?,?)",
-            arrayOf(item.getString("id"),summary,payload))
+        writableDatabase.execSQL("INSERT INTO records(id,summary,payload,sharing) VALUES(?,?,?,?)",
+            arrayOf(item.getString("id"),summary,payload,if (share) "queued" else "local"))
     }
 
-    fun saveObserved(record: JSONObject) {
-        add(record,"ภาพจริง • ${record.getJSONArray("trajectories").length()} จุด • "+
-            if (record.getString("failed_cases")=="none") "หยุดแล้ว" else "ข้อมูลไม่ครบ")
+    fun screenResult()=read("screen-result")?.getString("text")
+    fun pulls()=PullHistory(read("pull-history") ?: JSONObject())
+    fun saveObserved(record: JSONObject,share:Boolean=false) = transaction {
+        val stroke=record.optJSONObject("stroke")
+        if (stroke!=null && stroke.optBoolean("cue_continuous") && stroke.has("speed")) {
+            val history=pulls()
+            history.accept(stroke)
+            write("pull-history",history.data)
+        }
+        if (record.has("forecast")) write("screen-result",JSONObject().put("text",PoolForecast.describe(record)))
+        val detail=stroke?.let { "ดึง ${(100*it.getDouble("pull")).toInt()}% • วิ่ง ${it.opt("travel") ?: "–"} • " }.orEmpty()
+        val label=if (record.has("forecast")) "มีคำทาย" else "ภาพจริง"
+        add(record,detail+label+" • ${record.getJSONArray("trajectories").length()} จุด • "+
+            if (record.getString("failed_cases")=="none") "หยุดแล้ว" else "ข้อมูลไม่ครบ",share)
     }
 
-    fun experiment(learn: Boolean): Pair<Experiment,JSONObject> {
+    fun saveScreen(record:JSONObject) {
+        add(record,"เต็มจอ WP • ${record.getJSONArray("frames").length()} เฟรม • รอตรวจ",true)
+    }
+
+    fun experiment(learn: Boolean,share:Boolean=false): Pair<Experiment,JSONObject> {
         // Check before generating a new run. Retain every committed experiment.
         check(folder.usableSpace>32L*1024*1024)
         val model=model()
@@ -69,6 +84,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         val time=System.currentTimeMillis()
         val e=PoolCourse.measure(p.scenario(bin),model)
         val record=PoolData.record(BuildConfig.VERSION_NAME,model,p.stage,bin,e,time)
+        p.markReview(record)
         val stage=p.stage
         p.accept(record)
         val summary="#${p.total} • ขั้น $stage • Δ ${e.errors.final.rounded()} • "+
@@ -87,7 +103,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             if (next!=null && scores!=null) activate(model,next,scores)
             comparison()?.let { report.put("comparison",it) }
             record.put("training_reports",report)
-            add(record,summary)
+            add(record,summary,share)
             write("progress",p.state)
         }
         return e to report
@@ -163,7 +179,11 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
                 val text=it.getString(0)
                 bytes+=text.toByteArray().size
                 if (bytes>199_000) break
-                items+=JSONObject(text)
+                val item=JSONObject(text)
+                val screen=item.getString("source")=="screen"
+                if (screen && items.isNotEmpty()) break
+                items+=item
+                if (screen) break
             }
         }
         if (items.isEmpty()) return@transaction null
@@ -174,8 +194,42 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         payload
     }
 
-    fun received(hash: String)=transaction { db ->
+    fun transfer(message:String,percent:Int) {
+        write("transfer",JSONObject().put("message",message).put("percent",percent))
+    }
+
+    fun delivery():String {
+        val state=read("transfer")
+        val receipt=read("last-delivery")
+        val pending=count("received")
+        val waiting=count("queued")
+        val current=if (state!=null && (waiting>0 || pending>0 || state.optInt("percent")<0))
+            "\n${state.getString("message")}"+if (state.optInt("percent")>=0) " ${state.getInt("percent")}%" else "" else ""
+        val times=receipt?.let {
+            val elapsed=it.optLong("wait_ms",(System.currentTimeMillis()-it.getLong("at")).coerceAtLeast(0))
+            "\nชุดล่าสุด • สร้าง MP4 ${it.getLong("encode_ms")} ms • ส่ง ${it.getLong("send_ms")} ms • รอใบรับ ${elapsed/1000} วิ"
+        }.orEmpty()
+        return "ในเครื่อง ${count("local")} • รอส่ง $waiting\nเซิร์ฟเวอร์รับแล้ว $pending • ถึง GitHub แล้ว ${count("stored")}"+current+times
+    }
+
+    fun receipts()=readableDatabase.rawQuery("SELECT value FROM state WHERE name LIKE 'receipt-%' ORDER BY rowid",null).use {
+        buildList { while(it.moveToNext()) add(JSONObject(it.getString(0))) }
+    }
+
+    fun received(hash: String,receipt:JSONObject)=transaction { db ->
+        require(receipt.getString("key")==hash)
+        write("receipt-$hash",receipt)
+        write("last-delivery",receipt)
         db.execSQL("UPDATE records SET sharing='received' WHERE batch=?",arrayOf(hash))
         db.execSQL("DELETE FROM outbox WHERE digest=?",arrayOf(hash))
+    }
+
+    fun stored(receipt:JSONObject)=transaction { db ->
+        val key=receipt.getString("key")
+        db.execSQL("UPDATE records SET sharing='stored' WHERE batch=? AND sharing='received'",arrayOf(key))
+        db.execSQL("DELETE FROM state WHERE name=?",arrayOf("receipt-$key"))
+        if (read("last-delivery")?.getString("key")==key) {
+            write("last-delivery",receipt.put("wait_ms",(System.currentTimeMillis()-receipt.getLong("at")).coerceAtLeast(0)))
+        }
     }
 }

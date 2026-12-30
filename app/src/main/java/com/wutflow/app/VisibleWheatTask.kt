@@ -28,13 +28,30 @@ internal object WheatSeedFingerprint {
 }
 
 /** Grid coordinates describe physical adjacent cells; a missing coordinate is
- * grass, not a tile. The known small numbered plot is a 4-cell L, not a 4x3
+ * grass, not a tile. The known small numbered plot is a measured 4-cell L or T, not a 4x3
  * rectangle masquerading at a different zoom. */
 internal data class WheatCell(val row:Int,val col:Int)
 internal enum class WheatFieldShape(val tileCount:Int) {
-    RECTANGLE(12), L4(4);
+    RECTANGLE(12), L4(4), T4(4);
     companion object {
         val lCells=listOf(WheatCell(0,0),WheatCell(0,1),WheatCell(1,0),WheatCell(2,0))
+        val tCells=listOf(WheatCell(0,0),WheatCell(1,0),WheatCell(1,1),WheatCell(2,0))
+        private fun rotations(source:List<WheatCell>):List<List<WheatCell>> {
+            var current=source
+            return List(4) {
+                val r=current.minOf{it.row};val c=current.minOf{it.col}
+                val normalized=current.map{WheatCell(it.row-r,it.col-c)}.sortedWith(compareBy({it.row},{it.col}))
+                current=current.map{WheatCell(it.col,-it.row)}
+                normalized
+            }.distinct()
+        }
+        val lOrientations=rotations(lCells)
+        val tOrientations=rotations(tCells)
+        fun of(cells:List<WheatCell>)=when(cells){
+            in lOrientations -> L4
+            in tOrientations -> T4
+            else -> RECTANGLE
+        }
         fun rectangle(columns:Int,rows:Int)=List(columns*rows){WheatCell(it/columns,it%columns)}
     }
 }
@@ -44,9 +61,11 @@ internal data class VisibleWheatField(val points:List<OverlayPoint>,val columns:
         require(tileW>0 && tileH>0 && points.size==cells.size && points.distinct().size==points.size)
         require((columns*rows==12 && columns in 3..4 && rows in 3..4 &&
             cells==WheatFieldShape.rectangle(columns,rows)) ||
-            (columns==2 && rows==3 && cells==WheatFieldShape.lCells))
+            (columns in 2..3 && rows in 2..3 && columns*rows==6 &&
+                cells.size==4 && WheatFieldShape.of(cells)!=WheatFieldShape.RECTANGLE &&
+                columns==cells.maxOf{it.col}+1 && rows==cells.maxOf{it.row}+1))
     }
-    val shape get()=if(cells.size==4)WheatFieldShape.L4 else WheatFieldShape.RECTANGLE
+    val shape get()=WheatFieldShape.of(cells)
     val tileCount get()=cells.size
     fun sameFootprint(other:VisibleWheatField)=columns==other.columns && rows==other.rows && cells==other.cells
     fun bounds():ScanBox {
@@ -79,6 +98,10 @@ internal data class VisibleWheatField(val points:List<OverlayPoint>,val columns:
         walk(selected)
         return path.takeIf{visited.size==tileCount}?.map{points[it]}.orEmpty()
     }
+    // A verified T has three leaves and cannot have a one-pass Hamilton path.
+    // Revisit the central tile only, under the same held-down tool gesture.
+    fun harvestRoute(selected:Int)=if(shape==WheatFieldShape.T4)sowRoute(selected) else route(selected)
+
     fun route(selected:Int):List<OverlayPoint> {
         if(selected !in points.indices)return emptyList()
         val path=ArrayList<Int>(tileCount);val used=BooleanArray(tileCount)
@@ -542,7 +565,7 @@ internal class VisibleWheatCycle(private val harvesting:Boolean=false,private va
                 abs(previous.seed.x-selection.seed.x)+abs(previous.seed.y-selection.seed.y)>maxOf(5,f.h/72)){
                 if(++attempts>=12)return stop("changed");return Step.Wait
             }
-            val path=if(harvesting)selection.field.route(selection.selected) else selection.field.sowRoute(selection.selected)
+            val path=if(harvesting)selection.field.harvestRoute(selection.selected) else selection.field.sowRoute(selection.selected)
             if(path.distinct().size!=selection.field.tileCount)return stop(if(harvesting)"ripe_field" else "field")
             sent=selection.field;reference=f;return Step.Drag(listOf(selection.seed)+path)
         }
@@ -573,7 +596,7 @@ internal class VisibleWheatCycle(private val harvesting:Boolean=false,private va
             else VisibleWheatVision.vacancies(f,field,mask).map{field.points[it]}
         // A one-pass L has only two valid endpoints. Never open a menu
         // on its interior and then improvise an out-of-plot route.
-        val target=available.filter{!harvesting || field.shape==WheatFieldShape.RECTANGLE || field.route(field.points.indexOf(it)).size==field.tileCount}
+        val target=available.filter{!harvesting || field.shape==WheatFieldShape.RECTANGLE || field.harvestRoute(field.points.indexOf(it)).distinct().size==field.tileCount}
             .minByOrNull{it.x}?:return stop(if(harvesting)"ripe_field" else "field")
         opened=field;openFrame=f;attempts=0
         return Step.Tap(target)
@@ -602,6 +625,7 @@ internal class WheatProductionCycle(private val autoHarvest:Boolean=true,private
     private fun stop(reason:String,verified:Int=0)=Step.Stop(reason,verified).also{terminal=it}
     private fun nextPhase(sow:Boolean) {sowing=sow;action=VisibleWheatCycle(harvesting=!sow,lock=bed)}
     val tileCount get()=bed?.field?.tileCount
+    val centerRetrace get()=bed?.field?.shape==WheatFieldShape.T4
     fun choices(f:HarvestFrame,mask:ScanBox?,survey:List<WheatObservation> = WheatSurvey.read(f,mask)):List<WheatBedChoice> {
         return survey.mapNotNull{observation->
             val choice=observation.choice

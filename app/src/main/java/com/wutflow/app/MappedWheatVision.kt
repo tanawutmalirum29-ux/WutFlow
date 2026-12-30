@@ -28,7 +28,7 @@ internal object MappedWheatVision {
 
     fun locate(f: HarvestFrame, mask: ScanBox?, region: ScanBox,
                shape:WheatFieldShape=WheatFieldShape.RECTANGLE, reference:VisibleWheatField?=null): VisibleWheatField? {
-        if(shape==WheatFieldShape.L4)return IrregularWheatVision.locate(f,mask,region,reference)
+        if(shape.tileCount==4)return IrregularWheatVision.locate(f,mask,region,reference,shape)
         if (!region.fits(f.w, f.h) || region.w.toDouble()/region.h !in 1.75..2.20) return null
         val unit = region.w / 3.5
         if (unit < 22 || unit > f.h * .40) return null

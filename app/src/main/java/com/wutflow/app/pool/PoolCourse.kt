@@ -48,7 +48,8 @@ internal object PoolCourse {
     val baseline get() = Model("1.0.0",Coefficients())
     // Use the largest recent error and under-sampled bins to choose the next setup.
     fun select(counts: List<Int>, errors: List<Double>): Int =
-        counts.indices.maxBy { if (counts[it]==0) 100.0 else errors[it].coerceAtMost(3.0)+1/sqrt(counts[it].toDouble()) }
+        counts.indices.filter { counts[it]<=counts.min()+1 }
+            .maxBy { if (counts[it]==0) 100.0 else errors[it].coerceAtMost(3.0)+1/sqrt(counts[it].toDouble()) }
 
     fun generate(stage: Int,bin: Int,seed: Int): Scenario {
         val rng=Random(seed)

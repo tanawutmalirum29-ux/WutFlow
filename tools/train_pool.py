@@ -34,7 +34,10 @@ def verify(raw, digest):
                 or payload.get('dropped_events') != 0 or len(raw) > 220*1024
                 or not isinstance(payload['events'], list)
                 or any(not isinstance(e, dict) or set(e) != {'type', 'plot', 'data', 't_ms'}
-                       or e['type'] != 'pool_replay' or e['plot'] is not None or e['t_ms'] != i*1500
+                       or not isinstance(e['data'], dict)
+                       or e['type'] != ('pool_screen' if e['data'].get('source') == 'screen' else 'pool_replay')
+                       or (e['type'] == 'pool_screen' and len(payload['events']) != 1)
+                       or e['plot'] is not None or e['t_ms'] != i*1500
                        for i, e in enumerate(payload['events']))):
             raise ValueError('not a complete WP trace')
         payload = dict(game_id='pool', schema=1, confirmed=True, records=[e['data'] for e in payload['events']])
@@ -150,11 +153,25 @@ def features(row):
     return {key: v for key, v in values.items() if RANGES[NAMES.index(key)][0] <= v <= RANGES[NAMES.index(key)][1]}
 
 
+def eligible(row):
+    # Early clients set usable on failed lessons too. Verify the evidence.
+    if (row['source'] != 'simulator' or 'review_of' in row or row.get('usable') is not True
+            or row.get('passed') is not True or row.get('failed_cases') != 'none'
+            or row['hits'] != row['expected'] or row['errors']['impacts'] or row['errors']['pockets']):
+        return False
+    d = row.get('observations')
+    if (not d or d['confidence'] < .74 or len(d['holes']) != 6 or len(d['balls']) != row['expected']
+            or any(b[0] < 0 or b[4] < .74 for b in d['balls'])
+            or len({b[0] for b in d['balls']}) != row['expected']):
+        return False
+    return all(s[name]['stopped'] for s in row['trajectories'] for name in ('predictions', 'actual_results'))
+
+
 def fit(rows, old, version):
     # Group replays with the same initial conditions before splitting.
     groups = {}
     for row in rows:
-        if row['source'] != 'simulator' or not row['usable']:
+        if not eligible(row):
             continue
         shot = row['trajectories'][0]
         key = hashlib.sha256(json.dumps([shot['start'], shot['shot']]).encode()).hexdigest()
@@ -203,6 +220,16 @@ def process(folder, output, old, version):
         raise ValueError('no WP batches')
     output.mkdir(parents=True, exist_ok=True)
     for key, row in rows.items():
+        if row['source'] == 'screen':
+            write(output/'observations'/(key+'.json'), dict(time_ms=row['time_ms'], frames=row['frames'],
+                                                           resolution=row['resolution'], usable=False))
+            write(output/'model_versions'/(key+'.json'), row['model_versions'])
+            continue
+        if 'forecast' in row:
+            write(output/'predictions'/(key+'.json'), dict(forecast=row['forecast'], usable=False,
+                  endpoint_errors=row.get('endpoint_errors'), pot_mismatch=row.get('pot_mismatch')))
+        if 'stroke' in row:
+            write(output/'strokes'/(key+'.json'), dict(stroke=row['stroke'], usable=False))
         write(output/'observations'/(key+'.json'), row['observations'])
         write(output/'model_versions'/(key+'.json'), row['model_versions'])
         write(output/'trajectories'/(key+'.json'), row['trajectories'])
@@ -221,8 +248,12 @@ def process(folder, output, old, version):
                   errors=row.get('errors'), images=[f'screenshots/{key}-{i}.png' for i in range(len(row.get('screenshots', [])))]))
     sim = [r for r in rows.values() if r['source'] == 'simulator']
     candidate, comparison = fit(sim, validated_model(old), version)
-    report = dict(game_id='pool', total_records=len(rows), simulator_experiments=len(sim), observed_tracks=len(rows)-len(sim),
-                  usable=sum(r['usable'] for r in sim), failed_cases=[r['id'] for r in rows.values() if r['failed_cases'] != 'none'],
+    report = dict(game_id='pool', total_records=len(rows), simulator_experiments=len(sim), observed_tracks=sum(r['source'] == 'observation' for r in rows.values()),
+                  screen_segments=sum(r['source'] == 'screen' for r in rows.values()),
+                  measured_pulls=sum('stroke' in r for r in rows.values()),
+                  screen_forecasts=sum('forecast' in r for r in rows.values()),
+                  compared_forecasts=sum('endpoint_errors' in r for r in rows.values()),
+                  usable=sum(eligible(r) for r in sim), failed_cases=[r['id'] for r in rows.values() if r['failed_cases'] != 'none' and r['source'] != 'screen'],
                   comparison=comparison)
     expected = sum(r['expected'] for r in sim)
     report['simulator_detection_accuracy'] = sum(r['hits'] for r in sim)/expected if expected else None

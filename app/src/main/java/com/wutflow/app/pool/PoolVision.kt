@@ -14,7 +14,8 @@ internal data class Bounds(val l: Int, val t: Int, val r: Int, val b: Int) {
 internal data class Reading(val number: Int?, val center: V, val radius: Double, val confidence: Double)
 internal data class Indicators(
     val cueAngle: Double? = null, val aimAngle: Double? = null, val contact: V? = null,
-    val power: Double? = null, val spin: V? = null, val meter: Bounds? = null
+    val power: Double? = null, val spin: V? = null, val meter: Bounds? = null,
+    val pull: Double? = null
 )
 internal data class Detection(
     val table: Bounds, val pockets: List<V>, val balls: List<Reading>, val ui: Indicators
@@ -52,34 +53,96 @@ internal object PoolVision {
     // If a cushion has the same hue as the cloth, find its inner seam. Only
     // adjust opposite edges with consistent measured dark transitions.
     private fun inside(f: Pixels, outer: Bounds): Bounds {
-        fun seam(horizontal: Boolean,reverse: Boolean): Int {
+        // Compression can split the projection at the seam and leave one
+        // edge *inside* the felt. Search on both sides of the initial edge.
+        fun seam(horizontal:Boolean,reverse:Boolean):Int? {
             val along=if (horizontal) outer.w else outer.h
-            val origin=if (horizontal) outer.t else outer.l
+            val start=if (horizontal) outer.t else outer.l
             val end=if (horizontal) outer.b else outer.r
             val dir=if (reverse) -1 else 1
-            val edge=if (reverse) end else origin
-            fun brightness(i: Int,d: Int): Int {
+            val edge=if (reverse) end else start
+            val limit=if (horizontal) f.h else f.w
+            fun brightness(i:Int,d:Int):Int {
                 val c=if (horizontal) f[outer.l+i,edge+d*dir] else f[edge+d*dir,outer.t+i]
                 return green(c)+blue(c)
             }
-            var best=0
-            var count=14
-            for (d in max(2,outer.h/55)..outer.h/16) {
+            var best:Int?=null
+            var bestScore=0
+            for (d in -outer.h/20..outer.h/14) {
+                if (edge+d*dir !in 1 until limit-1) continue
                 var votes=0
+                var score=0
                 for (j in 0 until 40) {
                     val i=along*(j+5)/50
-                    if (brightness(i,d-1)-brightness(i,d+1)>48) votes++
+                    val drop=brightness(i,d-1)-brightness(i,d+1)
+                    if (drop>48) { votes++; score+=drop }
                 }
-                if (votes>count) { best=d; count=votes }
+                if (votes>=15 && score>bestScore) { best=d; bestScore=score }
             }
             return best
         }
         val l=seam(false,false); val r=seam(false,true)
         val t=seam(true,false); val b=seam(true,true)
-        val sides=min(l,r)>0 && abs(l-r)<=outer.h/60
-        val ends=min(t,b)>0 && abs(t-b)<=outer.h/60
+        val sides=l!=null && r!=null
+        val ends=t!=null && b!=null
         return Bounds(outer.l+if (sides) l else 0, outer.t+if (ends) t else 0,
             outer.r-if (sides) r else 0,outer.b-if (ends) b else 0)
+    }
+
+    // Segment each mouth independently. A dark rail, margin or nearby eight
+    // ball must not pull the centre towards the edge of the search area.
+    private fun pocket(f: Pixels,x: Int,y: Int,h: Int): V? {
+        val reach=(h*.115).roundToInt()
+        val l=max(0,x-reach)
+        val t=max(0,y-reach)
+        val w=min(f.w,x+reach+1)-l
+        val height=min(f.h,y+reach+1)-t
+        val mask=BooleanArray(w*height) { high(f[l+it%w,t+it/w])<48 }
+        val queue=IntArray(mask.size)
+        var best: V?=null
+        var bestArea=0
+        for (seed in mask.indices) {
+            if (!mask[seed]) continue
+            var n=0
+            fun visit(i:Int) { if (mask[i]) { mask[i]=false; queue[n++]=i } }
+            visit(seed)
+            var sx=0L
+            var sy=0L
+            var idx=0
+            var left=w
+            var right=0
+            var top=height
+            var bottom=0
+            while (idx<n) {
+                val i=queue[idx++]
+                val u=i%w
+                val v=i/w
+                sx+=u
+                sy+=v
+                left=min(left,u); right=max(right,u)
+                top=min(top,v); bottom=max(bottom,v)
+                if (u>0) visit(i-1)
+                if (u+1<w) visit(i+1)
+                if (v>0) visit(i-w)
+                if (v+1<height) visit(i+w)
+            }
+            val dx=right-left+1
+            val dy=bottom-top+1
+            if (n<=bestArea || n !in (h*h*.0016).toInt()..(h*h*.015).toInt() ||
+                n<dx*dy*.53 || min(dx,dy)<max(dx,dy)*.56) continue
+            val cx=l+sx.toDouble()/n
+            val cy=t+sy.toDouble()/n
+            if (abs(cx-x)>.085*h || abs(cy-y)>.085*h ||
+                !dark(f[cx.roundToInt(),cy.roundToInt()])) continue
+            val radius=sqrt(n/PI)*.67
+            val support=(0 until 16).count {
+                val i=(cx+cos(it*PI/8)*radius).roundToInt()
+                val j=(cy+sin(it*PI/8)*radius).roundToInt()
+                i in 0 until f.w && j in 0 until f.h && dark(f[i,j])
+            }
+            if (support>=13) { bestArea=n; best=V(cx,cy) }
+        }
+        return best
     }
 
     fun detect(f: Pixels): Detection? {
@@ -131,40 +194,32 @@ internal object PoolVision {
         val ys = band(rows) ?: return null
         val outer = Bounds(xs.first,ys.first,min(f.w-1,xs.last),min(f.h-1,ys.last))
         if (outer.h < 95 || outer.w < f.w*.44) return null
-        val box=inside(f,outer)
+        val seam=inside(f,outer)
+        // Projection bands are inclusive. On small tables a single pixel
+        // of width error is already a large fraction of the ball radius.
+        val box=if (seam==outer && outer.h<190 && outer.r+1<f.w && outer.b+1<f.h)
+            outer.copy(r=outer.r+1,b=outer.b+1) else seam
         val h = box.h
         if (h<95 || box.w.toDouble()/h !in 1.76..2.24 || box.w < f.w*.44) return null
-        val holes = mutableListOf<V>()
-        val search = (h*.09).roundToInt()
+        val holes=mutableListOf<V>()
         for (y in listOf(box.t,box.b)) for (x in listOf(box.l,(box.l+box.r)/2,box.r)) {
-            var sx = 0L
-            var sy = 0L
-            var n = 0
-            for (j in max(0,y-search)..min(f.h-1,y+search))
-                for (i in max(0,x-search)..min(f.w-1,x+search)) {
-                    if (high(f[i,j])>=48) continue
-                    n++; sx+=i; sy+=j
-                }
-            if (n !in (h*h*.0016).toInt()..(h*h*.015).toInt()) continue
-            val cx = sx.toDouble()/n
-            val cy = sy.toDouble()/n
-            val radius = sqrt(n/PI)*.67
-            var support = 0
-            for (k in 0 until 16) {
-                val a = k*PI/8
-                val i = (cx+cos(a)*radius).roundToInt()
-                val j = (cy+sin(a)*radius).roundToInt()
-                if (i in 0 until f.w && j in 0 until f.h && dark(f[i,j])) support++
-            }
-            if (support>=13 && dark(f[cx.roundToInt(),cy.roundToInt()]))
-                holes += box.point(cx,cy)
+            pocket(f,x,y,h)?.let { holes+=box.point(it.x,it.y) }
         }
         if (holes.size<4) return null
         // Chamfer distance peaks retain individual centres when balls touch.
         val w = box.w
         val dist = IntArray(w*h)
+        // Close narrow JPEG colour gaps through blue balls without joining
+        // adjacent balls across a real cloth channel.
+        val gap=max(1,h/110)
+        fun surface(x:Int,y:Int):Boolean {
+            if (!felt(x,y)) return false
+            if (!blueTable || x<gap || y<gap || x+gap>=f.w || y+gap>=f.h) return true
+            if (felt(x-gap,y) || felt(x+gap,y)) return true
+            return felt(x,y-gap) || felt(x,y+gap)
+        }
         for (y in 1 until h-1) for (x in 1 until w-1) {
-            if (felt(x+box.l,y+box.t)) continue
+            if (surface(x+box.l,y+box.t)) continue
             val i=y*w+x
             dist[i]=min(min(dist[i-1],dist[i-w])+3,min(dist[i-w-1],dist[i-w+1])+4)
         }
@@ -173,7 +228,11 @@ internal object PoolVision {
             if (dist[i]!=0) dist[i]=min(dist[i],min(min(dist[i+1],dist[i+w])+3,
                 min(dist[i+w-1],dist[i+w+1])+4))
         }
-        val candidates = mutableListOf<Int>()
+        // Tiny compressed balls may have no unique distance peak. For a
+        // single compact component measure its area and centroid instead.
+        // Keep the distance transform for contacts and elongated components.
+        val compact=if (h<190) smallDisks(dist,w,h) else emptyMap()
+        val candidates = compact.keys.toMutableList()
         for (i in w+1 until dist.size-w-1) {
             val d=dist[i]
             if (d < h*.057 || d>h*.12 || d<dist[i-1] || d<=dist[i+1] ||
@@ -186,8 +245,8 @@ internal object PoolVision {
             val x=box.l+i%w
             val y=box.t+i/w
             val p=box.point(x.toDouble(),y.toDouble())
-            val radius=dist[i]/3.0
-            if (holes.any { (it-p).length()<.043 } || balls.any { (it.center-p).length()<it.radius*1.6 }) continue
+            val radius=compact[i] ?: (dist[i]/3.0)
+            if (holes.any { (it-p).length()<.043 } || balls.any { (it.center-p).length()<max(.047,it.radius*1.56) }) continue
             var rim=0
             for (k in 0 until 32) {
                 val a=k*PI/16
@@ -196,9 +255,23 @@ internal object PoolVision {
                 if (xx in box.l..box.r && yy in box.t..box.b && felt(xx,yy)) rim++
             }
             if (rim<10) continue
-            val reading=classify(f,x,y,radius,p,h,rim)
+            // Sample inside the ball, excluding the dark shadow on glossy cloth.
+            val sampleRadius=when {
+                h<190 -> min(radius,h*.023)
+                blueTable -> min(radius,h*.031)
+                else -> radius
+            }
+            val colour=classify(f,x,y,sampleRadius,p,h,rim)
+            val reading=if (h<190) colour.copy(radius=(radius/h).coerceIn(.014,.04)) else colour
             if (reading.number==0 && radius/h<.0215) balls+=reading.copy(number=null,confidence=.35)
             else balls+=reading
+        }
+        // Ball diameters should agree on a top-down table. Reject small
+        // round rail marks using the rack's measured scale, never by index.
+        if (balls.size>16) {
+            val typical=balls.map { it.radius }.sorted()[balls.size/2]
+            balls.removeAll { it.radius<typical*.80 && (it.center.y<.05 || it.center.y>.95 ||
+                it.center.x<.05 || it.center.x>1.95) }
             if (balls.size>16) return null
         }
         // Duplicate identities are ambiguous even when both outlines are good.
@@ -207,7 +280,47 @@ internal object PoolVision {
                 b.copy(number=null,confidence=.35) else b
         }
         val cue=unique.singleOrNull { it.number==0 }
-        return Detection(box,holes,unique,if (cue==null) Indicators() else indicators(f,box,cue))
+        return Detection(box,holes,unique,indicators(f,box,cue))
+    }
+
+    private fun smallDisks(dist:IntArray,w:Int,h:Int):Map<Int,Double> {
+        val seen=BooleanArray(dist.size)
+        val queue=IntArray(dist.size)
+        val disks=mutableMapOf<Int,Double>()
+        for (start in dist.indices) {
+            if (seen[start] || dist[start]==0) continue
+            var n=0
+            fun visit(index:Int) {
+                if (dist[index]!=0 && !seen[index]) { seen[index]=true; queue[n++]=index }
+            }
+            visit(start)
+            var k=0
+            var left=w
+            var right=0
+            var top=h
+            var bottom=0
+            var sx=0
+            var sy=0
+            while (k<n) {
+                val i=queue[k++]
+                val x=i%w
+                val y=i/w
+                left=min(left,x); right=max(right,x)
+                top=min(top,y); bottom=max(bottom,y)
+                sx+=x; sy+=y
+                visit(i-1); visit(i+1); visit(i-w); visit(i+w)
+            }
+            val radius=sqrt(n/PI)
+            val width=right-left+1
+            val height=bottom-top+1
+            if (radius !in h*.018..h*.039 || n<width*height*.48 ||
+                min(width,height)<max(width,height)*.58) continue
+            val mid=((sy+n/2)/n)*w+(sx+n/2)/n
+            if (dist[mid]==0) continue
+            repeat(n) { dist[queue[it]]=0 }
+            disks[mid]=radius
+        }
+        return disks
     }
 
     private fun classify(f: Pixels,x: Int,y: Int,r: Double,p: V,h: Int,rim: Int): Reading {
@@ -240,7 +353,11 @@ internal object PoolVision {
             n<count*.14 || (fraction in .14..0.21 && edge>.025 && !stripe) -> null
             else -> {
                 val rgb=(sr/n shl 16) or (sg/n shl 8) or (sb/n)
-                val scores=(1..7).map { it to distance(rgb,palette[it]) }.sortedBy { it.second }
+                val scores=(1..7).map {
+                    val base=distance(rgb,palette[it])
+                    // Amber highlights can shift yellow toward orange.
+                    it to if (it==1) min(base,distance(rgb,0xffb916)) else base
+                }.sortedBy { it.second }
                 if (scores[0].second>140 || scores[1].second-scores[0].second<22) null
                 else scores[0].first + if (stripe) 8 else 0
             }
@@ -248,68 +365,32 @@ internal object PoolVision {
         return Reading(number,p,(r/h).coerceIn(.014,.04),if (number==null) .35 else min(.98,.61+rim*.014))
     }
 
-    private fun indicators(f: Pixels,b: Bounds,cue: Reading): Indicators {
-        val x=(b.l+cue.center.x*b.w/2).roundToInt()
-        val y=(b.t+cue.center.y*b.h).roundToInt()
-        val r=max(2,(cue.radius*b.h).roundToInt())
-        fun line(light: Boolean): Pair<Double,Int>? {
-            var best=0
-            var heading=0
-            for (a in 0 until 360) {
-                val v=V.direction(a.toDouble())
-                var hit=0
-                var gaps=0
-                var far=0
-                for (d in r*2..2*b.h) {
-                    val i=x+(v.x*d).roundToInt()
-                    val j=y+(v.y*d).roundToInt()
-                    if (i !in b.l..b.r || j !in b.t..b.b) break
-                    var match=false
-                    for (off in -1..1) {
-                        val xx=(i-v.y*off).roundToInt()
-                        val yy=(j+v.x*off).roundToInt()
-                        if (xx !in b.l..b.r || yy !in b.t..b.b) continue
-                        val c=f[xx,yy]
-                        if (if (light) white(c) else red(c)>100 && red(c)>green(c)+14 && green(c)>blue(c)+12) {
-                            match=true
-                            break
-                        }
-                    }
-                    if (match) { hit++; far=d; gaps=0 } else if (++gaps>max(2,r/2)) break
-                }
-                if (hit>=r*3 && far>best) { best=far; heading=a }
-            }
-            return if (best>=r*4) heading.toDouble() to best else null
+    // The exposed yellow-to-red slot on both sides of the tip provides a
+    // second, independent reference if the session began with a drawn cue.
+    private fun exposedPull(f:Pixels,b:Bounds,m:Bounds):Double? {
+        val gap=max(2,b.h/120)
+        val left=m.l-gap
+        val right=m.r+gap
+        if (left<0 || right>=b.l) return null
+        fun warm(c:Int)=red(c)>85 && red(c)>blue(c)+55 && green(c)>blue(c)+10
+        var top=m.b
+        var misses=0
+        var votes=0
+        for (y in m.b downTo b.t) {
+            if (warm(f[left,y]) && warm(f[right,y])) { top=y; misses=0; votes++ }
+            else if (++misses>max(3,b.h/60)) break
         }
-        val aim=if (white(f[(b.l+b.w/3),b.t+b.h/2]) &&
-            white(f[b.l+b.w/4,b.t+b.h/3])) null else line(true)
-        val cueAngle=line(false)?.first?.let { (it+180)%360 }?.takeIf {
-            aim==null || abs((aim.first-it+540)%360-180)<6
-        }
-        var contact: V?=null
-        if (aim!=null) {
-            val v=V.direction(aim.first)
-            var best=14
-            for (d in max(2*r,aim.second-2*r)..aim.second+r) {
-                val a=x+v.x*d
-                val c=y+v.y*d
-                var ring=0
-                for (k in 0 until 24) {
-                    for (radius in r-1..r+1) {
-                        val i=(a+radius*cos(k*PI/12)).roundToInt()
-                        val j=(c+radius*sin(k*PI/12)).roundToInt()
-                        if (i in b.l..b.r && j in b.t..b.b && white(f[i,j])) { ring++; break }
-                    }
-                }
-                if (ring>best && a in b.l.toDouble()..b.r.toDouble() && c in b.t.toDouble()..b.b.toDouble()) {
-                    contact=b.point(a,c); best=ring
-                }
-            }
-        }
+        val length=m.b-top
+        if (length !in (b.h*.62).toInt()..(b.h*.9).toInt() || votes<length*.84 ||
+            top<=b.t+gap || m.t<top || m.t>=m.b) return null
+        return (m.t-top).toDouble()/length
+    }
+
+    private fun controls(f:Pixels,b:Bounds):Indicators {
         // Locate the light wooden shaft and its bright tip separately from
         // meters with two calibrated caps. A shaft alone gives no force.
         var power: Double?=null
-        var meter: Bounds?=null
+        val shafts=mutableListOf<Bounds>()
         var previousFill: Double?=null
         for (i in max(0,b.l-b.h/2) until b.l) {
             var fill: Double?=null
@@ -325,10 +406,10 @@ internal object PoolVision {
                 if (white(c)) { tip=j; wood=0 }
                 if (tip>=0 && red(c)>150 && red(c)>green(c)+15 && green(c)>blue(c)+25) {
                     wood++
-                    if (wood>b.h*.34 && wood>.80*(j-tip)) {
-                        val old=meter
-                        meter=if (old==null || i-old.r>2) Bounds(i,tip,i,j)
-                            else Bounds(old.l,min(old.t,tip),i,max(old.b,j))
+                    if (wood>b.h*.075 && wood>.72*(j-tip)) {
+                        val old=shafts.lastOrNull()
+                        if (old?.l==i) shafts[shafts.lastIndex]=Bounds(i,tip,i,j)
+                        else shafts.add(Bounds(i,tip,i,j))
                     }
                 }
                 if (white(c)) {
@@ -355,6 +436,82 @@ internal object PoolVision {
             }
             previousFill=fill
             if (power!=null) break
+        }
+        // A moving tip must have adjacent supporting columns, with both
+        // ends in agreement. The bottom remains fixed as the tip travels.
+        val tolerance=max(2,b.h/60)
+        val group=shafts.map { a -> shafts.filter {
+            abs(a.l-it.l)<=b.h/24 && abs(a.t-it.t)<=tolerance && abs(a.b-it.b)<=tolerance
+        } }.maxByOrNull { it.size }
+        val meter=group?.takeIf { it.size>=max(2,b.h/180) }?.let {
+            val middle=it.size/2
+            Bounds(it.first().l,it.map { s->s.t }.sorted()[middle],it.last().r,it.map { s->s.b }.sorted()[middle])
+        }
+        val measured=meter?.takeIf { it.w in 1..b.h/16 && it.w<2*group.size }
+        return Indicators(power=power,meter=measured,pull=measured?.let { exposedPull(f,b,it) })
+    }
+
+    private fun indicators(f: Pixels,b: Bounds,cue: Reading?): Indicators {
+        val controls=controls(f,b)
+        if (cue==null) return controls
+        val x=(b.l+cue.center.x*b.w/2).roundToInt()
+        val y=(b.t+cue.center.y*b.h).roundToInt()
+        val r=max(2,(cue.radius*b.h).roundToInt())
+        fun line(light: Boolean,expected:Double?=null): Pair<Double,Int>? {
+            var best=0
+            var heading=0
+            for (a in 0 until 360) {
+                if (expected!=null && abs((a-expected+540)%360-180)>5) continue
+                val v=V.direction(a.toDouble())
+                var hit=0
+                var gaps=0
+                var far=0
+                for (d in (if (light) 2*r else max(2,r*3/2))..2*b.h) {
+                    val i=x+(v.x*d).roundToInt()
+                    val j=y+(v.y*d).roundToInt()
+                    if (i !in 0 until f.w || j !in 0 until f.h ||
+                        light && (i !in b.l..b.r || j !in b.t..b.b)) break
+                    var match=false
+                    for (off in -1..1) {
+                        val xx=(i-v.y*off).roundToInt()
+                        val yy=(j+v.x*off).roundToInt()
+                        if (xx !in 0 until f.w || yy !in 0 until f.h) continue
+                        val c=f[xx,yy]
+                        if (if (light) white(c) else red(c)>100 && red(c)>green(c)+14 && green(c)>blue(c)+12) {
+                            match=true
+                            break
+                        }
+                    }
+                    if (match) { hit++; far=d; gaps=0 } else if (++gaps>max(2,if (light || hit>0) r/2 else if (expected==null) r else 10*r)) break
+                }
+                if (hit>=r*3 && far>best) { best=far; heading=a }
+            }
+            return if (best>=r*4) heading.toDouble() to best else null
+        }
+        val aim=if (white(f[(b.l+b.w/3),b.t+b.h/2]) &&
+            white(f[b.l+b.w/4,b.t+b.h/3])) null else line(true)
+        val cueAngle=line(false,aim?.let { (it.first+180)%360 })?.first?.let { (it+180)%360 }?.takeIf {
+            aim==null || abs((aim.first-it+540)%360-180)<6
+        }
+        var contact: V?=null
+        if (aim!=null) {
+            val v=V.direction(aim.first)
+            var best=14
+            for (d in max(2*r,aim.second-2*r)..aim.second+r) {
+                val a=x+v.x*d
+                val c=y+v.y*d
+                var ring=0
+                for (k in 0 until 24) {
+                    for (radius in r-1..r+1) {
+                        val i=(a+radius*cos(k*PI/12)).roundToInt()
+                        val j=(c+radius*sin(k*PI/12)).roundToInt()
+                        if (i in b.l..b.r && j in b.t..b.b && white(f[i,j])) { ring++; break }
+                    }
+                }
+                if (ring>best && a in b.l.toDouble()..b.r.toDouble() && c in b.t.toDouble()..b.b.toDouble()) {
+                    contact=b.point(a,c); best=ring
+                }
+            }
         }
         // Red spin marker inside a measured white circle in the top right UI.
         var spin: V?=null
@@ -386,7 +543,6 @@ internal object PoolVision {
             if (minOf(l,right,t,bottom)>0 && diameter in r*2.2..r*9.0 && abs(l+right-t-bottom)<diameter*.25)
                 spin=V((l-right)/diameter,(bottom-t)/diameter).takeIf { it.length()<=1 }
         }
-        return Indicators(cueAngle,aim?.first,contact,power,spin,
-            meter?.takeIf { it.w in 1..b.h/16 })
+        return controls.copy(cueAngle=cueAngle,aimAngle=aim?.first,contact=contact,spin=spin)
     }
 }

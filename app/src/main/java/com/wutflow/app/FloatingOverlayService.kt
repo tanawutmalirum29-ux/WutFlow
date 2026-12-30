@@ -335,6 +335,7 @@ class FloatingOverlayService : Service() {
             }
             if (pool) {
                 wp=PoolPanel(overlayContext,ui,::showOverlay) {
+                    monitorPosition=null
                     expanded=false
                     openOwn(CaptureConsentActivity::class.java,observePool=true)
                     if (!captureHidden) {
@@ -547,6 +548,7 @@ class FloatingOverlayService : Service() {
 
     private fun tr(th: String, en: String) = if (appPrefs.getBoolean("thai", true)) th else en
     private fun dp(n: Int) = (overlayContext.resources.displayMetrics.density * n + .5f).toInt().coerceAtLeast(1)
+    private var monitorPosition:OverlayPosition?=null
     private fun position(key: String): OverlayPosition {
         val other = if (key == "portrait") "landscape" else "portrait"
         return OverlayPosition(
@@ -665,12 +667,18 @@ class FloatingOverlayService : Service() {
         }
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
         val bubble = if (pool) 48 else if (harvest != null) listOf(72, 80, 88)[scale] else listOf(48, 56, 64)[scale]
-        val width = min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
-        val height = min(screenHeight, dp(if (expanded) listOf(382, 416, 456)[scale] else bubble))
+        val watching=pool && wp?.observer!=null
+        val strip=watching && !expanded
+        val width = if (strip) min(dp(232),screenWidth*35/100) else
+            min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
+        val height = min(screenHeight, dp(if (expanded) listOf(382, 416, 456)[scale] else if (strip) 24 else bubble))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
         var p = position(bounds.orientationKey)
         if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
-        val point = bounds.project(p)
+        // Leave both top corners, the side pocket and the left cue free.
+        // Moving the observer strip should not move the ordinary WP menu.
+        val point = if (strip) monitorPosition?.let(bounds::project)
+            ?: bounds.clamp(screenWidth*3/4-width/2,0) else bounds.project(p)
         val layout = WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             (if (typing) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -755,6 +763,15 @@ class FloatingOverlayService : Service() {
             background = ui.shape(ink, 40, OverlayPanelViews.ACCENT)
             setTextColor(OverlayPanelViews.ACCENT)
             contentDescription = if (pool) "WP เปิดแผงควบคุม ลากเพื่อย้าย" else tr("WutFlow เปิดแผงควบคุม ลากเพื่อย้าย", "WutFlow open controls, drag to move")
+            if (pool && wp?.observer!=null) {
+                setPadding(dp(4),0,dp(4),0)
+                isSingleLine=true
+                includeFontPadding=false
+                textSize=11f
+                setAutoSizeTextTypeUniformWithConfiguration(8,12,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+                background=ui.shape(ink,12,OverlayPanelViews.ACCENT)
+                wp?.bindMonitor(this)
+            }
             dragHandle(this)
         }
     }
@@ -1338,8 +1355,11 @@ class FloatingOverlayService : Service() {
                         if (event.actionMasked != MotionEvent.ACTION_MOVE) {
                             val key = bounds.orientationKey
                             var p = bounds.normalize(OverlayPoint(current.x, current.y), position(key))
-                            if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
-                            savePosition(key, p)
+                            if (!expanded && wp?.observer!=null) monitorPosition=p
+                            else {
+                                if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
+                                savePosition(key, p)
+                            }
                             val point = bounds.project(p)
                             current.x = point.x; current.y = point.y
                         }

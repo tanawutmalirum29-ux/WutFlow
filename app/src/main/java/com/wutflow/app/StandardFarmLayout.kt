@@ -13,7 +13,8 @@ internal data class LayoutPoint(val slot:String,val id:String,val name:String,va
     val number get()=if(field)slot.removePrefix("field-").toIntOrNull() else null
     // The established signed schema-1 layout has a single documented irregular
     // footprint: user-confirmed field-07. No schema/channel change is needed.
-    val wheatShape get()=if(field && slot=="field-07" && w/h in 2.15..2.90)WheatFieldShape.L4 else WheatFieldShape.RECTANGLE
+    val wheatShape get()=if(field && slot=="field-07" && w/h in 1.50..2.90)WheatFieldShape.L4 else WheatFieldShape.RECTANGLE
+    fun acceptsShape(shape:WheatFieldShape)=if(wheatShape.tileCount==4)shape.tileCount==4 else shape==wheatShape
 }
 internal data class FarmLayoutTemplate(val version:String,val points:List<LayoutPoint>) {
     init {
@@ -188,9 +189,31 @@ internal object StandardFarmLayout {
                         hypot(it.fit.x(p)-f.x(p),it.fit.y(p)-f.y(p))>f.scale*.45
                     }
                 } else hypot(it.fit.ox-f.ox,it.fit.oy-f.oy)>f.scale*.45) }
+            // A uniquely identified, complete permanent machine plus one
+            // independently detected, complete field can resolve a two-hit
+            // view when their scale, direction and footprint agree tightly.
+            // Keep the ambiguity gate: neither a single landmark nor a
+            // clipped/weak/layout-predicted crop proves a field identity.
+            val observedPair=best.uniqueFixed==1 && best.nonFields==1 && f.anchors==2 &&
+                f.residual<=.12 && best.assignment.all { (mi,pi) ->
+                    val m=candidates[mi];val p=points[pi]
+                    m.score>=.90 && if(p.field) {
+                        m.box.hint==ScanHint.FIELD &&
+                            m.box.w/(p.w*f.scale) in .80..1.22 &&
+                            m.box.h/(p.h*f.scale) in .72..1.30
+                    } else {
+                        p.id in fixedMachines && m.box.hint!=ScanHint.LAYOUT &&
+                            m.box.w/(p.w*f.scale) in .78..1.25 &&
+                            m.box.h/(p.h*f.scale) in .75..1.30
+                    }
+                }
             val strong=!ambiguous && f.residual<.23 &&
-                (best.nonFields>=2 || best.nonFields>=1 && f.anchors>=3 || best.nonFields==0 && f.anchors>=4)
+                (best.nonFields>=2 || best.nonFields>=1 && f.anchors>=3 || best.nonFields==0 && f.anchors>=4 || observedPair)
             if(strong)return f.copy(stable=true)
+            // A clipped, highly distinctive separator still contributes
+            // geometry: compare its observed portion with the projection
+            // from a fully visible, independently recognized field.
+            clippedSeparatorPair(template,matches,width,height)?.let{return it}
             // Only current visual observations can corroborate a carried camera transform.
             if(carried!=null && carried.fit.residual<=.18 && carried.fit.anchors>=maxOf(1,f.anchors-1))
                 return carried.fit.copy(stable=true)
@@ -207,8 +230,54 @@ internal object StandardFarmLayout {
                     return LayoutFit(cx(a)-p.x*s,cy(a)-p.y*s,s,1,0.0)
             }
         } else if(carried!=null && carried.fit.residual<=.18) return carried.fit.copy(stable=true)
-        return null
+        return clippedSeparatorPair(template,matches,width,height)
     }
+    private fun clippedSeparatorPair(template:FarmLayoutTemplate,matches:List<ScanMatch>,
+                                     width:Int,height:Int):LayoutFit? {
+        fun full(b:ScanBox)=b.x>=2 && b.y>=2 && b.right<=width-2 && b.bottom<=height-2
+        // Only use the two explicitly trained separators, not arbitrary
+        // objects or layout-generated matches at the screen boundary.
+        val separators=matches.filter { m ->
+            m.score>=.94 && m.box.fits(width,height) && !full(m.box) &&
+                ((m.label.id=="machine.sugar_mill" && m.box.hint==ScanHint.SUGAR) ||
+                 (m.label.id=="machine.popcorn_pot" && m.box.hint==ScanHint.POPCORN)) &&
+                template.points.count{it.id==m.label.id}==1
+        }
+        if(separators.size!=1)return null
+        val anchor=separators.single()
+        val point=template.points.single{it.id==anchor.label.id}
+        // A competing complete fixed landmark must be resolved by the
+        // ordinary multi-anchor path instead, never ignored.
+        if(matches.any{it!==anchor && it.label.id in fixedMachines && it.score>=.90 && full(it.box)})
+            return null
+        data class Option(val slot:String,val fit:LayoutFit,val score:Double)
+        val options=mutableListOf<Option>()
+        for(m in matches.filter{it.label.category=="crop" && it.score>=.90 &&
+                               it.box.hint==ScanHint.FIELD && full(it.box)}) {
+            for(p in template.points.filter{it.field}) {
+                val s=size(m,p)
+                if(s<minOf(width,height)*.05 || s>minOf(width,height)*.9)continue
+                if(m.box.w/(p.w*s) !in .85..1.15 || m.box.h/(p.h*s) !in .85..1.15)continue
+                val fit=LayoutFit(cx(m)-p.x*s,cy(m)-p.y*s,s,2,0.0,true)
+                val expected=projected(point,fit,width,height)?:continue
+                val fraction=expected.w.toDouble()*expected.h/(point.w*s*point.h*s)
+                if(fraction !in .45.. .98 || full(expected))continue
+                val overlap=expected.iou(anchor.box)
+                if(overlap<.72)continue
+                val centerDelta=hypot(cx(anchor)-(expected.x+expected.w*.5),
+                    cy(anchor)-(expected.y+expected.h*.5))/s
+                if(centerDelta>.14)continue
+                options+=Option(p.slot,fit.copy(residual=centerDelta/2),overlap)
+            }
+        }
+        val ranked=options.sortedByDescending{it.score}
+        val best=ranked.firstOrNull()?:return null
+        if(ranked.drop(1).any{it.score>=best.score-.12 &&
+              (abs(it.fit.ox-best.fit.ox)>best.fit.scale*.35 ||
+               abs(it.fit.oy-best.fit.oy)>best.fit.scale*.35)})return null
+        return best.fit
+    }
+
     private fun projected(p:LayoutPoint,fit:LayoutFit,width:Int,height:Int):ScanBox? {
         val w=(p.w*fit.scale).roundToInt();val h=(p.h*fit.scale).roundToInt()
         val x=(fit.x(p)-w/2.0).roundToInt();val y=(fit.y(p)-h/2.0).roundToInt()

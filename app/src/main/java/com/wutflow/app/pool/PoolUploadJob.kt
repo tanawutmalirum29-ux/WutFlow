@@ -6,70 +6,128 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.os.SystemClock
 import com.wutflow.app.VideoInbox
-import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import com.wutflow.app.sha256
+import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Android owns the retry clock. This job never constructs a game model. */
+/** Receipt polling never occupies the upload job's backoff slot. */
 class PoolUploadJob : JobService() {
-    private val worker=Executors.newSingleThreadExecutor()
-    private var work: Future<*>?=null
-    @Volatile private var active: JobParameters?=null
+    private val worker=Executors.newFixedThreadPool(2)
+    private val mainHandler=android.os.Handler(android.os.Looper.getMainLooper())
+    private class Task(val parameters:JobParameters) {
+        val cancel=AtomicBoolean()
+        lateinit var work:Future<*>
+        fun stop() { cancel.set(true); work.cancel(true) }
+    }
+    private val jobs=mutableMapOf<Int,Task>()
 
-    private var cancel=AtomicBoolean()
-    override fun onStartJob(params: JobParameters): Boolean {
-        active=params
-        val cancellation=AtomicBoolean()
-        cancel=cancellation
-        work=worker.submit {
-            val retry=runCatching {
+    override fun onStartJob(params:JobParameters):Boolean {
+        val task=Task(params)
+        jobs.put(params.jobId,task)?.stop()
+        task.work=worker.submit {
+            var checkAgain=false
+            val result=runCatching {
                 PoolStore(applicationContext).use { db ->
-                    for (i in 0..7) {
-                        if (active!==params) break
-                        val bytes=db.nextBatch() ?: return@use false
-                        val key=bytes.sha256()
-                        val movie=File(noBackupFilesDir,"wp-$key.mp4")
-                        val text=bytes.decodeToString()
-                        val duration=PoolReplay.prepare(movie,text)
-                        val inbox=VideoInbox(applicationContext)
-                        inbox.submitReplay(movie,duration,text,cancellation)
-                        db.received(key)
-                        inbox.forgetReplay(key)
-                        movie.delete()
+                    val inbox=VideoInbox(applicationContext)
+                    try {
+                        if (params.jobId==POLL) {
+                            var failure:Exception?=null
+                            for (receipt in db.receipts()) {
+                                if (task.cancel.get()) break
+                                val key=receipt.getString("key")
+                                try {
+                                    if (inbox.checkReplay(key,receipt.getString("sha256"),receipt.getLong("bytes"))) {
+                                        db.stored(receipt)
+                                        inbox.forgetReplay(key)
+                                    } else checkAgain=true
+                                } catch (e:Exception) {
+                                    // One missing receipt must not hide later verified deliveries.
+                                    failure=e
+                                }
+                            }
+                            failure?.let { throw it }
+                        } else {
+                            while (!task.cancel.get()) {
+                                val bytes=db.nextBatch() ?: break
+                                send(db,inbox,bytes,task.cancel)
+                            }
+                        }
+                    } catch (e:Exception) {
+                        if (!task.cancel.get()) {
+                            val reason=when(e) {
+                                is VideoInbox.Rejected -> "HTTP ${e.code}"
+                                is java.io.IOException -> e.cause?.javaClass?.simpleName ?: "เครือข่ายหรือไฟล์ไม่พร้อม"
+                                else -> "ไฟล์หรือใบรับไม่ผ่านการตรวจ"
+                            }
+                            val step=if (params.jobId==POLL) "ตรวจใบรับ" else "ส่ง"
+                            db.transfer("${step}ไม่สำเร็จ • $reason • จะลองใหม่",-1)
+                        }
+                        throw e
                     }
-                    db.count("queued")>0
                 }
-            }.getOrDefault(true)
+            }
             mainHandler.post {
-                if (active===params) { active=null; jobFinished(params,retry) }
+                if (jobs[params.jobId]===task) {
+                    jobs.remove(params.jobId)
+                    jobFinished(params,result.isFailure)
+                    if (checkAgain && result.isSuccess) schedule(applicationContext,true,true)
+                }
             }
         }
         return true
     }
-    private val mainHandler=android.os.Handler(android.os.Looper.getMainLooper())
-    override fun onStopJob(params: JobParameters): Boolean {
-        active=null
-        cancel.set(true)
-        work?.cancel(true)
+
+    private fun send(db:PoolStore,inbox:VideoInbox,bytes:ByteArray,cancel:AtomicBoolean) {
+        val key=bytes.sha256()
+        val text=bytes.decodeToString()
+        val first=JSONObject(text).getJSONArray("events").getJSONObject(0).getJSONObject("data")
+        val screen=first.getString("source")=="screen"
+        val movie=if (screen) PoolScreenClip.path(this,first) else File(noBackupFilesDir,"wp-$key.mp4")
+        val start=SystemClock.elapsedRealtime()
+        db.transfer(if (screen) "ตรวจคลิปเต็มจอ" else "เตรียมภาพจำลอง",0)
+        val duration=if (screen) PoolReplay.duration(movie) else PoolReplay.prepare(movie,text)
+        val upload=SystemClock.elapsedRealtime()
+        db.transfer("กำลังส่ง",0)
+        val ticket=inbox.submitReplay(movie,duration,text,cancel) { db.transfer("กำลังส่ง",it) }
+        val receipt=JSONObject().put("key",key).put("sha256",ticket.getString("sha256"))
+            .put("bytes",ticket.getLong("bytes")).put("at",System.currentTimeMillis())
+            .put("encode_ms",first.optLong("encode_ms",upload-start))
+            .put("send_ms",SystemClock.elapsedRealtime()-upload)
+        db.received(key,receipt)
+        if (ticket.getString("state")=="stored") {
+            db.stored(receipt)
+            inbox.forgetReplay(key)
+        } else schedule(applicationContext,true)
+        movie.delete()
+        db.transfer("ส่งไปเซิร์ฟเวอร์แล้ว",100)
+    }
+
+    override fun onStopJob(params:JobParameters):Boolean {
+        if (jobs[params.jobId]?.parameters===params) jobs.remove(params.jobId)?.stop()
         return true
     }
     override fun onDestroy() {
-        active=null
-        cancel.set(true)
+        jobs.values.forEach { it.stop() }
+        jobs.clear()
         worker.shutdownNow()
         super.onDestroy()
     }
     companion object {
         private const val JOB=8118
-        fun schedule(context: Context) {
+        private const val POLL=8119
+        fun schedule(context:Context,poll:Boolean=false,replace:Boolean=false) {
             val scheduler=requireNotNull(context.getSystemService(JobScheduler::class.java))
-            if (scheduler.getPendingJob(JOB)!=null) return
-            val info=JobInfo.Builder(JOB,ComponentName(context,PoolUploadJob::class.java))
+            val id=if (poll) POLL else JOB
+            if (!replace && scheduler.getPendingJob(id)!=null) return
+            val info=JobInfo.Builder(id,ComponentName(context,PoolUploadJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setBackoffCriteria(60_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+                .setBackoffCriteria(30_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+                .apply { if (poll) setMinimumLatency(45_000L) }
                 .setPersisted(true).build()
             check(scheduler.schedule(info)==JobScheduler.RESULT_SUCCESS)
         }

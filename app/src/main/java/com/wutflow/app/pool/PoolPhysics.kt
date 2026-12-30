@@ -31,6 +31,13 @@ internal data class Coefficients(
             restitution in .65..1.0 && spin in .0..0.25)
     }
 }
+/** Per-shot measurements, deliberately outside the signed model. */
+internal data class MeasuredLaunch(val speed:Double,val samples:Int,val drag:Double?=null) {
+    init {
+        require(speed>0 && speed<=10 && samples>=3)
+        require(drag==null || drag>0 && drag<=10)
+    }
+}
 internal data class Sample(val ms: Int, val id: Int, val p: V, val v: V)
 internal enum class Impact { BALL, CUSHION, POCKET }
 internal data class Event(
@@ -60,16 +67,17 @@ internal object PoolPhysics {
     /** A step travels less than half a radius even on a full-power break.
      * Projection of overlaps prevents repeated impulses on separating pairs. */
     fun play(initial: List<Ball>, shot: Shot, model: Coefficients,
-             hz: Int = 360, holes: List<V> = pockets): Trace {
+             hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null): Trace {
         require(initial.size in 1..16 && initial.map { it.id }.distinct().size == initial.size)
         require(initial.all { it.id in 0..15 && it.p.x in 0.0..2.0 && it.p.y in 0.0..1.0 && it.radius in .014..0.04 })
         require(shot.angle.isFinite() && shot.power in 0.0..1.0 && shot.spin.length() <= 1.00001)
         require(hz in 240..1200 && holes.size == 6)
         val bodies = initial.map { Body(it) }
         val cue = bodies.single { it.start.id == 0 }
-        if (shot.power > 0) cue.v = V.direction(shot.angle) * (shot.power * model.speed)
+        val speedAtRelease=launch?.speed ?: (shot.power * model.speed)
+        if (speedAtRelease>0) cue.v = V.direction(shot.angle) * speedAtRelease
         cue.spin = shot.spin
-        val rate = max(hz, ceil(model.speed * 2 / initial.minOf { it.radius }).toInt())
+        val rate = max(hz, ceil(max(model.speed,speedAtRelease) * 2 / initial.minOf { it.radius }).toInt())
         val dt = 1.0 / rate
         val path = mutableListOf<Sample>()
         val events = mutableListOf<Event>()
@@ -87,7 +95,7 @@ internal object PoolPhysics {
                 val v = b.v
                 val speed = v.length()
                 if (speed < 1e-9) { b.v = V.ZERO; sample(b); continue }
-                val loss = model.drag * (1 - .16*b.spin.y) * dt
+                val loss = (launch?.drag ?: model.drag) * (1 - .16*b.spin.y) * dt
                 val next = max(0.0,speed-loss)
                 b.p += v * (dt * (speed+next)/(2*speed))
                 b.v = if (next == 0.0) V.ZERO else

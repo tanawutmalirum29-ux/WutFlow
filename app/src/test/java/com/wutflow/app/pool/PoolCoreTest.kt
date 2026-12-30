@@ -49,6 +49,17 @@ class PoolCoreTest {
         assertNull(PoolVision.detect(Pixels(640,320,IntArray(640*320) { 0x169c88 })))
     }
 
+    @Test fun compactSmallDisksAreNotDoubleCounted() {
+        val balls=listOf(Ball(0,V(.42,.45)),Ball(8,V(.74,.44)),Ball(3,V(1.22,.7)),Ball(1,V(1.46,.23)))
+        for (h in listOf(112,128,160)) {
+            val image=PracticeTable.render(balls,h)
+            val d=requireNotNull(PoolVision.detect(image))
+            assertEquals(6,d.pockets.size)
+            assertEquals(balls.size,d.balls.size)
+            for (b in balls) assertTrue(d.balls.any { (it.center-b.p).length()<.018 })
+        }
+    }
+
     @Test fun noInventedPocketsOrUnjustifiedPositions() {
         val f=PracticeTable.render(listOf(Ball(0,V(.8,.42))))
         for (y in 20..60) for (x in 340..380) f.rgb[y*f.w+x]=0x86513c
@@ -69,6 +80,8 @@ class PoolCoreTest {
         assertEquals(4,tracker.evaluations)
         val item=requireNotNull(out)
         assertEquals("observation",item.getString("source"))
+        assertEquals("none",item.getString("failed_cases"))
+        assertTrue(item.has("actual_results"))
         assertFalse(item.getBoolean("usable"))
         val track=item.getJSONArray("trajectories")
         assertEquals(100,track.getJSONArray(2).getInt(0))
@@ -116,10 +129,12 @@ class PoolCoreTest {
             val bin=progress.bin()
             val e=PoolCourse.measure(progress.scenario(bin),current)
             val record=PoolData.record("0.13.0",current,stage,bin,e,1730000000000L+it)
+            progress.markReview(record)
+            if (!record.getBoolean("passed") || record.getString("failed_cases")!="none") assertFalse(record.getBoolean("usable"))
             progress.accept(record)
             progress=Progress(JSONObject(progress.state.toString()))
             if (examples.size<stage) examples+=record
-            val k=PoolLearning.estimate(e.runs.first(),current.k)
+            val k=if (record.getBoolean("usable")) PoolLearning.estimate(e.runs.first(),current.k) else null
             if (k!=null && k!=current.k) {
                 val candidate=Model("1.0.${it+1}",k)
                 if (PoolLearning.approve(current,candidate)!=null) current=candidate

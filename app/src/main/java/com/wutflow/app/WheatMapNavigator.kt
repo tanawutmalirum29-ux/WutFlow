@@ -45,7 +45,7 @@ internal object WheatMapNavigator {
     }
 
     private fun distance(field:VisibleWheatField,target:LayoutPoint,fit:LayoutFit):Double? {
-        if(field.shape!=target.wheatShape)return null
+        if(!target.acceptsShape(field.shape))return null
         val b=field.bounds()
         val d=hypot(b.x+b.w*.5-fit.x(target),b.y+b.h*.5-fit.y(target))/fit.scale
         return d.takeIf{it<=.40 && b.w/(target.w*fit.scale) in .65..1.55 &&

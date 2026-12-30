@@ -34,7 +34,14 @@ class PrototypeDeviceTest {
     private fun eventually(timeout: Long = 12_000, condition: () -> Boolean): Boolean {
         val end = SystemClock.elapsedRealtime() + timeout
         do {
-            if (condition()) return true
+            // Window redraw can invalidate the accessibility node between
+            // lookup and reading its enabled state. Repeat the same condition,
+            // without accepting a stale result or suppressing other failures.
+            try {
+                if (condition()) return true
+            } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+            }
             SystemClock.sleep(250)
         } while (SystemClock.elapsedRealtime() < end)
         return false
@@ -277,6 +284,53 @@ class PrototypeDeviceTest {
     }
 
     @Test fun poolObservation() {
+        // Production smoke verifies the actual Android capture lifecycle
+        // without manufacturing any table images or accuracy claims.
+        try {
+            main(debug=false)
+            device.setOrientationLeft()
+            assertTrue(eventually { device.displayWidth>device.displayHeight })
+            instrumentation.startActivitySync(Intent(context,MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
+            click("8 Ball Pool • WP")
+            click("เปิดหน้าต่าง WP")
+            wpBubble().click()
+            click("เริ่ม")
+            if (!device.hasObject(By.text("สังเกตในเครื่อง"))) {
+                device.findObject(By.clazz("android.widget.ScrollView").scrollable(true).hasDescendant(By.text("‹ เมนู WP")))
+                    ?.scroll(androidx.test.uiautomator.Direction.DOWN,.5f)
+            }
+            click("สังเกตในเครื่อง")
+            consent()
+            assertTrue("Android projection starts",eventually { ScreenCaptureService.active })
+            val owner=java.lang.ref.WeakReference(requireNotNull(FloatingOverlayService.poolObserver()))
+            // No pool table on the real app page; never manufacture one.
+            assertTrue("Non-table screen cannot produce a trusted detection",eventually(8_000) {
+                owner.get()?.observationStatus?.startsWith("หลักฐานไม่พอ")==true
+            })
+            PoolStore(context).use { db ->
+                assertEquals(0,db.count("local"))
+                assertNull(db.nextBatch())
+                assertEquals(0,db.progress().total)
+            }
+            wpBubble().click()
+            click("หยุด")
+            assertTrue("Projection stops",eventually { !ScreenCaptureService.active })
+            assertNull(FloatingOverlayService.poolObserver())
+            assertNull(VisionBrain.state)
+            assertTrue("WP observation session released",eventually {
+                Runtime.getRuntime().gc();owner.get()==null
+            })
+        } finally {
+            instrumentation.runOnMainSync { FloatingOverlayService.stop(context) }
+            device.unfreezeRotation()
+        }
+    }
+
+    /** Optional synthetic table replay, not selected by release CI. */
+    @Test fun poolSyntheticObservation() {
+        org.junit.Assume.assumeTrue("Synthetic image replay is opt-in",
+            InstrumentationRegistry.getArguments().getString("syntheticImages")=="true")
         try {
             // Pixel Launcher is portrait-only on a freshly cleared guest.
             main(debug=false)
@@ -287,8 +341,12 @@ class PrototypeDeviceTest {
             click("8 Ball Pool • WP")
             click("เปิดหน้าต่าง WP")
             wpBubble().click()
-            click("เปิด AI")
-            click("สังเกตและเรียนรู้")
+            click("เริ่ม")
+            if (!device.hasObject(By.text("สังเกตในเครื่อง"))) {
+                device.findObject(By.clazz("android.widget.ScrollView").scrollable(true).hasDescendant(By.text("‹ เมนู WP")))
+                    ?.scroll(androidx.test.uiautomator.Direction.DOWN,.5f)
+            }
+            click("สังเกตในเครื่อง")
             consent()
             assertTrue(eventually { ScreenCaptureService.active })
             lateinit var image: android.widget.ImageView
@@ -306,23 +364,54 @@ class PrototypeDeviceTest {
             }
             display(.53)
             wpBubble()
-            SystemClock.sleep(2300)
+            val observation=java.lang.ref.WeakReference(requireNotNull(FloatingOverlayService.poolObserver()))
+            // Do not move a fixture ball until the real projection pipeline
+            // has confirmed a stationary start. A fixed sleep is racy under
+            // emulator CPU load.
+            assertTrue("WP confirms a still table",eventually(12_000) {
+                observation.get()?.observationStatus?.startsWith("หยุดนิ่ง")==true
+            })
             wpMemory("WP observation")
             shot("wp-observe-before")
+            assertTrue("Status must leave all six pockets visible",
+                device.wait(Until.hasObject(By.textContains("หลุม 6/6")),8000))
             display(.74)
-            SystemClock.sleep(450)
+            assertTrue("WP sees the moving ball",eventually(8_000) {
+                observation.get()?.observationStatus?.startsWith("กำลังติดตาม")==true
+            })
             display(.97)
             PoolStore(context).use { db ->
                 assertTrue("Motion did not reach SQLite",eventually(15_000) { db.count("local")>0 })
                 assertNull(db.nextBatch())
                 assertEquals(0,db.progress().total)
-                assertTrue(db.history().first().endsWith("หยุดแล้ว"))
+                val record=db.readableDatabase.rawQuery("SELECT payload FROM records ORDER BY seq DESC LIMIT 1",null).use {
+                    assertTrue(it.moveToFirst());org.json.JSONObject(it.getString(0))
+                }
+                assertFalse("Live observation cannot train without review",record.getBoolean("usable"))
+                val end=record.getJSONObject("actual_results").getJSONArray("balls")
+                val cue=(0 until end.length()).map{end.getJSONArray(it)}.single{it.getInt(0)==0}
+                assertEquals(.97/2,cue.getDouble(1),.05)
+                val failed=record.getString("failed_cases")
+                if(failed=="uncertain") {
+                    val data=record.getJSONArray("trajectories")
+                    val times=(0 until data.length()).map{data.getJSONArray(it).getInt(0)}.distinct().sorted()
+                    assertTrue("A slow capture must document the real gap",times.zipWithNext().any{(a,b)->b-a>500})
+                    assertTrue(db.history().first().endsWith("ข้อมูลไม่ครบ"))
+                } else {
+                    assertEquals("none",failed)
+                    assertTrue(db.history().first().endsWith("หยุดแล้ว"))
+                }
             }
-            val owner=java.lang.ref.WeakReference(FloatingOverlayService.poolObserver())
+            val owner=observation
             assertNotNull(owner.get())
             wpBubble().click()
             shot("wp-observe-after")
-            click("หยุดสังเกต")
+            click("ผลการเรียนรู้")
+            click("ผลตรวจจับล่าสุด")
+            assertTrue(device.wait(Until.hasObject(By.textContains("ลูก 2/16")),5000))
+            shot("wp-latest-diagram")
+            click("‹ เมนู WP")
+            click("หยุด")
             assertTrue(eventually { !ScreenCaptureService.active })
             assertNull(VisionBrain.state)
             assertTrue("WP observation session retained",eventually {
@@ -363,12 +452,18 @@ class PrototypeDeviceTest {
             wpMemory("Hay Day released")
             click("เปิดหน้าต่าง WP")
             wpBubble().click()
-            click("เปิด AI")
-            click("ทดลองในสนามฝึก")
+            findText("เริ่ม")
+            findText("ผลการเรียนรู้")
+            findText("ตั้งค่า")
+            assertFalse(device.hasObject(By.text("วิเคราะห์ฟิสิกส์")))
+            click("สนามฝึก")
+            click("เริ่มฝึก")
             assertTrue(device.wait(Until.hasObject(By.textStartsWith("ฝึก #")),15_000))
             wpMemory("WP training")
             shot("wp-practice")
             click("หยุดฝึก")
+            click("‹ เมนู WP")
+            click("ผลการเรียนรู้")
             click("วิเคราะห์ฟิสิกส์")
             findText("‹ เมนู WP")
             shot("wp-physics")
@@ -399,7 +494,15 @@ class PrototypeDeviceTest {
                 assertArrayEquals(bytes,db.nextBatch())
                 db.experiment(false)
                 assertArrayEquals(bytes,db.nextBatch())
-                db.received(bytes.sha256())
+                val receipt=org.json.JSONObject().put("key",bytes.sha256()).put("at",System.currentTimeMillis())
+                    .put("encode_ms",1).put("send_ms",2)
+                db.received(bytes.sha256(),receipt)
+                assertEquals(1,db.receipts().size)
+                assertTrue(db.count("received")>0)
+                db.stored(db.receipts().single())
+                assertEquals(0,db.count("received"))
+                assertTrue(db.count("stored")>0)
+                assertTrue(db.receipts().isEmpty())
                 assertEquals(1,db.count("local"))
                 assertNull(db.nextBatch())
                 val baseline=db.model()
@@ -500,29 +603,29 @@ class PrototypeDeviceTest {
             assertFalse(device.hasObject(By.text("เก็บต่อเนื่อง")))
             findText("การปลูก")
             assertFalse(requireNotNull(device.wait(Until.findObject(By.desc("เปิดฟังก์ชันการปลูก")), 5000)).isChecked)
-            assertFalse(findText("เริ่มทำงานเกม").isEnabled)
+            assertTrue(eventually { device.findObject(By.text("เริ่มทำงานเกม"))?.isEnabled == false })
             val sellToggle=By.desc("เปิดฟังก์ชันขายของ")
             requireNotNull(device.wait(Until.findObject(sellToggle),5000)).click()
             assertTrue(requireNotNull(device.wait(Until.findObject(sellToggle.checked(true)),5000)).isChecked)
-            assertTrue(findText("เริ่มทำงานเกม").isEnabled)
+            assertTrue(eventually { device.findObject(By.text("เริ่มทำงานเกม"))?.isEnabled == true })
             assertNull(FloatingOverlayService.harvestRequest());assertFalse(ScreenCaptureService.active)
             click("เริ่มทำงานเกม")
             findText("เปิดการช่วยเหลือพิเศษให้ WutFlow ก่อน")
             assertNull(FloatingOverlayService.harvestRequest());assertFalse(ScreenCaptureService.active)
             requireNotNull(device.wait(Until.findObject(sellToggle),5000)).click()
-            assertFalse(findText("เริ่มทำงานเกม").isEnabled)
+            assertTrue(eventually { device.findObject(By.text("เริ่มทำงานเกม"))?.isEnabled == false })
             requireNotNull(device.wait(Until.findObject(By.desc("เปิดฟังก์ชันการปลูก")),5000)).click()
-            assertTrue(findText("เริ่มทำงานเกม").isEnabled)
+            assertTrue(eventually { device.findObject(By.text("เริ่มทำงานเกม"))?.isEnabled == true })
             assertNull(FloatingOverlayService.harvestRequest());assertFalse(ScreenCaptureService.active)
             requireNotNull(device.wait(Until.findObject(By.desc("เปิดฟังก์ชันการปลูก")),5000)).click()
-            assertFalse(findText("เริ่มทำงานเกม").isEnabled)
+            assertTrue(eventually { device.findObject(By.text("เริ่มทำงานเกม"))?.isEnabled == false })
             val record = "อัดหน้าจอเมื่อเริ่มฟังก์ชัน"
-            assertFalse(findText(record).isChecked)
+            assertTrue(device.wait(Until.hasObject(textSelector(record).checked(false)),5000))
             click(record)
-            assertTrue(findText(record).isChecked)
+            assertTrue(device.wait(Until.hasObject(textSelector(record).checked(true)),5000))
             shot("00-record-option")
             click(record)
-            assertFalse(findText(record).isChecked)
+            assertTrue(device.wait(Until.hasObject(textSelector(record).checked(false)),5000))
             shot("00-planting-home")
             click("การปลูก")
             fun plotSwitch() = requireNotNull(device.wait(Until.findObject(By.desc("เปิดใช้งาน แปลง 1")), 5000))
@@ -865,7 +968,12 @@ class PrototypeDeviceTest {
     }
 
     private fun closeTeaching(window: String) {
-        requireNotNull(device.wait(Until.findObject(By.desc("ปิดโหมดสอน AI และกลับแผง W")), 8_000)).click()
+        assertTrue("Close current teaching panel",eventually(8_000) {
+            if(android.os.Build.VERSION.SDK_INT>=34)instrumentation.uiAutomation.clearCache()
+            val button=device.findObject(By.desc("ปิดโหมดสอน AI และกลับแผง W")) ?: return@eventually false
+            button.click()
+            true
+        })
         findText("สอน AI สด")
         assertEquals(window,controlWindow())
         assertTrue("Returns to W and ends the projection",eventually { !ScreenCaptureService.active })

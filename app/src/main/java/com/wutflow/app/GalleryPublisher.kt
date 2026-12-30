@@ -14,9 +14,18 @@ object GalleryPublisher {
     class Pending(private val context: Context, private val uri: Uri) {
         fun publish(): Boolean {
             if(Build.VERSION.SDK_INT < 29) return false
-            return context.contentResolver.update(uri,ContentValues().apply {
-                put(MediaStore.Images.Media.IS_PENDING,0)
-            },null,null) == 1
+            val resolver=context.contentResolver
+            if(runCatching {
+                resolver.update(uri,ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING,0)
+                },null,null)
+            }.getOrDefault(0)==1)return true
+            // A provider may have committed the same URI before a reply
+            // was lost. Confirm the published state before retry/discard.
+            return runCatching {
+                resolver.query(uri,arrayOf(MediaStore.Images.Media.IS_PENDING),null,null,null)
+                    ?.use { it.moveToFirst() && it.getInt(0)==0 } ?: false
+            }.getOrDefault(false)
         }
         fun discard() { runCatching { context.contentResolver.delete(uri,null,null) } }
     }

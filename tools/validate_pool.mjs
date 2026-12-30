@@ -1,5 +1,6 @@
 // Pool records have a closed vocabulary. A confirmed crop, arbitrary metadata,
-// credentials, raw device screenshot or video can never become a pool batch.
+// credentials or encoded video can never become a numeric pool batch.
+// Opted-in screen clips are separate MP4 files with unlabelled frame data.
 const version = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const colors = new Set([0x925b38,0x137f8a,0x101119,0xfafafa,0xf7d12a,0x274abb,
@@ -19,7 +20,7 @@ function optional(o,names,min,max) {
 }
 function point(p) { numbers(p,2,-.12,1.12); }
 function observed(o) {
-  fields(o,'table holes balls confidence','cue_deg aim_deg contact power spin meter');
+  fields(o,'table holes balls confidence','cue_deg aim_deg contact power spin meter pull');
   numbers(o.table,4);
   array(o.holes,4,6).forEach(point);
   array(o.balls,0,16).forEach(b=>{
@@ -27,7 +28,7 @@ function observed(o) {
   });
   num(o.confidence);
   optional(o,'cue_deg aim_deg',0,360);
-  optional(o,'power',0,1);
+  optional(o,'power pull',0,1);
   if (Object.hasOwn(o,'contact')) point(o.contact);
   if (Object.hasOwn(o,'spin')) numbers(o.spin,2,-1,1);
   if (Object.hasOwn(o,'meter')) numbers(o.meter,4);
@@ -82,15 +83,61 @@ function report(r) {
 }
 function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
-  if (o.source==='observation') {
-    fields(o,base+' potted','actual_results');
+  if (o.source==='screen') {
+    fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable');
+    check(o.usable===false && o.failed_cases==='uncertain');
+    int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
+    let t=-1;
+    check(Array.isArray(o.frames) && o.frames.length>0);
+    for (const frame of o.frames) {
+      const [ms,d]=array(frame,2);
+      int(ms,t+1,Number.MAX_SAFE_INTEGER);
+      if (t<0) check(ms===0);
+      t=ms;
+      if (d!==null) observed(d);
+    }
+  } else if (o.source==='observation') {
+    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch');
+    if (Object.hasOwn(o,'stroke')) {
+      const s=o.stroke;
+      fields(s,'pull samples','speed travel cue_continuous drag');
+      num(s.pull); int(s.samples,0,10000);
+      check(s.pull===o.observations.pull);
+      if ('cue_continuous' in s) check(s.cue_continuous===true);
+      if ('travel' in s || 'speed' in s) check(s.cue_continuous===true && s.samples>=3);
+      if ('drag' in s) check('speed' in s);
+      optional(s,'speed drag',0,10);
+      optional(s,'travel',0,1000);
+    }
+    if ('forecast' in o) {
+      check('stroke' in o && o.stroke.pull>=.035);
+      const f=o.forecast;
+      fields(f,'angle_deg speed samples lead_ms end potted first_rail','drag');
+      int(f.samples,3,2147483647); int(f.lead_ms,1,350);
+      num(f.angle_deg,0,360); num(f.speed,0,10); optional(f,'drag',0,10);
+      check(f.angle_deg===(o.observations.aim_deg ?? o.observations.cue_deg));
+      positions(f.end); potted(f.potted);
+      const known=new Set(o.observations.balls.filter(b=>b[0]>=0 && b[4]>=.74).map(b=>b[0]));
+      check(f.end.some(b=>b[0]===0) && f.end.every(b=>known.has(b[0])) && f.potted.every(n=>known.has(n)));
+      array(f.first_rail,0,16).forEach(r=>{array(r,2); check(known.has(r[0])); int(r[1],0,3);});
+    }
+    if ('endpoint_errors' in o || 'pot_mismatch' in o) {
+      check('forecast' in o && 'actual_results' in o && o.failed_cases==='none');
+      potted(o.pot_mismatch);
+      array(o.endpoint_errors,0,16).forEach(r=>{array(r,2); int(r[0],0,15); num(r[1],0,3);});
+    }
     check(o.usable===false);
     observed(o.observations);
     if (Object.hasOwn(o,'actual_results')) observed(o.actual_results);
     path(o.trajectories); potted(o.potted);
   } else {
     check(o.source==='simulator');
-    fields(o,base+' stage bin table holes hits expected screenshots errors passed','training_reports');
+    fields(o,base+' stage bin table holes hits expected screenshots errors passed','training_reports review_of');
+    if (Object.hasOwn(o,'review_of')) {
+      check(o.stage===10);
+      const [stage,bin,seed]=array(o.review_of,3);
+      int(stage,2,9); int(bin,0,3); check(bin===o.bin); int(seed,0,2147483647);
+    }
     int(o.stage,1,10); int(o.bin,0,3);
     numbers(o.table,4); array(o.holes,6).forEach(point);
     int(o.expected,1,16); int(o.hits,0,o.expected);

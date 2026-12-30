@@ -540,14 +540,20 @@ internal class HarvestRunner(
         })end(lost)
     }
 
-    private fun dispatchVisible(points:List<OverlayPoint>,sowing:Boolean,fw:Int,fh:Int,dw:Int,dh:Int,authorizedTiles:Int?=null){
+    private fun dispatchVisible(points:List<OverlayPoint>,sowing:Boolean,fw:Int,fh:Int,dw:Int,dh:Int,authorizedTiles:Int?=null,centerRetrace:Boolean=false){
         val tap=points.size==1
         val path = screenPath(points,fw,fh,dw,dh)
         val tiles = if (request.mode == HarvestMode.PLANTING) visit?.point?.wheatShape?.tileCount else production.tileCount
+        val cropPath=path.drop(1)
+        val allowRetrace=tiles==4 && (if(request.mode==HarvestMode.PLANTING)centerRetrace else production.centerRetrace)
+        // Only the three-arm T may revisit its measured center. Do not accept
+        // more than four distinct cells or more than two revisits.
+        val exactT=allowRetrace && cropPath.distinct().size==4 && cropPath.size in 4..6 &&
+            cropPath.groupingBy{it}.eachCount().count{it.value>1}<=1
         val validRoute=tap || (tiles != null && if(request.mode==HarvestMode.PLANTING && sowing){
             authorizedTiles!=null && authorizedTiles in 1..tiles &&
-                path.drop(1).distinct().size==authorizedTiles && path.size==authorizedTiles+1
-        } else path.drop(1).distinct().size == tiles && (sowing || path.size == tiles + 1))
+                cropPath.distinct().size==authorizedTiles && (path.size==authorizedTiles+1 || exactT)
+        } else cropPath.distinct().size == tiles && (sowing || path.size == tiles + 1 || exactT))
         if (!validRoute || path.any { it.x !in 1 until dw || it.y !in 1 until dh }) return end(changed)
         if (waitForControls(listOf(path))) return
         main.removeCallbacks(timeout);main.postDelayed(timeout,4500)
@@ -796,7 +802,7 @@ internal class HarvestRunner(
                             if (!valid() || !HarvestAccess.foreground()) { end(lost); return@save }
                             if (visit !== active) { next(100); return@save }
                             if (SystemClock.elapsedRealtime() - taken > 1100L) stale()
-                            else dispatchVisible(path, sow, fw, fh, dw, dh,drag?.route?.size?.minus(1))
+                            else dispatchVisible(path, sow, fw, fh, dw, dh,drag?.route?.drop(1)?.distinct()?.size,drag?.centerRetrace==true)
                         }
                     }
                 }
