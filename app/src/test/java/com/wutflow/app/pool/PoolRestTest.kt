@@ -14,6 +14,43 @@ class PoolRestTest {
         Reading(9,V(1.5,.3+drift/table.h),.0295,.95)
     ),Indicators(aimAngle=15.0,meter=slot))
 
+    @Test fun verifiedBarVetoesFalseStrokesAndCannotCarryOverToOtherFrames() {
+        val tracker=PoolTracker("1.0.0",PoolCourse.baseline,positionsOnly=true)
+        var at=0L
+        fun feed(x:Double,gauge:GaugeSample?)=tracker.observe(frame(x),++at*90,at*90,1024,576,gauge)
+        repeat(4) { assertNull(feed(0.0,idle)) }
+        repeat(5) {
+            assertNull(feed(if (it%2==0) 13.0 else 0.0,idle))
+            assertFalse(tracker.moving)
+            assertNull(tracker.confirmed)
+            assertFalse(tracker.decision(1,null).has("shot_id"))
+        }
+        repeat(3) { assertNull(feed(0.0,idle)) }
+        assertNotNull(tracker.confirmed)
+        assertNull(feed(15.0,null))
+        assertTrue(tracker.moving)
+        assertNull(feed(29.0,idle))
+        val end=requireNotNull(feed(16.0,idle))
+        assertTrue(end.has("actual_results"))
+        assertEquals("uncertain",end.getString("failed_cases"))
+        assertFalse(end.has("endpoint_errors"))
+        assertFalse(tracker.moving)
+        assertNull(tracker.confirmed)
+        assertNull(feed(29.0,idle))
+        assertFalse(tracker.moving)
+    }
+
+    @Test fun onlyTheCurrentFullIdleScaleCanOverrideMotion() {
+        val ui=frame(0.0).ui
+        assertTrue(idle.confirmsRest(ui))
+        assertFalse(idle.confirmsRest(ui.copy(meter=null)))
+        assertFalse(idle.confirmsRest(ui.copy(placing=true)))
+        assertFalse(idle.confirmsRest(ui.copy(pull=.4)))
+        assertFalse(idle.copy(idle=false).confirmsRest(ui))
+        assertFalse(idle.copy(tip=slot.t+4).confirmsRest(ui))
+        assertFalse(idle.copy(rest=slot.copy(b=slot.b+4)).confirmsRest(ui))
+    }
+
     @Test fun oscillationNeedsFreshIdleControlsAndAllTheSameTracks() {
         val window=PoolRestWindow()
         for (i in 0..4) {

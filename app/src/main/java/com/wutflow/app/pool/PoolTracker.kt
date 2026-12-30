@@ -37,6 +37,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private var stable=0
     private var firstMs=0L
     private var previousStable: Detection?=null
+    private var previousIdle=false
     private var trace=JSONArray()
     private var potted=mutableSetOf<Int>()
     private var misses=mutableMapOf<Int,Int>()
@@ -73,19 +74,23 @@ internal class PoolTracker(private val app: String, private val model: Model,
             }
         }
         val reading=scale.read(f,raw,ms)
-        gauge=reading
         val enriched=if (raw!=null && reading?.power!=null) {
             val slot=reading.rest.copy(t=reading.tip)
             raw.copy(ui=raw.ui.copy(meter=slot,power=reading.power,verifiedPower=reading.power,
                 pull=(reading.tip-reading.rest.t).toDouble()/reading.rest.h))
         } else raw
-        return observe(enriched,ms,wall,f.w,f.h)
+        return observe(enriched,ms,wall,f.w,f.h,reading)
     }
 
-    internal fun observe(raw:Detection?,ms:Long,wall:Long,width:Int,height:Int):JSONObject? {
+    internal fun observe(raw:Detection?,ms:Long,wall:Long,width:Int,height:Int,
+                         reading:GaugeSample?=null):JSONObject? {
+        gauge=reading
         val dt=ms-lastMs
         val prior=last
         val same=raw?.ui?.placing!=true && audit.issue!=FrameIssue.OVERLAY && prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
+        val idle=raw!=null && reading?.confirmsRest(raw.ui)==true
+        val stayedIdle=same && idle && previousIdle
+        previousIdle=idle
         if (!same) tracks.reset()
         if (!moving || !same || raw==null || raw.balls.isEmpty()) rest.reset()
         // A visible table with no readable disks is also a gap. Keep
@@ -152,6 +157,25 @@ internal class PoolTracker(private val app: String, private val model: Model,
         val uncertain=!prior.ready || !measured.ready
         val movementThreshold=maxOf(.006,2.7/measured.table.h)
         val changed=tracks.moved || (!uncertain && current.size!=before.size)
+        // WP restores the left control only on a stopped table. A changed
+        // outline under it invalidates the aim, never starts another stroke.
+        // The first returning frame may include the last real displacement.
+        // Later jitter must not invent velocity, collisions or a training label.
+        if (idle && changed && (!moving || stayedIdle)) {
+            preview.reset()
+            previousStable=null
+            draft=null
+            confirmed=null
+            stable=0
+            quietSince=ms
+            last=measured
+            status="แถบแรงพร้อม • ตรวจตำแหน่งลูกใหม่"
+            if (moving) {
+                record?.put("actual_results",PoolData.detection(measured,width,height))
+                return finish(true)
+            }
+            return null
+        }
         // Never let the first moving frame replace the pre-release draw.
         val d=if (moving || changed) measured else meter.measure(measured,ms)
         latest=d
@@ -192,7 +216,8 @@ internal class PoolTracker(private val app: String, private val model: Model,
             // Freeze the prediction on a stationary frame, strictly before
             // observing any moving positions or updating the calibration.
             val pull=d.ui.pull
-            if (pull!=null && pull>=.035) {
+            if (d.ui.prohibited!=null) draft=null
+            else if (pull!=null && pull>=.035) {
                 drawnMs=ms
                 if (d.pockets.size<6 && previousPocket==null) draft=null
                 else if (draft?.frame!=d) draft=calibration()?.launch(pull)?.let {
@@ -201,6 +226,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             }
         }
         status=when {
+            !moving && d.ui.prohibited!=null -> "วงแดงห้ามแทง • เล็งลูกอื่น"
             moving && audit.issue==FrameIssue.IDENTITY -> "กำลังติดตามตำแหน่ง • ${d.balls.size} ลูก"
             moving && uncertain -> "กำลังติดตาม • ${d.balls.size} ลูก • ${audit.issue.label}"
             d.packed -> "เห็นครบ 16 ลูก • รอวัดการกระจายหลังเปิดโต๊ะ"
@@ -273,7 +299,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
      * It cannot arm the gate, create observations or replace the frozen draft. */
     fun preview(percent:Int,finished:JSONObject?=null):PoolFocus? {
         val d=latest
-        if (finished!=null || moving || d==null || d.ui.placing || audit.issue==FrameIssue.OVERLAY ||
+        if (finished!=null || moving || d==null || d.ui.placing || d.ui.prohibited!=null || audit.issue==FrameIssue.OVERLAY ||
             percent !in 1..100) {
             preview.reset()
             return null
@@ -283,7 +309,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
 
     fun focus(finished:JSONObject?=null,estimate:Boolean=true):PoolFocus? {
         val frame=latest ?: return null
-        if (finished!=null || moving || stable<2) return null
+        if (finished!=null || moving || stable<2 || frame.ui.prohibited!=null) return null
         draft?.takeIf { it.frame==frame }?.let { return it.focus }
         val direction=PoolFocus.direction(frame,lastPixels) ?: return null
         if (!estimate || direction.end=="UNCERTAIN" || direction.end=="BALL" && direction.route==null) return direction

@@ -88,7 +88,7 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
         val cue=d?.balls?.singleOrNull { it.number==0 && it.confidence>=.74 }
         val sx=w.toDouble()/sw
         val sy=h.toDouble()/sh
-        if (d==null || d.ui.placing || gauge?.idle!=true || gauge.rest!=d.ui.meter || angle==null ||
+        if (d==null || d.ui.placing || d.ui.prohibited!=null || gauge?.idle!=true || gauge.rest!=d.ui.meter || angle==null ||
             angle !in 0.0..360.0 || cue==null || d.pockets.size<4 || (d.ui.pull ?: 1.0)>.015 ||
             sw<=sh || sh<1 || w<=h || h<1 || abs(sx/sy-1)>.05) {
             reset()
@@ -274,6 +274,7 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
                 sw<=sh || sh<=0 || w<=h || h<=0 || abs(w.toDouble()*sh/(sw.toDouble()*h)-1)>.05 -> "แชร์เต็มจอแนวนอน"
                 d==null || d.pockets.size<4 -> "รอโต๊ะ"
                 d.balls.count { it.number==0 && it.confidence>=.74 }!=1 -> "รอลูกขาว"
+                d.ui.prohibited!=null -> "วงแดงห้ามแทง • เล็งลูกอื่น"
                 bar!=null -> bar
                 d.ui.aimAngle==null && d.ui.cueAngle==null -> "รอแนวเล็ง"
                 else -> "เล็งให้นิ่ง"

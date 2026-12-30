@@ -17,7 +17,8 @@ internal data class Indicators(
     val cueAngle: Double? = null, val aimAngle: Double? = null, val contact: V? = null,
     val power: Double? = null, val spin: V? = null, val meter: Bounds? = null,
     val pull: Double? = null, val guide:WhiteContact? = null,
-    val verifiedPower:Double? = null, val placing:Boolean=false, val spinButton:V?=null
+    val verifiedPower:Double? = null, val placing:Boolean=false, val spinButton:V?=null,
+    val prohibited:V?=null
 )
 /** Observed ghost ring and separate game-painted exit directions. Index
  * belongs to this exact frame and is never a ball-number prediction. */
@@ -585,7 +586,12 @@ internal object PoolVision {
             overlap!=null -> ui.copy(aimAngle=null,cueAngle=null,contact=null,guide=null)
             else -> ui.copy(guide=guide)
         }
-        return Detection(box,holes,unique,measured,surround,positionsOnly).also(audit::observed).also { scratch.mark(4) }
+        val heading=measured.aimAngle ?: ui.aimAngle ?: measured.cueAngle
+        val near=if (ui.meter!=null && measured.contact==null) unique else emptyList()
+        val mark=if (overlap?.blocked==true) overlap.ring
+            else PoolProhibition.find(f,box,cue,heading,near)
+        val checked=if (mark==null) measured else measured.copy(contact=null,guide=null,prohibited=mark)
+        return Detection(box,holes,unique,checked,surround,positionsOnly).also(audit::observed).also { scratch.mark(4) }
     }
 
     /** Touching disks have no cloth between them. Use the lattice only

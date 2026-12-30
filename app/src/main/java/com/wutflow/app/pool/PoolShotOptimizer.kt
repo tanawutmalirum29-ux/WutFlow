@@ -55,7 +55,7 @@ internal fun matchingDisk(frame:Detection,base:Reading,turningFrom:Detection?=nu
  * fresh frames can veto the entire search before any device action. */
 internal class PoolShotOptimizer(private val d:Detection,private val settings:LabSettings,
     val model:Model,private val history:PullHistory,private val expert:PoolExpertModel,
-    private val memory:PoolExperiment) {
+    private val memory:PoolExperiment,prohibited:List<Reading> = emptyList()) {
     // The solver needs distinct keys for contacts. In position mode each
     // object gets a temporary slot, unrelated to its printed number. Do
     // not export those slots as labels or pass them to the learner.
@@ -65,22 +65,33 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         d.balls.map { Ball(if (it.number==0) 0 else ++slot,it.center,it.radius) }
     } else d.known
     private val obstacles=if (byPosition) bodies.indices.filter { i ->
-        d.balls[i].darkDisk || settings.group!=LabGroup.OPEN &&
-            d.balls[i].number?.let { settings.group.accepts(it) }!=true
+        val b=d.balls[i]
+        if (b.darkDisk || b.number==8) bodies.size>2
+        else settings.group!=LabGroup.OPEN && b.number?.let { settings.group.accepts(it) }!=true
     }.mapTo(mutableSetOf()) { bodies[it].id } else null
 
+    // A prohibition concerns the first hit only. Do not remove these
+    // bodies, or make a later collision with one invalidate the shot.
+    private val denied=bodies.indices.filter { i ->
+        bodies[i].id!=0 && prohibited.any { (it.center-bodies[i].p).length()<it.radius*.75 }
+    }.mapTo(mutableSetOf()) { bodies[it].id }
+    private fun allowed(r:LabRoute)=r.ball !in denied && PoolAutoAim.resolved(r.approach,d.table.h)
+
     fun target(frame:Detection,c:LabChoice):Int? {
+        if (c.route.ball in denied) return null
         val base=bodies.indexOfFirst { it.id==c.route.ball }
         if (base<0) return null
         return matchingDisk(frame,d.balls[base])?.takeIf { frame.balls.size==2 || !frame.balls[it].darkDisk }
     }
-    fun safe(trace:Trace,c:LabChoice)=PoolUncertainty.safe(trace,c.route,settings.group,obstacles)
+    fun safe(trace:Trace,c:LabChoice)=c.route.ball !in denied && PoolUncertainty.safe(trace,c.route,settings.group,obstacles)
 
     private val exploring=memory.explore(settings)
     private val candidates=ArrayDeque<LabChoice>()
     private val ranked=mutableListOf<LabChoice>()
     private val finalists=ArrayDeque<LabChoice>()
     private var refining=false
+    private val play=settings.mode==LabMode.PLAY && d.positionsOnly
+    private var contactOnly=false
     var winner:LabChoice?=null
         private set
     var done=false
@@ -91,11 +102,15 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     init {
         require(!d.packed && bodies.size in 2..16 && bodies.count { it.id==0 }==1)
         val routes=PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles)
-            .filter { PoolAutoAim.resolved(it.approach,d.table.h) }
+            .filter { (!play || !it.bank) && allowed(it) }
         // Cover distinct targets before taking alternate routes.
         val shortlist=(routes.distinctBy { it.ball }+routes.take(4)+routes.filter { it.bank }.take(2)).distinct()
+        enqueue(shortlist)
+    }
+
+    private fun enqueue(shortlist:List<LabRoute>) {
         val spin=requireNotNull(d.ui.spin)
-        val spins=if (settings.spin && d.ui.spinButton!=null)
+        val spins=if (!contactOnly && settings.spin && d.ui.spinButton!=null)
             listOf(spin,V.ZERO,V(.25,0.0),V(0.0,-.25),V(0.0,.25)).distinct() else listOf(spin)
         for (r in shortlist) {
             // Fixed power restricts the actual candidates. Perturbations in
@@ -104,7 +119,8 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
                 val desired=(.55+.42*r.distance+.2*r.cut).coerceAtMost(2.5)
                 val mid=(memory.curve.at(desired,true)?.percent?.roundToInt()
                     ?: (100*desired/model.k.speed).roundToInt()).coerceAtLeast(15).coerceAtMost(settings.cap)
-                listOf((mid*.7).roundToInt(),mid,settings.cap).distinct()
+                if (contactOnly) listOf(mid,(mid+settings.cap)/2,settings.cap).distinct()
+                else listOf((mid*.7).roundToInt(),mid,settings.cap).distinct()
             }
             for (power in levels) for (s in spins) {
                 val key=memory.key(r,power,s)
@@ -164,10 +180,23 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             finalists.addAll(ranked.sortedByDescending { it.score }.take(5))
         }
         if (finalists.isNotEmpty()) refine(finalists.removeFirst())
-        done=finalists.isEmpty()
+        if (finalists.isNotEmpty()) return
+        if (play && winner==null && !contactOnly) {
+            // Try a bounded set of direct hits only after the pocket search
+            // fails. Use the same power, perturbation and final shot gates.
+            contactOnly=true
+            refining=false
+            ranked.clear()
+            val hits=PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles,contactOnly=true)
+                .filter(::allowed)
+            enqueue((hits.distinctBy { it.ball }.take(4)+hits).distinct().take(8))
+            if (candidates.isNotEmpty()) return
+        }
+        done=true
     }
 
     fun freeze(frame:Detection,c:LabChoice):Trace? {
+        if (frame.ui.prohibited!=null || c.route.ball in denied) return null
         val shot=Shot(requireNotNull(frame.ui.aimAngle),c.percent*.01,requireNotNull(frame.ui.spin))
         val aligned=arrayOfNulls<Ball>(bodies.size)
         if (frame.balls.size!=bodies.size) return null

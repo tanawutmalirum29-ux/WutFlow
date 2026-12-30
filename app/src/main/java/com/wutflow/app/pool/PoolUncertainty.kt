@@ -6,9 +6,11 @@ internal object PoolUncertainty {
     fun safe(trace:Trace,route:LabRoute,group:LabGroup,obstacles:Set<Int>?=null):Boolean {
         if (!trace.stopped || 0 in trace.potted) return false
         if (trace.potted.any { it!=route.ball && (obstacles?.contains(it) ?: !group.accepts(it)) }) return false
-        val first=trace.events.firstOrNull { it.kind==Impact.BALL && (it.id==0 || it.other==0) } ?: return false
+        val hit=trace.events.indexOfFirst { it.kind==Impact.BALL && (it.id==0 || it.other==0) }
+        if (hit<0 || route.pocket==null && hit!=0 || obstacles?.contains(route.ball)==true) return false
+        val first=trace.events[hit]
         if ((if (first.id==0) first.other else first.id)!=route.ball) return false
-        return trace.potted.isNotEmpty() || trace.events.any { it.kind==Impact.CUSHION && it.ms>=first.ms }
+        return trace.potted.isNotEmpty() || (hit+1 until trace.events.size).any { trace.events[it].kind==Impact.CUSHION }
     }
     fun pot(trace:Trace,route:LabRoute)=trace.events.any {
         it.kind==Impact.POCKET && it.id==route.ball && it.other==route.pocket

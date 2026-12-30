@@ -39,6 +39,9 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     // Failed completed shots are observational evidence, not a reason to
     // terminate a session or reuse coordinates from the previous shot.
     private var recovering=false
+    // A red mark bars this first target for the current turn only. The
+    // disk remains in the simulation, including later incidental contacts.
+    private val prohibited=mutableListOf<Reading>()
 
     fun report(decision:JSONObject) {
         val current=stageName
@@ -139,6 +142,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
 
     private fun nextShot(recover:Boolean=false) {
         recovering=recover
+        prohibited.clear()
         count++
         if (count>=settings.limit) stop("ครบ $count ช็อต",LabStop.LIMIT)
         stage=Stage.WAIT
@@ -230,17 +234,31 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (stage==Stage.SPIN_VERIFY && d==null) return null
         if (d==null || d.ui.placing || d.balls.isEmpty()) return abort("อ่านโต๊ะไม่ได้",LabStop.VISION)
         if (stage==Stage.TRACK) return null
+        val marked=d.ui.prohibited!=null
+        if (marked) {
+            val blocked=PoolProhibition.target(d)
+            if (blocked!=null && prohibited.none { (it.center-blocked.center).length()<it.radius*.75 }) {
+                prohibited+=blocked
+                if (stage!=Stage.WAIT) return recheck()
+            }
+        }
+        val previous=reference
+        val positional=settings.mode==LabMode.PLAY && d.positionsOnly
+        // A verified idle control overrides motion inferred from outlines.
+        // It cannot validate a path. Discard the search and all aim evidence
+        // before collecting four fresh frames on the same screen.
+        val atRest=positional && idle && d.ui.meter!=null && (d.ui.pull ?: 0.0) in 0.0.. .015 &&
+            d.balls.count { it.number==0 && it.confidence>=.74 }==1
+        if (atRest && (moving || previous!=null && stage!=Stage.WAIT && !same(previous,d))) return recheck()
         if (moving) return abort("โต๊ะเคลื่อนก่อนยิง",LabStop.MOVED)
         // A changing outline count can invalidate a path, never the session.
         // Discard the stale plan and recheck fresh positions before acting.
-        val previous=reference
         if (previous!=null && stage!=Stage.WAIT && previous.balls.size!=d.balls.size &&
             settings.mode==LabMode.PLAY && d.balls.any { it.number==0 && it.confidence>=.74 }) {
             val cue=previous.balls.single { it.number==0 }
             if (matchingDisk(d,cue)==null) return abort("ลูกขาวเคลื่อนก่อนยิง",LabStop.MOVED)
             return recheck()
         }
-        val positional=settings.mode==LabMode.PLAY && d.positionsOnly
         // With a ring but no reliable exit direction, small outline drift
         // can only discard the search. It never authorizes a gesture.
         if (stage==Stage.AIM && positional && previous!=null && !previous.packed &&
@@ -250,6 +268,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         val problem=when {
             d.packed && settings.group!=LabGroup.OPEN -> "เลือกโต๊ะเปิดในตั้งค่าเล่นอัตโนมัติ"
             d.packed && opening==null -> "ยืนยันลูกเรียงสามเหลี่ยมไม่ได้"
+            opening!=null && marked -> "วงแดงห้ามแทง • รอแนวเปิดโต๊ะ"
             opening!=null && d.ui.contact==null -> "รอแนวเปิดโต๊ะและวงเล็ง"
             PoolMouths.read(d.pockets)==null -> "ให้เห็นครบทั้ง 6 หลุม"
             d.balls.count { it.number==0 && it.confidence>=.74 }!=1 ->
@@ -276,6 +295,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 status=problem
                 return null
             }
+            if (atRest && stage==Stage.SEARCH && (!stableFrame || d.ui.aimAngle==null)) return recheck()
             if (stage!=Stage.WAIT && stage!=Stage.SPIN_VERIFY) return abort(problem)
             if (stage==Stage.WAIT) reference=null
             stable=0
@@ -301,7 +321,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 practice.select(settings.cap)
                 stage=Stage.AIM
             } else {
-                search=PoolShotOptimizer(d,settings,model,history,expert,memory)
+                search=PoolShotOptimizer(d,settings,model,history,expert,memory,prohibited)
                 stage=Stage.SEARCH
             }
         }
@@ -328,8 +348,9 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             status="จำลองวิถี • ${count+1}/${settings.limit}"
             optimizer.step()
             if (!optimizer.done) return null
-            val winner=optimizer.winner ?: return abort(
-                "ไม่มีทางแทงที่ปลอดภัยที่แรงนี้ • ลองปรับแรง")
+            val winner=optimizer.winner ?: return abort(if (prohibited.isNotEmpty())
+                "ไม่พบเป้าอื่นที่ปลอดภัย • ไม่แทงลูกติดวงแดง"
+                else "ไม่มีทางแทงที่ปลอดภัยที่แรงนี้ • ลองปรับแรง")
             practice.select(winner.percent)
             first=at
             if ((winner.spin-spin).length()>.10) {
@@ -351,7 +372,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             stage=Stage.AIM
         }
         if ((spin-c.spin).length()>.10) return abort("สปินเปลี่ยน")
-        status=if (aim.moves==0) "เล็ง • บนโต๊ะ ${d.balls.size} ลูก • ${c.percent}%"
+        status=if (aim.moves==0 && c.route.pocket==null) "เล็งชนตรง • ${c.percent}%"
+            else if (aim.moves==0) "เล็ง • บนโต๊ะ ${d.balls.size} ลูก • ${c.percent}%"
             else "ปรับมุมครั้งที่ ${aim.moves} • ${c.percent}%"
         // A streamed frame can still show the pre-drag angle after Android
         // reports completion. Allow one short feedback window per swipe.
@@ -367,6 +389,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         // An outline tolerated under a painted line must never relax the
         // final shot. Rebuild the search from four new stationary frames.
         if (positional && !same(requireNotNull(reference),d,turning=false)) return recheck()
+        if (marked) return recheck()
         val plan=practice.currentPlan() ?: return null
         if (plan.frame!==d || !PoolAutoStroke.valid(plan,s,c.percent,c.route.angle,at,settings)) return abort("แถบแรงไม่ตรง",LabStop.CONTROL)
         val forecast=optimizer.freeze(d,c) ?: return abort("ตำแหน่งลูกเปลี่ยน",LabStop.MOVED)

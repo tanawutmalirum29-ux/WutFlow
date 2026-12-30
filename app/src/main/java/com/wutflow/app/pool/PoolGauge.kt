@@ -9,6 +9,10 @@ import kotlin.math.roundToInt
 internal data class GaugeSample(val rest:Bounds,val tip:Int,val idle:Boolean,val power:Double?) {
     val center get()=(rest.l+rest.r)/2
     val span get()=rest.h*ACTIVE_FRACTION
+    // Only the current image's two verified rails and resting tip count.
+    // A shaft detection alone can survive a release or a partially drawn cue.
+    fun confirmsRest(ui:Indicators)=idle && tip==rest.t && rest==ui.meter &&
+        !ui.placing && (ui.pull ?: 0.0) in 0.0.. .015
     companion object {
         const val ACTIVE_FRACTION=263.0/279.0
     }

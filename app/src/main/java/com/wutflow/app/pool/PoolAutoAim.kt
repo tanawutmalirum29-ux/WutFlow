@@ -46,6 +46,7 @@ internal class PoolAutoAim {
         if (change==null || change>.12) { quiet=0;return AimStep.Wait }
         val diff=error(angle,actual)
         if (abs(diff)<=TOLERANCE) {
+            if (d.ui.prohibited!=null) { resetLock();return AimStep.Wait }
             pending=null
             val ghost=d.ui.contact ?: run { quiet=0;return AimStep.Wait }
             if (!resolved((ghost-cue.p).length(),d.table.h) ||
