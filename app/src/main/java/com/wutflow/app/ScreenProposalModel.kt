@@ -553,7 +553,7 @@ internal object ScreenProposalModel {
         // repeated pods across the bed. They are search crops only; the
         // signed visual classifier must independently name crop.black_bean.
         // Do not infer maturity/identity or a gesture from this color mask.
-        val beanParts=components(close(dense(beanLeaf,6,30),2)).filter { c ->
+        val beanParts=components(dense(beanLeaf,6,30)).filter { c ->
             c.w in 45..480 && c.h in 26..300 && c.w.toDouble()/c.h in 1.32..3.2 &&
                 c.area>=c.w*c.h*.42 && c.area<=c.w*c.h*.76
         }.mapNotNull { c ->
