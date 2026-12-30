@@ -63,7 +63,13 @@ internal object PoolPhysics {
     // takes ~0.20 s. The old, shorter slide overestimated follow on
     // close cuts. Keep the signed model and measured roll drag separate.
     private const val SLIDE_DRAG=2.1
-    // A cut on a rolling cue leaves a visible tangent segment before
+    // On the recessed table the recorded speed is an interval average.
+    // Straight runs around the 50% calibration reached pure roll near 1.07
+    // table heights/s, versus 1.016 from the uncorrected average. The
+    // shorter cuts also show less rotation built up before first contact.
+    private const val CENTRE_SLIDE_DRAG=1.65
+    private const val RELEASE_OFFSET=.078
+    // Even a cut during launch leaves a visible tangent segment before
     // follow resumes. The launch fit would erase most of this segment.
     private const val CONTACT_SLIDE_DRAG=1.1
     // Ratios of settled velocities across isolated rail contacts. These
@@ -252,8 +258,25 @@ internal object PoolPhysics {
         val screenRoll=mouths!=null && launch?.drag==null
         val bodies = initial.map { Body(it) }
         val cue = bodies.single { it.start.id == 0 }
-        val speedAtRelease=launch?.speed ?: previewSpeed ?: (shot.power * model.speed)
-        if (speedAtRelease>0) cue.v = V.direction(shot.angle) * speedAtRelease
+        val measured=launch?.speed ?: previewSpeed
+        val speed=measured ?: (shot.power * model.speed)
+        val axis=V.direction(shot.angle)
+        // The early bank fit already includes launch slip. Fade in the
+        // correction only where there is room to roll before a cushion.
+        val fit=if (screenRoll && measured!=null && shot.spin==V.ZERO) {
+            val radius=cue.start.radius
+            fun clearance(p:Double,v:Double,limit:Double)=when {
+                v>1e-9 -> (limit-radius-p)/v
+                v< -1e-9 -> (radius-p)/v
+                else -> Double.POSITIVE_INFINITY
+            }
+            val rail=min(clearance(cue.p.x,axis.x,2.0),clearance(cue.p.y,axis.y,1.0))
+            val slide=speed*speed*(12.0/49)/CENTRE_SLIDE_DRAG
+            ramp((rail-slide)/slide)*ramp((speed-1.1)/.3)*ramp((1.8-speed)/.3)
+        } else 0.0
+        val speedAtRelease=speed+RELEASE_OFFSET*fit
+        val launchDrag=SLIDE_DRAG+(CENTRE_SLIDE_DRAG-SLIDE_DRAG)*fit
+        if (speedAtRelease>0) cue.v = axis * speedAtRelease
         cue.spin = shot.spin
         val rate = max(hz, ceil(max(model.speed,speedAtRelease) * 2 / initial.minOf { it.radius }).toInt())
         val dt = 1.0 / rate
@@ -266,6 +289,7 @@ internal object PoolPhysics {
         var nextSample = 50
         var tick = 0
         var firstWhite=white
+        var cueAfterCut=false
         val guidedTarget=if (screenRoll && white!=null) bodies.singleOrNull {
             it.start.id==white.target && it!==cue
         } else null
@@ -286,7 +310,11 @@ internal object PoolPhysics {
                     // after impact. Bound the change at the rolling point.
                     val slip=v-b.rolling
                     val change=slip.length()*2/7
-                    val drag=if (b.fromRollingCut) CONTACT_SLIDE_DRAG else SLIDE_DRAG
+                    val drag=when {
+                        b.fromRollingCut || b===cue && cueAfterCut -> CONTACT_SLIDE_DRAG
+                        b===cue && events.isEmpty() -> launchDrag
+                        else -> SLIDE_DRAG
+                    }
                     val slide=min(dt,change/drag)
                     val dv=slip.unit()*min(change,drag*dt)
                     val sliding=v-dv
@@ -327,7 +355,7 @@ internal object PoolPhysics {
                     sample(b)
                     continue
                 }
-                fun bounce(n: V, depth: Double, edge: Int) {
+                fun bounce(n: V, depth: Double, edge: Int, jaw:V?=null) {
                     if (depth <= 0) return
                     val before = b.v
                     val vn = before dot n
@@ -335,18 +363,28 @@ internal object PoolPhysics {
                     // line. Let it come back onto the cloth at its own speed.
                     if (screenRoll && vn>0 && (start-b.start.p).length()<r &&
                         holes.any { (it-b.start.p).length()<3*r }) return
-                    b.p += n*depth
+                    b.p=if (jaw!=null) jaw+n*r else b.p+n*depth
                     if (vn >= 0) return
                     val tangent = n.normal()
                     val follow=b===cue && b.fromRollingCut
                     val rollingRail=screenRoll && (follow || (b.rolling-before).length()<1e-6)
                     val slowCue=screenRoll && b===cue && before.length()<=SLOW_CUE_LIMIT
+                    // A cut beside a rail leaves rotation that can still
+                    // drive the cue ALONG the rail. Only translation into
+                    // the cushion can supply its normal impulse.
+                    val centreCut=follow && shot.spin==V.ZERO
+                    val settled=if (follow) before+(b.rolling-before)*(2.0/7) else before
                     val base=when {
                         rollingRail -> {
-                            // At a close rail, settle the cue's remaining
-                            // slip (2/7) before applying the measured ratios.
-                            val settled=if (follow) before+(b.rolling-before)*(2.0/7) else before
-                            n*(-(settled dot n)*RAIL_NORMAL) + tangent*((settled dot tangent)*RAIL_TANGENT)
+                            val approach=if (centreCut) (-(settled dot n)).coerceIn(0.0,-vn) else -(settled dot n)
+                            // Slow, square rebounds after a cut shed more
+                            // tangential speed. Keep grazing rolls intact.
+                            val loss=if (b===cue && cueAfterCut) {
+                                val speed=settled.length()
+                                ramp((SLOW_CUE_LIMIT-speed)/.08)*ramp((approach/max(speed,1e-9)-.45)/.35)
+                            } else 0.0
+                            val along=RAIL_TANGENT+(CUE_ROLL_RAIL_TANGENT-RAIL_TANGENT)*loss
+                            n*(approach*RAIL_NORMAL) + tangent*((settled dot tangent)*along)
                         }
                         slowCue -> n*(-vn*CUE_ROLL_RAIL_NORMAL) +
                             tangent*((before dot tangent)*CUE_ROLL_RAIL_TANGENT)
@@ -356,10 +394,14 @@ internal object PoolPhysics {
                                 tangent*((before dot tangent)*along + b.spin.x*model.spin*abs(vn))
                         }
                     }
-                    val bank=if (screenRoll && b===cue && shot.spin==V.ZERO && !slowCue && events.size<=1)
+                    val bank=if (jaw==null && screenRoll && b===cue && shot.spin==V.ZERO && !slowCue && events.size<=1)
                         cueBank(before,n,edge,events,speedAtRelease,(b.p-b.start.p).length(),r,rollingRail) else null
                     val rebound=if (bank==null) base else base+(bank.velocity-base)*bank.weight
-                    b.v = rebound.unit() * min(rebound.length(),before.length())
+                    // The settled speed already accounts for the loss of
+                    // rotational energy. A second cap at the translation
+                    // speed would erase follow on an almost immediate bank.
+                    val cap=if (centreCut) settled.length() else before.length()
+                    b.v = rebound.unit() * min(rebound.length(),cap)
                     b.fromRollingCut=false
                     if (screenRoll) {
                         // Blend rotation by the same amount so the slide
@@ -372,14 +414,29 @@ internal object PoolPhysics {
                         }
                     }
                     b.spin *= .65
-                    if(b===cue)firstWhite=null
+                    if (b===cue) { firstWhite=null; cueAfterCut=false }
                     events += Event(time,Impact.CUSHION,b.start.id,edge,b.p-n*r,before,b.v)
                     sample(b)
                 }
                 if (b.p.x < r) bounce(V(1.0,0.0),r-b.p.x,0)
                 if (b.p.x > 2-r) bounce(V(-1.0,0.0),b.p.x+r-2,1)
-                if (b.p.y < r) bounce(V(0.0,1.0),r-b.p.y,2)
-                if (b.p.y > 1-r) bounce(V(0.0,-1.0),b.p.y+r-1,3)
+                if (b.p.y<r || b.p.y>1-r) {
+                    val top=b.p.y<r
+                    val tip=if (screenRoll) mouths?.sideJaw(b.p,b.v.unit(),r) else null
+                    if (tip!=null) {
+                        val delta=b.p-tip
+                        // Recover the first point of contact within this
+                        // step. The tip normal rotates quickly over one pixel.
+                        val travel=b.p-start
+                        val dir=travel.unit()
+                        val side=delta dot dir.normal()
+                        val back=(delta dot dir)+sqrt(max(0.0,r*r-side*side))
+                        val normal=if (back>0 && back<=travel.length()+1e-6)
+                            (delta-dir*back).unit() else delta.unit()
+                        bounce(normal,r-delta.length(),if (top) 2 else 3,tip)
+                    } else if (top) bounce(V(0.0,1.0),r-b.p.y,2)
+                    else bounce(V(0.0,-1.0),b.p.y+r-1,3)
+                }
                 if (b.v == V.ZERO) sample(b)
             }
             for (i in bodies.indices) {
@@ -448,6 +505,7 @@ internal object PoolPhysics {
                     val before = a.v
                     val rollingHit=screenRoll && (a===cue || b===cue) && target.v==V.ZERO &&
                         (cue.rolling-cue.v).length()<1e-6
+                    if (a===cue || b===cue) cueAfterCut=screenRoll && shot.spin==V.ZERO && target.v==V.ZERO
                     a.fromRollingCut=rollingHit
                     b.fromRollingCut=rollingHit
                     val impulse = n * ((1+model.restitution)*closing*.5)

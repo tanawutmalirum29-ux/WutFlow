@@ -61,6 +61,25 @@ class PoolMouthsTest {
         assertTrue(short.end.single().p.y>.4)
     }
 
+    @Test fun shallowSideMissReboundsFromTheRoundedLipOnEitherRail() {
+        for (sx in listOf(-1,1)) for (sy in listOf(-1,1)) {
+            val well=V(1.0,if (sy<0) 0.0 else 1.0)
+            val axis=V(sx.toDouble(),sy*.276).unit()
+            val start=well+V(sx*.008,-sy*radius)-axis*.5
+            for (hz in listOf(240,360,1200)) {
+                val trace=PoolPhysics.play(listOf(cue.copy(p=start)),Shot(axis.degrees(),.5),
+                    model.k,hz,holes.reversed(),MeasuredLaunch(1.0,5))
+                val first=trace.events.first()
+                assertEquals(Impact.CUSHION,first.kind)
+                assertEquals(well.x+sx*.058,first.contact.x,.0001)
+                assertEquals(well.y,first.contact.y,.0001)
+                assertTrue(first.outgoing.y*sy < -2*kotlin.math.abs(first.outgoing.x))
+                assertTrue(first.outgoing.length()<first.incoming.length())
+                assertTrue(trace.path.all { it.p.y in 0.0..1.0 })
+            }
+        }
+    }
+
     @Test fun forceEstimateUsesOnlyVerifiedScaleAndPreservesHistoryAndObservations() {
         val base=frame().copy(balls=listOf(Reading(0,V(.1,.42),radius,.99)))
         val raw=base.copy(ui=Indicators(aimAngle=0.0,pull=.1,power=.8))

@@ -67,6 +67,9 @@ internal class PoolObserver(
         }
     }
     @Volatile private var closed=false
+    private data class ObservedFrame(val sample:FocusFrame?,val status:String,val moving:Boolean,val issue:FrameIssue)
+    var frameIssue=FrameIssue.OK
+        private set
     // Expose the same observed status already shown in the panel for the
     // device smoke test to synchronize with actual fresh frames.
     @Volatile var observationStatus:String="รอภาพโต๊ะ"
@@ -137,17 +140,19 @@ internal class PoolObserver(
                 val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable • หน้าผลเกม $overlayFrames" else null
                 val detail=if (evidence.issue==FrameIssue.OVERLAY) "หน้าผลเกม • รอโต๊ะ"
                     else if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
-                Triple(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),t.moving)
+                ObservedFrame(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),
+                    t.moving,evidence.issue)
             }
             frame.recycle()
             main.post {
                 if (closed) return@post
-                result.fold({ (sample,status,moving) ->
+                result.fold({ (sample,status,moving,issue) ->
                     if (epoch!=generation || com.wutflow.app.FloatingOverlayService.poolPaused()) {
                         guide.hide()
                         next(200L)
                         return@post
                     }
+                    frameIssue=issue
                     cadence.complete(SystemClock.elapsedRealtime()-elapsed,
                         moving || sample?.focus!=null || sample?.detection?.ui?.meter!=null)
                     images.update(sample,moving)
@@ -309,7 +314,7 @@ internal class PoolPanel(
         monitor?.text=stripText()
     }
     private fun stripText():String {
-        val line=if(observer?.share==true) "● กำลังบันทึก" else "ในเครื่อง"
+        val line=if(observer?.share==true) "● อัดคลิปอยู่" else "ในเครื่อง"
         return "${shotHint ?: compact}\n$line • $detail"
     }
 
@@ -542,7 +547,7 @@ internal class PoolPanel(
             val line=if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
             val plan=sample?.focus?.board?.takeIf { prefs.getBoolean("live-route",true) }
             val info=when {
-                d==null -> "รอโต๊ะ"
+                d==null -> observer?.frameIssue?.takeUnless { it==FrameIssue.OK }?.label ?: "รอโต๊ะ"
                 plan?.previewPct!=null -> {
                     val type=if (plan.contactOnly) "ชนแรก" else "ทาย"
                     "$type ${plan.previewPct}% • ${d.balls.size} ลูก"

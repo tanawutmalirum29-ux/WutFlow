@@ -106,3 +106,41 @@ internal class PoolTracks {
         return frame.copy(balls=current.map { it.reading })
     }
 }
+
+/** Independent evidence that play has returned to aim. A blinking ring can
+ * move the fitted centre several pixels in either direction. Bound the whole
+ * cloud for every outline and also reject a small but sustained drift. */
+internal class PoolRestWindow {
+    private data class Frame(val ms:Long,val centres:Map<Int,V>)
+    private val frames=ArrayDeque<Frame>()
+
+    fun reset()=frames.clear()
+
+    fun stopped(d:Detection,keys:List<Int>,gauge:GaugeSample?,ms:Long):Boolean {
+        if (gauge?.idle!=true || gauge.rest!=d.ui.meter || (d.ui.pull ?: 0.0)>.015 ||
+            d.ui.aimAngle==null || d.ui.placing || d.countConflict || d.pockets.size<4 ||
+            (d.balls.singleOrNull { it.number==0 }?.confidence ?: 0.0)<.74 ||
+            keys.size!=d.balls.size || keys.toSet().size!=keys.size) {
+            reset()
+            return false
+        }
+        val now=keys.indices.associate { keys[it] to d.balls[it].center }
+        val last=frames.lastOrNull()
+        if (last!=null && (ms-last.ms !in 1..250 || last.centres.keys!=now.keys)) reset()
+        frames.addLast(Frame(ms,now))
+        while (ms-frames.first().ms>800 || frames.size>64) frames.removeFirst()
+        if (frames.size<5 || ms-frames.first().ms<400) return false
+        val span=frames.size/2
+        for ((i,key) in keys.withIndex()) {
+            val radius=d.balls[i].radius
+            val points=frames.map { it.centres.getValue(key) }
+            val limit=radius*.55
+            for (j in points.indices) for (k in 0 until j)
+                if ((points[j]-points[k]).length()>limit) return false
+            var drift=V.ZERO
+            for (j in 0 until span) drift+=points[points.lastIndex-j]-points[j]
+            if (drift.length()>span*maxOf(.004,1.6/d.table.h)) return false
+        }
+        return true
+    }
+}

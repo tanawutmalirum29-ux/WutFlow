@@ -16,6 +16,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private val workspace=PoolVision.Scratch()
     fun profileStages(timestamps:LongArray) { workspace.profile=timestamps }
     private val tracks=PoolTracks()
+    private val rest=PoolRestWindow()
     val trackKeys get()=tracks.keys
     private var contacts=PoolContacts()
     private val meter=PullMeter()
@@ -85,6 +86,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         val prior=last
         val same=raw?.ui?.placing!=true && audit.issue!=FrameIssue.OVERLAY && prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
         if (!same) tracks.reset()
+        if (!moving || !same || raw==null || raw.balls.isEmpty()) rest.reset()
         // A visible table with no readable disks is also a gap. Keep
         // the previous matches privately, never draw them on this frame.
         val measured=if (raw==null || raw.balls.isEmpty()) raw else tracks.update(raw,ms,moving)
@@ -250,9 +252,17 @@ internal class PoolTracker(private val app: String, private val model: Model,
         }
         // A burst of encoder duplicates must not end a shot in 30 ms.
         val settled=stable>=3 && ms-quietSince>=200 && rolling?.waiting!=true
-        if (settled || ms-firstMs>25000) {
+        if (gap || tracks.incomplete) rest.reset()
+        // Reacquiring the idle controls can end a noisy run. Do not score
+        // these endpoints or arm W from the recovery frame.
+        val recovered=!settled && !gap && !tracks.incomplete && rest.stopped(d,trackKeys,gauge,ms)
+        if (settled || recovered || ms-firstMs>25000) {
             record?.put("actual_results",PoolData.detection(d,width,height))
             previousStable=if (settled) d else null
+            if (recovered) {
+                stable=0
+                confirmed=null
+            }
             return finish(!settled)
         }
         return null
@@ -345,6 +355,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             ?.put("usable",false)
         trace=JSONArray()
         moving=false
+        rest.reset()
         lost=false
         potted.clear()
         misses.clear()
