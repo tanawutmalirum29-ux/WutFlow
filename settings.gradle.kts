@@ -1,7 +1,22 @@
-pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+pluginManagement {
+    repositories {
+        google()
+        if (providers.gradleProperty("wutflowCentralMirror").orNull == "true") {
+            maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); mavenCentral() }
+    repositories {
+        google()
+        if (providers.gradleProperty("wutflowCentralMirror").orNull == "true") {
+            maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
+        mavenCentral()
+    }
 }
 rootProject.name = "WutFlow"
 include(":app")

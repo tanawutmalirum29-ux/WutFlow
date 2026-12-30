@@ -119,15 +119,19 @@ jobs:
           test "$input_cert" = "$expected" || { echo "::error::Stored key does not match pinned certificate"; exit 1; }
           chmod +x gradlew
           build_log=$(mktemp)
+          retry_args=()
           for attempt in 1 2 3; do
-            if ./gradlew --no-daemon --console=plain :app:assembleRelease 2>&1 | tee "$build_log"; then
+            if ./gradlew --no-daemon --console=plain "${retry_args[@]}" :app:assembleRelease 2>&1 | tee "$build_log"; then
               rm -f "$build_log"
               break
             fi
             if [ "$attempt" = 3 ] || ! grep -q 'Received status code 429' "$build_log"; then
               rm -f "$build_log"; exit 1
             fi
-            echo "::warning::Maven rate limited dependency download; retrying after backoff"
+            if grep -q 'repo.maven.apache.org/maven2/' "$build_log"; then
+              retry_args=(-PwutflowCentralMirror=true)
+            fi
+            echo "::warning::Dependency download rate limited; retrying after backoff"
             sleep $((attempt * 45))
           done
       - name: Remove temporary signing key

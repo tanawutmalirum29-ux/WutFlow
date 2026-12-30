@@ -104,6 +104,19 @@ internal class PoolForecast private constructor(
             val potted=shot.getJSONArray("potted").ids()
             val down=f.getJSONArray("potted").ids()
             val rails=f.getJSONArray("first_rail").rows()
+            // A partial board stays quarantined. CueMotion marks a
+            // continuous path only on an uninterrupted, settled finish.
+            // Derive a display-only distance without scoring unknown IDs
+            // or treating a missing cue as a pot.
+            fun clearCue(frame:JSONObject?):JSONArray? {
+                val rows=frame?.optJSONArray("balls") ?: return null
+                return (0 until rows.length()).map { rows.getJSONArray(it) }
+                    .singleOrNull { it.getInt(0)==0 }?.takeIf { it.getDouble(4)>=.74 }
+            }
+            val stroke=shot.optJSONObject("stroke")
+            val cueStop=if (errors==null && f.optInt("lead_ms") in 1..350 &&
+                stroke?.optBoolean("cue_continuous")==true && stroke.optInt("samples")>=3 &&
+                clearCue(obs)!=null && 0 !in potted) clearCue(shot.optJSONObject("actual_results")) else null
             val pull=(obs.getDouble("pull")*100).roundToInt()
             val drag=if (f.has("drag")) "ความหน่วงจากจอ" else "ความหน่วงจำลอง"
             val gauge=if (obs.has("power")) " • แถบแรง %.1f%%".format(obs.getDouble("power")*100) else ""
@@ -125,7 +138,8 @@ internal class PoolForecast private constructor(
                     lines+="ภาพที่ ${event.getInt(0)} ms • $source อาจชน$target"
                 }
             }
-            if (errors==null) lines+="ติดตามไม่ครบ • ยังไม่ให้คะแนน"
+            if (errors==null) lines+=if (cueStop!=null) "เทียบเฉพาะลูกขาว • ไม่ใช้ฝึกจากผลทั้งโต๊ะ"
+                else "ติดตามไม่ครบ • ยังไม่ให้คะแนน"
             motion?.optJSONArray("paths")?.let { paths ->
                 for (i in 0 until paths.length()) {
                     val row=paths.getJSONArray(i)
@@ -139,13 +153,17 @@ internal class PoolForecast private constructor(
             for ((id,b) in end) {
                 val predicted=if (id in down) "ลงหลุม" else b.xy()
                 val real=when {
+                    id==0 && cueStop!=null -> cueStop.xy()
                     errors==null -> "–"
                     id in potted -> "ลงหลุม"
                     else -> actual[id]?.xy() ?: "–"
                 }
                 if (id!=0 && begin[id]?.xy()==predicted && (real=="–" || real==predicted) && id !in rails) continue
                 val rail=rails[id]?.let { " ชนขอบ"+listOf("ซ้าย","ขวา","บน","ล่าง")[it.getInt(1)] }.orEmpty()
-                val error=errors?.get(id)?.let { " • ห่าง %.3f เท่าความสูงโต๊ะ".format(it.getDouble(1)) }.orEmpty()
+                val distance=if (id==0 && cueStop!=null && id !in down)
+                    kotlin.math.hypot(2*(b.getDouble(1)-cueStop.getDouble(1)),b.getDouble(2)-cueStop.getDouble(2))
+                    else errors?.get(id)?.getDouble(1)
+                val error=distance?.let { " • ห่าง %.3f เท่าความสูงโต๊ะ".format(it) }.orEmpty()
                 lines+="${name(id)} • คาด $predicted$rail • วัดได้ $real$error"
             }
             return lines.joinToString("\n")
