@@ -473,7 +473,7 @@ internal class HarvestRunner(
         main.postDelayed(timeout,4500)
         FloatingOverlayService.wheatProgress(request,if(pinch.enlarge)tr("ซูมเข้า","Zoom in") else tr("ซูมออก","Zoom out"))
         if(request.record)request.trace.event("zoom",request.plotNumber,
-            pathTrace(gesture.first,dw,dh).put("second",JSONArray(gesture.second.map{JSONArray(listOf(it.x,it.y))})).put("enlarge",pinch.enlarge).put("duration_ms",HarvestAccess.PINCH_DURATION_MS))
+            pathTrace(gesture.first,dw,dh).put("second",JSONArray(gesture.second.map{JSONArray(listOf(it.x,it.y))})).put("enlarge",pinch.enlarge).put("duration_ms",HarvestAccess.PINCH_DURATION_MS).put("start_dwell_ms",0))
         FloatingOverlayService.suspendPerformanceGesture(request,gesture.first+gesture.second)
         screenScanner.resetCamera()
         if (!valid() || !HarvestAccess.pinch(gesture) { ok ->
@@ -495,10 +495,13 @@ internal class HarvestRunner(
         if (waitForControls(listOf(path))) return
         main.removeCallbacks(timeout);main.postDelayed(timeout,4500)
         FloatingOverlayService.wheatProgress(request,if(dismiss)tr("ปิดเมนู","Close menu") else tr("เลื่อน","Pan"))
+        if(!dismiss && path[0]==path[1])return end(changed)
         if(request.record)request.trace.event(if(dismiss)"dismiss_picker" else "pan",request.plotNumber,pathTrace(path,dw,dh)
-            .put("analysis_width",fw).put("analysis_height",fh).put("camera_gain",cameraCalibration.gain))
+            .put("analysis_width",fw).put("analysis_height",fh).put("camera_gain",cameraCalibration.gain)
+            .put("duration_ms",if(dismiss)74L else CameraGestureTiming.panMs(path,dh)).put("start_dwell_ms",0))
         FloatingOverlayService.suspendPerformanceGesture(request,path)
-        if(!valid()||!HarvestAccess.perform(path,durationMs=650L){ok->
+        if(!valid())return end(lost)
+        val done:(Boolean)->Unit={ok->
             if(request.record)request.trace.event("gesture_result",request.plotNumber,JSONObject().put("action",if(dismiss)"dismiss_picker" else "pan").put("ok",ok))
             FloatingOverlayService.restorePerformance(request)
             if(valid()){
@@ -507,7 +510,9 @@ internal class HarvestRunner(
                     next(500)
                 }else end(tr("เลื่อนกล้องถูกยกเลิก","Camera drag cancelled"))
             }
-        })end(lost)
+        }
+        val accepted=if(dismiss)HarvestAccess.perform(path,finished=done)else HarvestAccess.pan(path,dh,done)
+        if(!accepted)end(lost)
     }
 
     private fun waitForGrowth(remaining:Long){
@@ -870,7 +875,11 @@ internal class HarvestRunner(
                             else->tr("หาร้านริมทาง","Find roadside shop")
                         };FloatingOverlayService.wheatProgress(request,shopStatus)
                         if(request.record)request.trace.event("shop_action",null,pathTrace(routes.flatten(),dw,dh).put("action",step.kind.name)
-                            .apply{if(pinch!=null)put("duration_ms",HarvestAccess.PINCH_DURATION_MS)})
+                            .apply{
+                                if(pinch!=null)put("duration_ms",HarvestAccess.PINCH_DURATION_MS).put("start_dwell_ms",0)
+                                else if(step.kind==ShopVisit.Kind.FIND_PAN && path.size==2 && path[0]!=path[1])
+                                    put("duration_ms",CameraGestureTiming.panMs(path,dh)).put("start_dwell_ms",0)
+                            })
                         FloatingOverlayService.suspendPerformanceGesture(request,routes.flatten())
                         val done:(Boolean)->Unit={ok->
                             FloatingOverlayService.restorePerformance(request)
@@ -880,7 +889,11 @@ internal class HarvestRunner(
                                 else {active.completed(step,System.currentTimeMillis());if(pinch!=null||step.kind==ShopVisit.Kind.OPEN_SHOP)screenScanner.resetCamera();next(500)}
                             }
                         }
-                        val accepted=if(pinch!=null)HarvestAccess.pinch(pinch,done)else HarvestAccess.perform(path,durationMs=650L,finished=done)
+                        val accepted=when{
+                            pinch!=null->HarvestAccess.pinch(pinch,done)
+                            step.kind==ShopVisit.Kind.FIND_PAN->HarvestAccess.pan(path,dh,done)
+                            else->HarvestAccess.perform(path,durationMs=650L,finished=done)
+                        }
                         if(!accepted){FloatingOverlayService.restorePerformance(request);end(lost)}
                     }
                 }

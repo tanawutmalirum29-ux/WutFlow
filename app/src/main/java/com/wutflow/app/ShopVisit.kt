@@ -242,7 +242,7 @@ internal class ShopVisit(
         }
         val hits=scan(f,mask,null)
         if(zoomAt!=null && navigated<8){
-            FarmCamera.pinch(f,mask,CameraPanSafety.interactive(hits),false,center=zoomAt)?.let{
+            FarmCamera.pinch(f,mask,CameraPanSafety.interactive(hits),false,center=zoomAt,preferAway=CameraPanSafety.cropAreas(hits))?.let{
                 oldFarm=null;return Step.Act(Kind.FIND_ZOOM,emptyList(),it)
             }
         }
@@ -265,7 +265,7 @@ internal class ShopVisit(
             val path=WheatMapNavigator.cameraDrag(f,mask,obstacles,emptyList(),hits,emptyList(),-goal.dx,-goal.dy)
             if(path!=null){oldFarm=f;lastPanStart=path.first();return Step.Act(Kind.FIND_PAN,path)}
         }}
-        if(hits.any{it.label.category!="product"}&&navigated<8){val pinch=FarmCamera.pinch(f,mask,CameraPanSafety.interactive(hits),false);if(pinch!=null){oldFarm=null;return Step.Act(Kind.FIND_ZOOM,emptyList(),pinch)}}
+        if(hits.any{it.label.category!="product"}&&navigated<8){val pinch=FarmCamera.pinch(f,mask,CameraPanSafety.interactive(hits),false,preferAway=CameraPanSafety.cropAreas(hits));if(pinch!=null){oldFarm=null;return Step.Act(Kind.FIND_ZOOM,emptyList(),pinch)}}
         if(now-begun>45_000L||navigated>=12)return Step.End("ยังหาตำแหน่งร้านไม่เจอ • ตรวจใหม่",60_000L)
         return retry("หาจุดอ้างอิงร้านริมทาง")
     }

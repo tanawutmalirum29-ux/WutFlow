@@ -73,7 +73,7 @@ internal object ActiveVision {
                 verified && confidence>p.confidence+.01)
             history.record(outcome);trace(outcome);pending=null
         }
-        fun choose(f:HarvestFrame, controls:ScanBox?, observation:Observation, obstacles:List<ScanBox>, now:Long):Move? {
+        fun choose(f:HarvestFrame, controls:ScanBox?, observation:Observation, obstacles:List<ScanBox>, now:Long, preferAway:List<ScanBox> = emptyList()):Move? {
             if(exhausted(now))return null
             if(start==null)start=now
             val problem=observation.problem(f)
@@ -97,7 +97,7 @@ internal object ActiveVision {
                 val move=when(method){
                     Method.PAN -> shortPan(f,controls,observation.target,blocked,observation.obstruction)
                         ?.let{Move(method,problem,it)}
-                    Method.ZOOM_IN,Method.ZOOM_OUT -> FarmCamera.pinch(f,controls,blocked,method==Method.ZOOM_IN)
+                    Method.ZOOM_IN,Method.ZOOM_OUT -> FarmCamera.pinch(f,controls,blocked,method==Method.ZOOM_IN,preferAway=preferAway)
                         ?.let{Move(method,problem,pinch=it)}
                     else -> Move(method,problem)
                 }?:continue
