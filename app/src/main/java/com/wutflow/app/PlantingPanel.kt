@@ -260,7 +260,7 @@ internal class PlantingPanel(
     private fun activity(): String {
         val r = request() ?: return tr("หยุดแล้ว", "Stopped")
         if (r.paused) return tr("พักชั่วคราว", "Paused")
-        r.wakeAt?.let { return tr("ตรวจอีกใน ", "Next check ") + plantingTime(it - System.currentTimeMillis()) }
+        r.wakeAt?.let { return listOfNotNull(r.waitReason, tr("ตรวจอีกใน ", "Next check ") + plantingTime(it - System.currentTimeMillis())).joinToString(" • ") }
         return listOfNotNull(r.plotNumber?.let { tr("แปลง $it", "Plot $it") }, r.progress).joinToString(" · ")
     }
 

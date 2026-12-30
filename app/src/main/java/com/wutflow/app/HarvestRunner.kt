@@ -29,6 +29,7 @@ internal class HarvestRequest(val area: HarvestArea, val thai: Boolean,
         }
     var plotNumber: Int? = null
     var wakeAt: Long? = null
+    var waitReason: String? = null
     var focus: String? = null
     var progress: String? = null
     var scanJournalToken:Int?=null
@@ -97,6 +98,7 @@ internal class HarvestRunner(
     private var dragCompletedAt = 0L
     private var shopVisit: ShopVisit? = null
     private var shopDue = beganAt
+    private var shopWaitReason: String? = null
     private val shopEnabled get()=request.mode==HarvestMode.SELLING || request.mode==HarvestMode.PLANTING && request.autoSell
     private val shopPrefs=context.getSharedPreferences("roadside_sale_v1",Context.MODE_PRIVATE)
     private fun adReadyAt()=shopPrefs.getLong("next_free_ad_ms",0L)
@@ -284,6 +286,9 @@ internal class HarvestRunner(
     }
 
     private fun describe(read:WheatSearch.Reading):String {
+        if (read.recoveryReason=="PAN_EVIDENCE_DISAGREES") return if (read.status == WheatSearch.Status.CHECK_PAN)
+            tr("ภาพยังยืนยันการเลื่อนไม่ได้ • ตรวจซ้ำ", "Camera measurement uncertain; rechecking")
+            else tr("ยืนยันการเลื่อนไม่ได้ • หยุด", "Camera movement unverified; stopped")
         if (read.recoveryReason=="ZOOM_UNVERIFIED") return tr("ซูมแล้วภาพไม่เปลี่ยน • หยุดซูม","Zoom unverified. Stopped zooming.")
         if (read.recoveryReason=="NO_SAFE_PINCH") return tr("ไม่มีแนวหญ้าว่าง • ข้ามซูม","No clear lawn. Zoom skipped.")
         val action=when(read.status){
@@ -710,16 +715,26 @@ internal class HarvestRunner(
         return selectVisit()
     }
     private fun startShopVisit():Boolean {
-        request.plotNumber=null;request.wakeAt=null;screenScanner.resetCamera()
-        shopVisit=ShopVisit(template,::adReadyAt,cameraCalibration){ frame,mask,delta->screenScanner.observe(frame,mask,expectedDrag=delta) }
+        request.plotNumber=null;request.wakeAt=null;request.waitReason=null;shopWaitReason=null;screenScanner.resetCamera()
+        shopVisit=ShopVisit(template,::adReadyAt,cameraCalibration,panReport={ result ->
+            if(request.record) request.trace.event("shop_camera_result",null,JSONObject().apply {
+                when(result) {
+                    is ShopPanVerifier.Result.Confirmed -> put("result","CONFIRMED").put("motion",JSONArray(listOf(result.motion.dx,result.motion.dy)))
+                        .put("extended",result.extended)
+                    ShopPanVerifier.Result.Stationary -> put("result","STATIONARY")
+                    ShopPanVerifier.Result.Unverified -> put("result","UNVERIFIED")
+                    ShopPanVerifier.Result.Waiting -> put("result","WAITING")
+                }
+            })
+        }){ frame,mask,delta->screenScanner.observe(frame,mask,expectedDrag=delta) }
         FloatingOverlayService.wheatProgress(request,tr("หาร้านริมทาง","Find roadside shop"))
         if(request.record)request.trace.event("shop_visit",null,JSONObject().put("reserve",ShopVision.RESERVE).put("price","regular"))
         return true
     }
     private fun sleepUntil(until:Long,now:Long){
-        request.wakeAt=until;sleeping=true
+        request.wakeAt=until;request.waitReason=shopWaitReason.takeIf{until==shopDue && shopEnabled};sleeping=true
         FloatingOverlayService.hideScanAnnotations(request)
-        FloatingOverlayService.wheatProgress(request,plantingTime(until-now))
+        FloatingOverlayService.wheatProgress(request,request.waitReason ?: plantingTime(until-now))
         main.removeCallbacks(wake);main.postDelayed(wake,(until-now).coerceIn(1L,1_800_000L))
     }
     /** No camera frames, model calls or polling loop during a growth wait. */
@@ -732,6 +747,7 @@ internal class HarvestRunner(
         if (visit != null) return true
         request.plotNumber = null
         request.wakeAt = null
+        request.waitReason = null
         if (request.paused) {
             sleeping = true
             FloatingOverlayService.hideScanAnnotations(request)
@@ -821,7 +837,10 @@ internal class HarvestRunner(
                     if(request.record)request.trace.event("plot_result",active.point.number,JSONObject()
                         .put("phase",plan.phase.name).put("crop",plan.current?.id ?: JSONObject.NULL)
                         .put("score",plan.similarity ?: JSONObject.NULL).put("halt",outcome.halt).put("reached",outcome.reached))
-                    val message = name + plan.phase.title(request.thai)
+                    outcome.navigationFailure?.let { failure ->
+                        if(request.record)request.trace.event("navigation_failure",active.point.number,ReadingTrace(failure))
+                    }
+                    val message = name + (outcome.navigationFailure?.let(::describe) ?: plan.phase.title(request.thai))
                     book.save(plan, message) {
                         if (!valid()) return@save
                         if (outcome.halt) end(message + tr(" • ตรวจหน้าจอเกม", " • Check game screen"))
@@ -926,10 +945,11 @@ internal class HarvestRunner(
                     is ShopVisit.Step.Again->{FloatingOverlayService.wheatProgress(request,step.status);next(120)}
                     is ShopVisit.Step.End->{
                         active.nextAdAt?.let{if(!reserveAd(it)){end(tr("บันทึกเวลาโฆษณาไม่ได้","Could not save ad time"));return@post}}
-                        if(request.record)request.trace.event("shop_result",null,JSONObject().put("status",step.message).put("recheck_ms",step.recheckMs).put("halt",step.halt))
+                        if(request.record)request.trace.event("shop_result",null,JSONObject().put("status",step.message).put("recheck_ms",step.recheckMs).put("halt",step.halt).put("needs_view",step.needsView))
                         shopVisit=null;shopDue=System.currentTimeMillis()+step.recheckMs;location=null;screenScanner.resetCamera()
+                        shopWaitReason=step.message.takeIf{step.needsView}
                         FloatingOverlayService.wheatProgress(request,step.message)
-                        if(step.halt)end(step.message) else next(160)
+                        if(step.halt || step.needsView && request.mode==HarvestMode.SELLING)end(step.message) else next(160)
                     }
                     is ShopVisit.Step.Act->{
                         if(SystemClock.elapsedRealtime()-taken>1100L){next(140);return@post}

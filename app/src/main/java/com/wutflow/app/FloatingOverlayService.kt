@@ -96,7 +96,7 @@ class FloatingOverlayService : Service() {
     }
     private fun refreshLiveButton() {
         val work = harvest ?: return
-        val status = work.wakeAt?.let { plantingTime(it - System.currentTimeMillis()) } ?: work.progress.orEmpty()
+        val status = work.wakeAt?.let { work.waitReason ?: plantingTime(it - System.currentTimeMillis()) } ?: work.progress.orEmpty()
         val scan = work.mode == HarvestMode.SCAN
         val first = work.plotNumber?.let { tr("แปลง ", "Plot ") + it } ?: if (scan) tr("สแกน", "Scan") else "W"
         val second = if (scan) "${work.scanCount} " + tr("รายการ", "items") else status.substringBefore("  ·  ")

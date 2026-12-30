@@ -23,7 +23,7 @@ internal class PlantingVisit(
         data class Open(val point: OverlayPoint, val sow: Boolean, val plan: PlotPlan) : Step
         data class ChangeSeedPage(val point:OverlayPoint,val from:Int):Step
         data class Drag(val route: List<OverlayPoint>, val sow: Boolean, val checkpoint: PlotPlan, val centerRetrace:Boolean=false) : Step
-        data class End(val plan: PlotPlan, val reached: Boolean, val halt: Boolean = false) : Step
+        data class End(val plan: PlotPlan, val reached: Boolean, val halt: Boolean = false, val navigationFailure: WheatSearch.Reading? = null) : Step
     }
 
     private val template=template
@@ -472,8 +472,8 @@ internal class PlantingVisit(
             reference=previous.takeIf { confirming }) { emptyList() }
         val beds = reading.beds
         when (reading.status) {
-            WheatSearch.Status.WRONG_WAY, WheatSearch.Status.PICKER_BLOCKED -> return fail(PlotPhase.LOST, now, true)
-            WheatSearch.Status.LIMIT, WheatSearch.Status.NO_GRASS, WheatSearch.Status.NO_MOTION -> return fail(PlotPhase.POSITION, now)
+            WheatSearch.Status.WRONG_WAY, WheatSearch.Status.PICKER_BLOCKED -> return fail(PlotPhase.LOST, now, true).copy(navigationFailure=reading)
+            WheatSearch.Status.LIMIT, WheatSearch.Status.NO_GRASS, WheatSearch.Status.NO_MOTION -> return fail(PlotPhase.POSITION, now).copy(navigationFailure=reading)
             else -> Unit
         }
         if (reading.step != WheatMapNavigator.Step.WaitForCrop) {

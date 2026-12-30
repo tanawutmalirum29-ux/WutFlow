@@ -9,6 +9,7 @@ internal class ShopVisit(
     private val template:FarmLayoutTemplate,
     private val adReadyAt:()->Long,
     private val calibration:CameraPanCalibration=CameraPanCalibration(),
+    private val panReport:(ShopPanVerifier.Result)->Unit={},
     private val scan:(HarvestFrame,ScanBox?,OverlayPoint?)->List<ScanMatch>
 ) {
     enum class Kind { FIND_PAN, FIND_ZOOM, DISMISS_PICKER, OPEN_SHOP, RESET_LEFT, NEXT_PAGE, COLLECT,
@@ -17,7 +18,7 @@ internal class ShopVisit(
     sealed class Step {
         data class Act(val kind:Kind,val path:List<OverlayPoint>,val pinch:Pinch?=null,val markCooldown:Boolean=false):Step()
         data class Again(val status:String):Step()
-        data class End(val message:String,val recheckMs:Long=60_000L,val halt:Boolean=false):Step()
+        data class End(val message:String,val recheckMs:Long=60_000L,val halt:Boolean=false,val needsView:Boolean=false):Step()
     }
     private enum class Phase { FIND, RESET_LEFT, SWEEP, INVENTORY, SELECTED, AD, AD_DIALOG, CLOSING, ABORT }
     private data class Pending(val kind:Kind,val reading:ShopVision.Reading,val at:Long,val slot:OverlayPoint?=null)
@@ -39,6 +40,7 @@ internal class ShopVisit(
     private var collected=0
     private var navigated=0
     private var noMotion=0
+    private val panVerifier=ShopPanVerifier()
     private var scanCount=0
     private var oldFarm:HarvestFrame?=null
     private var lastPanStart:OverlayPoint?=null
@@ -97,7 +99,7 @@ internal class ShopVisit(
     fun completed(act:Step.Act,now:Long) {
         lastAction=act;resetStability()
         when(act.kind){
-            Kind.FIND_PAN,Kind.FIND_ZOOM,Kind.DISMISS_PICKER->{navigated++;scanCount=0;expectedDrag=if(act.kind==Kind.FIND_PAN)OverlayPoint(act.path.last().x-act.path.first().x,act.path.last().y-act.path.first().y) else null;candidateTarget=null;candidateTray=null;matched=0}
+            Kind.FIND_PAN,Kind.FIND_ZOOM,Kind.DISMISS_PICKER->{navigated++;scanCount=0;panVerifier.reset();expectedDrag=if(act.kind==Kind.FIND_PAN)OverlayPoint(act.path.last().x-act.path.first().x,act.path.last().y-act.path.first().y) else null;candidateTarget=null;candidateTray=null;matched=0}
             else->{val before=lastReading?:ShopVision.Reading(ShopVision.Screen.UNKNOWN);pending=Pending(act.kind,before,now,act.path.firstOrNull());if(act.kind==Kind.OPEN_EMPTY||act.kind==Kind.COLLECT)selectedSlot=act.path.firstOrNull()}
         }
     }
@@ -240,16 +242,19 @@ internal class ShopVisit(
         if (SeedMenuPager.panelVisible(f)) return Step.End("ยังมีเมนูเมล็ดบังฟาร์ม",60_000L)
         var zoomAt:OverlayPoint?=null
         if(expectedDrag!=null&&oldFarm!=null){
-            val motion=ScreenCameraMotion.estimate(requireNotNull(oldFarm),f,mask,expectedDrag)
-            if(motion==null){
-                noMotion++
-                if(ScreenCameraMotion.stationary(requireNotNull(oldFarm),f,mask))zoomAt=lastPanStart
-            }else {
-                calibration.observe(requireNotNull(expectedDrag),motion)
-                noMotion=0
+            val evidence=panVerifier.observe(requireNotNull(oldFarm),f,mask,requireNotNull(expectedDrag))
+            if(evidence != ShopPanVerifier.Result.Waiting) panReport(evidence)
+            when(evidence) {
+                ShopPanVerifier.Result.Waiting -> return retry("ตรวจว่ากล้องหยุดเลื่อนแล้ว")
+                ShopPanVerifier.Result.Unverified -> return Step.End("ยืนยันการเลื่อนหาร้านไม่ได้ • จัดมุมมองใหม่",60_000L,needsView=true)
+                ShopPanVerifier.Result.Stationary -> { noMotion++;zoomAt=lastPanStart }
+                is ShopPanVerifier.Result.Confirmed -> {
+                    calibration.observe(requireNotNull(expectedDrag),evidence.motion,evidence.extended)
+                    noMotion=0
+                }
             }
             expectedDrag=null
-            if(noMotion>=3)return Step.End("เลื่อนหาร้านไม่สำเร็จ • กลับเข้าคิว",60_000L)
+            if(noMotion>=3)return Step.End("เลื่อนหาร้านไม่สำเร็จ • จัดมุมมองใหม่",60_000L,needsView=true)
         }
         beforeZoom?.let { prior ->
             if (ScreenCameraMotion.stationary(prior,f,mask)) lawn.reject(f,false)
@@ -261,7 +266,7 @@ internal class ShopVisit(
         val obstacles=hits.map{it.box}+CameraPanSafety.mappedObstacles(template,fit,f)
         fun zoom(at:OverlayPoint?):Step {
             val pinch=FarmCamera.pinch(f,mask,obstacles,false,at,fit,lawn)
-                ?:return Step.End("ไม่มีแนวหญ้าว่างสำหรับซูม • พักการหาร้าน",60_000L)
+                ?:return Step.End("ไม่มีแนวซูมปลอดภัย • ซูมออกเองก่อนเริ่มใหม่",60_000L,needsView=true)
             oldFarm=null
             beforeZoom=f
             return Step.Act(Kind.FIND_ZOOM,emptyList(),pinch)
@@ -293,7 +298,7 @@ internal class ShopVisit(
         if(pose!=null && navigated<12) {
             val goal=CameraGoal.of(f,target,pose)
             if(hypot(goal.dx,goal.dy)>f.h*.10) {
-                val path=WheatMapNavigator.cameraDrag(f,mask,obstacles,emptyList(),hits,emptyList(),-goal.dx,-goal.dy,calibration.gain)
+                val path=WheatMapNavigator.cameraDrag(f,mask,obstacles,emptyList(),hits,emptyList(),-goal.dx,-goal.dy,maxOf(CameraPanCalibration.FIRST_GAIN,calibration.gain))
                 if(path!=null){oldFarm=f;lastPanStart=path.first();return Step.Act(Kind.FIND_PAN,path)}
             }
         }

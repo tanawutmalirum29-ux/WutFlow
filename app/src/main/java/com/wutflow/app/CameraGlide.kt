@@ -10,6 +10,22 @@ import kotlin.math.roundToInt
 internal object CameraGlide {
     const val MAX_GAIN = 3.6
 
+    /**
+     * The independent strip tracker may abstain on the next settled frame
+     * because of moving decorations or compression. A fresh strong normal
+     * measurement may corroborate an already independently measured glide,
+     * but only if the displacement agrees AND the two post-pan views are
+     * independently stationary. No gesture is authorized by this alone.
+     */
+    fun confirmSettled(prior: ScreenPan?, priorView: HarvestFrame?, current: ScreenPan?,
+                       view: HarvestFrame, mask: ScanBox?): ScreenPan? {
+        if (prior == null || priorView == null || priorView === view || current == null ||
+            prior.score < .55 || current.score < .55 ||
+            abs(prior.dx-current.dx)+abs(prior.dy-current.dy) > maxOf(4,view.h/80) ||
+            !ScreenCameraMotion.stationary(priorView,view,mask)) return null
+        return ScreenPan(current.dx,current.dy,minOf(prior.score,current.score))
+    }
+
     fun measure(old: HarvestFrame, now: HarvestFrame, mask: ScanBox?, drag: OverlayPoint): ScreenPan? {
         val w = old.w
         val h = old.h
