@@ -1260,28 +1260,15 @@ class PrototypeDeviceTest {
             gate.start(unrecorded,false)
             assertNull("A subsequent unrecorded session never offers an old movie",gate.published(recorded,verifiedClip))
             assertNull(gate.stopped(unrecorded))
-            assertEquals("media", uri.authority)
-            val videos = android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            val columns = mutableListOf("_display_name", "mime_type", "_size", "bucket_display_name")
-            val modern = android.os.Build.VERSION.SDK_INT >= 29
-            if (modern) columns.addAll(listOf("relative_path", "is_pending")) else columns.add("_data")
-            // Query the public collection, not a private file or just the returned URI.
-            val query = context.contentResolver.query(videos, columns.toTypedArray(), "_id = ?",
-                arrayOf(requireNotNull(uri.lastPathSegment)), null)
-            requireNotNull(query).use { row ->
-                assertTrue("Gallery contains a single video", row.count == 1 && row.moveToFirst())
-                assertTrue(row.getString(0).startsWith("WutFlow-") && row.getString(0).endsWith(".mp4"))
-                assertEquals("video/mp4", row.getString(1))
-                assertTrue(row.getLong(2) > 0)
-                assertEquals("WutFlow", row.getString(3))
-                if (modern) {
-                    assertEquals("Movies/WutFlow", row.getString(4).trimEnd('/'))
-                    assertEquals("Visible item, not pending", 0, row.getInt(5))
-                } else {
-                    assertTrue(row.getString(4).endsWith("/Movies/WutFlow/" + row.getString(0)))
-                }
-                File(evidence, "movie-gallery.txt").writeText("API ${android.os.Build.VERSION.SDK_INT} • Movies/WutFlow • ${row.getString(1)} • ${row.getLong(2)} bytes")
-            }
+            assertEquals(context.packageName+".recordings",uri.authority)
+            val name=requireNotNull(uri.lastPathSegment)
+            assertTrue(name.startsWith("WutFlow-") && name.endsWith(".mp4"))
+            val file=File(context.filesDir,"recordings/$name")
+            assertTrue("Completed clip stays in private app storage",file.isFile && file.length()==verifiedClip.bytes)
+            assertEquals("video/mp4",context.contentResolver.getType(uri))
+            assertTrue("Private recorder has no unfinished output",
+                File(context.filesDir,"recording-pending").listFiles().orEmpty().isEmpty())
+            File(evidence,"movie-private.txt").writeText("Private provider • ${verifiedClip.bytes} bytes")
             val reader = android.media.MediaMetadataRetriever()
             try {
                 reader.setDataSource(context,uri)
@@ -1387,19 +1374,6 @@ class PrototypeDeviceTest {
     }
 
     @Test fun captureWithoutOverlay() {
-        // boot_completed can precede the gallery's first volume scan on a
-        // clean guest. Require a mounted collection before testing two writes.
-        if (android.os.Build.VERSION.SDK_INT>=29) {
-            assertTrue("System gallery ready", eventually(20_000) {
-                val uri=android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY in
-                    android.provider.MediaStore.getExternalVolumeNames(context) &&
-                    runCatching {
-                        context.contentResolver.query(uri,arrayOf("_id"),null,null,null)
-                            ?.use { it.count>=0 }==true
-                    }.getOrDefault(false)
-            })
-        }
         try {
             device.setOrientationNatural()
             device.pressHome()
@@ -1468,12 +1442,11 @@ class PrototypeDeviceTest {
                 store.captureFiles().size == before + 2
             })
             assertTrue("Projection still active after second frame", ScreenCaptureService.active)
-            assertTrue("System gallery publication", eventually {
-                val uri=android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                context.contentResolver.query(uri,arrayOf(android.provider.MediaStore.Images.Media.DISPLAY_NAME),
-                    android.provider.MediaStore.Images.Media.RELATIVE_PATH+" LIKE ?",arrayOf("%WutFlow%"),null)
-                    ?.use { it.count>=2 } ?: false
-            })
+            // Verify persisted screenshots directly instead of asking the
+            // system gallery to publish them. Private capture is the feature.
+            val privateFiles=store.captureFiles()
+            assertEquals(before+2,privateFiles.size)
+            assertTrue(privateFiles.all { it.canonicalPath.startsWith(context.filesDir.canonicalPath+"/") })
             ScreenCaptureService.stopSession(context)
             assertTrue("Explicit stop releases session", eventually { !ScreenCaptureService.active })
             FloatingOverlayService.stop(context)

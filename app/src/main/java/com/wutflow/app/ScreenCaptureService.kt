@@ -36,7 +36,6 @@ import kotlin.math.roundToInt
 class CaptureConsentActivity : Activity() {
     companion object {
         private const val REQUEST = 418
-        private const val WRITE_MOVIE = 419
         const val EXTRA_FROM_OVERLAY = "wutflow.capture.fromOverlay"
         const val EXTRA_TEACH = "wutflow.capture.teach"
         const val EXTRA_POOL = "wutflow.capture.pool"
@@ -116,34 +115,6 @@ class CaptureConsentActivity : Activity() {
             return
         }
         FloatingOverlayService.suspendForCapture(this)
-        if (live && FloatingOverlayService.harvestRequest()?.record == true) {
-            val missing = GameRecording.missingGalleryPermissions(this)
-            if (missing.isNotEmpty()) {
-                requestPermissions(missing, WRITE_MOVIE)
-                return
-            }
-        }
-        requestProjection()
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != WRITE_MOVIE) return
-        if (!overlayConsentValid() || !ScreenCaptureService.isConsentPending(leaseToken) ||
-            FloatingOverlayService.harvestRequest()?.record != true) {
-            releaseConsent()
-            closeConsent()
-            return
-        }
-        if (GameRecording.missingGalleryPermissions(this).isNotEmpty()) {
-            val message = if (FloatingOverlayService.harvestRequest()?.thai != false)
-                "อนุญาตให้บันทึกในแกลเลอรี หรือเอาติ๊กอัดหน้าจอออก"
-                else "Allow gallery storage or turn off recording."
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-            releaseConsent()
-            closeConsent()
-            return
-        }
         requestProjection()
     }
 
@@ -651,46 +622,19 @@ class ScreenCaptureService : Service() {
             val store = CaptureStore(this)
             var prepared: java.io.File? = null
             var published: java.io.File? = null
-            var gallery: GalleryPublisher.Pending? = null
-            var galleryOk = false
             val error = runCatching {
                 if(!cancelled && blockedReason() == null) {
                     prepared = store.prepareCapture(frame,mode)
                     val p = requireNotNull(prepared)
-                    // The media provider can briefly be unavailable during
-                    // a cold launch. Retry only this exact prepared screenshot
-                    // on the writer thread; never repeat the camera capture.
-                    if(Build.VERSION.SDK_INT >= 29) {
-                        repeat(3) { attempt ->
-                            if(gallery == null && !cancelled && blockedReason() == null) {
-                                gallery = runCatching { GalleryPublisher.stage(this,p) }.getOrNull()
-                                if(gallery == null && attempt < 2) android.os.SystemClock.sleep(150L*(attempt+1))
-                            }
-                        }
-                    }
-                    if(!cancelled && blockedReason() == null) {
-                        published = store.publishCapture(p)
-                        if(!cancelled && blockedReason() == null) {
-                            repeat(3) { attempt ->
-                                if(!galleryOk && gallery != null && !cancelled && blockedReason() == null) {
-                                    // Retry the same MediaStore URI, not a new
-                                    // row, so a lost receipt cannot duplicate it.
-                                    galleryOk = gallery?.let { runCatching { it.publish() }.getOrDefault(false) } ?: false
-                                    if(!galleryOk && attempt < 2) android.os.SystemClock.sleep(150L*(attempt+1))
-                                }
-                            }
-                        }
-                    }
+                    if(!cancelled && blockedReason() == null) published = store.publishCapture(p)
                 }
             }.exceptionOrNull()
             frame.recycle()
             prepared?.let { store.discardPreparedCapture(it) }
-            if(!galleryOk) gallery?.discard()
             main.post {
                 writing = false
                 if(cancelled || blockedReason() != null) {
                     published?.let { store.deleteCapture(it) }
-                    gallery?.discard()
                     if (!cancelled) fail(blockedReason() ?: "หยุดแคปภาพ")
                     else if(!destroyed) stopSelf()
                     return@post
@@ -699,8 +643,7 @@ class ScreenCaptureService : Service() {
                     error != null -> error.message ?: "บันทึกภาพไม่สำเร็จ"
                     published == null -> "ยกเลิกการบันทึกภาพ"
                     else -> (if(mode == CaptureMode.DEBUG) "แคป Debug แล้ว (ไม่ใช้วิเคราะห์) " else "แคปภาพแล้ว ") +
-                        dimensions + if(galleryOk) " • แกลเลอรีและ WutFlow" else
-                            if(Build.VERSION.SDK_INT < 29) " • คลัง WutFlow (Android รุ่นเก่า)" else " • คลัง WutFlow; บันทึกแกลเลอรีไม่ได้"
+                        dimensions + " • คลัง WutFlow"
                 }
                 CaptureStore.setStatus(this,message)
                 Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
@@ -744,7 +687,7 @@ class ScreenCaptureService : Service() {
             if (uri != null) GameRecording.remember(app,uri)
             val clip=uri?.let { RecordedClip.inspect(app,it,request?.trace?.snapshot().orEmpty()) }
             val msg = if (uri != null) {
-                if (thai) "บันทึกลงแกลเลอรี • อัลบั้ม WutFlow แล้ว" else "Saved to gallery • WutFlow album"
+                if (thai) "บันทึกในคลัง WutFlow แล้ว" else "Saved privately in WutFlow"
             } else if (thai) "บันทึกวิดีโอไม่ได้หรือคลิปสั้นเกินไป" else "Video unavailable or too short"
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(app,msg,Toast.LENGTH_LONG).show()

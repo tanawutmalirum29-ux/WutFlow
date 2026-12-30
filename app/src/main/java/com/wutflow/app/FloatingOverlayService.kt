@@ -175,7 +175,7 @@ class FloatingOverlayService : Service() {
                 if(stopping||videoCancel!==cancel)return@post
                 videoCancel=null
                 if(transfer.isSuccess){videoOffer=null;result=tr("ส่งคลิปเข้าคิวคลังส่วนตัวแล้ว","Video queued for private review")}
-                else if(cancel.get()){videoOffer=null;result=tr("หยุดส่ง • คลิปยังอยู่ในแกลเลอรี","Upload stopped • clip retained")}
+                else if(cancel.get()){videoOffer=null;result=tr("หยุดส่ง • คลิปยังอยู่ใน WutFlow","Upload stopped • clip retained")}
                 else {videoError=true;videoQuotaFull=(transfer.exceptionOrNull() as? VideoInbox.Rejected)?.code==429}
                 showOverlay()
             }
@@ -896,8 +896,8 @@ class FloatingOverlayService : Service() {
             }
         }
         content.line(toggle)
-        if (checked) content.note(tr("ทั้งจอพร้อมกรอบสแกน • ไม่มีเสียง • หยุดเมื่อออกจากเกม\nบันทึกในแกลเลอรี › WutFlow",
-            "Full screen with guides • silent • stops on leaving the game\nSaved in Gallery › WutFlow"))
+        if (checked) content.note(tr("ทั้งจอพร้อมกรอบสแกน • ไม่มีเสียง • หยุดเมื่อออกจากเกม\nบันทึกในคลัง WutFlow",
+            "Full screen with guides • silent • stops on leaving the game\nSaved privately in WutFlow"))
         GameRecording.last(this)?.let { uri ->
             content.line(button(tr("แชร์วิดีโอล่าสุด","Share last video"), muted) {
                 try {

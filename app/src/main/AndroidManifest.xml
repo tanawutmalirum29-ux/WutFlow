@@ -12,8 +12,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Only for opt-in, public gallery videos on Android 8 and 9. -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <queries>
         <package android:name="com.supercell.hayday" />
         <package android:name="com.miniclip.eightballpool" />
@@ -50,6 +48,11 @@
             android:authorities="${applicationId}.apkupdate"
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
+        </provider>
+        <provider android:name=".RecordingFileProvider"
+            android:authorities="${applicationId}.recordings"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/recording_paths" />
         </provider>
         <activity android:name=".LayoutMemoryActivity" android:exported="false" />
         <provider android:name=".ScanExportProvider" android:authorities="${applicationId}.scanexport" android:exported="false" android:grantUriPermissions="true" />
