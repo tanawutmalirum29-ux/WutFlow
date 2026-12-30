@@ -60,6 +60,26 @@ class PoolRollTest {
         assertFalse(lost.result().getJSONObject(0).has("error"))
     }
 
+    @Test fun newPositionsMoveTheDisplayButNeverRewriteFirstStopOrError() {
+        val r=PoolRoll()
+        val samples=timed(V(.45,.5),.23)
+        for(p in samples) r.observe(p.ms,frame(p.p.x),listOf(7))
+        val row=r.result().getJSONObject(0)
+        val frozen=row.getJSONArray("end").toString()
+        val old=r.guides.single().path.last()
+        var actual=samples.last().p
+        for (i in 9..14) {
+            val sec=.08*i
+            actual=V(.45+.23*sec-a*sec*sec*.5+.001*(i-8),.5)
+            r.observe(80*i,frame(actual.x),listOf(7))
+            assertEquals(actual,r.guides.single().path.first())
+        }
+        assertNotEquals(old,r.guides.single().path.last())
+        repeat(9) { r.observe(1200+80*it,frame(actual.x),listOf(7)) }
+        assertEquals(frozen,row.getJSONArray("end").toString())
+        assertEquals((old-actual).length(),row.getDouble("error"),.00001)
+    }
+
     @Test fun simultaneousOutlinesKeepTheirOwnPathsThroughReorderingAndLabelLoss() {
         val rolls=PoolRoll()
         val positions=timed(V(.45,.5),.23)

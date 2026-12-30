@@ -22,11 +22,23 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
 
     // Only the measured WP layout with recessed centres uses screen
     // dynamics. Practice tables and older flush pockets keep their model.
-    val recessed = slots.indices.all { i ->
-        val delta=holes[slots[i]]-PoolPhysics.pockets[i]
-        val depth=if (i<3) -delta.y else delta.y
-        if (i%3==1) depth in .018.. .065 && abs(delta.x)<.03
-        else depth in .003.. .055 && (if (i%3==0) -delta.x else delta.x) in .003.. .055
+    val recessed = run {
+        var obscured=0
+        slots.indices.all { i ->
+            val delta=holes[slots[i]]-PoolPhysics.pockets[i]
+            val depth=if (i<3) -delta.y else delta.y
+            val side=if (i%3==0) -delta.x else delta.x
+            when {
+                i%3==1 -> depth in .018.. .065 && abs(delta.x)<.03
+                depth !in .003.. .055 -> false
+                side in .003.. .055 -> true
+                // A disk in a corner masks the outside arc. The fitted
+                // centre can land on the seam. Accept at most one such
+                // corner, only with measured depth and five clear wells.
+                side in -.003.. .003 -> ++obscured==1
+                else -> false
+            }
+        }
     }
 
     /** Projection has no speed evidence. Continue to the lip of a
@@ -54,7 +66,12 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
             val offset=p.x-holes[i].x
             // Measured half width ~.058. Keep a ball-radius clearance
             // at the inner lip, accounting for the bevel towards the well.
-            if (abs(offset)<.058-.8*r && abs(offset+dir.x*y/dy)<.055-.35*r) return i
+            val crossing=offset+dir.x*y/dy
+            if (abs(offset)<.058-.8*r && abs(crossing)<.055-.35*r) return i
+            // A cut back towards the centre can clear the bevel even if
+            // the near rim overhangs slightly. Require the *whole* ball to
+            // clear the far lip. A parallel graze cannot use this margin.
+            if (offset*dir.x<0 && abs(offset)<.058-.65*r && abs(crossing)<.055-.72*r) return i
         }
         val left=p.x<1
         val dx=if (left) -dir.x else dir.x

@@ -173,6 +173,29 @@ internal object VisionBrain {
         ScanBatch(checked,matches)
     }
 
+    /** Diagnostic crop classification with the same signed read-only index.
+     * Expose the rejected top label as a guess in the audit, never an action
+     * or newly learned example. No extra inference on the production path. */
+    fun auditScan(frame:HarvestFrame,boxes:List<ScanBox>):List<LayoutAudit.Prediction> = synchronized(lock) {
+        val current=state ?: return emptyList()
+        val index=current.reviewUnmapped
+        if(index.samples.isEmpty())return emptyList()
+        val pool=current.release.screenPool
+        val results=mutableListOf<LayoutAudit.Prediction>()
+        for(wave in boxes.chunked(pool.parallelism)){
+            results+=pool.classify(frame,wave){box,vector->
+                val search=index
+                val ranking=search.search(search.key,vector)
+                val top=ranking.choices.firstOrNull()
+                val verified=ScanEvidencePolicy.verify(box,ranking,current.reviewLive.thresholds)
+                    ?.takeUnless{it.label.id==BakeryEvidence.ID && !BakeryEvidence.visible(frame,box)}
+                    ?.takeUnless{it.label.id==OrderBoardEvidence.ID && !OrderBoardEvidence.visible(frame,box)}
+                LayoutAudit.Prediction(box,top?.label?.id,top?.cosine,verified?.label?.id,verified?.cosine)
+            }.filterNotNull()
+        }
+        results
+    }
+
     /** Only a deliberate selection can consult empty-pen layout previews. */
     fun inspect(frame: HarvestFrame, geometry: AnchorGeometry, ground: Boolean? = null): Neighbors? =
         synchronized(lock) {

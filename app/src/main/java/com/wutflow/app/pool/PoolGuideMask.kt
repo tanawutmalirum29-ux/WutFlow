@@ -56,6 +56,7 @@ internal object GuideInk {
             polyline(points,t,color,draw,number!=null && number in 9..15)
             val end=pixel(t,line.points.last())
             val r=t.h*line.radius
+            if (plan.contactOnly) continue
             if (line.potted) {
                 // Mark the measured well rather than stopping the cross
                 // a ball radius inside the rail. Keep trace positions intact.

@@ -18,7 +18,7 @@ internal data class PoolFocus(
     companion object {
         /** Only the part of the frozen physics forecast before the first
          * interaction. The surface contact differs from the cue centre. */
-        fun fromTrace(balls:List<Ball>,trace:Trace):PoolFocus {
+        fun fromTrace(balls:List<Ball>,trace:Trace,previewPct:Int?=null,fromHistory:Boolean=false):PoolFocus {
             val event=trace.events.firstOrNull { it.id==0 || it.kind==Impact.BALL && it.other==0 }
             val points=trace.path.filter { it.id==0 && (event==null || it.ms<=event.ms) }
             // Retain curvature and both endpoints, with bounded trace cost.
@@ -28,9 +28,12 @@ internal data class PoolFocus(
                 val other=if (event.id==0) event.other else event.id
                 balls.indexOfFirst { it.id==other }.takeIf { it>=0 }
             } else null
-            return PoolFocus("PLAN",event?.kind?.name ?: "STOP",line,index,event?.contact,
-                index?.let { PoolRoute.plan(balls[it],trace,requireNotNull(event).ms) },
-                BoardPlan.fromTrace(balls,trace,true))
+            val board=BoardPlan.fromTrace(balls,trace,previewPct==null,showShortCue=previewPct!=null)
+            val route=index?.let { PoolRoute.plan(balls[it],trace,requireNotNull(event).ms) }
+            return PoolFocus(if (previewPct==null) "PLAN" else "PREVIEW",event?.kind?.name ?: "STOP",
+                line,index,event?.contact,if (previewPct==null) route else route?.copy(calibrated=false),
+                if (previewPct==null) board else board.copy(previewPct=previewPct,fromHistory=fromHistory,
+                    lines=if (trace.stopped) board.lines else board.lines.filter { it.cue },contactOnly=!trace.stopped))
         }
 
         /** Straight projection of the measured direction, without any

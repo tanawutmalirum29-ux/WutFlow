@@ -4,8 +4,8 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /** A route starts at the OBJECT ball. A ray ends at the next possible
- * obstruction, never at an invented stopping distance. Only a measured
- * launch can supply a timed path, bounces or a pocket prediction. */
+ * obstruction, never at an invented stopping distance. The timed
+ * solver uses a measured launch or a separate power preview. */
 internal data class PoolRoute(val points:List<V>,val end:String,val calibrated:Boolean=false) {
     companion object {
         fun ray(d:Detection,index:Int,ghost:V,axis:V?=null):PoolRoute? {
@@ -21,7 +21,7 @@ internal data class PoolRoute(val points:List<V>,val end:String,val calibrated:B
             return rayFrom(d,p,r,v,setOf(index,d.balls.indexOfFirst { it.number==0 }))
         }
 
-        /** Geometric continuation only. No predicted stop without pull. */
+        /** Geometric continuation only. No predicted stop without speed. */
         fun rayFrom(d:Detection,p:V,r:Double,v:V,skip:Set<Int>):PoolRoute? {
             if(v==V.ZERO)return null
             val margin=maxOf(.004,2.0/d.table.h)
@@ -74,7 +74,7 @@ internal data class RouteDrawing(val table:Bounds,val width:Int,val height:Int,
     val aim:List<V> = emptyList(),val others:List<List<V>> = emptyList(),
     val rolls:List<RollGuide> = emptyList(),val cueTail:List<V> = emptyList(),val guideCentre:V?=null,
     val pockets:List<V> = emptyList(),val numbers:List<Int?> = emptyList(),
-    val primaryNumber:Int?=null,val byBall:Boolean=false) {
+    val primaryNumber:Int?=null,val byBall:Boolean=false,val disks:List<Reading> = emptyList()) {
     val hasMotion get()=measured.size>1 || others.isNotEmpty()
 }
 
@@ -102,14 +102,15 @@ internal class RouteHistory {
             val main=board?.lines?.firstOrNull { it.index==board.target } ?: board?.lines?.firstOrNull { it.cue }
             val i=main?.index ?: focus?.target ?: d.balls.indexOfFirst { it.number==0 }.takeIf { it>=0 }
             val route=if (main==null) focus?.route ?: focus?.let { PoolRoute(it.path,it.end) } else
-                PoolRoute(main.points,if (main.potted) "POCKET" else "STOP",requireNotNull(board).calibrated)
+                PoolRoute(main.points,if (board?.contactOnly==true) "BALL" else if (main.potted) "POCKET" else "STOP",
+                    requireNotNull(board).calibrated)
             if (focus==null || i==null || route==null || board!=null && main==null) {
                 if (focus!=null || d.ui.aimAngle!=null || d.ui.cueAngle!=null) reset()
                 return null
             }
             // The meter sometimes returns to rest one frame before motion.
             val armed=pending
-            if (armed?.board!=null && board==null && (d.ui.pull ?: 0.0)<.035 &&
+            if (armed?.board!=null && armed.board.previewPct==null && board==null && (d.ui.pull ?: 0.0)<.035 &&
                 armed.aim.isNotEmpty() && (armed.aim.first()-focus.path.first()).length()<.01 &&
                 (armed.aim.last()-focus.path.last()).length()<.018) return armed
             last=ms

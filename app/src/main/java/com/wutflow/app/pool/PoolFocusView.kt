@@ -56,20 +56,32 @@ internal class FocusMini(context:Context):View(context) {
         pen.strokeWidth=unit*.05f
         pen.style=Paint.Style.STROKE
         canvas.drawRect(1f,1f,width-1f,height-1f,pen)
-        pen.color=if (focus.basis=="PLAN") predicted else measured
-        pen.strokeWidth=unit*.06f
-        for (i in 1 until focus.path.size) {
-            val a=focus.path[i-1]; val b=focus.path[i]
-            canvas.drawLine(x(a),y(a),x(b),y(b),pen)
+        pen.strokeWidth=unit*.055f
+        fun draw(points:List<V>,color:Int) {
+            pen.color=color
+            for (i in 1 until points.size) {
+                val a=points[i-1]; val b=points[i]
+                canvas.drawLine(x(a),y(a),x(b),y(b),pen)
+            }
+        }
+        val board=focus.board
+        if (board==null) {
+            draw(focus.path,measured)
+            draw(focus.cueTail,measured)
+            focus.route?.let { draw(it.points,GuideInk.PREDICTED) }
+        } else for (line in board.lines) {
+            draw(line.points,when {
+                line.cue -> measured
+                line.index==board.target -> GuideInk.PREDICTED
+                else -> predicted
+            })
+            val end=line.points.last()
+            if (!board.contactOnly) canvas.drawCircle(x(end),y(end),unit*.046f,pen)
         }
         val target=focus.target?.let { frame.detection.balls[it] }
         if (target!=null) {
             pen.color=predicted
             canvas.drawCircle(x(target.center),y(target.center),unit*.09f,pen)
-        }
-        focus.route?.points?.zipWithNext { a,b ->
-            pen.color=GuideInk.PREDICTED
-            canvas.drawLine(x(a),y(a),x(b),y(b),pen)
         }
         val start=focus.path.first()
         pen.style=Paint.Style.FILL
@@ -182,7 +194,11 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
 
 private fun FocusFrame.description():String {
     val f=focus ?: return "ภาพพัก #$index • ยังยืนยันลูกขาวหรือแนวไม่ได้"
-    val source=if (guide?.board?.calibrated==false) "ประมาณจากแรงดึง" else when(f.basis) {
+    val plan=f.board
+    val source=if (plan?.previewPct!=null) {
+        val basis=if (plan.fromHistory) "ประวัติแรง" else "โมเดล"
+        "ทายตามเป้า ${plan.previewPct}% • $basis"
+    } else when(f.basis) {
         "PLAN" -> "ทอง • คำทายฟิสิกส์"
         "CUE" -> "ฟ้า • แนวไม้เท่านั้น"
         else -> "ฟ้า • แนวเล็งเท่านั้น"

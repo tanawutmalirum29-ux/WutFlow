@@ -1777,8 +1777,24 @@ class PrototypeDeviceTest {
                 val numbered=StandardFarmLayout.assign(t,beds,640,360,fitted)
                 ScanLayoutJournal.record(numbered,640,360,memory.release.version,memory.release.key,t,session=scanToken,registration=fitted)
                 ScanLayoutJournal.seal(scanToken)
+                // Audit diagnostics are separate from manual scan memory; the
+                // test report contains no detected game objects or pixels.
+                val audit=LayoutAudit(t,BuildConfig.VERSION_NAME,memory.release.version,CameraPanCalibration(),
+                    {_,_->emptyList()},{_,_->emptyList()}).finish(0L,"QA_STOPPED")
+                LayoutAuditStore.save(context,audit)
+                assertEquals(0,LayoutAuditStore.read(context)?.getInt("found_slots"))
+                val priorScanExport=ScanExportStore.lastSaved
+                val auditSaved=ScanExportStore.save(context,audit.toString(2),session=-1,audit=true)
+                assertTrue(auditSaved.name.startsWith("WutFlow-audit-"))
+                val auditJson=org.json.JSONObject(requireNotNull(context.contentResolver.openInputStream(auditSaved.uri)).use{it.readBytes()}.decodeToString())
+                assertEquals("wutflow-layout-audit",auditJson.getString("kind"))
+                assertEquals(t.points.size,auditJson.getJSONArray("slots").length())
+                assertEquals(priorScanExport,ScanExportStore.lastSaved)
                 context.startActivity(Intent(context,LayoutMemoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 findText("ผังฟาร์มมาตรฐาน")
+                scrollTo("รายงานสำรวจผังอัตโนมัติ")
+                scrollTo("ส่งออกรายงานสำรวจ JSON")
+                assertTrue(findText("ส่งออกรายงานสำรวจ JSON").isEnabled)
                 scrollTo("ผังที่ AI พบจริงในรอบนี้")
                 scrollTo("ยืนยันพิกัด 1/1 มุม • 6/${t.points.size} จุดอ้างอิงที่พบจริง")
                 scrollTo("ดูรายการและคะแนนมุมนี้")
@@ -1817,7 +1833,7 @@ class PrototypeDeviceTest {
                 assertEquals("Late old scan cannot enter new session",0,ScanLayoutJournal.count())
                 ScanLayoutJournal.clear()
                 main()
-            } finally { ScanLayoutJournal.clear() }
+            } finally { ScanLayoutJournal.clear();File(context.filesDir,"wf-layout-audit.json").delete() }
             assertFalse(device.hasObject(By.text("จำลอง")))
             assertNoGrid()
             scrollTo("ตั้งค่า Hay Day")

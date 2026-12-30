@@ -98,15 +98,17 @@ class FloatingOverlayService : Service() {
         val work = harvest ?: return
         val status = work.wakeAt?.let { work.waitReason ?: plantingTime(it - System.currentTimeMillis()) } ?: work.progress.orEmpty()
         val scan = work.mode == HarvestMode.SCAN
-        val first = work.plotNumber?.let { tr("แปลง ", "Plot ") + it } ?: if (scan) tr("สแกน", "Scan") else "W"
-        val second = if (scan) "${work.scanCount} " + tr("รายการ", "items") else status.substringBefore("  ·  ")
+        val audit=work.mode==HarvestMode.LAYOUT_AUDIT
+        val first = work.plotNumber?.let { tr("แปลง ", "Plot ") + it } ?: if (scan) tr("สแกน", "Scan") else if(audit)tr("ตรวจผัง","Audit") else "W"
+        val second = if (scan) "${work.scanCount} " + tr("รายการ", "items") else if(audit)
+            "${work.scanCount}/${VisionBrain.farmTemplate().points.size}" else status.substringBefore("  ·  ")
         val dot = if (work.record) "● " else ""
         val value = dot + first + "\n" + second
         liveButton?.let {
             if (it.text.toString()!=value) it.text=value
             it.contentDescription=tr("สถานะ AI ", "AI status ")+value+tr(" • ลากเพื่อย้าย", " • drag to move")
         }
-        liveDetails?.text = dot + (if (scan) tr("กำลังสแกน", "Scanning") else if(work.mode==HarvestMode.SELLING)tr("ขายของ","Selling")else tr("ข้าวสาลี", "Wheat")) +
+        liveDetails?.text = dot + (if (scan) tr("กำลังสแกน", "Scanning") else if(audit)status else if(work.mode==HarvestMode.SELLING)tr("ขายของ","Selling")else tr("ข้าวสาลี", "Wheat")) +
             "\n" + second + "  ·  " + work.scanFrames + tr(" เฟรม", " frames")
     }
     private val plantingSelected get()=preferences.getBoolean("game_planting_enabled",false)
@@ -823,7 +825,8 @@ class FloatingOverlayService : Service() {
         val plantingActive = harvest?.mode == HarvestMode.PLANTING
         val isWheat=harvest?.mode==HarvestMode.WHEAT_LOOP
         val scan=harvest?.takeIf { it.mode==HarvestMode.SCAN }
-        result = if(scan==null) reason else reason+"\n"+
+        val audit=harvest?.mode==HarvestMode.LAYOUT_AUDIT
+        result = if(audit)reason+"\n"+tr("ดูรายงานหลังหยุดในผังมาตรฐาน","See report in standard layout after stopping") else if(scan==null) reason else reason+"\n"+
             tr("อ่าน ${scan.scanFrames} เฟรม • ตรวจ ${scan.scanChecks} พื้นที่",
                 "${scan.scanFrames} frames • ${scan.scanChecks} regions checked")
         harvest?.let { it.trace.event("stop",it.plotNumber,org.json.JSONObject().put("reason",reason)) }
@@ -847,11 +850,17 @@ class FloatingOverlayService : Service() {
             else -> null
         }
         if (result != null) { showOverlay(); return }
-        harvest = HarvestRequest(HarvestArea.screen, thai, mode, preferences.getBoolean("wheat_harvest",true),preferences.getBoolean("wheat_plant",true),preferences.getString("wheat_plot",null),
+        if(mode==HarvestMode.LAYOUT_AUDIT && VisionBrain.activeVersion()==null){
+            result=tr("รอ AI พร้อมก่อนตรวจผัง","Wait for AI before auditing");showOverlay();return
+        }
+        harvest = HarvestRequest(HarvestArea.screen, thai, mode,
+            mode!=HarvestMode.LAYOUT_AUDIT && preferences.getBoolean("wheat_harvest",true),
+            mode!=HarvestMode.LAYOUT_AUDIT && preferences.getBoolean("wheat_plant",true),
+            preferences.getString("wheat_plot",null).takeUnless{mode==HarvestMode.LAYOUT_AUDIT},
             if (mode == HarvestMode.PLANTING) planting else null,
             record = !debugMode && preferences.getBoolean("record_game",false),
             autoSell=mode==HarvestMode.SELLING || mode==HarvestMode.PLANTING && preferences.getBoolean("roadside_with_planting",false)).apply {
-            if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin() else progress=if(mode==HarvestMode.SELLING)tr("หาร้านริมทาง","Find shop")else tr("หาแปลง","Find bed")
+            if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin() else progress=if(mode==HarvestMode.SELLING)tr("หาร้านริมทาง","Find shop")else if(mode==HarvestMode.LAYOUT_AUDIT)tr("เตรียมสำรวจผัง","Preparing audit")else tr("หาแปลง","Find bed")
         }
         videoOffer=null
         videoGate.start(harvest,harvest?.record==true)
@@ -919,6 +928,11 @@ class FloatingOverlayService : Service() {
 
     private fun buildScanPage(content: LinearLayout) {
         scanAction(content)
+        if(!debugMode)content.line(button(tr("ค้นหาทุกอย่างในผัง","Find all layout objects"),OverlayPanelViews.ACCENT){
+            startHarvest(HarvestMode.LAYOUT_AUDIT)
+        }.withIcon(R.drawable.ic_scan))
+        if(!debugMode)content.note(tr("เดินกล้องตรวจทุกจุดที่รู้จัก สองมุมเมื่อทำได้ • ไม่เก็บเกี่ยว ไม่แตะเครื่อง • ดูรายงานในผังมาตรฐาน",
+            "Camera-only audit of every known slot, two distinct views where possible • no harvesting or taps • report in layout"))
         recordingControls(content)
         teachAction(content)
         content.line(button(tr("ผังมาตรฐาน / ส่งออกข้อมูล","Standard layout / export"), muted) {
@@ -1476,6 +1490,7 @@ class FloatingOverlayService : Service() {
                 service.menu.edit(OverlayEditor.LIVE)
             }
             if(request.mode==HarvestMode.WHEAT_LOOP){service.menu.select(OverlayTopic.GAME_FEATURES);service.menu.edit(OverlayEditor.WHEAT)}
+            if(request.mode==HarvestMode.LAYOUT_AUDIT)service.menu.select(OverlayTopic.SCAN)
             service.result = listOfNotNull(reason ?: service.tr("หยุดแล้ว", "Stopped"), request.focus).joinToString("\n")
             service.showOverlay()
         }

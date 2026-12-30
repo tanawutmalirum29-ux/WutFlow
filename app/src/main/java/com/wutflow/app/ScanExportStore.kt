@@ -25,10 +25,10 @@ internal object ScanExportStore {
     fun clearLastSaved(){lastSaved=null}
     private const val MAX=5*1024*1024
     internal fun directory(context:Context)=File(context.cacheDir,"scan-exports").apply{mkdirs()}
-    fun save(context:Context,payload:String,session:Int=ScanLayoutJournal.sessionId()):SavedScanExport {
+    fun save(context:Context,payload:String,session:Int=ScanLayoutJournal.sessionId(),audit:Boolean=false):SavedScanExport {
         val data=payload.toByteArray(Charsets.UTF_8)
         require(data.size in 1..MAX)
-        val name="WutFlow-layout-"+System.currentTimeMillis()+".json"
+        val name=(if(audit)"WutFlow-audit-" else "WutFlow-layout-")+System.currentTimeMillis()+".json"
         val result=if(Build.VERSION.SDK_INT>=29) runCatching {
             val resolver=context.contentResolver
             val values=ContentValues().apply {
@@ -56,7 +56,7 @@ internal object ScanExportStore {
                 SavedScanExport(Uri.Builder().scheme("content").authority(context.packageName+".scanexport").appendPath(name).build(),name,false,data.size)
             } finally {tmp.delete()}
         }
-        ScanLayoutJournal.publishIfCurrent(session){lastSaved=saved}
+        if(!audit)ScanLayoutJournal.publishIfCurrent(session){lastSaved=saved}
         return saved
     }
     fun share(saved:SavedScanExport):Intent=Intent(Intent.ACTION_SEND).setType("application/json")
@@ -72,7 +72,7 @@ class ScanExportProvider:ContentProvider() {
         val ctx=requireNotNull(context)
         require(uri.authority==ctx.packageName+".scanexport" && uri.pathSegments.size==1)
         val name=uri.pathSegments.single()
-        require(name.matches(Regex("WutFlow-layout-[0-9]{1,20}\\.json")))
+        require(name.matches(Regex("WutFlow-(?:layout|audit)-[0-9]{1,20}\\.json")))
         val root=ScanExportStore.directory(ctx).canonicalFile
         val f=File(root,name).canonicalFile
         require(f.parentFile==root && f.isFile)

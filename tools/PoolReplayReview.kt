@@ -28,6 +28,9 @@ fun main(args:Array<String>) {
         val bytes=ByteArray(w*h*4)
         val rgb=ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer()
         val frames=clip.getJSONArray("frames")
+        // Only a setting recorded before the shot may drive the preview.
+        // Older clips without one keep their original observation path.
+        val target=clip.optJSONObject("capture_settings")?.optInt("target_pct")?.takeIf { it in 1..100 }
         val offset=if (continuous) clip.getLong("session_ms") else 0L
         if (continuous) previous?.let { prior ->
             require(clip.getString("session_id")==prior.getString("session_id") &&
@@ -60,7 +63,7 @@ fun main(args:Array<String>) {
             val begin=System.nanoTime()
             priorEnd=offset+ms
             val shot=tracker.feed(f,priorEnd,wall)
-            val focus=tracker.focus(shot)
+            val focus=if (target!=null) tracker.preview(target,shot) else tracker.focus(shot)
             val drawing=routes.update(tracker.latest,w,h,priorEnd,focus,tracker.trackKeys,tracker.moving,tracker.rollGuides)
             val elapsed=System.nanoTime()-begin
             val profile=JSONArray()
@@ -80,6 +83,7 @@ fun main(args:Array<String>) {
                 .put(drawing?.measured?.size ?: 0)
                 .put(drawing?.board?.let { board ->
                     JSONObject().put("calibrated",board.calibrated).put("target_index",board.target)
+                        .put("preview_pct",board.previewPct).put("contact_only",board.contactOnly)
                         .put("contacts",JSONArray(board.contacts.map { event ->
                             JSONArray().put(event.ms).put(event.surface.xy())
                         }))

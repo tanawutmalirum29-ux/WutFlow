@@ -6,15 +6,18 @@ internal data class BoardLine(val index:Int,val cue:Boolean,val radius:Double,
     val points:List<V>,val potted:Boolean)
 internal data class BoardContact(val ms:Int,val surface:V)
 internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val calibrated:Boolean,
-    val contacts:List<BoardContact>) {
+    val contacts:List<BoardContact>,val previewPct:Int?=null,val fromHistory:Boolean=false,
+    val contactOnly:Boolean=false) {
     companion object {
-        fun fromTrace(balls:List<Ball>,trace:Trace,calibrated:Boolean):BoardPlan {
+        fun fromTrace(balls:List<Ball>,trace:Trace,calibrated:Boolean,showShortCue:Boolean=false):BoardPlan {
             val hit=trace.events.firstOrNull { it.kind==Impact.BALL && (it.id==0 || it.other==0) }
             val target=hit?.let { e ->
                 balls.indexOfFirst { it.id==if (e.id==0) e.other else e.id }.takeIf { it>=0 }
             }
             val paths=balls.mapIndexedNotNull { index,b ->
                 val events=trace.events.filter { it.id==b.id || it.kind==Impact.BALL && it.other==b.id }
+                val end=trace.end.single { it.id==b.id }.p
+                if (events.isEmpty() && b.id!=0 && end==b.p) return@mapIndexedNotNull null
                 val stamps=events.mapTo(mutableSetOf()) { it.ms }
                 val points=mutableListOf(b.p)
                 var last=0
@@ -28,10 +31,10 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
                         last=s.ms
                     }
                 }
-                val end=trace.end.single { it.id==b.id }.p
                 // A disk already on the lip can drop on the next tick.
                 // Keep the pocket marker even with no visible travel.
-                if ((end-points.last()).length()>.002 || points.size==1 && b.id in trace.potted)
+                if ((end-points.last()).length()>.002 ||
+                    points.size==1 && (b.id in trace.potted || showShortCue && b.id==0))
                     points+=end
                 else if (points.size>1) points[points.lastIndex]=end
                 if (points.size<2) null else BoardLine(index,b.id==0,b.radius,points,b.id in trace.potted)
@@ -62,5 +65,88 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
             val trace=PoolPhysics.play(balls,Shot(angle,force,d.ui.spin ?: V.ZERO),model.k,holes=holes,white=white)
             return if (trace.stopped) fromTrace(balls,trace,false) else null
         }
+    }
+}
+
+
+/** One preview per observer. Compare to the last SOLVED geometry, not
+ * the preceding frame. Subpixel noise cannot accumulate into aim lag.
+ * Reordering detections remaps the result back to current frame indices. */
+internal class PoolPreview(private val model:Model) {
+    private data class Input(val balls:List<Ball>,val shot:Shot,val holes:List<V>,val white:FirstWhiteContact?,
+                             val percent:Int,val speed:Double?,val packed:Boolean,val table:Bounds,
+                             val target:Int?)
+    private var last:Input?=null
+    private var cached:PoolFocus?=null
+    fun reset() { last=null; cached=null }
+
+    private fun reuse(input:Input):PoolFocus? {
+        val old=last ?: return null
+        val f=cached ?: return null
+        if (input==old) return f
+        if (input.table!=old.table || input.percent!=old.percent || input.speed!=old.speed ||
+            input.packed!=old.packed || input.shot.spin!=old.shot.spin ||
+            input.balls.size!=old.balls.size || (input.white==null)!=(old.white==null)) return null
+        val tolerance=minOf(.0025,.9/input.table.h)
+        fun near(p:V,q:V)=(p-q).length()<=tolerance
+        if (kotlin.math.abs((input.shot.angle-old.shot.angle+540)%360-180)>.045 ||
+            old.holes.indices.any { !near(old.holes[it],input.holes[it]) }) return null
+        val mapping=IntArray(old.balls.size)
+        var changed=false
+        var used=0
+        for ((i,b) in old.balls.withIndex()) {
+            val j=input.balls.indexOfFirst { next ->
+                (b.id==0)==(next.id==0) && near(next.p,b.p) &&
+                    kotlin.math.abs(next.radius-b.radius)<=tolerance*.65
+            }
+            if (j<0 || used and (1 shl j)!=0) return null
+            used=used or (1 shl j)
+            mapping[i]=j
+            if (i!=j) changed=true
+        }
+        if (old.target?.let { mapping[it] }!=input.target) return null
+        if (old.white!=null && input.white!=null) {
+            fun sameRay(a:V?,b:V?)=if (a==null || b==null) a==b else (a-b).length()<.003
+            if (!near(old.white.ghost,input.white.ghost) ||
+                !sameRay(old.white.objectExit,input.white.objectExit) ||
+                !sameRay(old.white.cueExit,input.white.cueExit)) return null
+        }
+        if (!changed) return f
+        val board=f.board ?: return null
+        return f.copy(target=f.target?.let { mapping[it] },board=board.copy(
+            target=board.target?.let { mapping[it] },lines=board.lines.map { it.copy(index=mapping[it.index]) }))
+    }
+
+    fun update(d:Detection,percent:Int,previousPocket:V?,history:PullHistory?,pixels:Pixels?):PoolFocus? {
+        val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
+        if (!angle.isFinite() || d.ui.placing || percent !in 1..100 || d.balls.size !in 1..16) return null
+        val cue=d.balls.indices.singleOrNull { d.balls[it].number==0 && d.balls[it].confidence>=.74 } ?: return null
+        val direction=PoolFocus.direction(d,pixels) ?: return null
+        val holes=d.pockets+listOfNotNull(previousPocket)
+        if (d.missingBlockers || holes.size!=6 || PoolMouths.read(holes)==null || direction.end=="UNCERTAIN" ||
+            direction.end=="BALL" && direction.route==null && !d.packed && d.ui.guide?.target!=direction.target)
+            return direction
+        var next=1
+        val balls=d.balls.mapIndexed { i,b -> Ball(if (i==cue) 0 else next++,b.center,b.radius) }
+        val white=d.ui.guide?.let { g ->
+            val target=balls.getOrNull(g.target) ?: return direction
+            if (target.id==0 || direction.target!=g.target) return direction
+            FirstWhiteContact(target.id,g.centre,g.cueExit,g.objectExit)
+        }
+        val spin=d.ui.spin ?: V.ZERO
+        if (spin.length()>1.00001 || balls.any { it.radius !in .014.. .04 ||
+            it.p.x !in 0.0..2.0 || it.p.y !in 0.0..1.0 }) return direction
+        val speed=history?.previewSpeed(percent,model.k.speed)
+        val shot=Shot(angle,percent/100.0,spin)
+        val input=Input(balls,shot,holes,white,percent,speed,d.packed,d.table,direction.target)
+        reuse(input)?.let { return it }
+        val trace=PoolPhysics.play(balls,shot,model.k,holes=holes,white=white,
+            previewSpeed=speed,firstContactOnly=input.packed)
+        val opening=input.packed && trace.events.lastOrNull()?.kind==Impact.BALL
+        if (!trace.stopped && !opening) return direction
+        val result=PoolFocus.fromTrace(balls,trace,percent,speed!=null)
+        last=input
+        cached=result
+        return result
     }
 }

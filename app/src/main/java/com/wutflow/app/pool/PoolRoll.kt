@@ -20,6 +20,23 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
         val positions=ArrayDeque<PoolPhysics.Position>()
         var prediction:JSONObject?=null
         var guide:RollGuide?=null
+        var frozenEnd:V?=null
+        var refitAt=0
+
+        /** Only move the overlay. Retire a bank after observed motion
+         * reverses its normal component near the predicted cushion. */
+        fun advance(p:V,margin:Double) {
+            val g=guide ?: return
+            val prev=g.path.first()
+            val next=g.path[1]
+            val step=p-prev
+            val following=g.path.getOrNull(2)
+            val turn=following?.let { ((next-prev).unit()-(it-next).unit()).unit() }
+            val banked=turn!=null && (prev-next).length()<=step.length()+margin*2 &&
+                (step dot turn)<-margin*.2
+            val rest=g.path.drop(if (banked) 2 else 1)
+            guide=g.copy(path=listOf(p)+rest)
+        }
     }
     private val tracks=mutableMapOf<Int,Track>()
     private val issued=linkedMapOf<Int,JSONObject>()
@@ -69,17 +86,20 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
             while (ms-samples.first().ms>1100) samples.removeFirst()
             val predicted=track.prediction
             if (predicted!=null) {
-                val guide=track.guide ?: continue
+                if (track.guide==null) continue
                 val recent=samples.takeLastWhile { ms-it.ms<=450 }
                 if (recent.size>=4 && ms-recent.first().ms>=300 &&
                     recent.all { (it.p-p).length()<=maxOf(.004,2.1/height) }) {
                     predicted.put("stop_ms",ms).put("actual",p.xy())
-                        .put("error",(guide.path.last()-p).length().rounded()).put("status","MEASURED")
+                        .put("error",(requireNotNull(track.frozenEnd)-p).length().rounded()).put("status","MEASURED")
                     track.guide=null
+                    continue
                 }
-                continue
-            }
-            if (key in issued || issued.size>=16 || samples.size<8 || !samples.all { inside(it.p) }) continue
+                track.advance(p,margin)
+                if (ms-track.refitAt<120) continue
+                track.refitAt=ms
+            } else if (key in issued || issued.size>=16) continue
+            if (samples.size<8 || !samples.all { inside(it.p) }) continue
             // The expert separates cue and object physics only. A number
             // is optional metadata for legacy records, never a track key.
             val id=track.label
@@ -97,6 +117,12 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
             val tangent=expert.predict(ExpertKind.TANGENT,id,roll.speed,incidence,cushion)
             val path=PoolPhysics.rollPath(p,b.radius,roll,normal,frame.pockets,others,margin,tangent) ?: continue
             if(path.points.size<2) continue
+            // A fresh fit can move the live endpoint without improving
+            // the recorded score retrospectively.
+            if (predicted!=null) {
+                track.guide=RollGuide(track.label,b.radius,path.points,key)
+                continue
+            }
             if (id>=0 && issued.values.any { it.getInt("ball")==id }) track.unlabel()
             val row=JSONObject().put("ball",track.label).put("track",key).put("ms",ms).put("from",p.xy()).put("end",path.points.last().xy())
                 .put("samples",samples.size).put("span_ms",ms-samples.first().ms)
@@ -106,6 +132,8 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
                 .put("rail_profile",if(expert.has(ExpertKind.NORMAL,id)||expert.has(ExpertKind.TANGENT,id)) "learned-real" else if(id==0) "cue-screen-fit" else "signed-model-estimate").put("status","PENDING")
             issued[key]=row
             track.prediction=row
+            track.refitAt=ms
+            track.frozenEnd=path.points.last()
             track.guide=RollGuide(track.label,b.radius,path.points,key)
         }
         for(id in tracks.keys.toList()) if(id !in seen) tracks.remove(id)?.let { interrupt(it,"GAP") }

@@ -60,6 +60,54 @@ class PoolOcclusionTest {
         assertNull(read())
     }
 
+    @Test fun projectedTrailNeedsAThinLineAndIvoryOnBothSides() {
+        fun read()=PoolVision.crossedIvory(frame,440,240,12.0)
+        val tint=0x88f4bb
+        disk(440,240,12,ivory)
+        assertFalse(read())
+        for (x in 428..452) for (y in 238..242) frame.rgb[y*frame.w+x]=tint
+        assertTrue(read())
+        disk(440,240,12,ivory)
+        disk(440,240,6,tint)
+        assertFalse(read())
+        disk(440,240,12,0x218742)
+        disk(440,240,8,0xffffff)
+        assertFalse(read())
+        disk(440,240,12,ivory)
+        for (x in 428..452) for (y in 244..249) frame.rgb[y*frame.w+x]=tint
+        assertFalse(read())
+    }
+
+    @Test fun offCentreRingNextToStripeNeedsAnAlignedShaft() {
+        val cue=Reading(null,table.point(440.0,240.0),.0295,.35)
+        val stripe=Reading(10,table.point(443.0,208.0),.0295,.95)
+        val balls=listOf(cue,stripe)
+        fun observe()=PoolVision.coveredCue(frame,table,balls)
+        disk(443,208,12,0x243bac)
+        disk(443,208,7,0xffffff)
+        fun ring() {
+            for (dx in -16..16) for (dy in -16..16) {
+                val q=hypot(dx.toDouble(),dy.toDouble())
+                if (q in 9.0..15.0) frame.rgb[(230+dy)*frame.w+435+dx]=
+                    if (q in 11.0..13.0) 0xffffff else 0x161a20
+            }
+        }
+        disk(440,240,12,ivory)
+        ring()
+        assertNull(observe())
+        for (i in 17..140) disk(440+i/2,240+i,2,0xe9bc78)
+        val recovered=requireNotNull(observe())
+        assertEquals(0,recovered.index)
+        assertTrue((recovered.ring-table.point(435.0,230.0)).length()<.007)
+        disk(440,240,12,0x228abe)
+        ring()
+        assertNull(observe())
+        disk(440,240,12,0x2c55ac)
+        disk(440,240,8,0xffffff)
+        ring()
+        assertNull(observe())
+    }
+
     @Test fun overhangCanDropWithoutTravelAndDoesNotAcquireANumber() {
         val holes=listOf(V(-.02,-.02),V(1.0,-.038),V(2.02,-.02),
             V(-.02,1.02),V(1.0,1.038),V(2.02,1.02))
@@ -97,6 +145,15 @@ class PoolOcclusionTest {
         assertNull(BoardPlan.estimate(d,Model("1.0.2",Coefficients())))
         assertNull(PoolForecast.make(d,Model("1.0.2",Coefficients()),MeasuredLaunch(1.2,5)))
         assertEquals("BALL",PoolFocus.direction(d)?.end)
+        val preview=PoolPreview(Model("1.0.2",Coefficients()))
+        val opening=requireNotNull(preview.update(d,80,null,null,null)?.board)
+        assertTrue(opening.contactOnly)
+        assertTrue(opening.lines.single().cue)
+        assertEquals(1,opening.contacts.size)
+        val short=requireNotNull(preview.update(d,5,null,null,null)?.board)
+        assertFalse(short.contactOnly)
+        assertNull(short.target)
+        assertTrue(short.contacts.isEmpty())
         disk(682,240,10,0x228abe)
         assertNull(PoolVision.openingDisks(frame,table))
     }

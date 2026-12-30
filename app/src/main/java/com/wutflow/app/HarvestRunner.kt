@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
 import org.json.JSONObject
 import org.json.JSONArray
 
-internal enum class HarvestMode { SCAN, WHEAT_LOOP, PLANTING, SELLING }
+internal enum class HarvestMode { SCAN, WHEAT_LOOP, PLANTING, SELLING, LAYOUT_AUDIT }
 internal class HarvestRequest(val area: HarvestArea, val thai: Boolean,
                               val mode: HarvestMode, val autoHarvest:Boolean=true, val autoPlant:Boolean=true, val targetSlot:String?=null,
                               val planting: PlantingBook? = null, val record: Boolean = false, val autoSell:Boolean=false) {
@@ -55,8 +55,15 @@ internal class HarvestRunner(
     private val template=VisionBrain.farmTemplate()
     private val cameraCalibration=CameraPanCalibration()
     private val moveGuard = FarmMoveGuard()
+    private val auditModelVersion=if(request.mode==HarvestMode.LAYOUT_AUDIT)VisionBrain.activeVersion() else null
+    private val audit=if(request.mode==HarvestMode.LAYOUT_AUDIT)LayoutAudit(template,BuildConfig.VERSION_NAME,
+        auditModelVersion,cameraCalibration,
+        { frame,mask->screenScanner.observe(frame,mask,navigating=true) },
+        VisionBrain::auditScan,{view->request.trace.event("layout_audit_view",null,view)}) else null
+    private var auditReason="STOPPED"
     private data class ZoomCheck(val pinch: Pinch, val fw: Int, val fh: Int, val requested: Long,
-                                 val shop: ShopVisit.Step.Act?, val owner: ShopVisit?, val plot: PlantingVisit?)
+                                 val shop: ShopVisit.Step.Act?, val owner: ShopVisit?, val plot: PlantingVisit?,
+                                 val auditStep: LayoutAudit.Step.Zoom? = null)
     private var zoomCheck: ZoomCheck? = null
     private var sampleAfterZoom = false
     private val target=template.points.firstOrNull{it.field&&it.slot==request.targetSlot}
@@ -86,6 +93,7 @@ internal class HarvestRunner(
     private fun end(message: String) {
         if (closed) return
         request.trace.event("stop",request.plotNumber,JSONObject().put("reason",message))
+        if(auditReason=="STOPPED")auditReason=message
         close()
         stop(message)
     }
@@ -149,6 +157,23 @@ internal class HarvestRunner(
         FloatingOverlayService.restoreVisionFrame(request)
         FloatingOverlayService.restorePerformance(request)
         if(request.mode==HarvestMode.SCAN)ScanLayoutJournal.seal(journalToken)
+        audit?.let { session->
+            val report=session.finish(SystemClock.elapsedRealtime(),auditReason)
+            val saved=runCatching{LayoutAuditStore.save(context,report)}.isSuccess
+            request.focus=tr("พบจริง ","Verified ")+report.optInt("found_slots")+"/"+report.optInt("total_slots")+
+                if(saved)tr(" • ดูรายงานในหน้าผัง"," • See layout audit report") else tr(" • บันทึกรายงานไม่ได้"," • Report save failed")
+            // Small summary plus all per-slot view events already recorded
+            // on the whole-screen clip clock. Never upload without consent.
+            request.trace.event("layout_audit_finished",null,JSONObject()
+                .put("found_slots",report.optInt("found_slots")).put("total_slots",report.optInt("total_slots"))
+                .put("pans",report.optInt("pans")).put("zooms",report.optInt("zooms"))
+                .put("finished_reason",report.optString("finished_reason")).put("saved",saved))
+            val slots=report.getJSONArray("slots")
+            for(i in 0 until slots.length()){
+                val entry=slots.getJSONObject(i)
+                request.trace.event("layout_audit_slot",null,entry)
+            }
+        }
         HarvestAccess.onLost = null
         HarvestAccess.onWindowChange = null
         main.removeCallbacksAndMessages(null)
@@ -504,8 +529,9 @@ internal class HarvestRunner(
         return null
     }
 
-    private fun dispatchZoom(pinch: Pinch, fw:Int, fh:Int, shop: ShopVisit.Step.Act? = null) {
-        zoomCheck = ZoomCheck(pinch,fw,fh,SystemClock.elapsedRealtime(),shop,shopVisit,visit)
+    private fun dispatchZoom(pinch: Pinch, fw:Int, fh:Int, shop: ShopVisit.Step.Act? = null,
+                             auditStep:LayoutAudit.Step.Zoom?=null) {
+        zoomCheck = ZoomCheck(pinch,fw,fh,SystemClock.elapsedRealtime(),shop,shopVisit,visit,auditStep)
         next(0)
     }
 
@@ -565,6 +591,7 @@ internal class HarvestRunner(
                 if (!ok) end(tr("การซูมถูกยกเลิก","Zoom cancelled"))
                 else {
                     if (shop != null) check.owner?.completed(shop,System.currentTimeMillis())
+                    check.auditStep?.let{audit?.completed(it)}
                     moveGuard.afterZoom()
                     sampleAfterZoom = true
                     next(150)
@@ -573,7 +600,8 @@ internal class HarvestRunner(
         }) end(lost)
     }
 
-    private fun dispatchPan(points:List<OverlayPoint>,fw:Int,fh:Int,dw:Int,dh:Int,dismiss:Boolean=false){
+    private fun dispatchPan(points:List<OverlayPoint>,fw:Int,fh:Int,dw:Int,dh:Int,dismiss:Boolean=false,
+                            onComplete:(()->Unit)?=null){
         val path = screenPath(points,fw,fh,dw,dh)
         if (path.size != (if (dismiss) 1 else 2) || path.any { it.x !in 1 until dw || it.y !in 1 until dh })
             return end(changed)
@@ -591,6 +619,7 @@ internal class HarvestRunner(
             FloatingOverlayService.restorePerformance(request)
             if(valid()){
                 if(ok){
+                    onComplete?.invoke()
                     guide(if(dismiss)tr("ตรวจว่าเมนูปิดแล้ว","Checking picker closed") else tr("ตรวจภาพหลังลาก","Checking after drag"),fw,fh,dw,dh)
                     next(500)
                 }else end(tr("เลื่อนกล้องถูกยกเลิก","Camera drag cancelled"))
@@ -1004,6 +1033,44 @@ internal class HarvestRunner(
             }
         }
     }
+    private fun receiveAudit(bitmap:Bitmap,dw:Int,dh:Int,taken:Long) {
+        val session=audit?:run{bitmap.recycle();end("Audit unavailable");return}
+        if(VisionBrain.farmTemplate()!=template || VisionBrain.activeVersion()!=auditModelVersion){
+            bitmap.recycle();end(tr("AI หรือผังเปลี่ยน • หยุดสำรวจ","AI or layout changed; audit stopped"));return
+        }
+        val fw=bitmap.width;val fh=bitmap.height;val mask=controlsInFrame(fw,fh,dw,dh)
+        worker.execute {
+            val result=runCatching{
+                val f=checkedFrame(bitmap,mask)?:return@execute
+                session.inspect(f,mask,SystemClock.elapsedRealtime())
+            }
+            bitmap.recycle()
+            main.post {
+                if(!valid() || !HarvestAccess.foreground()){end(lost);return@post}
+                val step=result.getOrNull()?:run{end(tr("ตรวจผังไม่ได้","Audit failed"));return@post}
+                request.scanFrames++;request.scanCount=session.found
+                // Same fresh capture and camera permission gates as production;
+                // this branch can dispatch ONLY a two-point pan or pinch.
+                when(step){
+                    is LayoutAudit.Step.Finish->{
+                        auditReason=step.reason
+                        end(if(step.reason=="COMPLETE")tr("ตรวจผังเสร็จแล้ว","Layout audit complete")
+                            else tr("หยุดสำรวจเพื่อความปลอดภัย","Audit stopped safely"))
+                    }
+                    is LayoutAudit.Step.Again->{FloatingOverlayService.wheatProgress(request,step.status);next(90)}
+                    is LayoutAudit.Step.Pan->{
+                        if(SystemClock.elapsedRealtime()-taken>1100L){next(120);return@post}
+                        if(step.path.size!=2 || step.path[0]==step.path[1]){end(changed);return@post}
+                        dispatchPan(step.path,fw,fh,dw,dh,onComplete={session.completed(step);screenScanner.resetCamera()})
+                    }
+                    is LayoutAudit.Step.Zoom->{
+                        if(SystemClock.elapsedRealtime()-taken>1100L){next(120);return@post}
+                        dispatchZoom(step.pinch,fw,fh,auditStep=step)
+                    }
+                }
+            }
+        }
+    }
     fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int) {
         main.removeCallbacks(sampleExpiry)
         FloatingOverlayService.restoreVisionFrame(request)
@@ -1023,6 +1090,7 @@ internal class HarvestRunner(
         val taken=SystemClock.elapsedRealtime()
         if(request.mode==HarvestMode.SCAN)receiveScan(bitmap,displayWidth,displayHeight,taken)
         else if(zoomCheck!=null || sampleAfterZoom)verifyCamera(bitmap,displayWidth,displayHeight,taken)
+        else if(request.mode==HarvestMode.LAYOUT_AUDIT)receiveAudit(bitmap,displayWidth,displayHeight,taken)
         else if(shopVisit!=null || request.mode==HarvestMode.SELLING)receiveShop(bitmap,displayWidth,displayHeight,taken)
         else if (request.mode == HarvestMode.PLANTING) receivePlanting(bitmap, displayWidth, displayHeight, taken)
         else receiveVisibleWheat(bitmap,displayWidth,displayHeight,taken)

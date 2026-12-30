@@ -443,7 +443,7 @@ class ScreenCaptureService : Service() {
                 main.postDelayed(wgFrame,500)
             } else if (mode==CaptureMode.POOL) {
                 FloatingOverlayService.restoreAfterCapture(this)
-                main.postDelayed(poolFrame,500)
+                main.postDelayed(poolFrame,200)
             } else if (mode == CaptureMode.TEACH) beginTeaching()
             else if (mode == CaptureMode.HARVEST) {
                 val request = requireNotNull(liveRequest)
@@ -636,8 +636,8 @@ class ScreenCaptureService : Service() {
                     (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0)>=PowerManager.THERMAL_STATUS_MODERATE
                 if (observer.share) {
                     poolPending++
-                    poolDue=android.os.SystemClock.uptimeMillis()+if (warm) 150L else 80L
-                    if (poolPending<3) main.postAtTime(poolFrame,poolDue)
+                    poolDue=android.os.SystemClock.uptimeMillis()+observer.cadence.recordDelay(warm,poolPending)
+                    if (poolPending<observer.cadence.capacity) main.postAtTime(poolFrame,poolDue)
                 }
                 observer.receive(frame,stamp,blank,sourceWidth,sourceHeight) { delay ->
                     if (!cancelled && !destroyed && observer===poolObserver) {
@@ -645,7 +645,7 @@ class ScreenCaptureService : Service() {
                         else if (observer.share) {
                             // Only the transition out of backpressure needs
                             // to resume capture. Never queue two timers.
-                            if (poolPending-- == 3) main.postAtTime(poolFrame,poolDue)
+                            if (poolPending-- == observer.cadence.capacity) main.postAtTime(poolFrame,poolDue)
                         } else main.postDelayed(poolFrame,if (warm) delay*3 else delay)
                     }
                 }

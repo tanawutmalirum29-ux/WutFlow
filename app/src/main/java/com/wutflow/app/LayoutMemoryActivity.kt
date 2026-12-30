@@ -25,6 +25,8 @@ class LayoutMemoryActivity:Activity() {
     private var reviewSession=-1
     private var showReference=false
     private var showDetails=false
+    private var showAuditDetails=false
+    private var auditSaving=false
     private lateinit var body:LinearLayout
     private lateinit var status:TextView
     private fun dp(x:Int)=(resources.displayMetrics.density*x).toInt()
@@ -54,6 +56,7 @@ class LayoutMemoryActivity:Activity() {
     private fun render(){
         body.removeAllViews()
         body.addView(toolbar(tr("ผังฟาร์มมาตรฐาน","Standard farm layout"), tr("กลับ","Back")))
+        renderAudit()
         val review=ScanLayoutJournal.review()
         if(reviewSession!=review.session){reviewSession=review.session;selectedFrame=-1;showDetails=false}
         val n=review.frames.size
@@ -118,6 +121,67 @@ class LayoutMemoryActivity:Activity() {
         button(tr("ล้างข้อมูลสแกนใน RAM","Clear scan observations"),!saving && n>0){
             android.app.AlertDialog.Builder(this).setMessage(tr("ล้างข้อมูลรอบนี้หรือไม่ ไฟล์ที่ส่งออกแล้วไม่ถูกลบ","Clear this session? Exported files remain."))
                 .setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok){_,_->ScanLayoutJournal.clear();render()}.show()
+        }
+    }
+    private fun auditStatus(code:String)=when(code){
+        "FOUND"->tr("พบจริง","Verified")
+        "VISIBLE_NOT_RECOGNIZED"->tr("เห็นตำแหน่ง แต่ยังอ่านไม่ได้","In view, unrecognized")
+        "VISUAL_UNREGISTERED"->tr("พบประเภท แต่ระบุจุดไม่ได้","Type seen, slot unknown")
+        "UNLOCATED"->tr("หาตำแหน่งไม่พบ","Unlocated")
+        "SAME_VIEW"->tr("ยังไม่มีมุมใหม่","No distinct view")
+        "INTERRUPTED"->tr("หยุดก่อนยืนยัน","Interrupted")
+        else->tr("ยังไม่ได้ตรวจ","Not checked")
+    }
+    private fun renderAudit(){
+        val audit=LayoutAuditStore.read(this)?:return
+        label(tr("รายงานสำรวจผังอัตโนมัติ","Automatic layout audit"),20f)
+        val slots=audit.optJSONArray("slots")?:return
+        val twoViews=(0 until slots.length()).count{slots.getJSONObject(it).optInt("distinct_confirmed_views")>=2}
+        val names=VisionBrain.state?.reviewLive?.labels?.associate{it.id to it.name(thai)}.orEmpty()
+        label(tr("พบจริง ","Verified ")+audit.optInt("found_slots")+"/"+audit.optInt("total_slots")+
+            " • "+tr("ยืนยันสองมุม ","Two views ")+twoViews+
+            " • "+tr("ลาก ","Pans ")+audit.optInt("pans")+" • "+tr("ซูม ","Zooms ")+audit.optInt("zooms"),14f)
+        label(tr("AI ","AI ")+audit.optString("ai_version")+" • "+tr("ผัง ","Layout ")+audit.optString("layout_version")+
+            " • "+(if(audit.optString("finished_reason")=="COMPLETE")tr("ตรวจจบรอบ","Complete") else tr("หยุดก่อนจบ","Stopped early")),13f)
+        label(tr("คะแนนเป็นความคล้ายจากภาพ ไม่ใช่เปอร์เซ็นต์ความแม่นยำ • ไม่พบไม่ได้แปลว่าไม่มีอยู่จริง",
+            "Similarity is not accuracy; an unmatched item is not necessarily absent."),12f)
+        button(if(showAuditDetails)tr("ซ่อนรายละเอียด","Hide details") else tr("ดูผลทุกจุดและทุกมุม","View each slot and view")){
+            showAuditDetails=!showAuditDetails;render()
+        }
+        if(showAuditDetails)for(i in 0 until slots.length()){
+            val s=slots.getJSONObject(i)
+            label(s.optString("name")+" • "+if(s.optBoolean("found"))tr("พบจริง","Verified") else tr("ยังไม่ยืนยัน","Unconfirmed"),15f)
+            val views=s.optJSONArray("views")?:continue
+            for(j in 0 until views.length()){
+                val v=views.getJSONObject(j);val pose=v.optJSONObject("pose");val score=v.optDouble("visual_similarity",Double.NaN)
+                val ms=v.optLong("elapsed_ms");val time="%02d:%02d".format(ms/60000,ms/1000%60)
+                val scale=pose?.optDouble("scale_px_per_layout_unit")?.takeIf{it.isFinite()}
+                val tiles=v.optJSONArray("tiles")
+                val guess=v.optString("model_top_id","")
+                val guessScore=v.optDouble("model_top_similarity",Double.NaN)
+                val guessText=if(guess.isNotBlank() && guess!="null" && guessScore.isFinite())
+                    " • "+tr("โมเดลทาย ","Model top ")+(names[guess]?:guess)+" "+String.format(java.util.Locale.US,"%.3f",guessScore)
+                    else ""
+                label(time+" • "+(if(v.optString("pass")=="DETAIL")tr("มุมที่ 2","View 2")else tr("มุมแรก","View 1"))+
+                    " • "+auditStatus(v.optString("status"))+
+                    (if(score.isFinite())" • "+String.format(java.util.Locale.US,"%.3f",score) else "")+
+                    (scale?.let{" • "+tr("สเกล ","Scale ")+it.toInt()+"px"}?:"")+
+                    (if(tiles!=null&&tiles.length()>0)" • "+tiles.length()+tr(" ช่อง"," cells")else "")+guessText,12f)
+            }
+        }
+        button(tr("ส่งออกรายงานสำรวจ JSON","Export audit JSON"),!auditSaving){
+            auditSaving=true;render()
+            val payload=audit.toString(2);val app=applicationContext
+            Thread{
+                val result=runCatching{ScanExportStore.save(app,payload,session=-1,audit=true)}
+                runOnUiThread{
+                    auditSaving=false
+                    if(isFinishing||isDestroyed)return@runOnUiThread
+                    render()
+                    result.onSuccess{saved->android.widget.Toast.makeText(this,savedText(saved),android.widget.Toast.LENGTH_LONG).show();share(saved)}
+                        .onFailure{android.widget.Toast.makeText(this,tr("บันทึกรายงานไม่ได้","Could not save report"),android.widget.Toast.LENGTH_LONG).show()}
+                }
+            }.start()
         }
     }
     private fun savedText(saved:SavedScanExport)=tr("บันทึกไฟล์แล้ว: ","Saved file: ")+saved.name+
