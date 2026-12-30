@@ -72,7 +72,17 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
     }
 
     fun saveScreen(record:JSONObject) {
-        add(record,"เต็มจอ WP • ${record.getJSONArray("frames").length()} เฟรม • รอตรวจ",true)
+        val frames=record.getJSONArray("frames")
+        val diagnostics=record.optJSONArray("diagnostics")
+        val missing=(0 until frames.length()).count { frames.getJSONArray(it).isNull(1) }
+        val partial=if (diagnostics==null) 0 else (0 until diagnostics.length()).count {
+            !frames.getJSONArray(it).isNull(1) && diagnostics.getJSONArray(it).getString(0)!="OK"
+        }
+        val summary="เต็มจอ WP • ${frames.length()} เฟรม • อ่านบางส่วน $partial • อ่านไม่ได้ $missing"
+        transaction {
+            add(record,summary,true)
+            write("last-screen",JSONObject().put("summary",summary))
+        }
     }
 
     fun experiment(learn: Boolean,share:Boolean=false): Pair<Experiment,JSONObject> {
@@ -209,7 +219,8 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             val elapsed=it.optLong("wait_ms",(System.currentTimeMillis()-it.getLong("at")).coerceAtLeast(0))
             "\nชุดล่าสุด • สร้าง MP4 ${it.getLong("encode_ms")} ms • ส่ง ${it.getLong("send_ms")} ms • รอใบรับ ${elapsed/1000} วิ"
         }.orEmpty()
-        return "ในเครื่อง ${count("local")} • รอส่ง $waiting\nเซิร์ฟเวอร์รับแล้ว $pending • ถึง GitHub แล้ว ${count("stored")}"+current+times
+        val capture=read("last-screen")?.let { "\nคลิปล่าสุด • "+it.getString("summary") }.orEmpty()
+        return "ในเครื่อง ${count("local")} • รอส่ง $waiting\nเซิร์ฟเวอร์รับแล้ว $pending • ถึง GitHub แล้ว ${count("stored")}"+current+times+capture
     }
 
     fun receipts()=readableDatabase.rawQuery("SELECT value FROM state WHERE name LIKE 'receipt-%' ORDER BY rowid",null).use {

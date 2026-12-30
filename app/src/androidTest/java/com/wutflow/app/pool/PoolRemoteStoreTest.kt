@@ -53,6 +53,9 @@ class PoolRemoteStoreTest {
                     try {
                         assertFalse(data.getBoolean("usable"))
                         assertEquals(10,data.getJSONArray("frames").length())
+                        assertEquals(10,data.getJSONArray("diagnostics").length())
+                        assertTrue(data.getJSONArray("frames").getJSONArray(0).isNull(1))
+                        assertEquals("BOUNDS",data.getJSONArray("diagnostics").getJSONArray(0).getString(0))
                         assertEquals(720L,data.getJSONArray("frames").getJSONArray(9).getLong(0))
                         assertTrue(PoolReplay.duration(movie)>=720)
                         assertArrayEquals(bytes,store.nextBatch())

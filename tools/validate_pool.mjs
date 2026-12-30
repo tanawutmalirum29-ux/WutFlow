@@ -20,7 +20,7 @@ function optional(o,names,min,max) {
 }
 function point(p) { numbers(p,2,-.12,1.12); }
 function observed(o) {
-  fields(o,'table holes balls confidence','cue_deg aim_deg contact power spin meter pull');
+  fields(o,'table holes balls confidence','cue_deg aim_deg contact power spin meter pull tray group_left group_right');
   numbers(o.table,4);
   array(o.holes,4,6).forEach(point);
   array(o.balls,0,16).forEach(b=>{
@@ -29,6 +29,8 @@ function observed(o) {
   num(o.confidence);
   optional(o,'cue_deg aim_deg',0,360);
   optional(o,'power pull',0,1);
+  if ('tray' in o) int(o.tray,0,15);
+  for (const key of ['group_left','group_right']) if (key in o) int(o[key],0,7);
   if (Object.hasOwn(o,'contact')) point(o.contact);
   if (Object.hasOwn(o,'spin')) numbers(o.spin,2,-1,1);
   if (Object.hasOwn(o,'meter')) numbers(o.meter,4);
@@ -84,11 +86,26 @@ function report(r) {
 function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
-    fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable');
+    fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
+           'diagnostics session_id part');
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
     let t=-1;
     check(Array.isArray(o.frames) && o.frames.length>0);
+    if ('diagnostics' in o || 'part' in o || 'session_id' in o) {
+      check(typeof o.session_id==='string' && uuid.test(o.session_id));
+      int(o.part,0,2147483647);
+      const issues=new Set(['OK','BLANK','SIZE','CLOTH','BOUNDS','SHAPE','POCKETS','CLUTTER',
+                            'NO_BALLS','IDENTITY','CUE','COUNT','DETECTOR']);
+      array(o.diagnostics,o.frames.length).forEach((row,i)=>{
+        const [reason,mask,candidates,box]=array(row,4);
+        check(issues.has(reason));
+        if (o.frames[i][1]===null) check(reason!=='OK');
+        int(mask,0,63);
+        int(candidates,0,4096*4096);
+        if (box!==null) array(box,4).forEach((v,j)=>int(v,0,o.resolution[j%2]));
+      });
+    }
     for (const frame of o.frames) {
       const [ms,d]=array(frame,2);
       int(ms,t+1,Number.MAX_SAFE_INTEGER);
@@ -112,7 +129,11 @@ function record(o) {
     if ('forecast' in o) {
       check('stroke' in o && o.stroke.pull>=.035);
       const f=o.forecast;
-      fields(f,'angle_deg speed samples lead_ms end potted first_rail','drag');
+      fields(f,'angle_deg speed samples lead_ms end potted first_rail','drag previous_pocket');
+      if ('previous_pocket' in f) {
+        check(o.observations.holes.length===5 && o.failed_cases==='uncertain');
+        point(f.previous_pocket);
+      }
       int(f.samples,3,2147483647); int(f.lead_ms,1,350);
       num(f.angle_deg,0,360); num(f.speed,0,10); optional(f,'drag',0,10);
       check(f.angle_deg===(o.observations.aim_deg ?? o.observations.cue_deg));

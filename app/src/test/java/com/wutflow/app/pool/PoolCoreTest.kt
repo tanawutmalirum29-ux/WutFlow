@@ -49,6 +49,24 @@ class PoolCoreTest {
         assertNull(PoolVision.detect(Pixels(640,320,IntArray(640*320) { 0x169c88 })))
     }
 
+    @Test fun groupIconsDoNotCountAsBallsAndAPreviousMouthNeverBecomesVisible() {
+        val balls=(0 until 15).map { Reading(it,V(.10+it*.11,.5),.03,.95) }
+        val d=Detection(Bounds(40,100,840,500),PoolPhysics.pockets,balls,Indicators(),PoolSurround(1,6,7))
+        assertTrue(d.ready)
+        assertEquals(15,d.balls.size)
+        assertFalse(d.copy(surround=PoolSurround(0,6,7)).ready)
+        val history=PocketHistory()
+        val occluded=d.copy(pockets=d.pockets.dropLast(1))
+        history.observe(d,100)
+        assertNull(history.observe(occluded,150))
+        history.observe(d,200)
+        history.observe(d,250)
+        assertEquals(d.pockets.last(),history.observe(occluded,320))
+        assertEquals(5,occluded.pockets.size)
+        assertFalse(occluded.ready)
+        assertNull(history.observe(occluded,1800))
+    }
+
     @Test fun compactSmallDisksAreNotDoubleCounted() {
         val balls=listOf(Ball(0,V(.42,.45)),Ball(8,V(.74,.44)),Ball(3,V(1.22,.7)),Ball(1,V(1.46,.23)))
         for (h in listOf(112,128,160)) {

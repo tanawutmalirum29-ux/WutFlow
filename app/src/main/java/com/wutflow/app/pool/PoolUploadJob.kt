@@ -14,6 +14,7 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** Receipt polling never occupies the upload job's backoff slot. */
 class PoolUploadJob : JobService() {
@@ -31,6 +32,8 @@ class PoolUploadJob : JobService() {
         jobs.put(params.jobId,task)?.stop()
         task.work=worker.submit {
             var checkAgain=false
+            val requests=if (params.jobId==POLL) receiptRequests else uploadRequests
+            var seen=requests.get()
             val result=runCatching {
                 PoolStore(applicationContext).use { db ->
                     val inbox=VideoInbox(applicationContext)
@@ -53,6 +56,7 @@ class PoolUploadJob : JobService() {
                             failure?.let { throw it }
                         } else {
                             while (!task.cancel.get()) {
+                                seen=requests.get()
                                 val bytes=db.nextBatch() ?: break
                                 send(db,inbox,bytes,task.cancel)
                             }
@@ -75,7 +79,10 @@ class PoolUploadJob : JobService() {
                 if (jobs[params.jobId]===task) {
                     jobs.remove(params.jobId)
                     jobFinished(params,result.isFailure)
-                    if (checkAgain && result.isSuccess) schedule(applicationContext,true,true)
+                    // Enqueuing between the final SELECT and jobFinished
+                    // used to see a running job and leave the last clip idle.
+                    if (result.isSuccess && (checkAgain || seen!=requests.get()))
+                        schedule(applicationContext,params.jobId==POLL,true)
                 }
             }
         }
@@ -118,12 +125,17 @@ class PoolUploadJob : JobService() {
         super.onDestroy()
     }
     companion object {
+        private val uploadRequests=AtomicLong()
+        private val receiptRequests=AtomicLong()
         private const val JOB=8118
         private const val POLL=8119
         fun schedule(context:Context,poll:Boolean=false,replace:Boolean=false) {
             val scheduler=requireNotNull(context.getSystemService(JobScheduler::class.java))
             val id=if (poll) POLL else JOB
-            if (!replace && scheduler.getPendingJob(id)!=null) return
+            if (!replace) {
+                (if (poll) receiptRequests else uploadRequests).incrementAndGet()
+                if (scheduler.getPendingJob(id)!=null) return
+            }
             val info=JobInfo.Builder(id,ComponentName(context,PoolUploadJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setBackoffCriteria(30_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL)

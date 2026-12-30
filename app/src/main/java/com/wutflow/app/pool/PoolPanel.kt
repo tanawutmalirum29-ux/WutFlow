@@ -45,26 +45,43 @@ internal class PoolObserver(
         private set
     var failure:String?=null
         private set
-    private var misses=0
+    private var captured=0L
+    private var unreadable=0L
+    private var partial=0L
 
-    fun receive(frame: Bitmap,stamp: Long,next: (Long)->Unit) {
+    fun receive(frame: Bitmap,stamp: Long,blank:Boolean=false,next: (Long)->Unit) {
+        // Already handed-off samples must drain before the close task.
+        if (closed) { frame.recycle(); return }
         GameSession.poolWorker.execute {
             val result=runCatching {
-                if (closed) { frame.recycle(); return@execute }
                 val w=frame.width
                 val h=frame.height
                 val pixels=IntArray(w*h)
                 frame.getPixels(pixels,0,w,0,0,w,h)
-                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model()) { history }.also { tracker=it }
                 val image=Pixels(w,h,pixels)
                 val wall=System.currentTimeMillis()
-                val item=t.feed(image,stamp,wall)
-                if (item!=null) save(item)
-                val d=t.latest
-                clips?.append(image,stamp,wall,d)
+                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model()) { history }.also { tracker=it }
+                var item:JSONObject?=null
+                val audit=try {
+                    item=t.feed(image,stamp,wall)
+                    t.audit
+                } catch (e:Exception) {
+                    // The clip belongs to the capture session, even when
+                    // vision throws. Discard the interrupted tracking state.
+                    tracker=null
+                    FrameAudit().apply { issue=FrameIssue.DETECTOR }
+                }
+                val d=if (blank || tracker==null) null else t.latest
+                val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
+                clips?.append(image,stamp,wall,d,evidence)
+                captured++
+                if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
+                item?.let(::save)
                 val stats=history ?: store.pulls().also { history=it }
                 val estimate=d?.ui?.pull?.let { stats.estimate(it) }
-                Triple(d,listOfNotNull(t.status,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),t.moving)
+                val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable" else null
+                val detail=if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
+                Triple(d,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),t.moving)
             }
             frame.recycle()
             main.post {
@@ -72,11 +89,10 @@ internal class PoolObserver(
                 result.fold({ (d,status,moving) ->
                     observationStatus=status
                     update(d,status)
-                    misses=if (d==null) misses+1 else 0
                     next(when {
-                        misses>=25 -> -1L
-                        moving || d?.ui?.meter!=null -> 35L
-                        d?.ready!=true -> 175L
+                        d==null -> 200L
+                        moving || d.ui.meter!=null -> 35L
+                        !d.ready -> 175L
                         // Allow for compositor refresh and detection inside the
                         // 500 ms continuity window even on a still table.
                         else -> 120L
@@ -85,6 +101,15 @@ internal class PoolObserver(
                     failure="อ่านหรือบันทึกภาพไม่ได้ • ตรวจพื้นที่ว่างและตัวเข้ารหัส"
                     next(-1L)
                 })
+            }
+        }
+    }
+
+    fun flush() {
+        if (!share || closed) return
+        GameSession.poolWorker.execute {
+            runCatching { clips?.close() }.onFailure {
+                runCatching { store.transfer("ปิดคลิปไม่สำเร็จ • ตรวจพื้นที่ว่างและตัวเข้ารหัส",-1) }
             }
         }
     }
@@ -172,6 +197,7 @@ internal class PoolPanel(
     private var transferLabel:TextView?=null
     private var compact="กำลังรอโต๊ะ"
     private var origin=""
+    private var lastIssue=""
     private val poll=object:Runnable {
         override fun run() {
             if (closed || transferLabel==null) return
@@ -331,6 +357,7 @@ internal class PoolPanel(
             detection=e.detection
             report=r
             origin="สนามฝึก"
+            lastIssue=""
             val stage=r.getInt("stage")
             message("ฝึก #${r.getInt("total")} • ถัดไป $stage/10 ${PoolCourse.lessons[stage-1]}\n"+
                 "Δ ${e.errors.final.rounded()} • ${if (share) "ส่งทุกครั้ง" else "ในเครื่อง"}")
@@ -348,14 +375,24 @@ internal class PoolPanel(
         detection=null
         page=Page.HOME
         origin="ภาพหน้าจอล่าสุด"
-        compact=if (share) "● ส่งทั้งจอ • รอโต๊ะ" else "WP • รอโต๊ะ"
+        lastIssue=""
+        val mode=if (share) "● ส่งทั้งจอ" else "ในเครื่อง"
+        compact="$mode • รอโต๊ะ"
         observer=PoolObserver(context.applicationContext,store,share) { d,text ->
-            if (d!=null) detection=d
+            if (d!=null) {
+                detection=d
+                origin="ภาพหน้าจอล่าสุด"
+                lastIssue=""
+            } else {
+                origin="ภาพก่อนหน้าที่อ่านได้"
+                lastIssue=text.substringBefore("\n")
+            }
             val pull=d?.ui?.pull?.let { " • ดึง ${(it*100).toInt()}%" }.orEmpty()
-            val counts=if (d==null) "รอโต๊ะ" else "ลูก ${d.balls.size}/16 • หลุม ${d.pockets.size}/6"
-            val line=(if (share) "● ส่งทั้งจอ" else "WP")+pull+" • "+counts
+            val tray=d?.surround?.tray?.let { " ราง $it" }.orEmpty()
+            val counts=if (d==null) "กำลังหาโต๊ะ" else "บนโต๊ะ ${d.balls.size}$tray • หลุม ${d.pockets.size}/6"
+            val line="$mode • $counts$pull"
             if (compact!=line) { compact=line; monitor?.text=line }
-            message(counts+pull+"\n"+text)
+            message(line+"\n"+text)
         }
         message("รอสิทธิ์อ่านหน้าจอ")
         requestCapture()
@@ -386,6 +423,7 @@ internal class PoolPanel(
     }
 
     fun body(): LinearLayout {
+        observer?.flush()
         val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
         fun add(view: View,height: Int=-2) {
             body.addView(view,LinearLayout.LayoutParams(-1,height).apply {
@@ -415,10 +453,10 @@ internal class PoolPanel(
                 action("ตั้งค่า") { show(Page.MODEL) }
             }
             Page.CONSENT -> {
-                note("อ่านทั้งจอ • ไม้ซ้าย ลูกขาว หลุม แนวเล็ง และสปิน\nเปิดเกมก่อนเริ่ม ย่อแผงเพื่ออ่านภาพ ขยายเพื่อพัก")
-                action("สังเกตในเครื่อง") { observe(false) }
-                note("ส่งทั้งหมดจะบันทึกภาพเต็มจอแบบไม่มีเสียง รวมสิ่งที่เห็น เช่น การแจ้งเตือน และส่ง MP4 กับ JSON ทุกช่วงไปคลังส่วนตัว WutFlow-Learning ของผู้พัฒนา เฉพาะเซสชันนี้")
+                note("ส่งทั้งจอแบบไม่มีเสียง รวมภาพที่อ่านไม่ได้และการแจ้งเตือน พร้อม JSON ไป GitHub ส่วนตัว WutFlow-Learning ของผู้พัฒนา เฉพาะครั้งนี้")
                 action("เริ่มและส่งทั้งหมด",accent=true) { observe(true) }
+                action("สังเกตในเครื่อง") { observe(false) }
+                note("ในเครื่องจะไม่ส่งคลิป • ย่อแผงเพื่ออ่าน ขยายเพื่อพัก หยุดก่อนออกจากเกม")
             }
             Page.PRACTICE -> {
                 fun start(share:Boolean) {
@@ -447,9 +485,16 @@ internal class PoolPanel(
             }
             Page.DETECTION -> {
                 val d=detection
+                if (lastIssue.isNotEmpty()) note(lastIssue)
                 if (d==null) note("ยังไม่มีภาพโต๊ะที่ตรวจได้")
                 else {
-                    note("$origin • ${d.table.w} × ${d.table.h} px\nลูก ${d.balls.size}/16 • ระบุได้ ${d.known.size} • หลุม ${d.pockets.size}/6")
+                    note("$origin • ${d.table.w} × ${d.table.h} px\nบนโต๊ะ ${d.balls.size} ลูก • ระบุได้ ${d.known.size} • หลุม ${d.pockets.size}/6")
+                    if (origin!="สนามฝึก") {
+                        val s=d.surround
+                        note("รางขวา ${s.tray ?: "–"} • ไอคอนบนซ้าย ${s.leftGroup ?: "–"} ขวา ${s.rightGroup ?: "–"}\n"+
+                            "ไอคอนกลุ่มไม่นับเพิ่ม • – ยังอ่านไม่ได้")
+                        if (d.countConflict) note("จำนวนลูกยังไม่สอดคล้องกัน • รอตรวจจากภาพถัดไป")
+                    }
                     diagram(d.balls.map { Ball(it.number ?: -1,it.center,it.radius) },d.pockets)
                     val u=d.ui
                     note("คะแนนต่ำสุด ${(d.confidence*100).toInt()}% • ? ยังระบุไม่ได้\n"+

@@ -131,6 +131,22 @@ class PoolTrainingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(trace(row))
 
+    def test_all_misses_still_form_a_complete_private_screen_record(self):
+        item = dict(id=str(uuid.uuid4()), source='screen', time_ms=1200, app_version='0.14.2',
+                    resolution=[1024,576], model_versions=pool.BASELINE, encode_ms=105,
+                    frames=[[0,None],[100,None],[200,None]], usable=False, failed_cases='uncertain',
+                    session_id=str(uuid.uuid4()), part=0,
+                    diagnostics=[['BLANK',0,0,None],['BOUNDS',0,0,None],['POCKETS',3,0,[100,100,900,500]]])
+        capture=trace(item)
+        capture['events'][0]['type']='pool_screen'
+        (self.folder/'1.json').write_text(json.dumps(capture))
+        report=pool.process(self.folder,self.out,pool.BASELINE,'1.1.0')
+        self.assertEqual((3,3,0), (report['screen_frames'],report['unreadable_frames'],report['usable']))
+        self.assertEqual({'BLANK':1,'BOUNDS':1,'POCKETS':1},report['frame_issues'])
+        item['diagnostics'].pop()
+        with self.assertRaises(ValueError):
+            check(capture)
+
     def test_pre_shot_prediction_is_separate_from_observations_and_learning(self):
         row = observation()
         row['observations'].update(pull=.5, aim_deg=18)
