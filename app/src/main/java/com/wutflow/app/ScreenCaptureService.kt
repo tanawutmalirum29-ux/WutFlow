@@ -38,6 +38,7 @@ class CaptureConsentActivity : Activity() {
         private const val REQUEST = 418
         const val EXTRA_FROM_OVERLAY = "wutflow.capture.fromOverlay"
         const val EXTRA_TEACH = "wutflow.capture.teach"
+        const val EXTRA_GARDENS = "wutflow.capture.gardens"
         const val EXTRA_POOL = "wutflow.capture.pool"
         const val EXTRA_HARVEST = "wutflow.capture.harvest"
         const val EXTRA_DEBUG_CAPTURE = "wutflow.capture.debug"
@@ -78,6 +79,8 @@ class CaptureConsentActivity : Activity() {
         val live = intent.getBooleanExtra(EXTRA_HARVEST,false)
         val teaching = intent.getBooleanExtra(EXTRA_TEACH,false)
         val pool=intent.getBooleanExtra(EXTRA_POOL,false)
+        val gardens=intent.getBooleanExtra(EXTRA_GARDENS,false)
+        if(gardens && (pool || debug || teaching || live || !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) || FloatingOverlayService.wgRuntime()==null || ScreenCaptureService.active)){closeConsent();return}
         if (pool && (debug || teaching || live || !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) ||
                 FloatingOverlayService.poolObserver()==null || ScreenCaptureService.active)) {
             closeConsent()
@@ -99,13 +102,14 @@ class CaptureConsentActivity : Activity() {
             return
         }
         val mode = when {
+            gardens -> CaptureMode.GARDENS
             pool -> CaptureMode.POOL
             teaching -> CaptureMode.TEACH
             live -> CaptureMode.HARVEST
             debug -> CaptureMode.DEBUG
             else -> CaptureMode.NORMAL
         }
-        if (!live && !pool && ScreenCaptureService.requestShot(this,mode)) {
+        if (!live && !pool && !gardens && ScreenCaptureService.requestShot(this,mode)) {
             closeConsent()
             return
         }
@@ -184,7 +188,7 @@ class ScreenCaptureService : Service() {
         @Volatile private var sessionReady = false
         val active: Boolean get() = sessionReady
         fun requestShot(context: Context, mode: CaptureMode = CaptureMode.NORMAL): Boolean {
-            if (!sessionReady || mode == CaptureMode.HARVEST || mode == CaptureMode.POOL) return false
+            if (!sessionReady || mode == CaptureMode.HARVEST || mode == CaptureMode.POOL || mode == CaptureMode.GARDENS) return false
             if (mode == CaptureMode.TEACH && FloatingOverlayService.liveTeacher() == null) return false
             val token = lease.reserve(mode)
             if (token == null) {
@@ -233,6 +237,22 @@ class ScreenCaptureService : Service() {
     private var leaseToken = 0L
     private var captureMode = CaptureMode.NORMAL
     private var runner: HarvestRunner? = null
+    private var wgOwner:com.wutflow.app.gardens.WgRuntime?=null
+    private var wgCaptureEpoch=0L
+    private val wgTimeout=Runnable { if(!received && !cancelled) fail("WG • ไม่พบภาพใหม่") }
+    private val wgFrame=object:Runnable {
+        override fun run() {
+            if(cancelled || destroyed)return
+            val owner=wgOwner
+            if(owner==null || owner!==FloatingOverlayService.wgRuntime()){fail("WG หยุดแล้ว");return}
+            if(!owner.captureReady()){main.postDelayed(this,300);return}
+            received=false
+            blankFrames=0
+            wgCaptureEpoch=HarvestAccess.wgGeneration()
+            main.postDelayed(wgTimeout,3500)
+            beginFrame()
+        }
+    }
     private var poolObserver: com.wutflow.app.pool.PoolObserver?=null
     // Shared WP capture runs on the projection clock, not the detector's
     // retry policy. Bound outstanding bitmaps even on a slow encoder.
@@ -343,6 +363,10 @@ class ScreenCaptureService : Service() {
         }
         leaseToken = token
         captureMode = mode
+        if (mode==CaptureMode.GARDENS) {
+            wgOwner=FloatingOverlayService.wgRuntime()
+            if(wgOwner==null){fail("WG หยุดแล้ว");return START_NOT_STICKY}
+        }
         if (mode==CaptureMode.POOL) {
             poolObserver=FloatingOverlayService.poolObserver()
             if (poolObserver==null) {
@@ -408,7 +432,10 @@ class ScreenCaptureService : Service() {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,null,null)
             check(display != null)
             sessionReady = true
-            if (mode==CaptureMode.POOL) {
+            if(mode==CaptureMode.GARDENS) {
+                FloatingOverlayService.restoreAfterCapture(this)
+                main.postDelayed(wgFrame,500)
+            } else if (mode==CaptureMode.POOL) {
                 FloatingOverlayService.restoreAfterCapture(this)
                 main.postDelayed(poolFrame,500)
             } else if (mode == CaptureMode.TEACH) beginTeaching()
@@ -487,7 +514,7 @@ class ScreenCaptureService : Service() {
         sourceHeight = d.heightPixels
         val limit = when (captureMode) {
             CaptureMode.HARVEST -> if(liveRequest?.mode==HarvestMode.SCAN)640.0 else 1024.0
-            CaptureMode.POOL, CaptureMode.TEACH -> 1024.0
+            CaptureMode.POOL, CaptureMode.TEACH, CaptureMode.GARDENS -> 1024.0
             else -> 2560.0
         }
         val ratio = min(1.0,limit/max(d.widthPixels,d.heightPixels))
@@ -532,7 +559,7 @@ class ScreenCaptureService : Service() {
         var readFailed = false
         var blank=false
         try {
-            if ((captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH || captureMode==CaptureMode.POOL) && image.timestamp > 0) {
+            if ((captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH || captureMode==CaptureMode.POOL || captureMode==CaptureMode.GARDENS) && image.timestamp > 0) {
                 if (image.timestamp <= lastLiveStamp) return
                 lastLiveStamp = image.timestamp
             }
@@ -566,6 +593,15 @@ class ScreenCaptureService : Service() {
         if(cancelled) { frame.recycle(); return }
         received = true
         if (captureMode!=CaptureMode.POOL) detachReader()
+        if(captureMode==CaptureMode.GARDENS) {
+            main.removeCallbacks(wgTimeout)
+            val owner=wgOwner
+            if(owner==null || owner!==FloatingOverlayService.wgRuntime()){frame.recycle();fail("WG หยุดแล้ว")}
+            else owner.receive(frame,lastLiveStamp/1_000_000,sourceWidth,sourceHeight,wgCaptureEpoch) {
+                if(!cancelled && !destroyed && owner===wgOwner)main.postDelayed(wgFrame,300)
+            }
+            return
+        }
         if (captureMode==CaptureMode.POOL) {
             main.removeCallbacks(poolRefresh)
             main.removeCallbacks(poolTimeout)
@@ -704,6 +740,7 @@ class ScreenCaptureService : Service() {
         val notification = Notification.Builder(this,CHANNEL)
             .setContentTitle("WutFlow • Screen Capture")
             .setContentText(when (captureMode) {
+                CaptureMode.GARDENS -> "WG • อ่านภาพในเครื่อง • แตะหยุดเพื่อปิด"
                 CaptureMode.POOL -> if (poolObserver?.share==true) "WP • บันทึกและส่งทั้งจอ • แตะหยุดเพื่อปิด"
                     else "WP • อ่านทั้งจอในเครื่อง • แตะหยุดเพื่อปิด"
                 CaptureMode.TEACH -> "สอน AI สด • อ่านหน้าจอเมื่อสั่งให้ทาย"
@@ -725,7 +762,7 @@ class ScreenCaptureService : Service() {
     }
     private fun shotFailed(message: String) {
         if(cancelled || leaseToken == 0L || writing) return
-        if (captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH || captureMode==CaptureMode.POOL) { fail(message); return }
+        if (captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH || captureMode==CaptureMode.POOL || captureMode==CaptureMode.GARDENS) { fail(message); return }
         CaptureStore.setStatus(this,message)
         Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
         finishShot()
@@ -766,6 +803,10 @@ class ScreenCaptureService : Service() {
         releaseProjection()
         if (lease.releaseActive(leaseToken)) FloatingOverlayService.restoreAfterCapture(this)
         leaseToken = 0L
+        main.removeCallbacks(wgFrame)
+        main.removeCallbacks(wgTimeout)
+        wgOwner?.let { FloatingOverlayService.wgEnded(it,endStatus) }
+        wgOwner=null
         main.removeCallbacks(poolFrame)
         main.removeCallbacks(poolTimeout)
         main.removeCallbacks(poolRefresh)
