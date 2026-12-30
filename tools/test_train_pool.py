@@ -93,6 +93,44 @@ class PoolTrainingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             pool.process(self.folder, self.out, pool.BASELINE, '1.3.0')
 
+    def test_unverified_or_failed_even_if_legacy_client_marked_usable(self):
+        rows = [simulator(i) for i in range(10)]
+        rows[0]['passed'] = False
+        rows[1]['failed_cases'] = 'events'
+        rows[2]['hits'] = 0
+        rows[3]['observations']['balls'][0][-1] = .3
+        rows[4]['errors']['impacts'] = 1
+        rows[5]['observations']['holes'].pop()
+        rows[6]['trajectories'][0]['actual_results']['stopped'] = False
+        rows[7]['failed_cases'] = 'uncertain'
+        rows[8]['usable'] = False
+        rows[9]['observations'] = None
+        self.assertFalse(any(pool.eligible(row) for row in rows))
+        self.assertFalse(pool.fit(rows, pool.BASELINE, '1.2.0')[1]['passed'])
+
+    def test_screen_timeline_and_pull_remain_diagnostics(self):
+        row = observation()
+        row['observations']['pull'] = .42
+        row['stroke'] = dict(pull=.42, samples=4)
+        item = dict(id=str(uuid.uuid4()), source='screen', time_ms=1200, app_version='0.14.0',
+                    resolution=[1024, 576], model_versions=pool.BASELINE, encode_ms=115,
+                    frames=[[0, None], [92, row['observations']]], usable=False, failed_cases='uncertain')
+        capture = trace(item)
+        with self.assertRaises(ValueError):
+            check(capture)
+        capture['events'][0]['type'] = 'pool_screen'
+        (self.folder/'1.json').write_text(json.dumps(capture))
+        (self.folder/'2.json').write_text(json.dumps(trace(row)))
+        r = pool.process(self.folder, self.out, pool.BASELINE, '1.2.0')
+        self.assertEqual((1, 1, 0), (r['screen_segments'], r['measured_pulls'], r['usable']))
+        self.assertFalse(r['comparison']['passed'])
+        item['usable'] = True
+        with self.assertRaises(ValueError):
+            check(capture)
+        row['stroke']['speed'] = .53
+        with self.assertRaises(ValueError):
+            check(trace(row))
+
     def test_conflicting_uuid_stops_before_export(self):
         row = observation()
         for i in range(2):

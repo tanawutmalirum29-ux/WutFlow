@@ -48,7 +48,7 @@ internal object PoolData {
                     it.radius.rounded(),it.confidence.rounded()))
             })).put("confidence",d.confidence.rounded())
             .put("cue_deg",ui.cueAngle).put("aim_deg",ui.aimAngle).put("contact",ui.contact?.xy())
-            .put("power",ui.power?.rounded()).put("spin",ui.spin?.vector())
+            .put("pull",ui.pull?.rounded()).put("power",ui.power?.rounded()).put("spin",ui.spin?.vector())
             .put("meter",ui.meter?.let { m ->
                 JSONArray(listOf(m.l.toDouble()/w,m.t.toDouble()/h,m.r.toDouble()/w,m.b.toDouble()/h).map { it.rounded() })
             })
@@ -93,7 +93,7 @@ internal object PoolData {
                 .put("rail_deg",error.rail?.rounded()).put("final",error.final.rounded())
                 .put("speed",error.speed.rounded()).put("distance",error.distance.rounded())
                 .put("impacts",error.collisions).put("pockets",error.pockets))
-            .put("usable",valid).put("passed",ok)
+            .put("usable",valid && ok && error.collisions==0 && error.pockets==0).put("passed",ok)
             .put("failed_cases",when {
                 !valid -> "uncertain"
                 !ok -> "lesson"
@@ -108,7 +108,8 @@ internal object PoolData {
         val events=JSONArray()
         records.forEachIndexed { i,item ->
             events.put(JSONObject().put("t_ms",i*REPLAY_MS).put("plot",JSONObject.NULL)
-                .put("type","pool_replay").put("data",item))
+                .put("type",if (item.getString("source")=="screen") "pool_screen" else "pool_replay")
+                .put("data",item))
         }
         return JSONObject().put("schema",1).put("recording_offset_ms",0)
             .put("settings",JSONObject().put("game_id","pool").put("mode","POOL_REPLAY"))
@@ -129,14 +130,21 @@ internal class Progress(val state: JSONObject = JSONObject()) {
     val stage get() = state.optInt("stage",1)
     val total get() = state.optInt("total",0)
     private fun numbers(name: String) = state.optJSONArray(name) ?: JSONArray(listOf(0,0,0,0))
-    fun bin() = PoolCourse.select(List(4) { numbers("counts").getInt(it) }, List(4) { numbers("risk").getDouble(it) })
+    private fun retry(): JSONArray? {
+        val saved=state.optJSONArray("retry") ?: return null
+        // Alternate an exact retry with a fresh scenario so a small retry
+        // set cannot trap the learner in identical repeats indefinitely.
+        if (stage!=10 || saved.length()==0 || total%2==0) return null
+        return saved.getJSONArray((total/2)%saved.length())
+    }
+    fun bin() = retry()?.getInt(1) ?: PoolCourse.select(List(4) { numbers("counts").getInt(it) },
+        List(4) { numbers("risk").getDouble(it) })
     fun scenario(bin: Int): Scenario {
-        val retry=state.optJSONArray("retry")
-        if (stage==10 && retry!=null && retry.length()>0) {
-            val item=retry.getJSONArray(total%retry.length())
-            return PoolCourse.generate(item.getInt(0),item.getInt(1),item.getInt(2))
-        }
-        return PoolCourse.generate(stage,bin,total)
+        val original=retry() ?: return PoolCourse.generate(stage,bin,total)
+        return PoolCourse.generate(original.getInt(0),original.getInt(1),original.getInt(2))
+    }
+    fun markReview(record:JSONObject) {
+        retry()?.let { record.put("review_of",it).put("usable",false) }
     }
 
     fun accept(record: JSONObject) {
@@ -159,7 +167,7 @@ internal class Progress(val state: JSONObject = JSONObject()) {
         add("total")
         add("hits",record.getInt("hits"))
         add("expected",record.getInt("expected"))
-        if (record.getBoolean("usable")) add("usable")
+        if (!failed && passed && record.getBoolean("usable")) add("usable")
         for (key in listOf("angle_deg","power","rail_deg","final")) {
             if (errors.has(key)) {
                 add(key+"_n")

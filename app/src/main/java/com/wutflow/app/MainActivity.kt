@@ -288,7 +288,7 @@ class MainActivity : Activity() {
             addBlock(button(if (running) "ปิดหน้าต่าง WP" else "เปิดหน้าต่าง WP",true) {
                 if (running) FloatingOverlayService.stop(this@MainActivity) else startOverlay()
             }.apply { isEnabled=!startingOverlay && !importing })
-            addBlock(label("ลาก WP ไปไว้ริมจอ แตะเพื่อเปิดแผง แล้วเลือกเปิด AI การฝึกที่บันทึกไว้จะอยู่ในเครื่องจนกว่าจะยืนยันส่ง",13f,subtle))
+            addBlock(label("ลาก WP ไปไว้ริมจอ เลือกเริ่มเพื่ออ่านทั้งจอ หรือเลือกสนามฝึก ส่งคลิปเต็มจอเฉพาะเมื่อเลือกเริ่มและส่งทั้งหมด",13f,subtle))
         }
         card(body,"อัปเดต AI • WP") {
             addBlock(label(wpUpdateStatus,13f,subtle))

@@ -665,7 +665,8 @@ class FloatingOverlayService : Service() {
         }
         val scale = preferences.getInt("size", 1).coerceIn(0, 2)
         val bubble = if (pool) 48 else if (harvest != null) listOf(72, 80, 88)[scale] else listOf(48, 56, 64)[scale]
-        val width = min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
+        val watching=pool && wp?.observer!=null
+        val width = min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else if (watching) 132 else bubble))
         val height = min(screenHeight, dp(if (expanded) listOf(382, 416, 456)[scale] else bubble))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
         var p = position(bounds.orientationKey)
@@ -755,6 +756,14 @@ class FloatingOverlayService : Service() {
             background = ui.shape(ink, 40, OverlayPanelViews.ACCENT)
             setTextColor(OverlayPanelViews.ACCENT)
             contentDescription = if (pool) "WP เปิดแผงควบคุม ลากเพื่อย้าย" else tr("WutFlow เปิดแผงควบคุม ลากเพื่อย้าย", "WutFlow open controls, drag to move")
+            if (pool && wp?.observer!=null) {
+                setPadding(dp(4),0,dp(4),0)
+                maxLines=2
+                isSingleLine=false
+                textSize=11f
+                background=ui.shape(ink,12,OverlayPanelViews.ACCENT)
+                wp?.bindMonitor(this)
+            }
             dragHandle(this)
         }
     }

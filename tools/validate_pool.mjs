@@ -19,7 +19,7 @@ function optional(o,names,min,max) {
 }
 function point(p) { numbers(p,2,-.12,1.12); }
 function observed(o) {
-  fields(o,'table holes balls confidence','cue_deg aim_deg contact power spin meter');
+  fields(o,'table holes balls confidence','cue_deg aim_deg contact power spin meter pull');
   numbers(o.table,4);
   array(o.holes,4,6).forEach(point);
   array(o.balls,0,16).forEach(b=>{
@@ -27,7 +27,7 @@ function observed(o) {
   });
   num(o.confidence);
   optional(o,'cue_deg aim_deg',0,360);
-  optional(o,'power',0,1);
+  optional(o,'power pull',0,1);
   if (Object.hasOwn(o,'contact')) point(o.contact);
   if (Object.hasOwn(o,'spin')) numbers(o.spin,2,-1,1);
   if (Object.hasOwn(o,'meter')) numbers(o.meter,4);
@@ -82,15 +82,42 @@ function report(r) {
 }
 function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
-  if (o.source==='observation') {
-    fields(o,base+' potted','actual_results');
+  if (o.source==='screen') {
+    fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable');
+    check(o.usable===false && o.failed_cases==='uncertain');
+    int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
+    let t=-1;
+    check(Array.isArray(o.frames) && o.frames.length>0);
+    for (const frame of o.frames) {
+      const [ms,d]=array(frame,2);
+      int(ms,t+1,Number.MAX_SAFE_INTEGER);
+      if (t<0) check(ms===0);
+      t=ms;
+      if (d!==null) observed(d);
+    }
+  } else if (o.source==='observation') {
+    fields(o,base+' potted','actual_results stroke');
+    if (Object.hasOwn(o,'stroke')) {
+      const s=o.stroke;
+      fields(s,'pull samples','speed travel');
+      num(s.pull); int(s.samples,0,10000);
+      check(s.pull===o.observations.pull);
+      if ('travel' in s || 'speed' in s) check(o.failed_cases==='none' && s.samples>=3);
+      optional(s,'speed',0,10);
+      optional(s,'travel',0,1000);
+    }
     check(o.usable===false);
     observed(o.observations);
     if (Object.hasOwn(o,'actual_results')) observed(o.actual_results);
     path(o.trajectories); potted(o.potted);
   } else {
     check(o.source==='simulator');
-    fields(o,base+' stage bin table holes hits expected screenshots errors passed','training_reports');
+    fields(o,base+' stage bin table holes hits expected screenshots errors passed','training_reports review_of');
+    if (Object.hasOwn(o,'review_of')) {
+      check(o.stage===10);
+      const [stage,bin,seed]=array(o.review_of,3);
+      int(stage,2,9); int(bin,0,3); check(bin===o.bin); int(seed,0,2147483647);
+    }
     int(o.stage,1,10); int(o.bin,0,3);
     numbers(o.table,4); array(o.holes,6).forEach(point);
     int(o.expected,1,16); int(o.hits,0,o.expected);

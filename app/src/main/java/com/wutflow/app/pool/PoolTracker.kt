@@ -6,6 +6,10 @@ import org.json.JSONObject
 /** Read-only tracks use only measured positions and frame timestamps.
  * A disappearing ball is unresolved unless it was seen entering a pocket. */
 internal class PoolTracker(private val app: String, private val model: Model) {
+    private val meter=PullMeter()
+    private var motion:CueMotion?=null
+    var latest: Detection?=null
+        private set
     private var last: Detection?=null
     private var lastMs=0L
     private var stable=0
@@ -32,9 +36,16 @@ internal class PoolTracker(private val app: String, private val model: Model) {
         val prev=lastPixels
         // Exact pixel equality, not an integer hash collision. This single
         // in-memory frame dies with the observation session.
-        val d=if (prev?.w==f.w && prev.h==f.h && f.rgb.contentEquals(prev.rgb)) cached
+        val raw=if (prev?.w==f.w && prev.h==f.h && f.rgb.contentEquals(prev.rgb)) cached
             else PoolVision.detect(f).also { cached=it; lastPixels=f; evaluations++ }
+        val dt=ms-lastMs
+        val prior=last
+        if (prior==null || raw==null || dt !in 1..2000 || !sameTable(prior.table,raw.table)) meter.reset()
+        val d=if (raw==null || moving) raw else meter.measure(raw,ms)
+        latest=d
         if (d==null || d.pockets.size!=6 || d.known.isEmpty()) {
+            meter.reset()
+            previousStable=null
             // Show measured outlines, including uncertain identities, but
             // never use a partial rack to infer a pot or train the model.
             confirmed=d
@@ -51,8 +62,6 @@ internal class PoolTracker(private val app: String, private val model: Model) {
             return null
         }
         retries=0
-        val prior=last
-        val dt=ms-lastMs
         val oldMs=lastMs
         lastMs=ms
         last=d
@@ -77,7 +86,11 @@ internal class PoolTracker(private val app: String, private val model: Model) {
         if (!moving && changed && previousStable!=null) {
             moving=true
             firstMs=oldMs
-            val start=requireNotNull(previousStable)
+            val draw=meter.release(ms,before[0]?.p,current[0]?.p)
+            val start=draw ?: requireNotNull(previousStable)
+            val pull=draw?.ui?.pull
+            if (pull!=null) motion=CueMotion(pull,requireNotNull(before[0]).p)
+            meter.reset()
             record=PoolData.base(app,model,"observation",f.w,f.h,wall-dt)
                 .put("observations",PoolData.detection(start,f.w,f.h))
             for (b in reliable(start).values) trace.put(Sample(0,b.id,b.p,V.ZERO).json())
@@ -91,14 +104,18 @@ internal class PoolTracker(private val app: String, private val model: Model) {
             else -> "กำลังตรวจซ้ำ"
         }
         if (!moving) return null
-        if (uncertain || current.keys.any { it !in before }) lost=true
+        val cue=current[0]
+        val clear=cue!=null && current.values.none { it.id!=0 && (it.p-cue.p).length()<3*cue.radius } &&
+            current.none { (id,b) -> id!=0 && before[id]?.let { (it.p-b.p).length()>movementThreshold }==true }
+        motion?.point((ms-firstMs).toInt(),cue?.p,clear)
+        if (uncertain || current.keys.any { it !in before } || dt>500) lost=true
         for ((id,b) in before) if (id !in current) {
             if (!uncertain && d.pockets.any { (it-b.p).length()<=b.radius*2.6 }) misses[id]=1
             else lost=true
         }
         for (id in misses.keys.toList()) {
             if (uncertain || id in current) { misses.remove(id); potted.remove(id); lost=true }
-            else if (misses.compute(id) { _,v -> (v ?: 0)+1 }!!>=3) potted+=id
+            else if (id !in before && misses.compute(id) { _,v -> (v ?: 0)+1 }!!>=3) potted+=id
         }
         for ((id,b) in current) {
             val a=before[id] ?: continue
@@ -115,13 +132,16 @@ internal class PoolTracker(private val app: String, private val model: Model) {
 
     private fun sameTable(a: Bounds,b: Bounds): Boolean {
         // The sampled edge can move by a pixel between compressed frames.
-        val t=maxOf(2,a.h/160)
+        val t=maxOf(3,a.h/120)
         return kotlin.math.abs(a.l-b.l)<=t && kotlin.math.abs(a.t-b.t)<=t &&
             kotlin.math.abs(a.r-b.r)<=t && kotlin.math.abs(a.b-b.b)<=t
     }
 
     fun finish(interrupted: Boolean): JSONObject? {
-        val out=record?.put("trajectories",trace)?.put("potted",JSONArray(potted.toList()))
+        val complete=!lost && !interrupted
+        motion?.let { record?.put("stroke",it.result(complete)) }
+        motion=null
+        val out=record?.put("trajectories",trace)?.put("potted",JSONArray(if (complete) potted.toList() else emptyList<Int>()))
             ?.put("failed_cases",if (lost || interrupted) "uncertain" else "none")
             ?.put("usable",false)
         trace=JSONArray()

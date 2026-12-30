@@ -36,6 +36,14 @@ internal data class RecordedClip(val uri:Uri,val bytes:Long,val duration:Long,va
 internal class VideoInbox(private val context:Context) {
     companion object {
         const val CHUNK=8*1048576
+        internal fun replayStored(receipt:JSONObject,id:String,sha:String,size:Long,key:String):Boolean {
+            check(receipt.getBoolean("accepted") && receipt.getString("id")==id &&
+                receipt.getString("sha256")==sha && receipt.getLong("bytes")==size &&
+                receipt.getString("trace_sha256")==key)
+            val state=receipt.getString("state")
+            check(state in setOf("queued","cleanup","stored"))
+            return state=="stored"
+        }
         private const val ENDPOINT="https://wutflow-learning-inbox.tanawutmalirum29.workers.dev/v2/video"
         private fun random(n:Int)=ByteArray(n).also{SecureRandom().nextBytes(it)}.hex()
         private fun ByteArray.hex()=joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
@@ -77,10 +85,21 @@ internal class VideoInbox(private val context:Context) {
 
     /** A WP replay is rendered solely from opted-in numeric positions. Keep
      * the session secret local across retries, including a lost finish receipt. */
-    fun submitReplay(movie:java.io.File,duration:Long,trace:String,cancel:AtomicBoolean) {
+    fun submitReplay(movie:java.io.File,duration:Long,trace:String,cancel:AtomicBoolean,
+                     progress:(Int)->Unit):JSONObject {
         require(JSONObject(trace).getJSONObject("settings").getString("game_id")=="pool")
         val key=trace.toByteArray().sha256()
-        upload(movie.length(),duration,trace,cancel,{},key) { movie.inputStream() }
+        return upload(movie.length(),duration,trace,cancel,progress,key) { movie.inputStream() }
+    }
+
+    /** The existing V2 finish operation is an idempotent, authenticated receipt
+     * lookup. Never re-upload data to poll an accepted session. */
+    fun checkReplay(key:String,movieHash:String,size:Long):Boolean {
+        val session=context.getSharedPreferences("pool-upload",Context.MODE_PRIVATE)
+            .getString(key,null) ?: throw IOException("missing receipt")
+        val id=session.take(32)
+        val reply=api("/$id/finish","POST",session.drop(32))
+        return replayStored(reply,id,movieHash,size,key)
     }
 
     fun forgetReplay(key:String) {
@@ -88,7 +107,7 @@ internal class VideoInbox(private val context:Context) {
     }
 
     private fun upload(size:Long,duration:Long,metadata:String,cancel:AtomicBoolean,progress:(Int)->Unit,
-                       sessionKey:String?,open:()->java.io.InputStream) {
+                       sessionKey:String?,open:()->java.io.InputStream):JSONObject {
         require(size>=32 && duration>0)
         val digest=MessageDigest.getInstance("SHA-256")
         var length=0L
@@ -124,7 +143,7 @@ internal class VideoInbox(private val context:Context) {
                 ticket.getLong("bytes")==size&&ticket.getString("trace_sha256")==traceSha&&ticket.getInt("chunk_count")==count)
             if(sessionKey!=null && ticket.getString("state") in setOf("queued","stored","cleanup")) {
                 accepted=true
-                return
+                return ticket
             }
             check(ticket.getString("state")=="uploading")
             val replay=MessageDigest.getInstance("SHA-256")
@@ -149,6 +168,7 @@ internal class VideoInbox(private val context:Context) {
                 done.getLong("bytes")==size&&done.getString("trace_sha256")==traceSha&&done.getString("state") in setOf("queued","stored"))
             accepted=true
             progress(100)
+            return done
         }finally{
             // Only abort unqueued sessions. A lost final receipt may already
             // mean the confirmed file was queued; server never deletes queued.

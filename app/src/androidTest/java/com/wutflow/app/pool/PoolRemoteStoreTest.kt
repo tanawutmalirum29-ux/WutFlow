@@ -27,6 +27,41 @@ class PoolRemoteStoreTest {
         val name="pool-remote-update-test.db"
         context.deleteDatabase(name)
         try{
+            // Exercise the same screen encoder, database, outbox and timing
+            // on an isolated test database. Never schedule a real device upload.
+            val captureName="wp-private-frames.db"
+            context.deleteDatabase(captureName)
+            try {
+                PoolStore(context,captureName).use { store ->
+                    var scheduled=0
+                    val start=android.os.SystemClock.elapsedRealtime()
+                    PoolScreenClip(context,store) { scheduled++ }.use { clip ->
+                        repeat(10) { i ->
+                            val f=PracticeTable.render(listOf(Ball(0,V(.4+i*.04,.5))),256)
+                            clip.append(f,500L+i*80,1000L+i*80,if (i==0) null else PoolVision.detect(f))
+                        }
+                    }
+                    val elapsed=android.os.SystemClock.elapsedRealtime()-start
+                    assertEquals(1,scheduled)
+                    assertEquals(0,store.progress().total)
+                    assertEquals(1,store.count("queued"))
+                    val bytes=requireNotNull(store.nextBatch())
+                    val event=JSONObject(bytes.decodeToString()).getJSONArray("events").getJSONObject(0)
+                    assertEquals("pool_screen",event.getString("type"))
+                    val data=event.getJSONObject("data")
+                    val movie=PoolScreenClip.path(context,data)
+                    try {
+                        assertFalse(data.getBoolean("usable"))
+                        assertEquals(10,data.getJSONArray("frames").length())
+                        assertEquals(720L,data.getJSONArray("frames").getJSONArray(9).getLong(0))
+                        assertTrue(PoolReplay.duration(movie)>=720)
+                        assertArrayEquals(bytes,store.nextBatch())
+                        val report=java.io.File(context.filesDir,"qa-device").apply { mkdirs() }
+                        java.io.File(report,"wp-encode.txt").writeText(
+                            "10 frames, 576x320, MediaCodec + mux ${data.getLong("encode_ms")} ms, full run $elapsed ms, ${movie.length()} B")
+                    } finally { movie.delete() }
+                }
+            } finally { context.deleteDatabase(captureName) }
             val original=PoolCourse.baseline
             val candidate=verified(Model("1.0.1",Coefficients(2.24,.64,.82,.95,.12)))
             PoolStore(context,name).use{store->

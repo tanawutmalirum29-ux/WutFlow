@@ -116,10 +116,12 @@ class PoolCoreTest {
             val bin=progress.bin()
             val e=PoolCourse.measure(progress.scenario(bin),current)
             val record=PoolData.record("0.13.0",current,stage,bin,e,1730000000000L+it)
+            progress.markReview(record)
+            if (!record.getBoolean("passed") || record.getString("failed_cases")!="none") assertFalse(record.getBoolean("usable"))
             progress.accept(record)
             progress=Progress(JSONObject(progress.state.toString()))
             if (examples.size<stage) examples+=record
-            val k=PoolLearning.estimate(e.runs.first(),current.k)
+            val k=if (record.getBoolean("usable")) PoolLearning.estimate(e.runs.first(),current.k) else null
             if (k!=null && k!=current.k) {
                 val candidate=Model("1.0.${it+1}",k)
                 if (PoolLearning.approve(current,candidate)!=null) current=candidate
