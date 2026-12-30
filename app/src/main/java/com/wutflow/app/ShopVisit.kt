@@ -40,6 +40,7 @@ internal class ShopVisit(
     private var noMotion=0
     private var scanCount=0
     private var oldFarm:HarvestFrame?=null
+    private var lastPanStart:OverlayPoint?=null
     private var expectedDrag:OverlayPoint?=null
     private var returnMessage:String?=null
     private var deferAd=false
@@ -229,13 +230,23 @@ internal class ShopVisit(
         if(PlantingVision.covered(f))return if(now-begun>5000)Step.End("มีหน้าต่างบัง • ไม่แตะ",120_000L,true)else retry("รอภาพเกม")
         val picker=CameraPanSafety.picker(f,mask)?:SowResultEvidence.growthPanel(f)
         if(picker!=null){val p=CameraPanSafety.dismissPoint(f,mask,emptyList(),picker);return if(p!=null)Step.Act(Kind.DISMISS_PICKER,listOf(p))else retry("รอปิดเมนู")}
+        var zoomAt:OverlayPoint?=null
         if(expectedDrag!=null&&oldFarm!=null){
             val motion=ScreenCameraMotion.estimate(requireNotNull(oldFarm),f,mask,expectedDrag)
-            if(motion==null)noMotion++ else noMotion=0
+            if(motion==null){
+                noMotion++
+                if(ScreenCameraMotion.stationary(requireNotNull(oldFarm),f,mask))zoomAt=lastPanStart
+            }else noMotion=0
             expectedDrag=null
             if(noMotion>=3)return Step.End("เลื่อนหาร้านไม่สำเร็จ • กลับเข้าคิว",60_000L)
         }
-        val hits=scan(f,mask,null);val fit=WheatMapNavigator.readyFit(template,hits.filter{it.label.id!="building.shop"},f)
+        val hits=scan(f,mask,null)
+        if(zoomAt!=null && navigated<8){
+            FarmCamera.pinch(f,mask,CameraPanSafety.interactive(hits),false,center=zoomAt)?.let{
+                oldFarm=null;return Step.Act(Kind.FIND_ZOOM,emptyList(),it)
+            }
+        }
+        val fit=WheatMapNavigator.readyFit(template,hits.filter{it.label.id!="building.shop"},f)
         val direct=hits.singleOrNull { it.label.id=="building.shop"&&it.score>=.90&&it.box.hint==ScanHint.OBJECT&&it.box.expectedId=="building.shop"&&it.box.fits(f.w,f.h)&&mask?.overlaps(it.box)!=true }
         // The current shop must agree with multiple observed anchors in the
         // owner's permanent map; a generic non-owner shop is not actionable.
@@ -252,9 +263,9 @@ internal class ShopVisit(
         val obstacles=hits.map{it.box}+CameraPanSafety.mappedObstacles(template,fit,f)
         if(pose!=null){val goal=CameraGoal.of(f,target,pose);if(hypot(goal.dx,goal.dy)>f.h*.10){
             val path=WheatMapNavigator.cameraDrag(f,mask,obstacles,emptyList(),hits,emptyList(),-goal.dx,-goal.dy)
-            if(path!=null){oldFarm=f;return Step.Act(Kind.FIND_PAN,path)}
+            if(path!=null){oldFarm=f;lastPanStart=path.first();return Step.Act(Kind.FIND_PAN,path)}
         }}
-        if(hits.any{it.label.category!="product"}&&navigated<8){val pinch=FarmCamera.pinch(f,mask,obstacles,false);if(pinch!=null){oldFarm=null;return Step.Act(Kind.FIND_ZOOM,emptyList(),pinch)}}
+        if(hits.any{it.label.category!="product"}&&navigated<8){val pinch=FarmCamera.pinch(f,mask,CameraPanSafety.interactive(hits),false);if(pinch!=null){oldFarm=null;return Step.Act(Kind.FIND_ZOOM,emptyList(),pinch)}}
         if(now-begun>45_000L||navigated>=12)return Step.End("ยังหาตำแหน่งร้านไม่เจอ • ตรวจใหม่",60_000L)
         return retry("หาจุดอ้างอิงร้านริมทาง")
     }

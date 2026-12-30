@@ -91,7 +91,7 @@ internal class PlantingVisit(
         // Recompute obstacles only when recovery is actually needed; do
         // not keep old scan boxes after a picker recentered the camera.
         val fresh=scan(f,mask,null,true)
-        val blocked=fresh.map{it.box}+listOfNotNull(observation.obstruction)
+        val blocked=CameraPanSafety.interactive(fresh)+listOfNotNull(observation.obstruction,CameraPanSafety.picker(f,mask),actionToolArea)
         val move=recovery.choose(f,mask,observation,blocked,elapsed)
             ?:return if(plan.phase==PlotPhase.SOWING)Step.End(plan.awaitSowCheck(now,sowStarted),true) else recheck(now)
         recovering=true;lastRecoveryAt=elapsed
