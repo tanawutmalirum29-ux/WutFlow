@@ -1,0 +1,15 @@
+{
+  "base": "1.7.12",
+  "target": "1.7.13",
+  "change": "layout only, preserves identical reviewed archive and action vectors",
+  "layout_field07": {
+    "x": 4.3,
+    "y": 3.48,
+    "w": 1.14,
+    "h": 0.57,
+    "views": 2,
+    "method": "two actual screenshots, fixed field widths and sugar mill; x/y agreement .02, width .03, uncertainty .04"
+  },
+  "required_app_code": 53,
+  "geometry_safety": "T shape recognized 4/4 clear view; HUD occlusion rejected; L still supported. APK #76 required, no live game gestures verified."
+}
