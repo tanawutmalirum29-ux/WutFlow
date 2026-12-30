@@ -317,12 +317,12 @@ class PrototypeDeviceTest {
             }
             display(.53)
             wpBubble()
-            val observation=requireNotNull(FloatingOverlayService.poolObserver())
+            val observation=java.lang.ref.WeakReference(requireNotNull(FloatingOverlayService.poolObserver()))
             // Do not move a fixture ball until the real projection pipeline
             // has confirmed a stationary start. A fixed sleep is racy under
             // emulator CPU load.
             assertTrue("WP confirms a still table",eventually(12_000) {
-                observation.observationStatus.startsWith("หยุดนิ่ง")
+                observation.get()?.observationStatus?.startsWith("หยุดนิ่ง")==true
             })
             wpMemory("WP observation")
             shot("wp-observe-before")
@@ -330,7 +330,7 @@ class PrototypeDeviceTest {
                 device.wait(Until.hasObject(By.textContains("หลุม 6/6")),8000))
             display(.74)
             assertTrue("WP sees the moving ball",eventually(8_000) {
-                observation.observationStatus.startsWith("กำลังติดตาม")
+                observation.get()?.observationStatus?.startsWith("กำลังติดตาม")==true
             })
             display(.97)
             PoolStore(context).use { db ->
@@ -355,7 +355,7 @@ class PrototypeDeviceTest {
                     assertTrue(db.history().first().endsWith("หยุดแล้ว"))
                 }
             }
-            val owner=java.lang.ref.WeakReference(FloatingOverlayService.poolObserver())
+            val owner=observation
             assertNotNull(owner.get())
             wpBubble().click()
             shot("wp-observe-after")
@@ -921,7 +921,12 @@ class PrototypeDeviceTest {
     }
 
     private fun closeTeaching(window: String) {
-        requireNotNull(device.wait(Until.findObject(By.desc("ปิดโหมดสอน AI และกลับแผง W")), 8_000)).click()
+        assertTrue("Close current teaching panel",eventually(8_000) {
+            if(android.os.Build.VERSION.SDK_INT>=34)instrumentation.uiAutomation.clearCache()
+            val button=device.findObject(By.desc("ปิดโหมดสอน AI และกลับแผง W")) ?: return@eventually false
+            button.click()
+            true
+        })
         findText("สอน AI สด")
         assertEquals(window,controlWindow())
         assertTrue("Returns to W and ends the projection",eventually { !ScreenCaptureService.active })
