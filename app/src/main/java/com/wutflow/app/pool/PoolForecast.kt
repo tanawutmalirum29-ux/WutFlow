@@ -38,7 +38,7 @@ internal class PoolForecast private constructor(
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
             val pull=d.ui.pull ?: return null
             val holes=d.pockets+listOfNotNull(previousPocket)
-            if (holes.size!=6 || d.balls.size !in 1..16 || pull<.035) return null
+            if (d.missingBlockers || PoolMouths.read(holes)==null || d.balls.size !in 1..16 || pull<.035) return null
             val known=d.balls.filter { it.number!=null && it.confidence>=.74 }
             val ids=known.map { requireNotNull(it.number) }.toSet()
             if (0 !in ids || ids.size!=known.size) return null
@@ -77,7 +77,8 @@ internal class PoolForecast private constructor(
             val rails=f.getJSONArray("first_rail").rows()
             val pull=(obs.getDouble("pull")*100).roundToInt()
             val drag=if (f.has("drag")) "ความหน่วงจากจอ" else "ความหน่วงจำลอง"
-            val lines=mutableListOf("คำทายล่าสุดก่อนแทง • ดึง $pull% • อิงความเร็วจาก ${f.getInt("samples")} ครั้ง",
+            val gauge=if (obs.has("power")) " • แถบแรง %.1f%%".format(obs.getDouble("power")*100) else ""
+            val lines=mutableListOf("คำทายล่าสุดก่อนแทง • ระยะดึงไม้ $pull%$gauge • อิงความเร็วจาก ${f.getInt("samples")} ครั้ง",
                 "$drag • ตำแหน่งวัดจากซ้ายและบน")
             if (f.has("previous_pocket")) lines+="อิง 1 หลุมจากภาพก่อนหน้า"
             if (!obs.has("spin")) lines+="อ่านสปินไม่ได้ • คำนวณโดยสมมติว่าตีกลาง"

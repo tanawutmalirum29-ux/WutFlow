@@ -46,9 +46,14 @@ internal object GuideInk {
             val end=pixel(t,line.points.last())
             val r=t.h*line.radius
             if (line.potted) {
+                // Mark the measured well rather than stopping the cross
+                // a ball radius inside the rail. Keep trace positions intact.
+                val at=line.points.last()
+                val well=d.pockets.singleOrNull { (it-at).length()<.14 }?.let { pixel(t,it) } ?: end
+                if (well!=end) draw(end,well,color)
                 val diagonal=V(r*.65,r*.65)
-                draw(end-diagonal,end+diagonal,color)
-                draw(end-diagonal.normal(),end+diagonal.normal(),color)
+                draw(well-diagonal,well+diagonal,color)
+                draw(well-diagonal.normal(),well+diagonal.normal(),color)
             } else {
                 for (i in 1 until ring.size) draw(end+ring[i-1]*r,end+ring[i]*r,color)
             }

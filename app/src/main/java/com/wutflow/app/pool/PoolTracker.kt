@@ -22,6 +22,8 @@ internal class PoolTracker(private val app: String, private val model: Model,
     var gauge:GaugeSample?=null
         private set
     private val pockets=PocketHistory()
+    private var previousPocket:V?=null
+    private var quietSince=0L
     private var motion:CueMotion?=null
     private var rolling:PoolRoll?=null
     val rollGuides get()=rolling?.guides.orEmpty()
@@ -71,7 +73,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         gauge=reading
         val enriched=if (raw!=null && reading?.power!=null) {
             val slot=reading.rest.copy(t=reading.tip)
-            raw.copy(ui=raw.ui.copy(meter=slot,power=reading.power,
+            raw.copy(ui=raw.ui.copy(meter=slot,power=reading.power,verifiedPower=reading.power,
                 pull=(reading.tip-reading.rest.t).toDouble()/reading.rest.h))
         } else raw
         return observe(enriched,ms,wall,f.w,f.h)
@@ -80,7 +82,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
     internal fun observe(raw:Detection?,ms:Long,wall:Long,width:Int,height:Int):JSONObject? {
         val dt=ms-lastMs
         val prior=last
-        val same=audit.issue!=FrameIssue.OVERLAY && prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
+        val same=raw?.ui?.placing!=true && audit.issue!=FrameIssue.OVERLAY && prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
         if (!same) tracks.reset()
         // A visible table with no readable disks is also a gap. Keep
         // the previous matches privately, never draw them on this frame.
@@ -90,6 +92,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         if (!same || measured==null || measured.balls.isEmpty()) {
             meter.reset()
             pockets.reset()
+            previousPocket=null
             draft=null
         }
         if (measured==null || measured.balls.isEmpty()) {
@@ -119,6 +122,15 @@ internal class PoolTracker(private val app: String, private val model: Model,
             stable=0
             confirmed=null
             previousStable=null
+            if (measured.ui.placing) {
+                status="กำลังวางลูกขาว • รอให้โต๊ะนิ่ง"
+                last=null
+                // The first few drag frames can precede the halo fade-in.
+                // Drop only that brief, unarmed fragment. Preserve an
+                // interrupted stroke when a release was actually measured.
+                val placing=motion==null && ms-firstMs<350
+                return finish(true)?.takeUnless { placing }
+            }
             status="กำลังยืนยันโต๊ะ"
             last=meter.measure(measured,ms)
             latest=last
@@ -137,8 +149,11 @@ internal class PoolTracker(private val app: String, private val model: Model,
         val d=if (moving || changed) measured else meter.measure(measured,ms)
         latest=d
         last=d
-        val previousPocket=pockets.observe(d,ms)
-        stable=if (changed || gap || tracks.incomplete || prior.balls.size!=d.balls.size) 0 else stable+1
+        previousPocket=pockets.observe(d,ms)
+        if (changed || gap || tracks.incomplete || prior.balls.size!=d.balls.size) {
+            stable=0
+            quietSince=ms
+        } else stable++
         confirmed=if (stable>=2 || moving || current.isEmpty()) d else null
         if (!moving && changed && previousStable!=null) {
             moving=true
@@ -219,11 +234,16 @@ internal class PoolTracker(private val app: String, private val model: Model,
         for ((id,b) in current) {
             val a=before[id] ?: continue
             if (gap) continue
+            // A dense break can fill the trace before the balls stop.
+            // Bound storage, quarantine an incomplete trace and keep the
+            // same stroke alive through the measured end of motion.
+            if (trace.length()>=2000) { lost=true; break }
             val velocity=(b.p-a.p)*(1000.0/dt)
             trace.put(Sample((ms-firstMs).toInt(),id,b.p,velocity).json())
         }
-        val settled=stable>=3 && rolling?.waiting!=true
-        if (settled || ms-firstMs>25000 || trace.length()>2000) {
+        // A burst of encoder duplicates must not end a shot in 30 ms.
+        val settled=stable>=3 && ms-quietSince>=200 && rolling?.waiting!=true
+        if (settled || ms-firstMs>25000) {
             record?.put("actual_results",PoolData.detection(d,width,height))
             previousStable=if (settled) d else null
             return finish(!settled)
@@ -237,7 +257,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         draft?.takeIf { it.frame==frame }?.let { return it.focus }
         val direction=PoolFocus.direction(frame,lastPixels) ?: return null
         if (direction.end=="UNCERTAIN" || direction.end=="BALL" && direction.route==null) return direction
-        val board=BoardPlan.estimate(frame,model) ?: return direction
+        val board=BoardPlan.estimate(frame,model,previousPocket) ?: return direction
         return direction.copy(board=board)
     }
 

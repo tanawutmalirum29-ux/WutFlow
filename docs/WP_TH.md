@@ -211,7 +211,7 @@ node --test learning-relay/worker.test.mjs
 ```bash
 p=app/src/main/java/com/wutflow/app/pool
 kotlinc -cp "$JSON_JAR" "$READER" "$p"/Pool{Course,Data,Forecast,Gauge,Learning,Physics,Stroke,Surround,Tracker,Vision}.kt \
-  $(find "$p" -name PoolTracks.kt -o -name PoolContacts.kt -o -name PoolFocus.kt -o -name PoolRoute.kt -o -name PoolColour.kt -o -name PoolBoard.kt) -include-runtime -d "$PRIVATE/after.jar"
+  $(find "$p" -name PoolTracks.kt -o -name PoolContacts.kt -o -name PoolFocus.kt -o -name PoolRoute.kt -o -name PoolColour.kt -o -name PoolBoard.kt -o -name PoolMouths.kt -o -name PoolRoll.kt -o -name PoolExpert.kt) -include-runtime -d "$PRIVATE/after.jar"
 python3 "$(dirname "$READER")/review_pool.py" "$PRIVATE" "$PRIVATE/after" --split test --classpath "$PRIVATE/after.jar:$JSON_JAR"
 ```
 
@@ -229,3 +229,10 @@ python3 "$(dirname "$READER")/review_pool.py" "$PRIVATE" "$PRIVATE/after" --spli
 - อ่านแนวลูกขาวหลังชนจากวงและแนวลูกเป้าจากตัวลูกแยกกัน. หากเส้นใดสั้น/บังจนวัดไม่ได้ ใช้เรขาคณิตการชนเป็นค่าประมาณ ไม่อ้างว่าอ่านจากพิกเซล. ในภาพที่มีวงชนยืนยันแล้วไม่วาดทับเส้นเข้าของเกม
 - ก่อนง้าง แสดงแนวเป็นเรขาคณิตถึงสิ่งกีดขวางถัดไป ไม่อ้างว่าเป็นจุดหยุด. เมื่ออ่านระยะง้างได้ ใช้แรง/ความเร็วและการสูญเสียพลังงานเดิม; ใช้ทิศจากเส้นขาวเฉพาะการชนแรกที่ตรงลูกและวงจริงและทิศไม่ขัดแย้ง. ไม่เพิ่มพลัง ไม่ทำให้ลูกเคลื่อนไหวถ้าแรงไม่พอ ไม่เปลี่ยนระบบแตะ W
 - ภาพตัวอย่างจริงและข้อจำกัด: [0.15.6](releases/0.15.6.md). ยังต้องเทียบจุดหยุดกับคลิปหลังยิงก่อนสรุปความแม่นยำของระยะ/แรง.
+
+### WP 0.15.8 — ปากหลุม แรง และจังหวะหยุด
+
+- เมื่อยังไม่ดึง เส้นบอกแนวถึงลูกขวางหรือปากหลุม เมื่ออ่านการดึงได้ วงปลายเส้นบอกจุดหยุดโดยประมาณ กากบาทบอกหลุมที่คาดว่าจะลง ถ้าลูกชิดกันจนอ่านตกหลายลูก WP จะงดแผนเต็ม
+- เปอร์เซ็นต์ดึงไม้เป็นระยะเลื่อนเทียบกับความยาวไม้เดิม ส่วนแถบแรงเป็นค่าที่อ่านจากเกม เมื่อดึงไม้ประมาณ 46% อาจเห็นแถบแรงประมาณ 50% ได้ตามปกติ ไม่ต้องเพิ่มแรงเพื่อให้ตัวเลขเท่ากัน ระบบยังให้ความสำคัญกับประวัติความเร็วที่อ่านได้ในเครื่อง
+- ช่วงวางลูกขาวให้รอจนวงใหญ่หายและโต๊ะนิ่ง การยืนยันหยุดต้องมีภาพนิ่งต่อเนื่องอย่างน้อย 200 มิลลิวินาที เมื่อลูกกระทบกันติด ๆ หรือเฉียดปากหลุม เส้นอาจคลาดแม้ทิศแรกถูกต้อง โดยเฉพาะกรณีลูกขาวชิ่งหลังชนหลายลูก
+- ดู [ผลตรวจคลิปจริงสองชุดแยกรายช็อต](releases/0.15.8.md) ไม่มีการเปลี่ยนปุ่ม W หรือระยะลากที่ปรับไว้
