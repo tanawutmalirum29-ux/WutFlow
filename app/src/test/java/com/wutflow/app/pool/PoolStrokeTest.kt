@@ -29,6 +29,34 @@ class PoolStrokeTest {
         return Pixels(w,board.h,rgb)
     }
 
+    @Test fun diagonalCueBelowTheGaugeCannotExtendItsShaft() {
+        for (h in listOf(224,320,432)) {
+            val f=scene(.45,0.0,h)
+            val rest=requireNotNull(PoolVision.detect(f)?.ui?.meter)
+            for (x in 0 until h/2) for (dy in 0..3) {
+                val y=rest.b+h/12+(h/3-x)/5+dy
+                if (y<f.h) f.rgb[y*f.w+x]=0xe9a853
+            }
+            assertEquals(rest,PoolVision.detect(f)?.ui?.meter)
+        }
+    }
+
+    @Test fun oppositePullsUseIndependentEvidenceAndLegacyRowsStillWork() {
+        val history=PullHistory()
+        fun sample(p:Double,v:Double)=JSONObject().put("pull",p).put("travel",.7).put("speed",v)
+        repeat(3) { history.accept(sample(.45878,1.45)) }
+        assertNull(history.launch(.54514))
+        val legacy=JSONObject(history.data.toString())
+        legacy.getJSONObject("5").remove("fine")
+        assertEquals(1.45,requireNotNull(PullHistory(legacy).launch(.46)).speed,1e-8)
+        repeat(2) { history.accept(sample(.54514,1.75)) }
+        assertNull(history.launch(.54514))
+        history.accept(sample(.54514,1.75))
+        val saved=PullHistory(JSONObject(history.data.toString()))
+        assertEquals(MeasuredLaunch(1.45,3),saved.launch(.46))
+        assertEquals(MeasuredLaunch(1.75,3),saved.launch(.54))
+    }
+
     @Test fun readMovingTipInFullFramesAndLinkItToPostReleaseSpeed() {
         for (size in listOf(224,320,432)) for (pull in listOf(.18,.42,.75)) {
             val tracker=PoolTracker("0.14.0",PoolCourse.baseline)

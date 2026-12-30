@@ -165,4 +165,24 @@ class PoolRouteTest {
         mask.restore(image)
         assertArrayEquals(original,data)
     }
+
+    @Test fun colourModeKeepsThePlanAndUsesGapsForStripesOnly() {
+        val path=listOf(V(.3,.5),V(1.3,.5))
+        val plan=BoardPlan(listOf(BoardLine(0,false,.03,path,false)),0,true,emptyList())
+        val d=RouteDrawing(box,800,400,PoolRoute(path,"STOP"),board=plan)
+        fun count(number:Int?,enabled:Boolean):Int {
+            var lines=0
+            val view=d.copy(numbers=listOf(number),byBall=enabled)
+            GuideInk.segments(view) { _,_,ink ->
+                assertEquals(if (enabled) GuideInk.colour(number,GuideInk.PREDICTED) else GuideInk.PREDICTED,ink)
+                lines++
+            }
+            assertSame(plan,view.board)
+            return lines
+        }
+        assertEquals(GuideInk.colour(2,0),GuideInk.colour(10,0))
+        assertEquals(GuideInk.CUE,GuideInk.colour(0,0))
+        assertEquals(count(null,true),count(10,false))
+        assertTrue(count(10,true)>count(2,true))
+    }
 }

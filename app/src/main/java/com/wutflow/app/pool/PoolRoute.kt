@@ -73,7 +73,8 @@ internal data class RouteDrawing(val table:Bounds,val width:Int,val height:Int,
     val route:PoolRoute,val measured:List<V> = emptyList(),val board:BoardPlan?=null,
     val aim:List<V> = emptyList(),val others:List<List<V>> = emptyList(),
     val rolls:List<RollGuide> = emptyList(),val cueTail:List<V> = emptyList(),val guideCentre:V?=null,
-    val pockets:List<V> = emptyList()) {
+    val pockets:List<V> = emptyList(),val numbers:List<Int?> = emptyList(),
+    val primaryNumber:Int?=null,val byBall:Boolean=false) {
     val hasMotion get()=measured.size>1 || others.isNotEmpty()
 }
 
@@ -112,7 +113,11 @@ internal class RouteHistory {
                 armed.aim.isNotEmpty() && (armed.aim.first()-focus.path.first()).length()<.01 &&
                 (armed.aim.last()-focus.path.last()).length()<.018) return armed
             last=ms
-            pending=RouteDrawing(d.table,w,h,route,board=board,aim=focus.path,cueTail=focus.cueTail,guideCentre=d.ui.guide?.centre,pockets=d.pockets)
+            // Freeze the display identities with the plan. A moving frame
+            // can reorder the disks or temporarily lose a stripe.
+            val numbers=d.balls.map { b -> b.number?.takeIf { b.confidence>=.74 } }
+            pending=RouteDrawing(d.table,w,h,route,board=board,aim=focus.path,cueTail=focus.cueTail,
+                guideCentre=d.ui.guide?.centre,pockets=d.pockets,numbers=numbers,primaryNumber=numbers[i])
             val follow=listOf(i)+(board?.lines?.map { it.index } ?: emptyList())
             trails=follow.distinct().map { k -> Trail(keys[k],d.balls[k].number==0,d.balls[k].center) }
             return pending

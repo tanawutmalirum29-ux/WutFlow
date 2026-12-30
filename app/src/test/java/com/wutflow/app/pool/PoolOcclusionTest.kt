@@ -1,0 +1,79 @@
+package com.wutflow.app.pool
+
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.math.hypot
+
+/** Pixel geometry fixtures only. Never use synthetic frames as recordings. */
+class PoolOcclusionTest {
+    private val table=Bounds(40,40,840,440)
+    private val frame=Pixels(880,480,IntArray(880*480) { 0x228abe })
+    private val ivory=0xf9ecd0
+    private fun disk(x:Int,y:Int,r:Int,c:Int) {
+        for (i in -r..r) for (j in -r..r) {
+            if (hypot(i.toDouble(),j.toDouble())<=r) frame.rgb[(y+j)*frame.w+x+i]=c
+        }
+    }
+
+    @Test fun hangingCueIsDistinctFromColourWhiteRimAndEmptyPocket() {
+        val x=840; val y=429
+        fun cue()=PoolVision.lipDisk(frame,table,emptyList(),true)
+        disk(x,y,19,0x13151c)
+        assertNull(cue())
+        disk(x,y,12,ivory)
+        disk(x,y,9,0x101020)
+        assertNull(cue())
+        disk(x,y,12,0xe5842e)
+        assertNull(cue())
+        val objectBall=requireNotNull(PoolVision.lipDisk(frame,table,emptyList(),false))
+        assertNull(objectBall.number)
+        assertNull(PoolVision.lipDisk(frame,table,listOf(objectBall),false))
+        disk(x,y,12,ivory)
+        val white=requireNotNull(cue())
+        assertEquals(0,white.number)
+        assertTrue((white.center-table.point(x.toDouble(),y.toDouble())).length()<.007)
+        assertNull(PoolVision.lipDisk(frame,table,listOf(white),true))
+        disk(440,42,12,ivory)
+        assertNull(cue())
+        disk(x,y,12,0x101020)
+        assertEquals(0,requireNotNull(cue()).number)
+    }
+
+    @Test fun coveredCueRequiresAnIvoryFaceRingAndNearbyObjectTogether() {
+        val unknown=Reading(null,V(1.0,.5),.0295,.35)
+        val other=Reading(4,V(1.06,.5),.0295,.98)
+        val balls=listOf(unknown,other)
+        fun read()=PoolVision.coveredCue(frame,table,balls)
+        disk(440,240,15,0x151718)
+        disk(440,240,13,0xffffff)
+        disk(440,240,10,0x141414)
+        disk(440,240,8,0x228abe)
+        assertNull(read())
+        disk(440,240,8,0xffffff)
+        assertNull(read())
+        disk(440,240,8,ivory)
+        assertNull(PoolVision.coveredCue(frame,table,listOf(unknown)))
+        val cue=requireNotNull(read())
+        assertEquals(0,cue.index)
+        assertFalse(cue.blocked)
+        disk(440,240,15,ivory)
+        assertNull(read())
+    }
+
+    @Test fun overhangCanDropWithoutTravelAndDoesNotAcquireANumber() {
+        val holes=listOf(V(-.02,-.02),V(1.0,-.038),V(2.02,-.02),
+            V(-.02,1.02),V(1.0,1.038),V(2.02,1.02))
+        val target=Reading(null,V(.001,.97),.0295,.35)
+        val axis=V.direction(155.0)
+        val white=Reading(0,target.center-axis*.35,.0295,.98)
+        val d=Detection(table,holes,listOf(white,target),Indicators(aimAngle=155.0,pull=.45))
+        val result=requireNotNull(PoolForecast.make(d,PoolCourse.baseline,MeasuredLaunch(1.4,4)))
+        val line=requireNotNull(result.focus.board).lines.single { !it.cue }
+        assertTrue(line.potted)
+        assertEquals(1,line.index)
+        assertEquals(target.center,line.points.first())
+        val down=result.json(120).getJSONArray("potted")
+        assertTrue((0 until down.length()).all { down.getInt(it)==0 })
+        assertNull(d.balls.last().number)
+    }
+}
