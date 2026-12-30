@@ -453,7 +453,7 @@ internal class PoolPanel(
                 action("ตั้งค่า") { show(Page.MODEL) }
             }
             Page.CONSENT -> {
-                note("ส่งทั้งจอแบบไม่มีเสียง รวมภาพที่อ่านไม่ได้และการแจ้งเตือน พร้อม JSON ไป GitHub ส่วนตัว WutFlow-Learning ของผู้พัฒนา เฉพาะครั้งนี้")
+                note("ส่งทั้งจอแบบไม่มีเสียง รวมภาพที่อ่านไม่ได้และการแจ้งเตือน พร้อม JSON ไป Cloudflare R2 ส่วนตัว WutFlow ของผู้พัฒนา เฉพาะครั้งนี้")
                 action("เริ่มและส่งทั้งหมด",accent=true) { observe(true) }
                 action("สังเกตในเครื่อง") { observe(false) }
                 note("ในเครื่องจะไม่ส่งคลิป • ย่อแผงเพื่ออ่าน ขยายเพื่อพัก หยุดก่อนออกจากเกม")
@@ -471,7 +471,7 @@ internal class PoolPanel(
                 } else {
                     action("เริ่มฝึก",accent=true) { start(false) }
                     action("ฝึกและส่งทุกครั้ง") { start(true) }
-                    note("ส่งทุกครั้ง • ส่งผลจำลองทุกบท รวมรอบผิด ไป WutFlow-Learning ส่วนตัวจนหยุดฝึก")
+                    note("ส่งทุกครั้ง • ส่งผลจำลองทุกบท รวมรอบผิด ไป Cloudflare R2 ส่วนตัวจนหยุดฝึก")
                 }
                 action("วิเคราะห์ฟิสิกส์") { show(Page.PHYSICS) }
                 action("เส้นทางจำลอง") { show(Page.PATHS) }
@@ -481,7 +481,7 @@ internal class PoolPanel(
                 action("สถิติการเรียนรู้") { show(Page.STATS) }
                 action("ประวัติการทดลอง") { show(Page.HISTORY) }
                 action("วิเคราะห์ฟิสิกส์") { show(Page.PHYSICS) }
-                action("ส่งข้อมูลไป GitHub") { show(Page.SEND) }
+                action("ส่งข้อมูลไป Cloudflare") { show(Page.SEND) }
             }
             Page.DETECTION -> {
                 val d=detection
@@ -536,7 +536,7 @@ internal class PoolPanel(
             Page.SEND -> {
                 add(ui.note(summary).also { transferLabel=it })
                 main.postDelayed(poll,1500)
-                note("ส่งรายการในเครื่องถึงรอบนี้ รวมรอบผิด ทั้งข้อมูลตัวเลขและภาพจำลองเข้า WutFlow-Learning ส่วนตัว คลิปเต็มจอส่งเฉพาะเมื่อเลือกเริ่มและส่งทั้งหมด")
+                note("ส่งรายการในเครื่องถึงรอบนี้ รวมรอบผิด ทั้งข้อมูลตัวเลขและภาพจำลองเข้า Cloudflare R2 ส่วนตัว คลิปเต็มจอส่งเฉพาะเมื่อเลือกเริ่มและส่งทั้งหมด")
                 action("ยืนยันส่งชุดนี้",confirmReady && lastId>0,true) {
                     val upTo=lastId
                     confirmReady=false
@@ -555,7 +555,7 @@ internal class PoolPanel(
                 action("ตรวจสอบอัปเดต WP",idle){remoteUpdate(false)}
                 availableUpdate?.let{next->action("ดาวน์โหลด WP $next",idle,true){remoteUpdate(true)}}
                 action("ย้อนกลับรุ่นก่อนหน้า",idle){rollbackModel()}
-                action("ส่งข้อมูลไป GitHub") { show(Page.SEND) }
+                action("ส่งข้อมูลไป Cloudflare") { show(Page.SEND) }
                 note("หากต้องการนำเข้าไฟล์เอง ให้ปิด WP แล้วใช้หน้าหลัก")
                 val adapt=prefs.getBoolean("adapt",true)
                 action(if (adapt) "ปิดการปรับค่าจากสนามฝึก" else "เปิดการปรับค่าจากสนามฝึก") {

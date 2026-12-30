@@ -220,7 +220,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             "\nชุดล่าสุด • สร้าง MP4 ${it.getLong("encode_ms")} ms • ส่ง ${it.getLong("send_ms")} ms • รอใบรับ ${elapsed/1000} วิ"
         }.orEmpty()
         val capture=read("last-screen")?.let { "\nคลิปล่าสุด • "+it.getString("summary") }.orEmpty()
-        return "ในเครื่อง ${count("local")} • รอส่ง $waiting\nเซิร์ฟเวอร์รับแล้ว $pending • ถึง GitHub แล้ว ${count("stored")}"+current+times+capture
+        return "ในเครื่อง ${count("local")} • รอส่ง $waiting\nส่งถึง Cloudflare แล้ว ${pending+count("stored")}\nรอตรวจ $pending • ปิดคิว ${count("stored")}"+current+times+capture
     }
 
     fun receipts()=readableDatabase.rawQuery("SELECT value FROM state WHERE name LIKE 'receipt-%' ORDER BY rowid",null).use {

@@ -190,7 +190,7 @@ class FloatingOverlayService : Service() {
     private fun videoPanel(content:LinearLayout,clip:RecordedClip) {
         content.note(tr("บันทึกวิดีโอสำเร็จแล้ว","Video saved"),true)
         content.note(tr("ระยะเวลา ","Duration ")+plantingTime(clip.duration)+" • "+"%.1f".format(clip.bytes/1048576.0)+" MB")
-        content.note(tr("ส่งคลิปนี้พร้อมการตั้งค่าและบันทึกการตรวจ/คำสั่ง AI ไปคลัง GitHub ส่วนตัวหรือไม่? ไม่มีการส่งเอง","Send this clip, settings and AI decision log to the private GitHub library? Nothing is sent automatically."))
+        content.note(tr("ส่งคลิปนี้พร้อมการตั้งค่าและบันทึกการตรวจ/คำสั่ง AI ไปคลัง Cloudflare R2 ส่วนตัวหรือไม่? ไม่มีการส่งเอง","Send this clip, settings and AI decision log to the private Cloudflare R2 library? Nothing is sent automatically."))
         content.line(ui.note(videoStatus()).also{videoProgress=it})
         if(videoCancel!=null) {
             content.line(button(tr("หยุดส่ง","Cancel upload"),muted){videoCancel?.set(true)})
