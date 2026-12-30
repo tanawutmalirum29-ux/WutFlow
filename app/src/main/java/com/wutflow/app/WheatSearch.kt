@@ -110,8 +110,22 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 if(++stationary<5)return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PAN)
                 if(failedPans>=2 || !ScreenCameraMotion.stationary(previous.frame,f,mask))
                     return Reading(WheatMapNavigator.Step.Inspect,Status.NO_MOTION)
-                // Replan from a different verified ground patch, not another
-                // drag on the same screen coordinates.
+                // The game may consume a drag without moving the camera.
+                // Try zooming around that same point instead of blindly
+                // repeating the drag. Never carry the old registration.
+                if(recoveryZooms<2) {
+                    val protected=CameraPanSafety.interactive(matches)+listOfNotNull(picker)
+                    val pinch=FarmCamera.pinch(f,controls,protected,false,center=previous.start)
+                    if(pinch!=null) {
+                        recoveryZooms++;recoveryZoom=RecoveryZoom(f,pinch)
+                        pending=null;stationary=0;registration=null;progressFrom=null
+                        heldBearing=null;bearingFrames=0;boardSighted=false
+                        unlocatedFrame=null;unlocatedVotes=0;avoid.clear()
+                        return Reading(WheatMapNavigator.Step.Zoom(pinch),Status.ZOOM_OUT,
+                            recoveryReason="PAN_STATIONARY")
+                    }
+                }
+                // If no legal zoom exists, a different origin is the fallback.
                 failedPans++
                 avoid+=CameraPanSafety.failedStart(f,previous.start)
                 registration=previous.fit
@@ -160,8 +174,8 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             unlocatedFrame=f
             if(unlocatedVotes>=3) {
                 if(recoveryZooms>=2)return inspect(Status.LIMIT)
-                val blocked=matches.map{it.box}+beds.map{it.box}+avoid
-                val pinch=FarmCamera.pinch(f,controls,blocked,false,allowGround=true)
+                val protected=CameraPanSafety.interactive(matches)+listOfNotNull(picker)
+                val pinch=FarmCamera.pinch(f,controls,protected,false)
                 if(pinch!=null) {
                     recoveryZooms++
                     recoveryZoom=RecoveryZoom(f,pinch)
@@ -256,9 +270,8 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                     zoomDirection=zoom
                     return inspect(Status.RELOCALIZE)
                 }
-                val blocked = matches.map { it.box } + beds.map { it.box } + avoid +
-                    CameraPanSafety.mappedObstacles(template,fit,f)
-                val pinch = FarmCamera.pinch(f,controls,blocked,zoom)
+                val protected = CameraPanSafety.interactive(matches)+listOfNotNull(picker)
+                val pinch = FarmCamera.pinch(f,controls,protected,zoom)
                 if (pinch!=null) {
                     zooms++
                     zoomIn=zoom
@@ -322,8 +335,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 val box=selected?.box?:projected
                 val panel=SowResultEvidence.growthPanel(f)
                 if(box!=null && panel?.overlaps(box)==true){
-                    val blocked=matches.map{it.box}+visible.map{it.box}+avoid+
-                        CameraPanSafety.mappedObstacles(template,fit,f)+listOf(panel)
+                    val blocked=CameraPanSafety.interactive(matches)+listOf(panel)+avoid
                     ActiveVision.shortPan(f,controls,box,blocked,panel)?.let{
                         step=WheatMapNavigator.Step.Pan(it,false)
                         unreadableFrames=0

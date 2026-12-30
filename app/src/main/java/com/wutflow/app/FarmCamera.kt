@@ -145,56 +145,38 @@ internal object FarmCamera {
         return ScreenPan(dx.roundToInt(), dy.roundToInt(), .90)
     }
 
-    /** Zoom around the middle of the play area. Both fingers start on observed
-     * free grass outside controls. Never pinch from a seed, dialog or inferred tile. */
-    fun pinch(f: HarvestFrame, mask: ScanBox?, obstacles: List<ScanBox>, enlarge: Boolean,
-              allowGround:Boolean=false): Pinch? {
-        if (f.w <= f.h || f.h < 180) return null
-        // A native progress bar includes a premium speed-up control. Its
-        // full bounds protect all camera consumers, not only sow checks.
+    /** Camera gestures can start on any farm surface. Only HUD, real
+     * interactive controls and modal panels are excluded; world objects and
+     * crops are not controls. Reverify camera geometry on the next frame. */
+    fun pinch(f: HarvestFrame, mask: ScanBox?, protected: List<ScanBox>, enlarge: Boolean,
+              center:OverlayPoint?=null): Pinch? {
+        if (f.w <= f.h || f.h < 180 || PlantingVision.covered(f)) return null
         val panel=SowResultEvidence.growthPanel(f)
         val near = (f.h * .17).roundToInt()
         val far = (f.h * .25).roundToInt()
         val from = if (enlarge) near else far
         val to = if (enlarge) far else near
-        val delta = maxOf(6, f.h/28)
-        // Prefer existing grass search. On an overview recovery only,
-        // permit a broader safe placement over positively textured ordinary
-        // ground (road/soil), never on a tool, crop, or protected UI.
-        for(fallback in if(allowGround)listOf(false,true) else listOf(false)){
-        for(span in if(fallback)listOf(1.0,.80,.65,.50) else listOf(1.0)){
-        val xs = (if(fallback)-13..13 else -6..6).sortedBy { abs(it) }
-        val ys = (if(fallback)-9..9 else -5..5).sortedBy { abs(it) }
-        for (iy in ys) for (ix in xs) {
-            val cx = f.w/2 + ix*delta
-            val cy = (f.h*.48).roundToInt() + iy*delta
+        val origin=center?:OverlayPoint(f.w/2,(f.h*.48).roundToInt())
+        val centers=sequenceOf(origin)+CameraPanSafety.cameraPoints(f)
+            .sortedBy { hypot((it.x-origin.x).toDouble(),(it.y-origin.y).toDouble()) }
+        for(c in centers.distinct()) for(span in listOf(1.0,.80,.65,.50)) {
             for ((vx, vy) in listOf(1.0 to 0.0, .8 to .6, .8 to -.6, 0.0 to 1.0)) {
                 fun finger(sign: Int) = listOf(from, to).map { radius ->
-                    OverlayPoint(cx+(vx*sign*radius*span).roundToInt(), cy+(vy*sign*radius*span).roundToInt())
+                    OverlayPoint(c.x+(vx*sign*radius*span).roundToInt(), c.y+(vy*sign*radius*span).roundToInt())
                 }
                 val a = finger(-1)
                 val b = finger(1)
                 if ((a+b).any { it.x !in (f.w*.13).toInt()..(f.w*.87).toInt() ||
                         it.y !in (f.h*.15).toInt()..(f.h*.81).toInt() }) continue
                 if (listOf(a,b).any { (p,q) ->
-                        val path=ScanBox(minOf(p.x,q.x)-4,minOf(p.y,q.y)-4,abs(p.x-q.x)+9,abs(p.y-q.y)+9)
-                        val blocked=mask?.overlaps(path)==true || panel?.overlaps(path)==true
-                        val safe=if(!fallback)CameraPanSafety.grass(f,mask,obstacles,p.x,p.y) else {
-                            val pad=maxOf(5,f.h/36)
-                            val sweep=ScanBox(path.x-pad,path.y-pad,path.w+pad*2,path.h+pad*2)
-                            obstacles.none{it.overlaps(sweep)} && mask?.overlaps(sweep)!=true &&
-                                panel?.overlaps(sweep)!=true &&
-                                listOf(p,OverlayPoint((p.x+q.x)/2,(p.y+q.y)/2),q).all { point ->
-                                    CameraPanSafety.grass(f,mask,obstacles,point.x,point.y) ||
-                                        CameraPanSafety.ordinaryGround(f,point.x,point.y)
-                                }
-                        }
-                        blocked || !safe
-                    }) continue
+                    val pad=maxOf(5,f.h/45)
+                    val path=ScanBox(minOf(p.x,q.x)-pad,minOf(p.y,q.y)-pad,
+                        abs(p.x-q.x)+pad*2+1,abs(p.y-q.y)+pad*2+1)
+                    mask?.overlaps(path)==true || panel?.overlaps(path)==true ||
+                        protected.any{it.overlaps(path)}
+                }) continue
                 return Pinch(a,b,enlarge)
             }
-        }
-        }
         }
         return null
     }

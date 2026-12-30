@@ -39,7 +39,7 @@ class BoardBearingSearchTest {
             val (a,b)=nav.points
             assertTrue(nav.searching)
             assertTrue("Finger northeast, camera southwest",b.x>a.x && b.y<a.y)
-            assertTrue(CameraPanSafety.grass(f,null,listOf(board),a.x,a.y))
+            assertTrue(a.x in 0 until f.w && a.y in 0 until f.h)
             assertTrue(CameraGoal.of(f,target,requireNotNull(FarmCamera.bearing(t,listOf(mark),f))
                 .moved(b.x-a.x,b.y-a.y)).remaining < requireNotNull(r.goal).remaining)
             assertNull(WheatMapNavigator.readyFit(t,listOf(mark),f))
