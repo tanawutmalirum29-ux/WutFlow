@@ -1,0 +1,57 @@
+{
+  "action_scope": "Black bean is recognized read-only (non-ripe action state); existing mature tomato ripe label only, no change to actions or app code. Geometry/coordinates preserved.",
+  "added_review_vectors": {
+    "crop.black_bean": 60,
+    "crop.tomato": 32
+  },
+  "all_candidate_negative_accepts": 0,
+  "base_ai_version": "1.7.11",
+  "candidate_ai_version": "1.7.12",
+  "compatibility": "AI-only update preserves existing signed layout geometry for APK0.13.0 and older supported apps; T geometry and faster full-screen bean proposal deferred with the APK. Direct crop recognition validated; bean generic full-screen proposals remain limited.",
+  "heldout_metrics": {
+    "crop.black_bean": {
+      "after_pass": 97,
+      "before_pass": 0,
+      "min_margin": 0.1071,
+      "min_similarity": 0.8723,
+      "regions": 99,
+      "views": 3
+    },
+    "crop.tomato": {
+      "after_pass": 32,
+      "before_pass": 0,
+      "min_margin": 0.0678,
+      "min_similarity": 0.9547,
+      "regions": 33,
+      "views": 1
+    }
+  },
+  "heldout_photos": {
+    "crop.black_bean": [
+      4360,
+      4357,
+      4396
+    ],
+    "crop.tomato": [
+      4396
+    ]
+  },
+  "limits": "Different real held-out screenshots from same farm, not independent farms; tested full/near-full crop classifier with native and app-like sizes, not screen proposals or live app gesture. The farthest bean view was needed in training, not independent farthest-zoom validation.",
+  "negative_false_accepts_new": 0,
+  "negative_regions": 44,
+  "old_leave_self_out_accepted_margin_regression": 0,
+  "old_self_match_margin_regression": 0,
+  "source": "new owner-confirmed real photos of fully matured crops; no withdrawn images 4344/4353/4354/4355 used, no raw images in package",
+  "total_review_classes": 55,
+  "total_review_vectors": 2030,
+  "training_photos": {
+    "crop.black_bean": [
+      4359,
+      4358,
+      4394
+    ],
+    "crop.tomato": [
+      4395
+    ]
+  }
+}
