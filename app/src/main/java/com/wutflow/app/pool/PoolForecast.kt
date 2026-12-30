@@ -9,7 +9,8 @@ import kotlin.math.roundToInt
 internal class PoolForecast private constructor(
     val frame:Detection, private val launch:MeasuredLaunch,
     private val angle:Double, private val end:List<Ball>, private val down:Set<Int>,
-    private val rails:Map<Int,Int>, private val previousPocket:V?, private val firstHit:Int?
+    private val rails:Map<Int,Int>, private val previousPocket:V?, private val firstHit:Int?,
+    val focus:PoolFocus
 ) {
     fun json(lead:Long)=JSONObject().put("angle_deg",angle).put("speed",launch.speed.rounded())
         .put("samples",launch.samples).put("drag",launch.drag?.rounded()).put("lead_ms",lead)
@@ -54,7 +55,8 @@ internal class PoolForecast private constructor(
             for (e in path.events) if (e.kind==Impact.CUSHION && e.id in ids) rails.putIfAbsent(e.id,e.other)
             val first=path.events.firstOrNull { it.kind==Impact.BALL && (it.id==0 || it.other==0) }
             val hit=first?.let { if (it.id==0) it.other else it.id }?.takeIf { it in ids }
-            return PoolForecast(d,launch,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails,previousPocket,hit)
+            return PoolForecast(d,launch,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails,previousPocket,hit,
+                PoolFocus.fromTrace(balls,path))
         }
 
         /** Only display comparisons in WP, after the stroke. Distances use

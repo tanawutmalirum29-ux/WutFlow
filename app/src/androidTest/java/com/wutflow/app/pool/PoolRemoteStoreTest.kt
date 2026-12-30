@@ -1,5 +1,7 @@
 package com.wutflow.app.pool
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.wutflow.app.sha256
 import androidx.test.platform.app.InstrumentationRegistry
@@ -44,11 +46,38 @@ class PoolRemoteStoreTest {
                             val result=tracker.feed(f,500L+dt,1000L+dt,blank=i==0 || i==10)
                             clip.append(f,500L+dt,1000L+dt,tracker.latest,tracker.audit,tracker.decision(100,result))
                         }
+                        // Pause the same session and reference an already sealed
+                        // frame in the next part, without changing the first two.
+                        clip.close()
+                        clip.mark(1,"TARGET",V(1.5,.6))
+                        val frame=PracticeTable.render(listOf(Ball(0,V(.4,.5))),256)
+                        val still=Detection(Bounds(32,32,544,288),PoolPhysics.pockets,
+                            listOf(Reading(0,V(.4,.5),.025,.95)),Indicators(aimAngle=0.0))
+                        repeat(2) { i -> clip.append(frame,14000L+i*90,15000L+i*90,still) }
+                        val original=frame.rgb.clone()
+                        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                            val sample=FocusFrame(frame,still,PoolFocus.direction(still),12,14000)
+                            val board=FocusTable(context,sample)
+                            board.layout(0,0,600,400)
+                            val p=requireNotNull(board.tablePoint(450f,230f))
+                            assertEquals(1.5,p.x,.0001)
+                            assertEquals(.6,p.y,.0001)
+                            assertNull(board.tablePoint(300f,10f))
+                            val output=Bitmap.createBitmap(600,400,Bitmap.Config.ARGB_8888)
+                            board.draw(Canvas(output))
+                            val raw=output.copy(Bitmap.Config.ARGB_8888,false)
+                            board.showLines=false
+                            board.draw(Canvas(output))
+                            assertFalse(output.sameAs(raw))
+                            assertArrayEquals(original,frame.rgb)
+                            raw?.recycle()
+                            output.recycle()
+                        }
                     }
                     val elapsed=android.os.SystemClock.elapsedRealtime()-start
-                    assertEquals(2,scheduled)
+                    assertEquals(3,scheduled)
                     assertEquals(0,store.progress().total)
-                    assertEquals(2,store.count("queued"))
+                    assertEquals(3,store.count("queued"))
                     val bytes=requireNotNull(store.nextBatch())
                     val event=JSONObject(bytes.decodeToString()).getJSONArray("events").getJSONObject(0)
                     assertEquals("pool_screen",event.getString("type"))
@@ -74,7 +103,8 @@ class PoolRemoteStoreTest {
                     } finally { movie.delete() }
                     val key=bytes.sha256()
                     store.received(key,JSONObject().put("key",key))
-                    val next=JSONObject(requireNotNull(store.nextBatch()).decodeToString())
+                    val secondBatch=requireNotNull(store.nextBatch())
+                    val next=JSONObject(secondBatch.decodeToString())
                         .getJSONArray("events").getJSONObject(0).getJSONObject("data")
                     val second=PoolScreenClip.path(context,next)
                     try {
@@ -90,6 +120,19 @@ class PoolRemoteStoreTest {
                         assertEquals(97L,frames.getJSONArray(1).getLong(0))
                         assertTrue(PoolReplay.duration(second)>=97)
                     } finally { second.delete() }
+                    val digest=secondBatch.sha256()
+                    store.received(digest,JSONObject().put("key",digest))
+                    val third=JSONObject(requireNotNull(store.nextBatch()).decodeToString())
+                        .getJSONArray("events").getJSONObject(0).getJSONObject("data")
+                    try {
+                        assertFalse(data.has("focus_review"))
+                        assertFalse(next.has("focus_review"))
+                        assertEquals(12L,third.getLong("first_frame"))
+                        val mark=third.getJSONObject("focus_review")
+                        assertEquals(1L,mark.getLong("frame"))
+                        assertEquals("TARGET",mark.getString("kind"))
+                        assertEquals(.75,mark.getJSONArray("point").getDouble(0),.0001)
+                    } finally { PoolScreenClip.path(context,third).delete() }
                 }
             } finally { context.deleteDatabase(captureName) }
             val original=PoolCourse.baseline

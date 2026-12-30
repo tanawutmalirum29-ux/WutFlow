@@ -129,4 +129,76 @@ class PoolTrackingTest {
         assertEquals("[[80,1,0,0]]",evidence(listOf(.1 to .5,.03 to .5,.09 to .5)))
         assertEquals("[]",evidence(listOf(.2 to .5,.13 to .5,.19 to .5)))
     }
+
+    @Test fun focusStopsAtFirstOutlineAndNeverAssignsAnUnknownNumber() {
+        val ui=Indicators(aimAngle=0.0,cueAngle=90.0)
+        val d=table(read(.2,0),read(1.6,11),read(.8),ui=ui)
+        val f=requireNotNull(PoolFocus.direction(d))
+        assertEquals("AIM",f.basis)
+        assertEquals(2,f.target)
+        assertEquals(.75,f.path.last().x,.0001)
+        assertEquals(.775,requireNotNull(f.touch).x,.0001)
+        assertTrue(d.balls[f.json().getInt("target_index")].number==null)
+        assertNull(PoolFocus.direction(table(read(.5,0))))
+        assertNull(PoolFocus.direction(table(read(.4,1),ui=ui)))
+        val graze=table(read(.2,0),read(.8,4).copy(center=V(.8,.5)),ui=ui)
+        assertEquals("UNCERTAIN",PoolFocus.direction(graze)?.end)
+        assertNull(PoolFocus.direction(graze)?.target)
+        val rail=requireNotNull(PoolFocus.direction(table(read(.2,0),ui=Indicators(cueAngle=270.0))))
+        assertEquals("CUE",rail.basis)
+        assertEquals("LIMIT",rail.end)
+        assertEquals(.025,rail.path.last().y,.0001)
+    }
+
+    @Test fun focusUsesOnlyStationaryFramesAndTheActualFrozenTrajectory() {
+        val tracker=PoolTracker("0.14.4",PoolCourse.baseline)
+        var ms=0L
+        fun next(x:Double) {
+            ms+=80
+            tracker.observe(table(read(x,0),read(.8,2),ui=Indicators(aimAngle=0.0)),ms,ms,1000,600)
+        }
+        repeat(2) { next(.3); assertNull(tracker.focus()) }
+        next(.3)
+        assertEquals("AIM",tracker.focus()?.basis)
+        assertEquals(1,tracker.decision(1,null).getJSONObject("focus").getInt("target_index"))
+        next(.4)
+        assertNull(tracker.focus())
+        assertFalse(tracker.decision(1,null).has("focus"))
+        val d=table(read(.4,0),read(.8,3),ui=Indicators(aimAngle=0.0,pull=.5))
+        fun plan(speed:Double)=requireNotNull(PoolForecast.make(d,PoolCourse.baseline,MeasuredLaunch(speed,3))).focus
+        val slow=plan(.1)
+        assertEquals("PLAN",slow.basis)
+        assertEquals("STOP",slow.end)
+        assertTrue(slow.path.last().x<.45)
+        assertNull(slow.target)
+        val fast=plan(1.0)
+        assertEquals("BALL",fast.end)
+        assertEquals(1,fast.target)
+        assertEquals(.75,fast.path.last().x,.003)
+        assertTrue(fast.path.size in 2..9)
+    }
+
+    @Test fun lastAimCannotCrossAGapOrBeReplacedByAMovingImage() {
+        val keep=FocusHistory()
+        val d=table(read(.3,0),ui=Indicators(aimAngle=0.0))
+        fun sample(ms:Long)=FocusFrame(Pixels(1,1,intArrayOf(0)),d,PoolFocus.direction(d),ms,ms)
+        val still=sample(100)
+        keep.update(still,false)
+        keep.update(sample(200).copy(focus=null),true)
+        assertSame(still,keep.before)
+        assertNull(keep.current?.focus)
+        keep.update(sample(300),false)
+        keep.update(null,false)
+        keep.update(sample(400),true)
+        assertNull(keep.before)
+        keep.update(sample(500),false)
+        keep.update(sample(900),true)
+        assertNull(keep.before)
+        keep.update(sample(1000),false)
+        keep.pause()
+        keep.update(sample(1100),true)
+        assertNull(keep.before)
+        keep.reset()
+        assertNull(keep.current)
+    }
 }

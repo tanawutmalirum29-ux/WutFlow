@@ -186,6 +186,42 @@ class PoolTrainingTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(capture)
 
+    def test_focus_geometry_and_explicit_review_stay_separate_from_forecasts(self):
+        frame = observation()['observations']
+        frame.update(aim_deg=0)
+        frame['balls'].append([-1, .6, .4, .03, .35])
+        focus = dict(basis='AIM', end='BALL', path=[[.3,.4],[.57,.4]], target_index=1, touch=[.585,.4])
+        decision = dict(state='WAIT_PULL', scan_us=850, stable=4, tracks=[4,8], focus=focus)
+        mark = dict(frame=3, kind='TARGET', point=[.6,.4])
+        item = dict(id=str(uuid.uuid4()), source='screen', time_ms=2400, app_version='0.14.4',
+                    resolution=[1024,576], model_versions=pool.BASELINE, encode_ms=80,
+                    frames=[[0,frame]], usable=False, failed_cases='uncertain',
+                    session_id=str(uuid.uuid4()), part=1, session_ms=1200, first_frame=10,
+                    diagnostics=[['IDENTITY',63,2,None]], decisions=[decision], focus_review=mark)
+        capture = trace(item)
+        capture['events'][0]['type']='pool_screen'
+        (self.folder/'1.json').write_text(json.dumps(capture))
+        report=pool.process(self.folder, self.out, pool.BASELINE, '1.2.0')
+        result=json.loads((self.out/'observations'/(item['id']+'.json')).read_text())
+        self.assertEqual(0, report['usable'])
+        self.assertEqual(0, report['screen_forecasts'])
+        self.assertEqual([decision], result['decisions'])
+        self.assertEqual(mark, result['focus_review'])
+        for bad in [dict(mark,frame=10),dict(mark,kind='MATCH'),dict(mark,point=[2,1]),dict(mark,note='bad')]:
+            item['focus_review']=bad
+            with self.assertRaises(ValueError):
+                check(capture)
+        item['focus_review']=dict(frame=1,kind='MATCH')
+        check(capture)
+        for bad in [dict(focus,basis='PLAN'),dict(focus,target_index=0),dict(focus,target_index=2),
+                    dict(focus,path=[[0,0],[1,1]]),dict(focus,number=2)]:
+            decision['focus']=bad
+            with self.assertRaises(ValueError):
+                check(capture)
+        decision.update(focus=focus,state='TRACK')
+        with self.assertRaises(ValueError):
+            check(capture)
+
     def test_measured_contacts_require_matching_track_samples(self):
         row = observation()
         row["trajectories"] += [[80, 0, .04, .4, -1, 0], [80, 8, .07, .4, 0, 0]]

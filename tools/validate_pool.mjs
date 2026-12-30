@@ -98,11 +98,37 @@ function forecast(f,frame,stationary,uncertain) {
   check(f.end.some(b=>b[0]===0) && f.end.every(b=>known.has(b[0])) && f.potted.every(n=>known.has(n)));
   array(f.first_rail,0,16).forEach(r=>{array(r,2); check(known.has(r[0])); int(r[1],0,3);});
 }
+// The focus belongs to the same stationary frame. Its target is a
+// zero-based outline index, never an inferred number or a global track ID.
+function focus(f,frame,decision) {
+  fields(f,'basis end path','target_index touch');
+  check(frame && decision.stable>=2 && !['RETRY','TRACK','CONFIRM','INTERRUPTED'].includes(decision.state));
+  check(['PLAN','AIM','CUE'].includes(f.basis) && (f.basis==='PLAN')===('plan' in decision));
+  if (f.basis==='PLAN') check(['BALL','CUSHION','POCKET','STOP'].includes(f.end));
+  else {
+    check(['BALL','LIMIT','UNCERTAIN'].includes(f.end));
+    check(f.basis==='AIM' ? 'aim_deg' in frame : !('aim_deg' in frame) && 'cue_deg' in frame);
+  }
+  const cue=frame.balls.filter(b=>b[0]===0 && b[4]>=.74);
+  check(cue.length===1);
+  array(f.path,2,f.basis==='PLAN'?9:2).forEach(point);
+  check(f.path[0][0]===cue[0][1] && f.path[0][1]===cue[0][2]);
+  check(('target_index' in f)===(f.end==='BALL'));
+  if (f.end==='BALL') {
+    int(f.target_index,0,frame.balls.length-1);
+    check(frame.balls[f.target_index][0]!==0 && 'touch' in f);
+    if (decision.plan && 'first_hit' in decision.plan)
+      check(frame.balls[f.target_index][0]===decision.plan.first_hit);
+  }
+  check(('touch' in f)===['BALL','CUSHION','POCKET'].includes(f.end));
+  if ('touch' in f) point(f.touch);
+}
+
 function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
     fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
-           'diagnostics session_id part session_ms first_frame decisions');
+           'diagnostics session_id part session_ms first_frame decisions focus_review');
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
     let t=-1;
@@ -121,16 +147,25 @@ function record(o) {
         if (box!==null) array(box,4).forEach((v,j)=>int(v,0,o.resolution[j%2]));
       });
     }
-    if ('decisions' in o || 'session_ms' in o || 'first_frame' in o) {
+    if ('decisions' in o || 'session_ms' in o || 'first_frame' in o || 'focus_review' in o) {
       check('diagnostics' in o);
       int(o.session_ms,0,Number.MAX_SAFE_INTEGER);
       int(o.first_frame,0,Number.MAX_SAFE_INTEGER);
       if (o.part===0) check(o.session_ms===0 && o.first_frame===0);
+      if ('focus_review' in o) {
+        const r=o.focus_review;
+        fields(r,'frame kind','point');
+        check(o.part>0);
+        int(r.frame,0,o.first_frame-1);
+        check(['MATCH','CUE','TARGET','POINT'].includes(r.kind));
+        check(('point' in r)===(r.kind!=='MATCH'));
+        if ('point' in r) numbers(r.point,2);
+      }
       const states=new Set(['RETRY','END','INTERRUPTED','TRACK','CONFIRM','FORECAST',
                             'WAIT_PULL','CALIBRATE','CHECK_POCKETS','CHECK_AIM']);
       array(o.decisions,o.frames.length).forEach((d,i)=>{
         if (d===null) return;
-        fields(d,'state scan_us stable tracks','shot_id plan');
+        fields(d,'state scan_us stable tracks','shot_id plan focus');
         check(states.has(d.state));
         int(d.scan_us,0,Number.MAX_SAFE_INTEGER);
         int(d.stable,0,2147483647);
@@ -143,6 +178,7 @@ function record(o) {
           check(d.stable>=2 && frame?.pull>=.035 && !('shot_id' in d));
           forecast(d.plan,frame,true,true);
         }
+        if ('focus' in d) focus(d.focus,frame,d);
       });
     }
     for (const frame of o.frames) {

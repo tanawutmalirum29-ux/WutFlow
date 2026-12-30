@@ -21,6 +21,16 @@ internal class PoolScreenClip(
     private var sessionStart:Long?=null
     private var index=0L
     private lateinit var decisions:JSONArray
+    private var note:JSONObject?=null
+
+    // A reviewed clip may already be uploaded. Reference its zero-based
+    // session frame in the next segment. Never edit a sealed trace or MP4.
+    fun mark(frame:Long,kind:String,point:V?) {
+        if (frame !in 0L until index || encoder!=null) return
+        if (kind !in listOf("MATCH","CUE","TARGET","POINT") || (point==null)!=(kind=="MATCH")) return
+        if (point!=null && (point.x !in 0.0..2.0 || point.y !in 0.0..1.0)) return
+        note=JSONObject().put("frame",frame).put("kind",kind).put("point",point?.xy())
+    }
     private var first:Pixels?=null
     private lateinit var diagnostics:JSONArray
     private var encoder:PoolEncoder?=null
@@ -57,7 +67,7 @@ internal class PoolScreenClip(
                 .put("usable",false).put("failed_cases","uncertain").put("frames",frames)
                 .put("diagnostics",diagnostics).put("session_id",session).put("part",part++)
                 .put("session_ms",ms-requireNotNull(sessionStart)).put("first_frame",index)
-                .put("decisions",decisions)
+                .put("decisions",decisions).put("focus_review",note)
             file=path(context,item)
             check(!file.exists())
             start=ms
@@ -72,6 +82,7 @@ internal class PoolScreenClip(
             diagnostics.put(diagnostic)
             decisions.put(decision ?: JSONObject.NULL)
             index++
+            note=null
             size+=cost
             last=ms
             encoding+=SystemClock.elapsedRealtime()-begin

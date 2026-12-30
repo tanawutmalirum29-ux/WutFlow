@@ -210,9 +210,15 @@ internal class PoolTracker(private val app: String, private val model: Model,
         return null
     }
 
+    fun focus(finished:JSONObject?=null):PoolFocus? {
+        val frame=latest ?: return null
+        if (finished!=null || moving || stable<2) return null
+        return draft?.takeIf { it.frame==frame }?.focus ?: PoolFocus.direction(frame)
+    }
+
     /** Snapshot at capture time. Plans belong to stationary frames only.
      * The shot UUID links the later, separately queued observation. */
-    fun decision(us:Long,finished:JSONObject?):JSONObject {
+    fun decision(us:Long,finished:JSONObject?,focus:PoolFocus?=focus(finished)):JSONObject {
         val current=latest
         val plan=draft?.takeIf { !moving && it.frame==current && stable>=2 }
         val state=when {
@@ -229,6 +235,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         return JSONObject().put("state",state).put("scan_us",us).put("stable",stable)
             .put("tracks",JSONArray(if (current==null || current.balls.isEmpty()) emptyList<Int>() else tracks.keys))
             .put("shot_id",(finished ?: record)?.getString("id"))
+            .put("focus",focus?.json())
             .put("plan",plan?.json(0)?.apply { remove("lead_ms") })
     }
 
