@@ -26,7 +26,7 @@ def build():
         result.append(item)
     assert len({r["id"] for r in result}) == len(result)
     vision = ROOT.parents[1] / "wutflow-vision"
-    version = json.loads((vision / "latest.json").read_text())["version"]
+    version = json.loads((vision / "latest-v5.json").read_text())["version"]
     release = json.loads((vision / "releases" / version / "manifest.json").read_text())
     ai = dict(id="ai.mobilenetv3-small", category="ai", name="MobileNetV3 Small Vision",
               version=version, manifest=f"wutflow-vision/releases/{version}/manifest.json",
