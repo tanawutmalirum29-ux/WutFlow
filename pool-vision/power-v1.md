@@ -43,7 +43,7 @@ Two additional sessions from 0.14.11 contained seven original 1024 × 576 record
 
 Using the same decoded frames, session ordering, presentation times and a 1024 × 576 test display, both revisions produced the same eligible paths for 25%, 50%, 75%, 100% and 43% on 207 of 400 frames. In the most recent segment the bar and table passed the gate on 75 of 80 frames. The idle controller generated zero commands without a button tap. This test exercises reading and planning only. It cannot measure Android gesture success or repeated shot variance.
 
-## Release review in 0.14.14
+## Release review in 0.14.15
 
 One session on 0.14.13 contained 12 screen segments (1,715 frames at 1024 × 576) and 11 observation batches. All 23 pairs passed hash verification. Screen timestamps matched the MP4 frames. All 12 observations linked to screen decisions, including nine distinct W commands. Three events without a command were excluded from power statistics.
 
@@ -64,7 +64,7 @@ The reference band described above was visible at rest at y = 192.5. Its final h
 
 Both revisions decoded the same MP4s in order with the original timestamps and a continuous tracker. The guide is visible in the encoded video. A bright cyan stroke crossing the ivory disk sometimes split the foreground. On glossy blue cloth, neutral pixels on opposite sides can support a narrow gap. The disk still needs visible white rim and ivory support. The pale ball-in-hand halo alone cannot supply that evidence.
 
-| Replay metric | 0.14.13 | 0.14.14 |
+| Replay metric | 0.14.13 | 0.14.15 |
 |---|---:|---:|
 | Frames with a cue identity | 1,469 | 1,531 |
 | W releases linked to a stroke | 4/9 | 9/9 |

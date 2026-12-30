@@ -168,7 +168,7 @@ function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
     fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
-           'diagnostics session_id part session_ms first_frame decisions focus_review');
+           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings');
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
     let t=-1;
@@ -221,6 +221,37 @@ function record(o) {
         }
         if ('focus' in d) focus(d.focus,frame,d);
       });
+    }
+    if ('frame_indices' in o) {
+      check(o.part===0 && o.first_frame===0);
+      int(o.captured_frames,o.frames.length,Number.MAX_SAFE_INTEGER);
+      int(o.sample_stride,1,Number.MAX_SAFE_INTEGER);
+      let previous=-1;
+      array(o.frame_indices,o.frames.length).forEach(n=>{int(n,previous+1,o.captured_frames-1);previous=n;});
+      check(o.frame_indices[0]===0 && previous===o.captured_frames-1);
+      check(Object.values(o.frame_issues).every(n=>Number.isSafeInteger(n)&&n>=0));
+      check(Object.values(o.frame_issues).reduce((a,b)=>a+b,0)===o.captured_frames);
+      int(o.unreadable_frames,0,o.captured_frames);
+      int(o.shot_count,0,Number.MAX_SAFE_INTEGER);
+      int(o.omitted_shot_details,0,o.shot_count);
+      array(o.shot_records,o.shot_count-o.omitted_shot_details).forEach(shot=>{
+        fields(shot,'t_ms id','time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results');
+        int(shot.t_ms,0,o.frames.at(-1)[0]);
+        check(typeof shot.id==='string' && uuid.test(shot.id));
+      });
+      int(o.review_count,0,Number.MAX_SAFE_INTEGER);
+      check(Array.isArray(o.focus_reviews)&&o.focus_reviews.length<=o.review_count);
+      for(const r of o.focus_reviews) {
+        fields(r,'frame kind','point');
+        int(r.frame,0,o.captured_frames-1);
+        check(['MATCH','CUE','TARGET','POINT'].includes(r.kind));
+        check(('point' in r)===(r.kind!=='MATCH'));
+        if('point' in r) numbers(r.point,2);
+      }
+      check(typeof o.report_sampling==='string');
+      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route'].includes(k)));
+      optional(o.capture_settings,'target_pct',1,100);
+      if('live_route' in o.capture_settings)check(typeof o.capture_settings.live_route==='boolean');
     }
     for (const frame of o.frames) {
       const [ms,d]=array(frame,2);
