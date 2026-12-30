@@ -38,6 +38,60 @@ class PoolContactTest {
         }
     }
 
+    @Test fun tightRingCanResolveAFastGrazeBeforeTheRailButCannotSkipABlocker() {
+        for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            val white=Ball(0,point(1.43,.27),.0295)
+            val edge=Ball(4,point(.0462,.5913),.0295)
+            val contact=FirstWhiteContact(4,point(.0426,.5314),null,null)
+            val shot=Shot(if (mirror) 10.67 else 169.33,.70)
+            fun run(guide:FirstWhiteContact?,extra:List<Ball> = emptyList())=
+                PoolPhysics.play(listOf(white,edge)+extra,shot,k,hz,holes,MeasuredLaunch(2.59,4),guide)
+            val trace=run(contact)
+            assertEquals(Impact.BALL,trace.events.first().kind)
+            assertEquals(4,trace.events.first().other)
+            val rail=trace.events.first { it.kind==Impact.CUSHION && it.id==0 }
+            assertEquals(if (mirror) 1 else 0,rail.other)
+            assertTrue(rail.ms-trace.events.first().ms in 1..20)
+            assertTrue(rail.outgoing.y>0 && rail.outgoing.length()<rail.incoming.length())
+            assertEquals(Impact.CUSHION,run(null).events.first().kind)
+            assertEquals(Impact.CUSHION,run(contact.copy(ghost=point(.0426,.522))).events.first().kind)
+            assertEquals(9,run(contact,listOf(Ball(9,point(.69,.409),.0295))).events.first().other)
+        }
+    }
+
+    @Test fun fastFullContactLeavesAShortFollowAfterTheTargetDrops() {
+        // The side pocket removes the target so its return from a rail
+        // cannot masquerade as part of the cue's initial follow.
+        val bodies=listOf(Ball(0,V(1.0,.79),r),Ball(1,V(1.0,.37),r))
+        val shot=Shot(270.0,.71)
+        val launch=MeasuredLaunch(2.59,4)
+        for (hz in listOf(240,360,1200)) {
+            val result=PoolPhysics.play(bodies,shot,k,hz,holes,launch)
+            assertTrue(result.stopped)
+            assertEquals(Impact.BALL,result.events.first().kind)
+            assertEquals(setOf(1),result.potted)
+            assertTrue(result.end.single { it.id==0 }.p.y in .20.. .33)
+            assertEquals(result,PoolPhysics.play(bodies,shot,k,hz,holes,previewSpeed=launch.speed))
+        }
+    }
+
+    @Test fun truncatedCueStubAtARailKeepsTheSameNormalAcrossOpticalJitter() {
+        val ghost=V(.076,.7194)
+        val radial=V(-.347,.938).unit()
+        val target=Ball(4,ghost+radial*.0634,.0295)
+        val start=Ball(0,ghost-V.direction(165.18)*1.765,.0295)
+        val bodies=listOf(start,target)
+        fun trace(delta:Double)=PoolPhysics.play(bodies,Shot(165.18,.70),k,holes=holes,
+            launch=MeasuredLaunch(2.59,4),white=FirstWhiteContact(4,ghost,
+                V.direction(radial.normal().degrees()+delta),null))
+        val left=trace(-.4)
+        val right=trace(.4)
+        assertEquals(Impact.BALL,left.events.first().kind)
+        assertEquals(0,left.events.first { it.kind==Impact.CUSHION && it.id==0 }.other)
+        assertEquals(left,right)
+    }
+
     @Test fun partialOrContradictoryEvidenceCannotManufactureAHit() {
         val bare=play(null)
         assertEquals(Impact.CUSHION,bare.events.first().kind)

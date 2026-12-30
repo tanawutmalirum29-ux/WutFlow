@@ -20,7 +20,7 @@ internal data class LabSettings(val mode:LabMode=LabMode.PLAY,val cap:Int=75,val
     fun allowsPower(percent:Int)=percent in 1..cap && (!fixed || percent==cap)
 }
 
-internal data class LabRoute(val ball:Int,val pocket:Int,val angle:Double,val cut:Double,
+internal data class LabRoute(val ball:Int,val pocket:Int?,val angle:Double,val cut:Double,
     val distance:Double,val approach:Double,val bank:Boolean) {
     val difficulty get()=distance+cut*1.6+if (bank) .8 else 0.0
 }
@@ -31,22 +31,49 @@ internal object PoolShotPlanner {
     fun targets(balls:List<Ball>,group:LabGroup):List<Ball> =
         balls.filter { group.accepts(it.id) || it.id==8 && balls.all { a->a.id==0 || a.id==8 } }
 
-    fun routes(balls:List<Ball>,holes:List<V>,group:LabGroup,obstacles:Set<Int>?=null):List<LabRoute> {
+    fun routes(balls:List<Ball>,holes:List<V>,group:LabGroup,obstacles:Set<Int>?=null,
+               contactOnly:Boolean=false):List<LabRoute> {
         val cue=balls.singleOrNull { it.id==0 } ?: return emptyList()
         if (PoolMouths.read(holes)==null) return emptyList()
         val routes=mutableListOf<LabRoute>()
-        fun clear(p:V,q:V,r:Double,id:Int):Boolean {
+        fun clear(p:V,q:V,r:Double,id:Int,leavingCue:Boolean=false):Boolean {
             val v=q-p
             val length=v.length()
             if (length<.001) return false
             val u=v.unit()
             return balls.none { b ->
-                b.id!=0 && b.id!=id &&
-                    (b.p-p-u*((b.p-p) dot u).coerceIn(0.0,length)).length()<r+b.radius+.003
+                if (b.id==0 || b.id==id) return@none false
+                val delta=b.p-p
+                val along=delta dot u
+                val contact=r+b.radius
+                // A shaft can hide part of a touching ball behind the cue.
+                // Permit only a small fitting error when separation strictly
+                // increases from the start. Keep the disk in every simulation.
+                val noise=min(r,b.radius)*.34
+                if (leavingCue && along < -noise && delta.length()>=contact-noise) return@none false
+                (delta-u*along.coerceIn(0.0,length)).length()<contact+.003
             }
         }
         val candidates=if (obstacles==null) targets(balls,group) else
-            balls.filter { it.id!=0 && (it.id !in obstacles || balls.size==2) }
+            balls.filter { it.id!=0 && it.id !in obstacles }
+        if (contactOnly) {
+            // Direct first contact, with no nominated pocket or kick.
+            // The solver must still verify a legal continuation after impact.
+            for (b in candidates) {
+                val delta=b.p-cue.p
+                val radii=b.radius+cue.radius
+                if (delta.length()<=radii) continue
+                for (cut in listOf(0.0,-.42,.42)) {
+                    val angle=delta.degrees()+Math.toDegrees(asin(sin(cut)*radii/delta.length()))
+                    val approach=sqrt(delta.length().pow(2)-(radii*sin(cut)).pow(2))-radii*cos(cut)
+                    val ghost=cue.p+V.direction(angle)*approach
+                    if (minOf(ghost.x,2-ghost.x,ghost.y,1-ghost.y)<cue.radius ||
+                        !clear(cue.p,ghost,cue.radius,b.id,leavingCue=true)) continue
+                    routes+=LabRoute(b.id,null,(angle+360)%360,abs(cut),approach,approach,false)
+                }
+            }
+            return routes.sortedBy { it.difficulty }
+        }
         for (b in candidates) for ((i,hole) in holes.withIndex()) {
             val r=b.radius
             fun add(aim:V,bank:Boolean) {
@@ -54,7 +81,7 @@ internal object PoolShotPlanner {
                 if (bank && !clear(aim,hole,r,b.id)) return
                 val ghost=PoolPhysics.ghost(cue,b,aim)
                 if (minOf(ghost.x,2-ghost.x,ghost.y,1-ghost.y)<cue.radius ||
-                    !clear(cue.p,ghost,cue.radius,b.id)) return
+                    !clear(cue.p,ghost,cue.radius,b.id,leavingCue=true)) return
                 val ray=ghost-cue.p
                 val cos=ray.unit() dot (aim-b.p).unit()
                 if (cos<.30) return

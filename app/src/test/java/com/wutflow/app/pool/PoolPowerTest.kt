@@ -84,6 +84,38 @@ class PoolPowerTest {
         assertTrue(available())
     }
 
+    @Test fun manualTapUsesTheFirstVerifiedSlotWithoutWaitingForTrackingOrAim() {
+        val s=PowerPractice(50)
+        val d=frame.copy(pockets=emptyList(),balls=emptyList(),ui=Indicators(meter=rest))
+        fun feed(t:Long,input:Detection=d,g:GaugeSample?=idle) {
+            s.frame(input,g,false,true,t,t,1024,576,1280,720,history,null,null,::base)
+        }
+        feed(1000)
+        assertTrue(s.canTap())
+        val p=requireNotNull(s.tap(1001))
+        assertEquals(50,p.target)
+        assertEquals(51,p.x)
+        assertNull(p.angle)
+        assertNull(s.tap(1002))
+        feed(1200)
+        assertNotNull(s.tap(1480))
+        feed(1550)
+        feed(1560,d.copy(ui=d.ui.copy(prohibited=V(.8,.5))))
+        assertFalse(s.canTap())
+        assertNull(s.tap(1570))
+        feed(1600,g=null)
+        assertNull(s.tap(1601))
+        feed(1800)
+        assertNull(s.tap(2301))
+        feed(2500)
+        s.interrupt(null,::base)
+        assertNull(s.tap(2501))
+        val auto=PowerPractice(50,75)
+        auto.sample(3000)
+        assertFalse(auto.canTap())
+        assertNull(auto.tap(3010))
+    }
+
     @Test fun staleOrCancelledDispatchNeverRetriesOrInventsAReading() {
         assertNull(arm().begin(1500))
         val s=arm()

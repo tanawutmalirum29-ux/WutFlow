@@ -26,10 +26,11 @@ class PoolAutoPlayTest {
         override fun finish(trial:LabTrial,actual:JSONObject?,result:LabResult,memory:PoolExperiment) { results+=result }
     },practice)
     private var time=1000L
-    private fun step(d:Detection?=frame,delay:Long=80,stable:Boolean=true,moving:Boolean=false):LabAction? {
+    private fun step(d:Detection?=frame,delay:Long=80,stable:Boolean=true,moving:Boolean=false,
+                     idle:Boolean=true):LabAction? {
         time+=delay
-        practice.frame(d,gauge,stable,moving,time,time,1024,576,1024,576,PowerHistory(),null,null) { error("stale") }
-        return lab.frame(pixels,screen,time,d,true,stable,moving,PoolCourse.baseline,PullHistory(),PoolExpertModel())
+        practice.frame(d,gauge.takeIf { idle },stable,moving,time,time,1024,576,1024,576,PowerHistory(),null,null) { error("stale") }
+        return lab.frame(pixels,screen,time,d,idle,stable,moving,PoolCourse.baseline,PullHistory(),PoolExpertModel())
     }
     private fun shoot():LabAction.Shoot {
         repeat(60) {
@@ -273,8 +274,73 @@ class PoolAutoPlayTest {
         val d=blocked.copy(balls=blocked.balls.dropLast(1))
         repeat(4) { assertNull(step(d)) }
         assertEquals("SEARCH",lab.stageName)
-        assertNull(step(d.copy(balls=listOf(white,objectBall.copy(center=V(1.0,.30))))))
+        assertNull(step(d.copy(balls=listOf(white,objectBall.copy(center=V(1.0,.30)))),idle=false,moving=true))
         assertFalse(lab.running)
+        assertEquals(LabStop.MOVED,lab.stopCode)
+    }
+
+    @Test fun verifiedBarDiscardsFalseMotionWithoutReusingTheOldAim() {
+        val d=frame.copy(positionsOnly=true)
+        repeat(4) { assertNull(step(d)) }
+        assertEquals("SEARCH",lab.stageName)
+        assertNull(step(d,stable=false,moving=true))
+        assertTrue(lab.running)
+        repeat(3) { assertNull(step(d));assertEquals("WAIT",lab.stageName) }
+        repeat(20) { if (lab.stageName!="AIM") assertNull(step(d)) }
+        assertEquals("AIM",lab.stageName)
+        val shifted=d.balls[0].copy(center=V(1.016,.84))
+        assertNull(step(d.copy(balls=listOf(shifted,d.balls[1]))))
+        repeat(3) { assertNull(step(d));assertEquals("WAIT",lab.stageName) }
+        assertTrue((1..45).firstNotNullOfOrNull { step(d) } is LabAction.Shoot)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun rearDiskUnderShaftCannotEliminateEveryOutgoingLine() {
+        // Measured separation on the last post-break frame: 20.4 px
+        // against a 23 px diameter. Only an outgoing ray is admissible.
+        val cue=Ball(0,V(1.0,.65),.0295)
+        val target=Ball(1,V(1.0,.15),.0295)
+        fun direct(blocker:V)=PoolShotPlanner.routes(listOf(cue,target,Ball(8,blocker,.0295)),
+            frame.pockets,LabGroup.OPEN).any { it.ball==1 && !it.bank && it.pocket==1 }
+        assertTrue(direct(cue.p+V(.01029,.05156)))
+        assertFalse(direct(cue.p+V(.01029,-.05156)))
+        assertFalse(direct(cue.p+V(.052,0.0)))
+        assertFalse(direct(cue.p+V(0.0,.038)))
+    }
+
+    @Test fun noDirectPocketStillAllowsALegalStraightContactWithinTheCap() {
+        val d=frame.copy(positionsOnly=true,balls=listOf(
+            frame.balls[0].copy(center=V(.5,.74)),frame.balls[1].copy(center=V(.5,.055))),
+            ui=frame.ui.copy(contact=V(.5,.115)))
+        assertTrue(PoolShotPlanner.routes(d.known,d.pockets,LabGroup.OPEN).none { !it.bank })
+        fun choose(config:LabSettings):LabChoice? {
+            val solver=PoolShotOptimizer(d,config,PoolCourse.baseline,PullHistory(),PoolExpertModel(),memory)
+            repeat(40) { solver.step() }
+            assertTrue(solver.done)
+            return solver.winner
+        }
+        val choice=requireNotNull(choose(settings))
+        assertNull(choice.route.pocket)
+        assertFalse(choice.route.bank)
+        assertTrue(settings.allowsPower(choice.percent))
+        assertEquals(60,choose(settings.copy(fixed=true,cap=60))?.percent)
+        assertNull(choose(settings.copy(cap=1)))
+        assertNull(choose(settings.copy(group=LabGroup.STRIPE)))
+        val shot=PoolPhysics.play(d.known,choice.shot(),PoolCourse.baseline.k)
+        assertTrue(shot.potted.isEmpty())
+        assertTrue(PoolUncertainty.safe(shot,choice.route,LabGroup.OPEN))
+        assertFalse(PoolUncertainty.safe(shot.copy(events=shot.events.take(1)),choice.route,LabGroup.OPEN))
+        assertFalse(PoolUncertainty.safe(shot.copy(potted=setOf(0)),choice.route,LabGroup.OPEN))
+        assertFalse(PoolUncertainty.safe(shot.copy(potted=setOf(8)),choice.route,LabGroup.OPEN))
+        assertFalse(PoolUncertainty.safe(shot.copy(events=shot.events.reversed()),choice.route,LabGroup.OPEN))
+    }
+
+    @Test fun directHitStillRequiresAVisibleTargetAndCannotCrossABlocker() {
+        val obstacles=frame.known+Ball(8,V(1.0,.51),.03)
+        assertTrue(PoolShotPlanner.routes(obstacles,frame.pockets,LabGroup.OPEN,
+            setOf(8),contactOnly=true).isEmpty())
+        assertTrue(PoolShotPlanner.routes(frame.known,frame.pockets.dropLast(1),LabGroup.OPEN,
+            contactOnly=true).isEmpty())
     }
 
     @Test fun cueAndPlacementRemainRequiredWhenAllObjectsAreAnonymous() {
@@ -284,6 +350,48 @@ class PoolAutoPlayTest {
         assertTrue(lab.label.contains("ลูกขาว"))
         repeat(8) { assertNull(step(d.copy(ui=d.ui.copy(placing=true)))) }
         assertEquals("WAIT",lab.stageName)
+    }
+
+    @Test fun redMarkRevokesReadyPowerAndExcludesOnlyTheFirstHit() {
+        val d=frame.copy(positionsOnly=true)
+        val mark=d.copy(ui=d.ui.copy(prohibited=d.ui.contact))
+        assertEquals(d.balls.last(),PoolProhibition.target(mark))
+        val gate=PowerGate(50)
+        fun arm(at:Long,input:Detection)=gate.check(input,gauge,at,at,1024,576,1024,576,PowerHistory())
+        repeat(4) { assertNull(arm(100L+it*80,mark)) }
+        repeat(3) { assertNull(arm(500L+it*80,d)) }
+        val plan=requireNotNull(arm(740L,d))
+        assertNull(arm(820L,mark))
+        assertFalse(PoolAutoStroke.valid(plan.copy(frame=mark),screen,50,270.0,740L,settings))
+        repeat(3) { assertNull(arm(900L+it*80,d)) }
+
+        val alternate=Reading(null,V(.39,.34),.03,.35)
+        val table=d.copy(balls=d.balls+alternate)
+        val solver=PoolShotOptimizer(table,settings,PoolCourse.baseline,PullHistory(),
+            PoolExpertModel(),memory,listOf(d.balls.last()))
+        repeat(60) { solver.step() }
+        val c=requireNotNull(solver.winner)
+        assertEquals(2,c.route.ball)
+        assertNull(solver.freeze(table.copy(ui=mark.ui),c))
+        val hit=Event(5,Impact.BALL,0,2,V.ZERO,V.ZERO,V.ZERO)
+        val other=hit.copy(ms=30,id=2,other=1)
+        val rail=hit.copy(ms=60,kind=Impact.CUSHION,id=1)
+        val legal=Trace(emptyList(),listOf(hit,other,rail),emptyList(),emptySet(),100,true)
+        assertTrue(solver.safe(legal,c))
+        val wrong=legal.copy(events=listOf(hit.copy(other=1),rail))
+        assertFalse(solver.safe(wrong,c.copy(route=c.route.copy(ball=1))))
+    }
+
+    @Test fun prohibitionAppearingDuringLockCannotShootEvenThroughAFlicker() {
+        val d=frame.copy(positionsOnly=true)
+        repeat(35) { if (lab.stageName!="AIM") assertNull(step(d)) }
+        assertEquals("AIM",lab.stageName)
+        repeat(2) { assertNull(step(d)) }
+        val mark=d.copy(ui=d.ui.copy(prohibited=d.ui.contact))
+        assertNull(step(mark))
+        assertEquals("WAIT",lab.stageName)
+        repeat(20) { assertNull(step(if (it%2==0) d else mark)) }
+        assertTrue(saved.isEmpty())
     }
 
     @Test fun aWrongTrayDoesNotStopPlayAndAnOutlineChangeReplans() {

@@ -149,7 +149,8 @@ internal class PoolObserver(
                 lab?.sample(capturedTick,d,t.trackKeys)
                 val focus=if (lab==null) tracker?.preview(target,item) else null
                 val observed=if (clips!=null) tracker?.focus(item,estimate=false) else null
-                val drawing=if (lab!=null) null else routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
+                if (d?.ui?.prohibited!=null) routes.reset()
+                val drawing=if (lab!=null || d?.ui?.prohibited!=null) null else routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null) tracker?.decision(us,item,observed,drawing?.board) else null
@@ -168,7 +169,7 @@ internal class PoolObserver(
                 else if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
                 item?.let(::save)
                 val action=lab?.frame(image,LabScreen(w,h,screenW,screenH),capturedTick,d,
-                    t.gauge?.idle==true,t.confirmed!=null,t.moving,labModel ?: store.model().also { labModel=it },
+                    d!=null && t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,t.moving,labModel ?: store.model().also { labModel=it },
                     history ?: stats,expert ?: store.physicsExpert().also { expert=it })
                 if (lab?.running==false) lab.interrupt()
                 val estimate=d?.ui?.pull?.let { stats.estimate(it) }
@@ -401,7 +402,7 @@ internal class PoolPanel(
             // invalidate a stationary preview. Use the existing strip.
             main.removeCallbacks(clearShotHint)
             // A live readiness hint must not hide a newly ready W for 1.5 s.
-            shotHint=reason?.takeUnless { it==owner.practice.hint() && !owner.practice.available() }
+            shotHint=reason?.takeUnless { it==owner.practice.hint() && !owner.practice.canTap() }
             monitor?.text=stripText()
             if (shotHint!=null) main.postDelayed(clearShotHint,1500L)
             shotWindow.refresh(false)
@@ -604,7 +605,7 @@ internal class PoolPanel(
             }
             val sample=observer?.images?.current
             mini?.update(sample)
-            shotWindow.refresh(practice.available())
+            shotWindow.refresh(practice.canTap())
             val line=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
             val plan=sample?.focus?.board?.takeIf { prefs.getBoolean("live-route",true) }
             val info=when {

@@ -219,4 +219,30 @@ class PoolTrackingTest {
             .put("potted",org.json.JSONArray())
         assertTrue(PoolForecast.describe(item).contains("ลูกจาก 55%, 45%"))
     }
+
+    @Test fun partialBoardCanDescribeOneContinuousCueWithoutWritingTrainingLabels() {
+        val before=table(read(.3,0),read(1.7),ui=Indicators(aimAngle=0.0,pull=.5))
+        val f=requireNotNull(PoolForecast.make(before,Model("1.0.2",Coefficients()),MeasuredLaunch(.5,4))).json(90)
+        val at=f.getJSONArray("end").getJSONArray(0).getDouble(1)*2
+        val stroke=JSONObject().put("cue_continuous",true).put("samples",5)
+        val item=JSONObject().put("forecast",f).put("observations",PoolData.detection(before,960,600))
+            .put("potted",org.json.JSONArray()).put("stroke",stroke).put("usable",false)
+        fun describe(vararg readings:Reading):String {
+            item.put("actual_results",PoolData.detection(table(*readings),960,600))
+            val saved=item.toString()
+            return PoolForecast.describe(item).also { assertEquals(saved,item.toString()) }
+        }
+        val cue=read(at+.12,0)
+        val report=describe(cue,read(1.7))
+        assertTrue(report.contains("เทียบเฉพาะลูกขาว"))
+        assertTrue(report.contains("ห่าง %.3f".format(.12)))
+        assertFalse(describe(read(1.7)).contains("ห่าง"))
+        assertFalse(describe(cue.copy(confidence=.5)).contains("ห่าง"))
+        assertFalse(describe(cue,cue).contains("ห่าง"))
+        f.put("potted",org.json.JSONArray(listOf(0)))
+        assertFalse(describe(cue).contains("ห่าง"))
+        f.put("potted",org.json.JSONArray())
+        stroke.remove("cue_continuous")
+        assertFalse(describe(cue).contains("ห่าง"))
+    }
 }

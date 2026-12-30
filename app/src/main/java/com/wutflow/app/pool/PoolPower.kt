@@ -12,7 +12,7 @@ import kotlin.math.sqrt
 internal data class PowerPlan(
     val target:Int, val screenW:Int, val screenH:Int, val frameW:Int, val frameH:Int,
     val x:Int, val y:Int, val endY:Int, val dragMs:Long, val holdMs:Long,
-    val interval:Int, val bucket:Int, val adjusted:Boolean, val angle:Double,
+    val interval:Int, val bucket:Int, val adjusted:Boolean, val angle:Double?,
     val frame:Detection, val gauge:GaugeSample, val capturedAt:Long
 ) {
     val spanPx get()=gauge.span/minOf(frameW.toDouble()/screenW,frameH.toDouble()/screenH)
@@ -88,7 +88,7 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
         val cue=d?.balls?.singleOrNull { it.number==0 && it.confidence>=.74 }
         val sx=w.toDouble()/sw
         val sy=h.toDouble()/sh
-        if (d==null || d.ui.placing || gauge?.idle!=true || gauge.rest!=d.ui.meter || angle==null ||
+        if (d==null || d.ui.placing || d.ui.prohibited!=null || gauge?.idle!=true || gauge.rest!=d.ui.meter || angle==null ||
             angle !in 0.0..360.0 || cue==null || d.pockets.size<4 || (d.ui.pull ?: 1.0)>.015 ||
             sw<=sh || sh<1 || w<=h || h<1 || abs(sx/sy-1)>.05) {
             reset()
@@ -112,6 +112,24 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
         if (periods.size<3) return null
         if (periods.size>5) periods.removeFirst()
         val period=periods.sorted()[periods.size/2]
+        return plan(d,gauge,angle,period,now,w,h,sw,sh,history)
+    }
+
+    /** The user's own tap needs the live slot, not a solved shot. Never
+     * export a guessed heading or a default cadence as a measurement. */
+    fun manual(d:Detection?,gauge:GaugeSample?,now:Long,w:Int,h:Int,sw:Int,sh:Int,
+               history:PowerHistory):PowerPlan? {
+        if (cap!=null || d==null || d.ui.prohibited!=null || gauge?.confirmsRest(d.ui)!=true ||
+            sw<=sh || sh<1 || w<=h || h<1 || abs(w.toDouble()*sh/(sw.toDouble()*h)-1)>.05) return null
+        return plan(d,gauge,null,periods.sorted().let { it.getOrNull(it.size/2) } ?: 100,
+            now,w,h,sw,sh,history)
+    }
+
+    private fun plan(d:Detection,gauge:GaugeSample,angle:Double?,period:Int,now:Long,
+                     w:Int,h:Int,sw:Int,sh:Int,history:PowerHistory):PowerPlan? {
+        val m=gauge.rest
+        val sx=w.toDouble()/sw
+        val sy=h.toDouble()/sh
         val bucket=when { period<=60 -> 60; period<=100 -> 100; period<=150 -> 150; else -> 200 }
         val correction=history.correction(sw,sh,bucket,target)
         val fraction=(target*.01+(correction ?: 0.0)).coerceIn(.01,(m.h-1)/gauge.span)
@@ -137,6 +155,7 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
 /** User button and gesture callbacks run on the main thread. Camera frames
  * and the SQLite handoff run on the WP worker. No timer can start a shot. */
 internal class PowerPractice(target:Int,private val cap:Int?=null) {
+    companion object { const val MANUAL_FRAME_MS=500L }
     @Volatile var target=target
         private set
     private var gate=PowerGate(target,cap)
@@ -146,6 +165,7 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
     @Synchronized fun select(percent:Int) {
         check(active==null)
         if (target==percent) return
+        manual=null
         gate=PowerGate(percent,cap)
         target=percent
         ready=null
@@ -153,6 +173,7 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
         waitReason="รอโต๊ะ"
     }
     private var ready:PowerPlan?=null
+    private var manual:PowerPlan?=null
     private var active:Attempt?=null
     private var lastResult=""
     private class Attempt(val plan:PowerPlan,val start:Long) {
@@ -218,6 +239,7 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
     @Synchronized fun label():String {
         val a=active
         val state=when {
+            manual!=null -> "พร้อม"
             a==null -> if (ready==null) waitReason else "พร้อม"
             a.cancelled -> "ยกเลิก"
             a.movement!=0L -> "รอลูกหยุด"
@@ -230,6 +252,20 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
     }
     @Synchronized fun currentPlan()=ready?.takeIf { active==null }
     @Synchronized fun available()=ready!=null && active==null
+    @Synchronized fun canTap()=cap==null && (manual!=null || available())
+
+    @Synchronized fun tap(now:Long):PowerPlan? {
+        if (cap!=null) return null
+        val live=manual
+        manual=null
+        // Keep the full measurement when available. Otherwise only send
+        // the requested drag. No pending tap, inferred angle or retry.
+        if (available() && now-requireNotNull(ready).capturedAt in 0..200) return begin(now)
+        ready=null
+        gate.reset()
+        return live?.takeIf { now-it.capturedAt in 0..MANUAL_FRAME_MS }
+    }
+
     @Synchronized fun hint()=when {
         active?.movement?.let { it!=0L }==true -> "กำลังตรวจว่าลูกหยุดครบ"
         active!=null -> "รอช็อตนี้จบก่อน"
@@ -238,6 +274,7 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
     }
     @Synchronized fun begin(now:Long):PowerPlan? {
         val plan=ready ?: return null
+        manual=null
         ready=null
         gate.reset()
         if (active!=null || now-plan.capturedAt !in 0..200) {
@@ -266,6 +303,8 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
         base:(PowerPlan)->JSONObject
     ):JSONObject? {
         val a=active
+        manual=if (cap==null && (a==null || a.release>0 && now>a.release))
+            gate.manual(d,gauge,now,w,h,sw,sh,history) else null
         if (a==null) {
             ready=gate.check(d?.takeIf { stable && !moving && shot==null },gauge,stamp,now,w,h,sw,sh,history)
             val bar=d?.let { powerBarHint(it.ui,gauge?.idle==true) }
@@ -274,6 +313,7 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
                 sw<=sh || sh<=0 || w<=h || h<=0 || abs(w.toDouble()*sh/(sw.toDouble()*h)-1)>.05 -> "แชร์เต็มจอแนวนอน"
                 d==null || d.pockets.size<4 -> "รอโต๊ะ"
                 d.balls.count { it.number==0 && it.confidence>=.74 }!=1 -> "รอลูกขาว"
+                d.ui.prohibited!=null -> "วงแดงห้ามแทง • เล็งลูกอื่น"
                 bar!=null -> bar
                 d.ui.aimAngle==null && d.ui.cueAngle==null -> "รอแนวเล็ง"
                 else -> "เล็งให้นิ่ง"
@@ -302,6 +342,7 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
     }
     @Synchronized fun interrupt(shot:JSONObject?,base:(PowerPlan)->JSONObject):JSONObject? {
         gate.reset()
+        manual=null
         ready=null
         return finish(shot?.takeIf { active?.movement!=0L },base,"INTERRUPTED")
     }
