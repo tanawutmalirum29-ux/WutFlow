@@ -1,0 +1,160 @@
+package com.wutflow.app.pool
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Numerical control tests only. No test image or commanded percentage
+ * is used as evidence of game power. */
+class PoolPowerTest {
+    private val rest=Bounds(39,195,43,474)
+    private val idle=GaugeSample(rest,195,true,null)
+    private val frame=Detection(Bounds(122,136,901,525),PoolPhysics.pockets,
+        listOf(Reading(0,V(.4,.4),.025,.95),Reading(8,V(1.0,.4),.025,.95)),
+        Indicators(aimAngle=0.0,meter=rest,pull=0.0))
+    private val history=PowerHistory()
+    private fun plan(target:Int,scale:Int=1,dt:Long=80):PowerPlan {
+        val gate=PowerGate(target)
+        fun read(i:Int)=gate.check(frame,idle,i*dt,i*dt,1024,576,1024*scale,576*scale,history)
+        repeat(3) { assertNull(read(it)) }
+        return requireNotNull(read(3))
+    }
+
+    @Test fun presetsCustomAndFrameBucketsProduceBoundedVerticalDrags() {
+        for (target in listOf(1,25,41,50,75,100)) {
+            val a=plan(target)
+            assertEquals(41,a.x)
+            assertEquals(195,a.y)
+            assertEquals(263*target/100.0,(a.endY-a.y).toDouble(),.51)
+            assertEquals(a,plan(target))
+            val b=plan(target,2)
+            assertEquals(2*a.x,b.x)
+            assertEquals(2*a.y,b.y)
+            assertEquals(2*a.endY.toDouble(),b.endY.toDouble(),1.0)
+            assertEquals(a.dragMs,b.dragMs)
+            assertTrue(plan(target,dt=160).holdMs>a.holdMs)
+            assertTrue(a.endY<=rest.b)
+        }
+        for (bad in listOf(0,101)) assertTrue(runCatching { PowerGate(bad) }.isFailure)
+    }
+
+    @Test fun movingMissingAmbiguousOrRepositionedControlCannotArm() {
+        val gate=PowerGate(50)
+        var time=0L
+        fun read(d:Detection?=frame,g:GaugeSample?=idle,dt:Long=80,sw:Int=1024):PowerPlan? {
+            time+=dt
+            return gate.check(d,g,time,time,1024,576,sw,576,history)
+        }
+        repeat(4) { read() }
+        assertNotNull(read())
+        assertNull(read(g=null))
+        assertNull(read(g=idle.copy(idle=false)))
+        assertNull(read(frame.copy(ui=frame.ui.copy(aimAngle=null))))
+        assertNull(read(frame.copy(balls=frame.balls+frame.balls[0])))
+        assertNull(read(frame.copy(ui=frame.ui.copy(pull=.1))))
+        assertNull(read(sw=1200))
+        repeat(4) { read() }
+        assertNull(read(dt=201))
+        repeat(4) { read() }
+        assertNull(read(frame.copy(ui=frame.ui.copy(aimAngle=5.0))))
+        assertNull(read())
+        repeat(4) { read() }
+        val other=rest.copy(l=55,r=59)
+        assertNull(read(frame.copy(ui=frame.ui.copy(meter=other)),idle.copy(rest=other)))
+    }
+
+    private fun base(p:PowerPlan)=PoolData.base("0.14.11",PoolCourse.baseline,"observation",p.frameW,p.frameH,1000)
+    private fun PowerPractice.sample(now:Long,g:GaugeSample?=idle,moving:Boolean=false,
+                                     shot:JSONObject?=null,decision:JSONObject?=null)=
+        frame(this@PoolPowerTest.frame,g,true,moving,now,now,1024,576,1024,576,history,decision,shot,::base)
+    private fun arm():PowerPractice=PowerPractice(50).apply {
+        repeat(4) { sample(1000L+it*80) }
+        assertTrue(available())
+    }
+
+    @Test fun staleOrCancelledDispatchNeverRetriesOrInventsAReading() {
+        assertNull(arm().begin(1500))
+        val s=arm()
+        val p=requireNotNull(s.begin(1250))
+        assertNull(s.begin(1260))
+        s.released(p,1330,false)
+        val failed=requireNotNull(s.sample(1370))
+        val a=failed.getJSONObject("power_action")
+        assertEquals("CANCELLED",a.getString("status"))
+        assertFalse(a.has("measured_pct"))
+        assertFalse(failed.getBoolean("usable"))
+        assertFalse(s.available())
+        assertNull(s.begin(1380))
+        val paused=arm()
+        paused.begin(1320)
+        assertEquals("INTERRUPTED",paused.interrupt(null,::base)!!.getJSONObject("power_action").getString("status"))
+        assertNull(paused.interrupt(null,::base))
+        val missing=arm()
+        missing.begin(1260)
+        assertEquals("MISSED",missing.sample(3500)!!.getJSONObject("power_action").getString("status"))
+    }
+
+    private fun trial(first:Double?,second:Double?,gap:Long=80):JSONObject {
+        val s=arm()
+        val p=requireNotNull(s.begin(1250))
+        val decision=JSONObject()
+        s.sample(1350,decision=decision)
+        s.held(p,1850)
+        s.sample(1900,GaugeSample(rest,315,false,first))
+        s.sample(1900+gap,GaugeSample(rest,315,false,second))
+        s.released(p,2150,true)
+        s.sample(2210,null,true)
+        val shot=base(p).put("actual_results",JSONObject()).put("failed_cases","none").put("usable",false)
+            .put("stroke",JSONObject().put("pull",120.0/279))
+        s.sample(2400,null,false,shot)
+        val action=shot.getJSONObject("power_action")
+        assertEquals(decision.getJSONObject("power_action").getString("id"),action.getString("id"))
+        assertEquals(50,action.getInt("target_pct"))
+        assertFalse(shot.getBoolean("usable"))
+        assertFalse(s.available())
+        return shot
+    }
+
+    @Test fun plateauIsIndependentOfTheCommandAndRequiresFreshFrames() {
+        val a=trial(.46,.47).getJSONObject("power_action")
+        assertEquals(46.5,a.getDouble("measured_pct"),.001)
+        assertEquals(-3.5,a.getDouble("error_pct"),.001)
+        for (r in listOf(trial(null,null),trial(.46,null),trial(.46,.55),trial(.46,.46,210))) {
+            assertFalse(r.getJSONObject("power_action").has("measured_pct"))
+            history.accept(r)
+        }
+        assertEquals(0,history.data.length())
+    }
+
+    @Test fun fiveIndependentReadingsFreezeCorrectionAndSeparateVarianceByDisplayAndRate() {
+        for (pct in listOf(.44,.46,.45,.47,.48)) history.accept(trial(pct,pct))
+        val adjusted=plan(50)
+        assertTrue(adjusted.adjusted)
+        assertEquals(.54*263,(adjusted.endY-adjusted.y).toDouble(),.51)
+        assertFalse(plan(50,2).adjusted)
+        assertFalse(plan(50,dt=150).adjusted)
+        assertFalse(plan(51).adjusted)
+        repeat(5) { history.accept(trial(.50,.50)) }
+        assertTrue(history.summary().contains("SD 1.58"))
+        assertTrue(history.summary().contains("SD 0.00"))
+        assertEquals(adjusted,plan(50))
+        val other=PowerHistory()
+        other.accept(trial(.5,.5).put("source","simulator"))
+        assertEquals(0,other.data.length())
+    }
+
+    @Test fun contactSurfaceAndObjectSpeedNeedConsecutivePostImpactSamples() {
+        val evidence=PoolContacts()
+        fun feed(ms:Int,x:Double,y:Double) {
+            evidence.observe(ms,mapOf(0 to Ball(0,V(x,.4)),8 to Ball(8,V(y,.4))),PoolPhysics.pockets,400)
+        }
+        feed(0,.35,.5)
+        feed(80,.45,.5)
+        feed(160,.45,.56)
+        val first=requireNotNull(evidence.firstImpact)
+        assertEquals(.475/2,first.getJSONArray("point").getDouble(0),.00001)
+        assertFalse(first.has("post_speed"))
+        feed(240,.45,.64)
+        assertEquals(1.0,first.getDouble("post_speed"),.00001)
+    }
+}

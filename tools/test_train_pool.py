@@ -63,6 +63,35 @@ class PoolTrainingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             pool.verify(b'{}', '0'*64)
 
+    def test_power_command_cannot_replace_bar_or_promote_unverified_shots(self):
+        row = observation()
+        row['observations']['pull'] = .45
+        row['stroke'] = dict(pull=.45, samples=4)
+        action = dict(id=str(uuid.uuid4()), target_pct=50, screen=[1920,1080],
+                      start_px=[77,365], end_px=[77,612], drag_px=247, span_px=494, drag_ms=600,
+                      hold_ms=300, frame_ms=79, bucket_ms=100, adjusted=False, aim_deg=0)
+        result = dict(action, samples=2, status='MEASURED', measured_pct=47, error_pct=-3,
+                      elapsed_ms=927, tip_px=234)
+        row['power_action'] = result
+        self.assertEqual(47, check(trace(row))['records'][0]['power_action']['measured_pct'])
+        for change in [dict(samples=1), dict(end_px=[78,612]), dict(status='UNREADABLE'),
+                       dict(measured_pct=50), dict(frame_ms=151), dict(aim_deg=-1),
+                       dict(extra='field'), dict(target_pct=0)]:
+            with self.assertRaises(ValueError):
+                check(trace(dict(row, power_action=dict(result, **change))))
+        row['power_action'] = dict(action, samples=0, status='CANCELLED')
+        check(trace(row))
+        row['impact'] = dict(ms=80, ball=8, point=[.3,.4], post_speed=.8, post_ms=[160,240])
+        with self.assertRaises(ValueError):
+            check(trace(row))
+        row['trajectories'].extend([[80,0,.3,.4,0,0],[80,8,.33,.4,0,0],
+                                    [160,8,.36,.4,.75,0],[240,8,.392,.4,.8,0]])
+        row['observed_contacts'] = [[80,0,0,8]]
+        check(trace(row))
+        row['impact']['post_ms'] = [80,160]
+        with self.assertRaises(ValueError):
+            check(trace(row))
+
     def test_no_promotion_for_repeated_or_worse_cases(self):
         same = [simulator(1) for _ in range(10)]
         _, report = pool.fit(same, pool.BASELINE, '1.1.0')

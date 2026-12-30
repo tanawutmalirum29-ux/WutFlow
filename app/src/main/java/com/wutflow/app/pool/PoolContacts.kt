@@ -1,6 +1,7 @@
 package com.wutflow.app.pool
 
 import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.abs
 
 /** Evidence at the middle of three measured frames. Sparse sampling cannot
@@ -11,14 +12,21 @@ internal class PoolContacts {
     private var older:Frame?=null
     private var prior:Frame?=null
     private val events=JSONArray()
+    var firstImpact:JSONObject?=null
+        private set
+    private var post:Pair<Int,Int>?=null
 
-    fun gap() { older=null; prior=null }
+    fun gap() { older=null; prior=null; post=null }
     fun observe(ms:Int,balls:Map<Int,Ball>,holes:List<V>,height:Int) {
         val a=older
         val b=prior
         older=b
         prior=Frame(ms,balls)
         if (a==null || b==null || b.time-a.time !in 1..200 || ms-b.time !in 1..200) return
+        // Only the two frames strictly after contact supply this speed.
+        // Another immediate hit, a lost identity or a long interval abstains.
+        val pending=post
+        post=null
         val noise=maxOf(3.0/height,.012)
         fun record(kind:Impact,id:Int,other:Int) {
             if (events.length()<64) events.put(JSONArray(listOf(b.time,kind.ordinal,id,other)))
@@ -56,7 +64,27 @@ internal class PoolContacts {
                 // A resolved hand-off to a previously stationary neighbour.
                 if ((target.p-from.p).length()<=noise && (incoming dot normal)>noise &&
                     transfer>noise && transfer-(outgoing dot normal)>noise &&
-                    transfer<=.01*(ms-b.time)) record(Impact.BALL,id,target.id)
+                    transfer<=.01*(ms-b.time)) {
+                    if (events.length()>=64) continue
+                    record(Impact.BALL,id,target.id)
+                    if (id==0 && firstImpact==null) {
+                        val point=mid.p+normal*mid.radius
+                        firstImpact=JSONObject().put("ms",b.time).put("ball",target.id).put("point",point.xy())
+                        post=ms to target.id
+                    }
+                }
+            }
+        }
+        if (pending!=null && pending.first==b.time) {
+            val id=pending.second
+            val p=b.balls[id] ?: return
+            val q=balls[id] ?: return
+            val v=(q.p-p.p)*(1000.0/(ms-b.time))
+            fun clear(pos:Ball,all:Map<Int,Ball>)=all.values.none {
+                it.id!=id && (it.p-pos.p).length()<it.radius+pos.radius+noise
+            } && minOf(pos.p.x,2-pos.p.x,pos.p.y,1-pos.p.y)>pos.radius+noise
+            if (v.length()<=10 && (q.p-p.p).length()>noise && clear(p,b.balls) && clear(q,balls)) {
+                firstImpact?.put("post_speed",v.length().rounded())?.put("post_ms",JSONArray(listOf(b.time,ms)))
             }
         }
     }

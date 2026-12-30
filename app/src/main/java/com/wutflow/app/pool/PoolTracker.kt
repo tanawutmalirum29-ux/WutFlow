@@ -17,6 +17,9 @@ internal class PoolTracker(private val app: String, private val model: Model,
     val trackKeys get()=tracks.keys
     private var contacts=PoolContacts()
     private val meter=PullMeter()
+    private val scale=PoolGauge()
+    var gauge:GaugeSample?=null
+        private set
     private val pockets=PocketHistory()
     private var motion:CueMotion?=null
     var latest: Detection?=null
@@ -61,7 +64,14 @@ internal class PoolTracker(private val app: String, private val model: Model,
                 PoolVision.detect(f,audit,workspace).also { cached=it; cachedAudit=audit; lastPixels=f; evaluations++ }
             }
         }
-        return observe(raw,ms,wall,f.w,f.h)
+        val reading=scale.read(f,raw,ms)
+        gauge=reading
+        val enriched=if (raw!=null && reading?.power!=null) {
+            val slot=reading.rest.copy(t=reading.tip)
+            raw.copy(ui=raw.ui.copy(meter=slot,power=reading.power,
+                pull=(reading.tip-reading.rest.t).toDouble()/reading.rest.h))
+        } else raw
+        return observe(enriched,ms,wall,f.w,f.h)
     }
 
     internal fun observe(raw:Detection?,ms:Long,wall:Long,width:Int,height:Int):JSONObject? {
@@ -264,6 +274,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             }
         }
         if (contacts.result().length()>0) record?.put("observed_contacts",contacts.result())
+        contacts.firstImpact?.let { record?.put("impact",it) }
         contacts=PoolContacts()
         forecast=null
         motion=null

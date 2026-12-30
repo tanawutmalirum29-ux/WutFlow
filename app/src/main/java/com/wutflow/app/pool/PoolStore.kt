@@ -67,9 +67,28 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
 
     fun screenResult()=read("screen-result")?.getString("text")
     fun pulls()=PullHistory(read("pull-history") ?: JSONObject())
+    fun powerHistory()=PowerHistory(read("power-v1") ?: JSONObject())
+    fun lastPower()=read("last-power")?.getString("text")
     fun saveObserved(record: JSONObject,share:Boolean=false) = transaction {
         val stroke=record.optJSONObject("stroke")
-        if (stroke!=null && stroke.optBoolean("cue_continuous") && stroke.has("speed")) {
+        val power=record.optJSONObject("power_action")
+        val measured=power?.optString("status")=="MEASURED"
+        if (power!=null) {
+            val history=powerHistory()
+            history.accept(record)
+            write("power-v1",history.data)
+            val hit=record.optJSONObject("impact")
+            val detail=buildString {
+                append("เป้า ${power.getInt("target_pct")}% • วัด ")
+                append(if (measured) "%.1f%% • Δ %+.1f จุด".format(power.getDouble("measured_pct"),power.getDouble("error_pct")) else "ไม่ได้")
+                append("\nเล็ง %.1f° • ลาก %d px • %d ms".format(power.getDouble("aim_deg"),power.getInt("drag_px"),power.getInt("drag_ms")))
+                append("\nลูกขาววิ่ง ${stroke?.opt("travel") ?: "–"} • ความเร็วลูกเป้าหลังชน ${hit?.opt("post_speed") ?: "–"}")
+                append("\nจุดชน ${hit?.opt("point") ?: "–"} • คลาดเคลื่อน ${power.opt("touch_error") ?: "–"}")
+            }
+            write("last-power",JSONObject().put("text",detail))
+        }
+        if (stroke!=null && stroke.optBoolean("cue_continuous") && stroke.has("speed") &&
+            (power==null || measured && record.optString("failed_cases")=="none")) {
             val history=pulls()
             history.accept(stroke)
             write("pull-history",history.data)
@@ -77,7 +96,8 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         if (record.has("forecast")) write("screen-result",JSONObject().put("text",PoolForecast.describe(record)))
         val detail=stroke?.let { "ดึง ${(100*it.getDouble("pull")).toInt()}% • วิ่ง ${it.opt("travel") ?: "–"} • " }.orEmpty()
         val label=if (record.has("forecast")) "มีคำทาย" else "ภาพจริง"
-        add(record,detail+label+" • ${record.getJSONArray("trajectories").length()} จุด • "+
+        val bar=power?.let { "เป้า ${it.getInt("target_pct")}% • วัด ${it.opt("measured_pct") ?: "–"}% • " }.orEmpty()
+        add(record,bar+detail+label+" • ${record.getJSONArray("trajectories").length()} จุด • "+
             if (record.getString("failed_cases")=="none") "หยุดแล้ว" else "ข้อมูลไม่ครบ",share)
     }
 
