@@ -62,6 +62,8 @@ class SeedMenuPagerTest {
         val f=frame();SeedPageFixture.draw(f,100,205,42,page=2)
         val p=SeedMenuPager.controls(f,OverlayPoint(285,180),52,null)
         assertNotNull(p);assertEquals(2,p!!.page)
+        assertTrue(SeedMenuPager.panelVisible(f))
+        assertNull(p.anchor) // controls alone cannot identify a tile
         // Native controls remain the same size while the farm zoom changes.
         assertEquals(2,SeedMenuPager.controls(f,OverlayPoint(285,180),26,null)?.page)
         assertEquals(2,SeedMenuPager.controls(f,OverlayPoint(285,180),82,null)?.page)
@@ -70,6 +72,9 @@ class SeedMenuPagerTest {
         assertNull(SeedMenuPager.controls(noDots,OverlayPoint(285,180),52,null))
         val reversed=frame();SeedPageFixture.draw(reversed,100,205,42,reverse=true)
         assertNull(SeedMenuPager.controls(reversed,OverlayPoint(285,180),52,null))
+        assertFalse(SeedMenuPager.panelVisible(noDots))
+        assertFalse(SeedMenuPager.panelVisible(reversed))
+        assertFalse(SeedMenuPager.panelVisible(frame()))
         assertNull(SeedMenuPager.controls(f,OverlayPoint(285,180),52,ScanBox(0,180,180,100)))
         assertNull(SeedMenuPager.controls(frame(),OverlayPoint(285,180),52,null))
     }

@@ -137,6 +137,29 @@ class WheatMapNavigatorTest {
         })
     }
 
+    @Test fun inertiaNeedsTwoUninterruptedVotesAndNeverCarriesTheOldPose() {
+        val fit=LayoutFit(285.0,90.0,69.0,3,0.0,true)
+        val p=t.points.single{it.number==2}
+        val hits=listOf("coop-1","coop-2","sugar-mill").map{hit(it,fit)}
+        val calibration=CameraPanCalibration()
+        val search=WheatSearch(t,p,calibration)
+        val pan=search.observe(scene(),null,hits,emptyList()){emptyList()}.step as WheatMapNavigator.Step.Pan
+        val (a,b)=pan.points
+        val dx=2*(b.x-a.x);val dy=2*(b.y-a.y)
+        fun read()=search.observe(scene(dx,dy),null,emptyList(),emptyList()){emptyList()}
+        assertEquals(WheatSearch.Status.CHECK_PAN,read().status)
+        search.interruptView()
+        assertEquals(WheatSearch.Status.CHECK_PAN,read().status)
+        assertEquals(1.12,calibration.gain,.001)
+        val fresh=read()
+        assertEquals(dx,fresh.motion?.dx)
+        assertEquals(dy,fresh.motion?.dy)
+        assertEquals(2.0,calibration.gain,.01)
+        assertEquals(WheatMapNavigator.Step.Inspect,fresh.step)
+        assertNull(fresh.projected)
+        assertNull(fresh.selected)
+    }
+
     @Test fun stationaryPanSwitchesToZoomNearSameLocation(){
         val fit=LayoutFit(285.0,90.0,69.0,3,0.0,true)
         val p=t.points.single{it.number==2}

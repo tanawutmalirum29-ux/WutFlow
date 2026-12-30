@@ -38,10 +38,41 @@ internal object WheatMapNavigator {
 
     fun readyFit(template:FarmLayoutTemplate,matches:List<ScanMatch>,f:HarvestFrame,
                  beds:List<WheatObservation> = emptyList(),prior:LayoutFit?=null):LayoutFit? {
-        val observed=landmarks(template,matches,beds)
+        return fitObserved(template,landmarks(template,matches,beds),f,beds,prior)
+    }
+
+    fun fitObserved(template:FarmLayoutTemplate, observed:List<ScanMatch>, f:HarvestFrame,
+                    beds:List<WheatObservation>, prior:LayoutFit?):LayoutFit? {
         return StandardFarmLayout.fit(template,observed,f.w,f.h,prior)
             ?.takeIf{it.stable && it.anchors>=2 && it.residual<=.20}
             ?: FarmCamera.corroborate(template,observed,beds,f)
+    }
+
+    data class Focused(val fit: LayoutFit, val bed: WheatObservation)
+
+    /** Only directly seen landmarks can establish the camera for this
+     * shortcut. A local measurement must never vote for its own projection. */
+    fun focus(template: FarmLayoutTemplate, target: LayoutPoint, observed: List<ScanMatch>,
+              f: HarvestFrame, mask: ScanBox?, previous: VisibleWheatField?): Focused? {
+        val fixed = observed.filter { it.label.category != "crop" && it.box.hint != ScanHint.LAYOUT }
+        if (fixed.size < 2 || fixed.map { it.label.id }.distinct().size < 2) return null
+        val fit = fitObserved(template, fixed, f, emptyList(), null) ?: return null
+        if (fit.residual > .12 || fit.scale !in maxOf(48.0,f.h*.125)..f.h*.49) return null
+        val box = MappedWheatVision.projection(target,fit,f) ?: return null
+        if (mask?.overlaps(box)==true || !centered(f,target,fit)) return null
+        // Conflicting visual crops in the target area require a full survey.
+        if (observed.any { it.label.category=="crop" && it.box.overlaps(box) && !it.box.sameObject(box) }) return null
+        val field = PlantingVision.measure(f,mask,box,target.wheatShape,previous) ?: return null
+        if (previous!=null && !previous.stable(field) || distance(field,target,fit)==null) return null
+        val bed = WheatSurvey.verifyLocal(f,mask,field) ?: return null
+        return Focused(fit,bed).takeIf { WheatTile.UNKNOWN !in bed.tiles }
+    }
+
+    private fun centered(f: HarvestFrame, target: LayoutPoint, fit: LayoutFit): Boolean {
+        val x=fit.x(target);val y=fit.y(target)
+        val halfW=target.w*fit.scale/2;val halfH=target.h*fit.scale/2
+        return x-halfW>=f.w*.12 && x+halfW<=f.w*.88 && y-halfH>=f.h*.14 && y+halfH<=f.h*.82 &&
+            abs(f.w*.5-x)<=f.w*.16 && abs(f.h*.48-y)<=f.h*.17
     }
 
     private fun distance(field:VisibleWheatField,target:LayoutPoint,fit:LayoutFit):Double? {
@@ -64,12 +95,11 @@ internal object WheatMapNavigator {
                calibration:CameraPanCalibration?=null):Step {
         if(fit==null || !fit.stable || fit.anchors<2 || fit.residual>.20)return Step.Inspect
         val x=fit.x(target);val y=fit.y(target)
-        val halfW=target.w*fit.scale/2;val halfH=target.h*fit.scale/2
-        val visible=x-halfW>=f.w*.12 && x+halfW<=f.w*.88 && y-halfH>=f.h*.14 && y+halfH<=f.h*.82
+        val visible=centered(f,target,fit)
         val dx=f.w*.5-x;val dy=f.h*.48-y
         // Recenter edge beds before opening the game tool, even when all tiles
         // were detected. Keep the crop picker and the route away from the HUD.
-        if((!visible || abs(dx)>f.w*.16 || abs(dy)>f.h*.17) && abs(dx)+abs(dy)>=f.h*.07) {
+        if(!visible && abs(dx)+abs(dy)>=f.h*.07) {
             val obstacles=matches.map{it.box}+beds.map{it.box}+choices.map{it.field.bounds()}+sceneObstacles
             return cameraDrag(f,mask,obstacles,avoid,matches,beds,dx,dy,
                 calibration?.gain?:1.0,if(calibration!=null).34 else .20)?.let{Step.Pan(it)} ?: Step.Inspect

@@ -372,18 +372,22 @@ internal class ScreenObjectScan(
     private fun identify(matches:List<ScanMatch>):List<ScanMatch> {
         val t=template()?:return matches
         val consistent=StandardFarmLayout.rejectContradictions(t,matches,width,height)
-        val key=t.version+";"+consistent.sortedWith(compareBy<ScanMatch>{it.label.id}.thenBy{it.box.x}.thenBy{it.box.y})
-            .joinToString(";") { m -> listOf(m.label.id,m.box.x/4,m.box.y/4,m.box.w/4,m.box.h/4).joinToString(",") }
+        // A projected box can never refresh or replace an independent anchor.
+        // A changed hint, score or pixel position must invalidate the old fit.
+        val observed=consistent.filterNot { it.box.hint == ScanHint.LAYOUT }
+        val key=t.version+";"+observed.joinToString(";") { m ->
+            with(m.box) { "${m.label.id}:${m.label.category}:${m.score}:$hint:$x,$y,$w,$h" }
+        }
         if(key!=registrationKey) {
             registrationKey=key
-            registration=StandardFarmLayout.fit(t,consistent.filterNot { it.box.hint == ScanHint.LAYOUT },width,height,registration)
+            registration=StandardFarmLayout.fit(t,observed,width,height,registration)
         }
         return StandardFarmLayout.assign(t,consistent,width,height,registration)
     }
 
     fun observe(raw: HarvestFrame,mask: ScanBox? = null,annotationsVisible: Boolean = false,
                 expectedDrag:OverlayPoint? = null, confirming: Boolean = false,
-                onTracked:(List<ScanMatch>)->Unit = {}): List<ScanMatch> {
+                navigating: Boolean = false, onTracked:(List<ScanMatch>)->Unit = {}): List<ScanMatch> {
         val wasMoving=lastMoving
         lastChecked=0;lastMoving=false
         tick++
@@ -472,8 +476,9 @@ internal class ScreenObjectScan(
         // On an unchanged farm with independent landmarks, spend the next
         // capture confirming the bed. Leave excess discovery work queued.
         // Moving W, a changed tile or a lost landmark restores normal search.
-        val verifyBed = confirming && !annotationsVisible && expectedDrag == null &&
-            !wasMoving && !maskChanged && dirty.isEmpty() && registration?.stable == true &&
+        val still = !annotationsVisible && expectedDrag == null && !lastMoving &&
+            !wasMoving && !maskChanged && dirty.isEmpty()
+        val verifyBed = confirming && still && registration?.stable == true &&
             visual.count { it.box.hint != ScanHint.LAYOUT && it.label.category != "crop" } >= 2
         // When two independent fixed landmarks remain visible and the
         // complete scene is unchanged, a caller confirming the same bed
@@ -482,16 +487,29 @@ internal class ScreenObjectScan(
         // Keep all pending work; any movement/change restores discovery.
         val fixed=visual.filter{it.box.hint!=ScanHint.LAYOUT &&
             it.label.category in setOf("building","machine","animal") && it.layoutPoint!=null}
-        if(verifyBed && registration?.anchors?.let{it>=3}==true &&
-            fixed.map{it.layoutPoint!!.slot}.distinct().size>=3 &&
-            fixed.map{it.label.id}.distinct().size>=2) {
+        val need = if (navigating && registration?.residual?.let{it<=.12}==true) 2 else 3
+        val unconfirmed = followed.filterNot { it.visible }.sortedBy { it.verified }
+        if(verifyBed && registration?.anchors?.let{it>=need}==true &&
+            fixed.map{it.layoutPoint!!.slot}.distinct().size>=need &&
+            fixed.map{it.label.id}.distinct().size>=2 &&
+            unconfirmed.none { it.match.label.category=="crop" }) {
             tracks=followed
             displayed=visual
             return displayed
         }
-        val budget=if(lastMoving || verifyBed)minOf(12,maxChecks) else maxChecks
-        val priority=followed.filterNot { it.visible }.sortedBy { it.verified }
-            .take(minOf(if(pan!=null || wasMoving) 4 else 12,budget))
+        // A promising first pass gets a dedicated second vote on a fresh
+        // frame. Leave discovery queued, including any unchecked crops.
+        // Resume the full search immediately if these observations disagree.
+        val voting = navigating && still && stillFrames==1 && unconfirmed.size in 2..12 &&
+            unconfirmed.count { it.match.box.hint!=ScanHint.LAYOUT &&
+                it.match.label.category in setOf("building","machine","animal","crop") }>=2
+        val budget=minOf(maxChecks,when {
+            voting -> unconfirmed.size
+            lastMoving || verifyBed || navigating && expectedDrag!=null -> 12
+            navigating && confirming && still && fixed.isNotEmpty() -> 8
+            else -> maxChecks
+        })
+        val priority=unconfirmed.take(minOf(if(pan!=null || wasMoving) 4 else 12,budget))
         val boxes=priority.map { it.match.box }.toMutableList()
         fun covered(b:ScanBox)=followed.any {
             val expected=when(b.hint){ScanHint.BOARD->OrderBoardEvidence.ID;ScanHint.COW->"animal.cow";ScanHint.COOP->"animal.chicken";ScanHint.BAKERY->"machine.bakery";ScanHint.SILO->"building.silo";
@@ -505,25 +523,27 @@ internal class ScreenObjectScan(
                 (b.hint !in setOf(ScanHint.COW,ScanHint.COOP) || closePen) && !(b.hint in setOf(ScanHint.BOARD,ScanHint.COW,ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) &&
                 it.match.box.hint!=b.hint)
         }
-        val eligible=carry.filter{b->mask?.overlaps(b)!=true && !covered(b) && b !in boxes}
-        // Prioritize newly located full visual landmarks and fields before stale
-        // sliding windows, but keep every carried candidate for later.
-        val visualPending=pending.filter{directKey(it)!=null && !covered(it) && mask?.overlaps(it)!=true}
-        for(b in prioritizeVisual(eligible.filter{directKey(it)!=null}+visualPending).distinct()){
-            if(boxes.size>=budget)break
-            if(b !in boxes && detail(sample(frame,b))>=35){boxes+=b;pending.remove(b)}
-        }
-        for (b in carry) {
-            if(mask?.overlaps(b)!=true && !covered(b) && b !in boxes) {
-                if(boxes.size<budget) boxes+=b else pending.add(b)
+        if (boxes.size < budget) {
+            val eligible=carry.filter{b->mask?.overlaps(b)!=true && !covered(b) && b !in boxes}
+            // Prioritize newly located full visual landmarks and fields before stale
+            // sliding windows, but keep every carried candidate for later.
+            val visualPending=pending.filter{directKey(it)!=null && !covered(it) && mask?.overlaps(it)!=true}
+            for(b in prioritizeVisual(eligible.filter{directKey(it)!=null}+visualPending).distinct()){
+                if(boxes.size>=budget)break
+                if(b !in boxes && detail(sample(frame,b))>=35){boxes+=b;pending.remove(b)}
             }
-        }
-        carry=emptyList()
-        val iter=pending.iterator()
-        while(boxes.size<budget && iter.hasNext()) {
-            val b=iter.next();iter.remove()
-            if(mask?.overlaps(b)==true || covered(b) || b in boxes) continue
-            if(detail(sample(frame,b))>=35) boxes+=b
+            for (b in carry) {
+                if(mask?.overlaps(b)!=true && !covered(b) && b !in boxes) {
+                    if(boxes.size<budget) boxes+=b else pending.add(b)
+                }
+            }
+            carry=emptyList()
+            val iter=pending.iterator()
+            while(boxes.size<budget && iter.hasNext()) {
+                val b=iter.next();iter.remove()
+                if(mask?.overlaps(b)==true || covered(b) || b in boxes) continue
+                if(detail(sample(frame,b))>=35) boxes+=b
+            }
         }
         if(boxes.isEmpty()) {
             tracks=followed
@@ -534,7 +554,7 @@ internal class ScreenObjectScan(
         val checkedCount=batch.checked.coerceIn(0,boxes.size)
         lastChecked=checkedCount
         val checked=boxes.take(checkedCount).toSet()
-        carry=boxes.drop(checkedCount).filter { b -> priority.none { it.match.box==b } }
+        carry=boxes.drop(checkedCount).filter { b -> priority.none { it.match.box==b } } + carry
         // Any track explicitly rechecked without the same label is removed.
         val next=followed.filter { it.match.box !in checked }.toMutableList()
         for(m in batch.matches.sortedWith(compareByDescending<ScanMatch> { it.box.hint in setOf(ScanHint.BOARD,ScanHint.COW,ScanHint.COOP,ScanHint.BAKERY,ScanHint.SILO,ScanHint.SUGAR,ScanHint.POPCORN,ScanHint.DAIRY,ScanHint.FIELD) }.thenByDescending { it.box.hint!=ScanHint.NONE }.thenByDescending { it.score })) {
