@@ -38,6 +38,7 @@ class WgVision {
             current.coins == previous.coins && current.price == previous.price &&
             current.dartArmed == previous.dartArmed && current.currency == previous.currency &&
             current.boosterPrices == previous.boosterPrices &&
+            current.boosterNeedsOffer == previous.boosterNeedsOffer && current.offerBooster==previous.offerBooster &&
             current.controlBounds.keys==previous.controlBounds.keys &&
             current.controlBounds.all{(k,v)->previous.controlBounds[k]?.let{b->abs(v.left-b.left)<.01 && abs(v.right-b.right)<.01 && abs(v.top-b.top)<.01 && abs(v.bottom-b.bottom)<.01}==true} &&
             current.board.size==previous.board.size && current.board.zip(previous.board).all{(a,b)->a.row==b.row && a.col==b.col && a.label==b.label && a.targetIds==b.targetIds && a.obstacleLayers==b.obstacleLayers && a.bounds?.let{v->b.bounds?.let{q->abs(v.left-q.left)<.01 && abs(v.right-q.right)<.01 && abs(v.top-q.top)<.01 && abs(v.bottom-q.bottom)<.01}}==true && abs(a.confidence-b.confidence)<.06 && hypot(a.point.x-b.point.x,a.point.y-b.point.y)<.012}
@@ -67,22 +68,24 @@ class WgVision {
         fun p(b:Box)=p(b.cx,b.cy)
         fun bounds(b:Box)=WgBounds(b.x.toDouble()/w,b.y.toDouble()/h,(b.r+1.0)/w,(b.b+1.0)/h)
         private val templateCache=HashMap<String,IntArray>()
-        fun patchScore(box:Box, hex:String, cols:Int=16,rows:Int=8):Double {
+        fun patchScore(box:Box, hex:String, cols:Int=16,rows:Int=8,ring:Boolean=false):Double {
             val template=templateCache.getOrPut(hex){IntArray(hex.length/2){i->hex.substring(i*2,i*2+2).toInt(16)}}
             if(box.x<0 || box.y<0 || box.r>=w || box.b>=h) return 1.0
-            var score=0.0
+            var score=0.0;var samples=0
             for (j in 0 until rows) for (i in 0 until cols) {
+                if(ring && i in 4..11 && j in 1..6)continue
+                samples++
                 val rgb=rgb((box.x+(i+.5)*box.w/cols).toInt(),(box.y+(j+.5)*box.h/rows).toInt())
                 val k=(j*cols+i)*3
                 for(channel in 0..2) { val a=(rgb shr (16-channel*8)) and 255; val b=template[k+channel]; score+=abs(a-b) }
             }
-            return score/(cols*rows*3*255)
+            return score/(samples*3*255)
         }
-        fun locate(hex:String, roi:Box, ww:Int,hh:Int):Pair<Box,Double>? {
+        fun locate(hex:String, roi:Box, ww:Int,hh:Int,ring:Boolean=false):Pair<Box,Double>? {
             if(ww<4 || hh<4) return null
             var best:Pair<Box,Double>?=null
             for (y in roi.y.coerceAtLeast(0)..min(roi.b-hh+1,h-hh)) for(x in roi.x.coerceAtLeast(0)..min(roi.r-ww+1,w-ww)) {
-                val box=Box(x,y,x+ww-1,y+hh-1,0);val score=patchScore(box,hex)
+                val box=Box(x,y,x+ww-1,y+hh-1,0);val score=patchScore(box,hex,ring=ring)
                 if(best==null || score<best.second)best=box to score
             }
             return best
@@ -147,10 +150,44 @@ class WgVision {
     private fun teal(c:Int):Boolean { val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255;return g>85 && b>75 && g>r*1.22 && b>r*1.2 && g>=b*.83 }
     private fun gold(c:Int):Boolean { val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255;return r>195 && g>110 && g<r*.93 && b<g*.66 }
 
+    private fun readOfferBalance(p:Pixels,golds:List<Box>,modalLeft:Int):Int? {
+        // The offer HUD has a gold coin icon on an orange capsule at top-left.
+        // Localize its full sprite rather than treating arbitrary top-left text
+        // as a balance. The WG overlay intentionally causes a no-read.
+        val roi=Box(0,0,(p.w*.075).toInt(),(p.h*.14).toInt(),0)
+        val sizes=(p.h*.065).roundToInt()..(p.h*.10).roundToInt()
+        val match=sizes.mapNotNull{side->p.locate(offerHudCoin,roi,side,side)}.minByOrNull{it.second}
+        val coin=match?.takeIf{it.second<.12}?.first
+            ?:golds.singleOrNull{it.x<p.w*.04 && it.y<p.h*.04 && it.w in sizes && it.h in sizes && p.patchScore(it,coinPatch)<.16}
+            ?:return null
+        val size=max(coin.w,coin.h)
+        val start=coin.r+1
+        val top=max(0,coin.y+size/8);val bottom=min(p.h-1,coin.b-size/8)
+        fun orange(c:Int):Boolean{
+            val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+            return r>135 && g in 55..185 && r>g*1.12 && g>b*1.15
+        }
+        val limit=min(modalLeft-2,coin.r+size*3)
+        var gap=0;var right=start-1
+        for(x in start..limit){
+            if((top..bottom).count{y->orange(p.rgb(x,y))}*100>=(bottom-top+1)*24){
+                gap=0;right=x
+            }else if(++gap>max(3,size/6))break
+        }
+        if(right-start<size || bottom-top<5)return null
+        val box=Box(start,top,right,bottom,0)
+        var orangePixels=0;var total=0
+        for(y in box.y..box.b)for(x in box.x..box.r){if(orange(p.rgb(x,y)))orangePixels++;total++}
+        if(orangePixels*100<total*27)return null
+        // Require background from both ends, not an exposed fragment of a
+        // counter hidden beneath a bubble. A near-black vertical gap vetoes.
+        if((0..2).any{d->(top..bottom).count{y->orange(p.rgb(start+d,y))}*100<(bottom-top+1)*12})return null
+        return p.digits(box)?.takeIf{it>=0}
+    }
     private fun recognize(f:WgFrame):WgObservation {
         fun result(s:WgScene=WgScene.UNKNOWN,c:Double=0.0, controls:Map<WgControl,WgPoint> = emptyMap(),
-                   board:List<WgCell> = emptyList(), armed:Boolean=false, boxes:Map<WgControl,Box> = emptyMap(), pixels:Pixels?=null, price:Int?=null, coins:Int?=null, currency:WgCurrency=WgCurrency.UNKNOWN, boosters:Map<Int,Int> = emptyMap(), moves:Int?=null, darts:Int?=null, targets:Map<String,Int> = emptyMap(), selected:Set<Int> = emptySet(), level:Int?=null) =
-            WgObservation(f.frameId,f.packageName,s,c,controls,selectedBoosters=selected,board=board,dartArmed=armed, price=price,coins=coins,currency=currency,boosterPrices=boosters,level=level,moves=moves,darts=darts,targets=targets,controlBounds=if(pixels!=null)boxes.mapValues{pixels.bounds(it.value)} else emptyMap())
+                   board:List<WgCell> = emptyList(), armed:Boolean=false, boxes:Map<WgControl,Box> = emptyMap(), pixels:Pixels?=null, price:Int?=null, coins:Int?=null, currency:WgCurrency=WgCurrency.UNKNOWN, boosters:Map<Int,Int> = emptyMap(), moves:Int?=null, darts:Int?=null, targets:Map<String,Int> = emptyMap(), selected:Set<Int> = emptySet(), level:Int?=null, needsOffer:Set<Int> = emptySet(), offerBooster:Int?=null) =
+            WgObservation(f.frameId,f.packageName,s,c,controls,selectedBoosters=selected,board=board,dartArmed=armed, price=price,coins=coins,currency=currency,boosterPrices=boosters,level=level,moves=moves,darts=darts,targets=targets,controlBounds=if(pixels!=null)boxes.mapValues{pixels.bounds(it.value)} else emptyMap(),boosterNeedsOffer=needsOffer,offerBooster=offerBooster)
         if(f.width<120 || f.height<120 || f.width.toLong()*f.height!=f.argb.size.toLong()) return result()
         if(f.packageName.startsWith("com.android.vending") || f.packageName.startsWith("com.google.android.gms")) return result(WgScene.PAYMENT,.99)
         val p=Pixels(f)
@@ -199,6 +236,7 @@ class WgVision {
                     val boxes=mapOf(WgControl.PLAY to button,WgControl.BOOSTER_1 to boosters[0],WgControl.BOOSTER_2 to boosters[1],WgControl.BOOSTER_3 to boosters[2])
                     val stock=mutableMapOf<Int,Int>()
                     val selected=mutableSetOf<Int>()
+                    val needsOffer=mutableSetOf<Int>()
                     for((i,pair) in boosterTiles.withIndex()){
                         val (tile,isGreen)=pair
                         val side=tile.h
@@ -206,21 +244,26 @@ class WgVision {
                         val size=(side*.40).roundToInt()
                         fun score(pattern:String)=p.locate(pattern,roi,size,size)?.second ?: 1.0
                         val owned=min(score(ownedOne),score(ownedTwo))
-                        val check=score(boosterCheck)
+                        val check=minOf(score(boosterCheck),score(newCheck1),score(newCheck2),score(newCheck3))
+                        val plus=minOf(score(newPlus1),score(newPlus3))
                         val infinity=score(boosterInfinity)
-                        // Positive evidence only: the same green tile alone is not enough.
+                        // The red numeric badge is a stock receipt, including the x3
+                        // bundle just bought. Read the number; never interpret + as stock.
+                        val ownedBadge=p.locate(newOwnedBadge,roi,size,size,ring=true)?.takeIf{it.second<.10}?.first
+                        val count=ownedBadge?.let{b->p.digits(Box(b.x+max(1,b.w/5),b.y+max(1,b.h/8),b.r-max(1,b.w/5),b.b-max(1,b.h/8),0))}                        // Positive evidence only: the same green tile alone is not enough.
                         // Infinity also requires a separately detected timer component; the
                         // timer value may change and is deliberately not encoded as a template.
                         val timer=blues.any { t->t.x>=tile.x-side/6 && t.x<=tile.x+side/5 &&
                             t.cy>tile.y+side*.65 && t.cy<tile.b && t.w in (side*.45).toInt()..(side*.95).toInt() &&
                             t.h in (side*.18).toInt()..(side*.45).toInt() }
                         when {
-                            isGreen && check<.13 && check+.035<infinity && check+.035<owned -> selected+=i+1
+                            isGreen && check<.14 && check+.025<infinity && check+.025<owned && check+.020<plus -> selected+=i+1
                             isGreen && i==1 && timer && infinity<.13 && infinity+.035<check && infinity+.035<owned -> selected+=i+1
-                            !isGreen && owned<.11 && owned+.025<check && owned+.025<infinity -> stock[i+1]=0
+                            !isGreen && plus<.13 && plus+.025<check && plus+.025<owned -> needsOffer+=i+1
+                            !isGreen && (count!=null && count>0 || owned<.11 && owned+.025<check && owned+.025<infinity) -> stock[i+1]=0
                         }
                     }
-                    return result(WgScene.LEVEL_PREP,.94,boxes.mapValues{p.p(it.value)},boxes=boxes,pixels=p,boosters=stock,selected=selected)
+                    return result(WgScene.LEVEL_PREP,.94,boxes.mapValues{p.p(it.value)},boxes=boxes,pixels=p,boosters=stock,selected=selected,needsOffer=needsOffer)
                 }
                 // Match actual visible purchase button art and separately decode coin glyph and price.
                 val roi=Box(modal.x,modal.y-modal.h/4,modal.r,modal.y+modal.h/6,0)
@@ -228,13 +271,35 @@ class WgVision {
                 val names=listOf(Triple(WgScene.COIN_CONFIRM,rainbowTitle,124),Triple(WgScene.OUT_OF_DARTS,dartsTitle,54))
                 val ranked=names.mapNotNull{(scene,pattern,ww)->p.locate(pattern,roi,(ww*scale).roundToInt(),(17*scale).roundToInt())?.let{scene to it.second}}.sortedBy{it.second}
                 val coin=golds.firstOrNull { it.inside(button) && it.w in (button.h*.35).toInt()..(button.h*.85).toInt() && abs(it.cy-button.cy)<button.h*.2 && p.patchScore(it,coinPatch)<.15 }
+                if(coin!=null){
+                    val titleRoi=Box(modal.x,modal.y-modal.h/4,modal.r,modal.y+modal.h/5,0)
+                    val titleScale=button.w/101.0
+                    val offers=listOf(Triple(1,bombOfferTitle,60),Triple(3,dynamiteOfferTitle,96))
+                    val matches=offers.mapNotNull{(index,pattern,ww)->
+                        val title=p.locate(pattern,titleRoi,(ww*titleScale).roundToInt(),(20*titleScale).roundToInt()) ?: return@mapNotNull null
+                        val art=if(index==1)bombOfferArt else dynamiteOfferArt
+                        val artRoi=Box((modal.cx-modal.w*.27).toInt(),(button.y-button.h*3.7).toInt(),
+                            (modal.cx+modal.w*.27).toInt(),(button.y-button.h*.65).toInt(),0)
+                        val image=p.locate(art,artRoi,(65*titleScale).roundToInt(),(60*titleScale).roundToInt()) ?: return@mapNotNull null
+                        Triple(index,title.second,image.second)
+                    }.filter{it.second<.12 && it.third<.14}
+                    if(matches.size==1){
+                        val price=p.digits(Box(coin.r+1,button.y+button.h/7,button.r-button.w/18,button.b-button.h/7,0))
+                        val coins=readOfferBalance(p,golds,modal.x)
+                        val control=WgControl.CONFIRM_COINS
+                        return result(WgScene.BOOSTER_OFFER,.96,mapOf(control to p.p(button)),boxes=mapOf(control to button),pixels=p,
+                            price=price,coins=coins,currency=WgCurrency.COINS,offerBooster=matches.single().first)
+                    }
+                }
                 if(ranked.size==2 && ranked[0].second<.21 && ranked[1].second-ranked[0].second>.025 && coin!=null){
                     val price=p.digits(Box(coin.r+1,button.y+button.h/7,button.r-button.w/18,button.b-button.h/7,0))
                     val balance=reds.firstOrNull{it.r<modal.x && it.b<modal.y && it.w>button.h*.8 && it.h in (button.h*.30).toInt()..(button.h*.65).toInt()}
                     val coins=if(digitTemplates.map{it.first}.toSet().size==10)balance?.let{p.digits(Box(it.x+it.w/8,it.y+it.h/5,it.r-it.w/10,it.b-it.h/6,0))} else null
                     val scene=ranked[0].first
                     val control=when(scene){WgScene.OUT_OF_MOVES->WgControl.BUY_MOVES;WgScene.OUT_OF_DARTS->WgControl.BUY_DARTS;else->WgControl.CONFIRM_COINS}
-                    return result(scene,.94,mapOf(control to p.p(button)),boxes=mapOf(control to button),pixels=p,price=price,coins=coins,currency=WgCurrency.COINS)
+                    return result(scene,.94,mapOf(control to p.p(button)),boxes=mapOf(control to button),pixels=p,price=price,
+                        coins=coins?:if(scene==WgScene.COIN_CONFIRM)readOfferBalance(p,golds,modal.x) else null,
+                        currency=WgCurrency.COINS,offerBooster=if(scene==WgScene.COIN_CONFIRM)2 else null)
                 }
                 return result(WgScene.UNKNOWN,.35)
             }
@@ -645,3 +710,17 @@ FishStagePattern("fish_loose",2,1,2,"d0b597cbd1f1dae6fcc3ccf7a8b6e3afc0ecb2c3f1b
 FishStagePattern("fish_packet_open",1,1,2,"d3b69489889aebf3ffb6c4e99ea9d6a3afdfa5b5e9a4b6e4a6b6e7a8b6e5a8b6e5a7b8e6b2c0e5f3fcffbabcd5d4b28fcfb590dde6ff6e82b73663da3866f0a46d59f1971cf2ba31f2d89de0d7d29b948adda129ffa01bcf6f47d8dffca79678d3b593daebfd4a5e9d3251bba66e55ff9b0bffa006ff9a0afc9508fe9915fe9516f77004f2701c7f6f94d1d8f59e8e7ecfaf88d3e3fd2a44912d48bd5170e45b7ddf7495e25d74ba5a6eb76e7cc36e7ec9607bc06e85c9b9cfffb1bde3908684d2b492e1eefe7584af3863cc3968ec865e81e48624ffc42cecc780f0eceb988f8ad2922effa518d76e34bfc0df8d8185d1b890e6f6ff6a7cae3659cf886c83ff9808fe9b0cff9205fe8e06fc8b07fd8c0afb6e05f66b1a8d7899d8dbfc9c9290d8b892aebae0d1e0ff374ebe2d48af5269b96680bd5b6aa56e7bb0808ebf7e8ebf606fb07283b79babcfceddfca39082cfb38e6268883e5dba4269e24168dd3e61c73a5dc1385ab33a59b43751a5354e9e344f9e34509a3755af3e5297bca586","ccae88ccaf85cdad86cdb48cd7b693d3b68ed3b792d5b795d7b997d8ba96d5b793d3b591d8b693d0b393cdb088ccae88d2b593ceb28acab7a8d4e2ff7b8dcb4066c7416efb3e6aeda56a64fc9b2afea11ef17d26be7353a6b4e5817c82d5b8964f2e85d1b295b9abab9da7da3757d28b616dffa221feb113fdb70affbb1dfeb41dfc9b0cfa720e94788e757378d4b795d7b993ccaf87a798935666a43658c46183e76d8df29abcfb586ab66d78b67386cb7381ca6881c37e92cd9b9ebfc7aa88d7b993ceb08a9f9498979fc42e54b94061ecc97e56ffad1dd39f3ac9c2b86b5e4eecae61ff960ea45e458c95bccdae8fdaba94ceb08cbcaeaee4ebfd2743a75f4d87e57826e9781cf7710ef56711dc6926a96751717db992a3db565e8cc9b590d6b292d2b490ceb7a54862c1d8eaffe9f0f6ecf6ffeef4ffebf2ffe6f2ffe8efffe4f0fed7e5ff9ab3eb636176d1b48cd6b892cdb088d2b58dd7ba92d5b795d7ba98d5ba9cd1a077e39c5addb68fd5b59cd5b791d6b79bd5b992cfb18bcdaf89"),
 FishStagePattern("fish_individual",0,1,1,"ceae87cdaf89d2b48edab996d9b895d7b695d4b596d5bc94d6ba92d7b899d6b894d7b791d3b790d6ba95d6b892ceae87ceae88d6ba95d5ba8fdaba94ccb8af4f63aa4a6dd54672f9426ef3475ebc515a77cb966ed8b188d5b896d8b99ad8bb9bcdaf8bd3b998c5b7b73e72fc376cfa4262d3866474ff990bffb818f1b964f8f1d7edc482e59c29fe7b09ec6e19d3b38cd0b08ab3afc03855ca3c6fee5459abfe970cffa418fec516f8bf2ac4c1b0635643776750dcba8cffa013fb7f0db87e50d1ac91a09baf375ed55158c0da7b37ffa10effaa13ffb30ffeb50efdbf1cf4b625fec01dffbb18f9790bfc7523ba9372d0ae885961ac344ed65a57aede742afe830cfd8612ff8209fd7a08f47107f36e05f16c03f56d0ab35e25a8825ed5b896c6ab964473f73c66f0bfddf7d4eefd7fa4f27899dea3b0dda6afd6aab9e0bbc9f0bdd5ffbcd8ff84819cc1b1a2d9b897cfad884b5aad415fe33b64f24363da9ab1e38494c7b09b88c8b08ecdb8a5c1b3a8a69e9cc7b7a0bedcfe7a8bc3d3b996","ceae87d7b993d3bc92d6b79ac7bab2626e96496ee04e68f34c69f14d60a59a9697e0ad80d3ba92d6b997d5b791d6b892cfb28ad6ba927980ac3974ff346eff4565dec57250fb9d23feb721e6b769f6e1c6d99830fca61bf76f0bb26839d6b892cfb38bb3aac53363e93b6bf3785f86fe9721fead16ffc41ce0a8538e857667533bae9b7dd99530ff9219f47532c3a984cfb38b86809a4071fc535dbcff8c17ffa60afead13ffb511feba11ffbd29eeab29ffbe1dffa506fb780cce6023cab08fd5b292656aac305be65a56a3f67f1bfe8514ff8714ff840bfb7a12f87410f87410f16f01f46902b05a2bc2a587d8ba94b8aaa94a78ff375edfc0dafdbfdbff779aeeb1d6ffa0b6f0a1b7f0a9c3f4b3cfffbdd6feaec5fb8a8aa6d7b39dd6b997cdac8d4a5dbb395fe6385ee55b7bde97b0e974769cbca38dd6b999c8b29ab1a7a6c3aeab9292aabbd2fb978e91d5b793cbae86cdaf89d0b28cd4b690cfb88fd2b691d2b48ed0b894d2b89d9587847f9ce297acfb7788be908080c7b087cbad87"),
 )
+
+// Fingerprints from the owner’s actual WG offer screenshots, 30 Dec.
+private val newPlus1 = "009dff009cff0099fb0095ba009c4408b91785f43b81f12e7ef22b82f32e7ee54737c81f16a8049e9233e58d3ee48d3d0098ff0096f501a11d4cd4286de52c3ee1142bc616177a12417e492670282fde0f34de0c4fdf1859da338b8523e18b3b008fda00930b05ce0000ca0000bc030898112f763af3faeaf7f7ebf7f9ef0f7320058c1407961000c90032dd19009504027e6e0db70900be00008b06b9dfbbf9f3e8f6f3e9f7f4eaf4f3e8f6f5eef5f3e7f5f1e6f8f7ea0b720d00c40006b70302755e00a10600ad0200ad06009a0c0067022d6d37f3f5e5f5f2e5f5f2e4005304006301006c0102a60d00b40400a3040e5f8c008a0d00a90600a60800a60700a806206b25f1f3e0f8efe5f2f1e102871100a80800a70500a50700a70901881274504672592d007c0e008b0a00a10d00a10c009f0d00a00b009f0b009c09009d0a009d0a00a10c0091110f5e09996e2fc67131cd7435845d2010560c006c1200721100920900960a00960900970b00850f00760e006f0e0f570ac47231dc843a"
+private val newPlus3 = "009dff009cff0096f60094b900a23a09be1688f34881f22c85f22a83f42c7ceb4c2dc9161b9d0280891ee18036e48339009aff0099fe00a51c3fe52465e3253bdd142cd60e21712142814d1c741e2cd90e34de1047dd1267f02d88872cdc8039008ac200863502d10000c50001b305068f150e5514f5f4e9f4f5eaf3f9ed0783150b9318049e0d00c6072bde13058d02007f7d01980801bd05007508deefd8fdf6eef8f4e3f5f1e8f3f2e8f3f1e8f7f3ecf6f1e6f5fbe54e8a4e01c90301ad0a03726800950e00ae0200ac0b028b0f006703064810f1f0e2f2f1e3e9efde006103006602006e0703a31200b509009e0e0c5d75037a1c00a90600a50700a70800a507015e0af4f2e1f2efe0edf3e0019d1300a40400a40500a40600a31100830e7e51458b593a007e1100900f00a10b00a10900a00c009f0a00a10d00a00c00a10a00a20b00a20d00980c165e0ca06c2fc77132cc7130645e200a570e006a11007412008a0800950900960b00960b008410007916006d11056412c76d30dd7f3a"
+private val newCheck1 = "00aa0600a90400a300009d0700a7050cc10884f53a78f32a77f2267ef42c7ae74333c41e19a80a9f9633e58d3ee68d3f00a50600a10700a00646d32d64e52c3adf111eda051eda041cda031ada0428d70333d6064dde185cdb36898720df8d40009a0d00920105cd0000c90000bc05049c0f00bb0000c30000c602008d01faf5fafaf6ebd1ecc9019e022cd9120093000084120bb90b00c202048405bfe6bdf9f4eb92b08c0c5f215d9361edf5d9f3f7e8f4f6e5e8f9db017a0200c40001b10004821400a30500ad0400a80b0781163a6f3bf3eedcf8f0e1f7f0e1f4f2e414541907931600af0e00b00500b30300a5080e6515008b1500a80600a80700a70500a30973a675cfdbb69cbe930d5b1200a30a00a50500a50400a50500a0050188116e56216e5620007f14008d0e009e1200a30e00a10c009b08009b07009d0800a00c00a00f00a00f008f14195d05a1712ec97235c97536855b1d15550800711800791700910a00940800950800940a00871100760c006d0a115d10c37334dc833d"
+private val newCheck2 = "03900200a80400a30c00990900aa0411bb037eea4482f42e87f42b87f22f7de94434cb1d179e02af8a2be78d3de68b3e00a50700a30c05a10750dd2359e51c30da071fdb001dd8001dd80122db0530dd0b32dd114ddd1c38dd1f92862edf8e3f009a1200980405d30000c90200bc0404981205b71000cc0000c602009c05effae9fffaece5f6e10291121fde16018e0000830603b60c00bd00099006acd0a0f3fae2deefd804690b458b44e2f6daf8f0e9f5f1e5f1f8e4096d0d00c20302b21403760a00a20700af0609b4150589121e6225eef1e1eff0e2f1f3e7f1f5e71b5e1f048b1600ad0800ad0500b60100a30d09651200881000aa0500a70d00a70f00a210166320c5d1b2a2c19a125c1700a10900a30300a40500a70900a20e03890b7d582270551c007d10008d0f009b0f00a11100a00a00a00a009f0c009f0c009e11009e0f009f0900900f1b620b996925cb743bce79377a61250d560500670b00760b008e05009206009105009205008b0e00760f006b11105005c87434df823a"
+private val newCheck3 = "00aa0700a70400a203009f0200a60213c5157aef4283f62d81f22780f12a72e54029ca1123a504818715df8239e17f3600a50500a40500a80239e3285be3243edc0f2bde0a25e10921e10523e0082ade103ee11358e31862f12b848421de803400920c008e0b00d00000ca0006bf0d00970900bf0200c40000bd05078b1bf9f7eaf2f8ebc7e3c8087a1429dd16058d03008e0d009d0c09c407167f14d8edd5f4f4efd4e4d00d77137db57ef8faf5eef0e9ecf1e3d9e7d318581b00c80200a30704810800971200af0b01a413006d07568c4ff2f0def4efe1f3f2e5ececdc05570a03971300ae0a00ae0800b301009b0609641000760a00ae0900a60600a8080099092e7235cfd4b984a87d08590c009f0100a20500a50b00a307009f0801850b794e1a815321007f0e008c0c00940e009c0b009e03009a03009903009a04009c05009d09009d0f0094131d620d9e6a2dc26d33c36d335a58110e5d01006a0900710a00830900930f00930d00900900830600770c007413086911d3733ce07e3e"
+private val bombOfferTitle = "b75d28bd5c28bf6128c16328c86429cd6529cd6529cc652ac96526ca6227cd6529ce662ac05d27b25220cc6428cc6428c15e20f9f6f1cc9d7ab85620c65e26c46023c25f24c46025c46025c46025c46025c56128bf8968f3dec6c46026c46025bf5c25fff8e7782300fff9e8bf5c2390624aba5d298d390f8c3b12a3755e8a3b12863c13b47c5bfae7d2b55625c05c23be5b25fff7e7863d20fdf8e5a14821fef7e5fceed6dcc7aefffae6fff6e3fffbeafff6e5b07453fff9e9fdf9e6c15d24bd5923fff4e3fff5e0fff0dedfbea4a37457fff3e1dbc1a8f4d5baffefdc762201fdf0dda76a4efce7cefdf3db9f4619ba5a22ffefda873917feefdce1c1a3793417fff1dddabfa7f7d5bcfeecd58a350dfff2de995a37fce6cbfdefd78d380fb85a21fcebd2feeed6cf9c7b792704fceacff2d3b6d8ba9bf3d2b5fee7cb8e390efdebd3914e2cffefd5ffeed59c461ab45a1f7827056f21007e3412a850217e2f08762502752200732101722100913d0f702200771f00762400762300b15623"
+private val dynamiteOfferTitle = "cf672ec06129b45720b45a22b75a23c66227cb6024cc6227cb662bcc6428cc652acc6529c66228b45321c5662ab85c25efdacb843b0fc76027c56227c86024c45f24c35e24c25f24c66225c66227c56126c16029e3ba9afff8ebc36025c46128f6e4cefff2ddbe5b2ec15a238f360cad7b5bc25c21b38a6dbb531f91593a893a14c05b2a7f2f0afff8e487492bc15e2bf6e4ce7e2c0b733d20b358278d5437fff9e0bc5c21f6eeda963f16fff7e4f6f5e1813a13ac7758fff9e7fff7ea8e4922f4ddc89a4724825233a8532a91522b7830059b4618fdecd4833b1e7a27036f2204f0d4baa67554fff4dafff3dbeed4bff3dcc2ddbea26a1e028738198f4f299a471e702200702b087d3517a24925742406f0d3b6a46c4bfdeed4fef2da772401f5d9baffebd09b4922fceacf944f2ea047217e2d0dfeeecf7b3313a04a24782807eac7aba76e4bffecd0f8e0c4d09f7f772704772601b556216e20037c24009a491b913e177222008d3717a34f267f2a097322007b23007724077a2502722500"
+private val bombOfferArt = "ffe2bcd2a22bfff249e0ac23ce973dfedeb8ffe6bfffdfb8fedeb8ffe6bffee2bbfedeb8fedeb8ffe6bfffe6bfffe7bfb36422ffa01bea7c0dee7b10ffa31de8810d4c30297a7da473759a3c3c588e8177ffe4bfffe5bffdddb7fdddb7fdddb7ffe6bf4841559397bd8b8db19294b3b4b5d658597c3734523734514c4b6b4b4a6c4b4f71e99a1dffe6beffe6bfffe6bffdddb66e6f948082a47275958384a48e8fb17d80a57174976262865556774a496aeabc44e57708d9831dfdddb7fdddb7c98726606185878aabaaadcbc9cae09e9fc17c7fa46768896d665df9b91ef29308e87f06e676084c434effe6bfffe6bfe5c7a5f7a41cfdbf18fdd224ffd829ffcf1dfec317fdb411f69c08eb8b0ae1770843302d403c55fcf1e7f9f7ef6f3615ffe6bfddc5a47d563cee8509f38d0af08708e976016a483e513d46f7f2e5e4d8c9f8f4eaf1cda8a26a44fbf5e7e4cbbaffe6bfffdfbaffdeb8e8cca9c5ae91766e6b3d353b544c52c3a788f3eee2af9583f3f1df722200f4eee1f4efe1fae9d4"
+private val dynamiteOfferArt = "ffe1baffe6bfffe8c2fee3bcfedeb8fedfb9ffe6bffddeb7ffdeb9f8ddb5cfa45cfadab8ffdeb9ffe7bfffe6bfffe7bffdddb7f0c3a0ff4e09ff9e4dffd314ffc906ff7f2affee3fffe745fcc40cf07514d2721bdfc89ffeddb7fdddb7fdddb7ffe6bfe88058fe4d00f53b06fe7b1fff9025fa4c01ff8e29ff7518f24a09fd920aff6319e26125ffe6c2ffe6bfffe6bfebd1b4d1d6e1e34207d62902ff4f00ff6d12ff5d06fd670cff881bfe7213f83f01f03f02f43f05b8350cfdddb7fdddb7b07150d8ddecd9deeddbe0ebff5701ff751cf94900e53700d82d009c1802c72500d82b00be3a11fbdbb7ffe6beffe6bffc4705f84704cd3709e1e5f1e3e8f1c6cfdfadb5d2949cc08a92b88c95bb8f96bdacb2d2eed2b0f9eee2f5f6eb75381dead1ae955434ff580bff6f0eff700ff94401a83925ae554d9a5449fbf3e5e5d8c8faf2e7fedeb29e633dfaf5e5e2cebcffe6c0ffe0bad5bc9de04503ff5600ef4500df36008e1a05bb2503f8f2e5b29d86f0eee1682000f7f0e2f6efe3f8e6ce"
+private val offerHudCoin = "1b1c161c1d17ced2dbe2e8f4d9e0f3c4b3aed09a41d6a20ef4dc67f3d95ce6bf2ed59b48c9bbb9d0daf3cee0f8d1e2f71a1d17404346d8e3f8ab9f83e3c06bfcf458fef12effef31ffdf2fffe029ffe426ffe124ffe02bfeda377e8188838fa11b1b13211c12fff13effec2afcce1eef830effb40bfdbf12fef44bfff13ce4a808ffad03ef8601fda30cffd01cffc01a0b120099782bffe225f4ac06f89503f7cd2cfcef44fff131eea416f3a81cf9b21fffbf0effba07ffb304ffd220ffc918190d00e89b1bffdb25f0a812fca901fed324ffeb2dffea2dffcc1dffcd18ffc813ffc10cffbd06ffb601ffd927ffc7260b0f00825319ffd61fffdc32f8b71cffb913e88c02f6b010ffdf24ffdc24ffd827fcb607ffb501fba4026aa00c6cd2241d0f0c230b08ed8609ffca17ffd21dfee65bf9c929f9a50bf99305f59300f09a00fbd23dfae94a8bb42f0f8f1483ac6c1e0c0c250e0f1f0905b3571beb7e07ffba0cffc10cffc20cfebe0dfebc09febd0affb904f8b106527902017804175f19"
+
+private val newOwnedBadge = "0486d7009bfe0198f9327dbf9e5550ef5b32ff9669ff9263ff8f61ff9262ff8e61fc642fed4b12e77b35e28a3be48c3d0097ff0793f2e94214fe7743ff7b4eff6e438b1f0da7544eb3605a9a453fcc4329fe6d3fff7545ff7640de692ae5893b2c82ced9360cff5e28ff5b21ff5826b5250efee7e0ca978fe2c3bdfcf8f4fef6efbe8176c83618ff591fff6c35df320146547efc4a12ff5317ff4f13ff4d13ff4e1897180d771912f3d9d1f5f3ebf5e4da791b0feb431aff4e14ff581ff54812663f56f53a05ff4606ff4503fd4508c93113feede1f1f0e4faf2e8c38f8b8a1203a21401ec3f0fff4405ff4d0cf53c083f4c83d82701ff4303fd3f00e93b097c261cf3efe2f5eee3f4ebdff2eee2f9f2e3d4a89e9b1e0bfe4000fc3d05d624007954499c4828c51800de2803f23b03d02903870e07850e08861009861204880f029f1001e83a09df2a02a61b01c3652ec77433ce7936ab4b21971802b41804c21c03dc2700e53000e83100e92e00d42100bf1600b514009b1802c97435dd843a"

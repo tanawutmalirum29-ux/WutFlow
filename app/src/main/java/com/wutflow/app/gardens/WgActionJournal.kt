@@ -46,6 +46,10 @@ internal class WgActionJournal(clock:()->Long=SystemClock::elapsedRealtime) {
             .put("level",o.level?:JSONObject.NULL).put("moves",o.moves?:JSONObject.NULL)
             .put("darts",o.darts?:JSONObject.NULL).put("coins",o.coins?:JSONObject.NULL)
             .put("currency",o.currency.name).put("price",o.price?:JSONObject.NULL)
+            .put("selected_boosters",JSONArray(o.selectedBoosters.sorted()))
+            .put("booster_prices",JSONObject(o.boosterPrices.mapKeys{it.key.toString()}))
+            .put("booster_needs_offer",JSONArray(o.boosterNeedsOffer.sorted()))
+            .put("offer_booster",o.offerBooster?:JSONObject.NULL)
             .put("targets",JSONObject(o.targets))
             .put("board",JSONArray(o.board.map { c->JSONArray(listOf(c.row,c.col,c.label,c.confidence,c.obstacleLayers)) }))
     }

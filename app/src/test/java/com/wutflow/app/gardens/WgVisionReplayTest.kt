@@ -8,6 +8,34 @@ import org.junit.Test
 
 /** Optional private replay. Original user screenshots are not checked into the repo. */
 class WgVisionReplayTest {
+    @Test fun actualDecember30BoosterOfferScreens() {
+        val dir=System.getenv("WG_BOOSTER_REPLAY_DIR")
+        assumeTrue("Set WG_BOOSTER_REPLAY_DIR to the owner-authorized real screenshots",dir!=null)
+        fun read(name:String):WgObservation {
+            val v=WgVision()
+            val image=ImageIO.read(File(dir!!,name));val w=image.width;val h=image.height
+            val px=image.getRGB(0,0,w,h,null,0,w)
+            assertFalse(v.observe(w,h,px,WgEngine.PACKAGE,1).stable)
+            return v.observe(w,h,px,WgEngine.PACKAGE,2).also{assertTrue(it.stable)}
+        }
+        for(name in listOf("IMG_4471-game.png","clip-5.png","clip-8.png","clip-12.png")){
+            val prep=read(name)
+            assertEquals(WgScene.LEVEL_PREP,prep.scene)
+            assertEquals(setOf(1,3),prep.boosterNeedsOffer)
+            assertEquals(mapOf(2 to 0),prep.boosterPrices)
+        }
+        for((name,item,price) in listOf(Triple("IMG_4472-game.png",1,1300),Triple("IMG_4473-game.png",3,1900))){
+            val o=read(name)
+            assertEquals(WgScene.BOOSTER_OFFER,o.scene)
+            assertEquals(item,o.offerBooster)
+            assertEquals(price,o.price)
+            assertEquals(WgCurrency.COINS,o.currency)
+            assertNull("WG bubble obscures balance: cannot buy",o.coins)
+            assertNotNull(o.controlBounds[WgControl.CONFIRM_COINS])
+        }
+        assertEquals(setOf(1,2,3),read("IMG_4474-game.png").selectedBoosters)
+    }
+
     @Test fun suppliedScreens() {
         val path=System.getenv("WG_REPLAY_DIR")
         assumeTrue("Set WG_REPLAY_DIR to the authorized local screenshots", path!=null)

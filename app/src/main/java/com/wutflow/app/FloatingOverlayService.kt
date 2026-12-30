@@ -1422,6 +1422,24 @@ class FloatingOverlayService : Service() {
             service.showOverlay()
         }
         internal fun wgPaused()=active?.let { it.expanded || it.captureHidden || it.controlWindow?.busy!=false }?:true
+        /** Keep the game coin counter visible before a WG coin purchase. Move
+         * only our collapsed bubble, not the game, and do not change saved
+         * positioning preferences. The next capture must confirm the price. */
+        internal fun wgRevealCoinHud(owner:com.wutflow.app.gardens.WgRuntime):Boolean {
+            val service=active?.takeUnless{it.stopping || it.expanded || it.captureHidden || it.wg?.runtime!==owner}?:return false
+            if(service.controlWindow?.busy!=false)return false
+            val layout=service.params?:return false
+            val bounds=service.geometry?:return false
+            val bubble=bubbleBounds()?:return false
+            val hud=android.graphics.Rect(0,0,bounds.screenWidth/4,bounds.screenHeight/7)
+            if(!android.graphics.Rect.intersects(hud,bubble))return false
+            val to=bounds.clamp(bounds.screenWidth-layout.width,bounds.screenHeight/2-layout.height/2)
+            if(layout.x==to.x && layout.y==to.y)return false
+            layout.x=to.x;layout.y=to.y
+            service.updateLayout(layout)
+            return true
+        }
+
         internal fun poolObserver(): PoolObserver? = active?.takeUnless { it.stopping }?.wp?.observer
         internal fun poolEnded(owner: PoolObserver, reason: String?) {
             val service=active ?: return

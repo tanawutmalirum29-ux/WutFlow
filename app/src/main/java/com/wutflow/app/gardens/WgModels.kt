@@ -1,6 +1,6 @@
 package com.wutflow.app.gardens
 
-enum class WgScene { UNKNOWN, HOME, LEVEL_PREP, BOARD, OUT_OF_MOVES, OUT_OF_DARTS, COIN_CONFIRM, VICTORY, REWARD, DEFEAT, PAYMENT, PAUSED, LOADING }
+enum class WgScene { UNKNOWN, HOME, LEVEL_PREP, BOARD, OUT_OF_MOVES, OUT_OF_DARTS, COIN_CONFIRM, BOOSTER_OFFER, VICTORY, REWARD, DEFEAT, PAYMENT, PAUSED, LOADING }
 enum class WgControl { START, PLAY, BOOSTER_1, BOOSTER_2, BOOSTER_3, DART, BUY_MOVES, BUY_DARTS, CONFIRM_COINS, CONTINUE, CLAIM, NEXT, RETRY, CLOSE }
 enum class WgCurrency { UNKNOWN, COINS, REAL_MONEY, FREE }
 enum class WgState { WAITING, PREPARING, PLAYING, TARGETING, BUYING, VERIFYING, VICTORY, REWARD, BLOCKED }
@@ -20,7 +20,8 @@ data class WgObservation(
     val coins: Int? = null, val board: List<WgCell> = emptyList(), val currency: WgCurrency = WgCurrency.UNKNOWN,
     val price: Int? = null, val stable: Boolean = false, val level: Int? = null,
     val dartArmed: Boolean = false, val boosterPrices: Map<Int,Int> = emptyMap(),
-    val controlBounds: Map<WgControl, WgBounds> = emptyMap()
+    val controlBounds: Map<WgControl, WgBounds> = emptyMap(),
+    val boosterNeedsOffer:Set<Int> = emptySet(), val offerBooster:Int?=null
 )
 sealed interface WgAction {
     val control: WgControl?

@@ -4,7 +4,7 @@ package com.wutflow.app.gardens
  * before another action is authorized. No platform APIs or speculative screen coordinates. */
 internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge: WgKnowledge = WgKnowledge()) {
     companion object { const val PACKAGE = "com.playrix.gardenscapes"; const val MIN_CONFIDENCE = .85 }
-    private enum class Kind { START, BOOSTER, PLAY, ARM, DART, SWAP, OPEN_DARTS, PURCHASE, REWARD }
+    private enum class Kind { START, BOOSTER, OPEN_BOOSTER_OFFER, BUY_BOOSTER_OFFER, PLAY, ARM, DART, SWAP, OPEN_DARTS, PURCHASE, REWARD }
     private data class Pending(val kind: Kind, val before: WgObservation, val control: WgControl? = null,
                                val booster: Int = 0, val price: Int = 0, val confirmed: Boolean = false,
                                val resource: WgScene? = null, val age: Int = 0, val cell: WgCell? = null)
@@ -59,7 +59,8 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
         }
         if (locked && (o.scene == WgScene.HOME || o.scene == WgScene.LEVEL_PREP && pending?.kind != Kind.PLAY))
             return stop("Level exited without verified victory")
-        if (o.targets.any { it.key.isBlank() || it.value < 0 } || listOfNotNull(o.moves,o.darts,o.coins,o.price).any { it < 0 } || o.boosterPrices.any { it.key !in 1..3 || it.value < 0 })
+        if (o.targets.any { it.key.isBlank() || it.value < 0 } || listOfNotNull(o.moves,o.darts,o.coins,o.price).any { it < 0 } || o.boosterPrices.any { it.key !in 1..3 || it.value < 0 } ||
+            o.boosterNeedsOffer.any{it !in 1..3 || it in o.boosterPrices || it in o.selectedBoosters})
             return result(WgState.WAITING, "Invalid count evidence")
         if (locked && level != null && o.level != null && level != o.level)
             return stop("Unexpected level change before verified victory")
@@ -67,9 +68,19 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
             return result(WgState.WAITING, "Scene not actionable")
         val p = pending
         if (p != null) {
+            if(p.kind==Kind.OPEN_BOOSTER_OFFER && o.scene in setOf(WgScene.BOOSTER_OFFER,WgScene.COIN_CONFIRM)){
+                if(o.offerBooster!=p.booster)return stop("Wrong booster offer; refusing purchase")
+                val price=o.price
+                // Opening a dialog does not spend. Only buy after the fresh
+                // offer identifies the requested booster, coin glyph, price and balance.
+                if(price==null || o.coins==null)return result(WgState.WAITING,"Booster offer: waiting for visible coin price/balance")
+                if(!coinSafe(o,price))return stop("Booster coin price or reserve not verified")
+                return tap(o,WgControl.CONFIRM_COINS,Pending(Kind.BUY_BOOSTER_OFFER,o,booster=p.booster,price=price,confirmed=true),WgState.BUYING)
+            }
             if (p.kind == Kind.PURCHASE && !p.confirmed && o.scene == WgScene.COIN_CONFIRM) {
                 val price = o.price
-                if (price != p.price || !coinSafe(o, p.price) || o.coins != p.before.coins) return stop("Coin confirmation does not match quoted purchase")
+                if (price != p.price || !coinSafe(o, p.price) || o.coins != p.before.coins ||
+                    o.offerBooster!=null && o.offerBooster!=p.booster) return stop("Coin confirmation does not match quoted purchase")
                 return tap(o, WgControl.CONFIRM_COINS, p.copy(confirmed = true, age = 0), WgState.BUYING)
             }
             // Victory is an independent authoritative terminal observation, even if the
@@ -122,7 +133,7 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
                     }
                 }
                 Kind.SWAP -> stats = stats.copy(fallbackMoves = stats.fallbackMoves + 1)
-                Kind.PURCHASE -> stats = stats.copy(coinPurchases = stats.coinPurchases + 1, coinsSpent = stats.coinsSpent + p.price)
+                Kind.PURCHASE,Kind.BUY_BOOSTER_OFFER -> stats = stats.copy(coinPurchases = stats.coinPurchases + 1, coinsSpent = stats.coinsSpent + p.price)
                 else -> Unit
             }
             }
@@ -132,9 +143,13 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
             WgScene.LEVEL_PREP -> {
                 val missing = (1..3).firstOrNull { it !in o.selectedBoosters }
                 if (missing != null) {
+                    val c = listOf(WgControl.BOOSTER_1, WgControl.BOOSTER_2, WgControl.BOOSTER_3)[missing - 1]
+                    // A positively detected + badge is an entry to the item's
+                    // offer, not a direct coin debit. Never probe unknown badges.
+                    if(missing in o.boosterNeedsOffer && missing !in o.boosterPrices)
+                        return tap(o,c,Pending(Kind.OPEN_BOOSTER_OFFER,o,c,booster=missing),WgState.PREPARING)
                     val price = o.boosterPrices[missing] ?: return result(WgState.WAITING, "Booster stock/price unknown")
                     if (price == 0 && (o.price ?: 0) > 0) return stop("Unattributed booster price")
-                    val c = listOf(WgControl.BOOSTER_1, WgControl.BOOSTER_2, WgControl.BOOSTER_3)[missing - 1]
                     if (price > 0) {
                         if (!coinSafe(o,price)) return stop("Booster coin price or reserve not verified")
                         tap(o,c,Pending(Kind.PURCHASE,o,c,booster=missing,price=price),WgState.BUYING)
@@ -155,7 +170,7 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
                 val c = if (o.scene == WgScene.OUT_OF_MOVES) WgControl.BUY_MOVES else WgControl.BUY_DARTS
                 tap(o, c, Pending(Kind.PURCHASE, o, c, price = price, resource = o.scene), WgState.BUYING)
             }
-            WgScene.COIN_CONFIRM -> stop("Unsolicited purchase confirmation")
+            WgScene.COIN_CONFIRM,WgScene.BOOSTER_OFFER -> stop("Unsolicited purchase confirmation")
             WgScene.VICTORY -> {
                 if (!won) { if (!locked) return stop("Victory without active tracked level")
                     locked = false; won = true; armed = false; stats = stats.copy(wins = stats.wins + 1) }
@@ -182,6 +197,13 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
     private fun verified(p: Pending, o: WgObservation): Boolean = when (p.kind) {
         Kind.START -> o.scene == WgScene.LEVEL_PREP
         Kind.BOOSTER -> o.scene == WgScene.LEVEL_PREP && p.booster in o.selectedBoosters
+        Kind.OPEN_BOOSTER_OFFER -> false // only matched priced offer can advance
+        // The prep screen hides the balance. A fresh positive stock badge or
+        // selected check on the exact formerly unavailable item is a receipt.
+        // If balance is visible, it must also reflect the exact quote.
+        Kind.BUY_BOOSTER_OFFER -> o.scene==WgScene.LEVEL_PREP && p.booster !in o.boosterNeedsOffer &&
+            (p.booster in o.selectedBoosters || o.boosterPrices[p.booster]==0) &&
+            (o.coins==null || p.before.coins?.toLong()?.minus(o.coins.toLong())==p.price.toLong())
         Kind.PLAY -> o.scene == WgScene.BOARD
         Kind.ARM -> o.scene == WgScene.BOARD && o.dartArmed && o.darts == p.before.darts
         Kind.OPEN_DARTS -> o.scene == WgScene.OUT_OF_DARTS
