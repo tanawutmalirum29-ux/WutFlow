@@ -73,6 +73,31 @@ class WgEngineTest {
         val win=e.step(obs(6,WgScene.VICTORY,WgControl.CONTINUE))
         assertFalse(win.victoryLocked); assertEquals(1,win.stats.wins)
     }
+    @Test fun dartProgressUsesGoalCountWithoutRequiringVisualDestructionOrInventory() {
+        val e=WgEngine()
+        control(e.step(board(1)),WgControl.DART)
+        assertNotNull(e.step(board(2,armed=true)).action)
+        // A target decrease observed while the dart mode is still active is
+        // not a completion receipt. Never send a duplicate board tap.
+        val active=e.step(board(3,armed=true).copy(targets=mapOf("apple" to 0),darts=null))
+        assertNull(active.action)
+        assertEquals(0,active.stats.dartsUsed)
+        // A positive checkmark decoded as explicit zero on the fresh unarmed
+        // board is progress even with an unreadable inventory badge.
+        val done=e.step(board(4).copy(targets=mapOf("apple" to 0),darts=null))
+        assertNull(done.action)
+        assertEquals(1,done.stats.dartsUsed)
+        assertTrue(done.victoryLocked)
+    }
+    @Test fun missingGoalIsNotCompletedAndNeverAuthorizesDuplicateDart() {
+        val e=WgEngine()
+        control(e.step(board(1)),WgControl.DART)
+        assertNotNull(e.step(board(2,armed=true)).action)
+        val unknown=e.step(board(3).copy(targets=emptyMap(),darts=null))
+        assertNull(unknown.action)
+        assertEquals(0,unknown.stats.dartsUsed)
+        assertTrue(unknown.victoryLocked)
+    }
     @Test fun purchaseConfirmsCoinPriceResourceAndExactBalanceDelta() {
         val e=WgEngine(100)
         e.step(board(1).copy(targets=emptyMap()))
@@ -131,6 +156,12 @@ class WgEngineTest {
         val goals=mapOf("apple" to 2)
         assertEquals(2,WgDartPlanner.choose(listOf(a,b,c),goals)?.row)
         assertEquals(1,WgDartPlanner.choose(listOf(a,b,c),goals,setOf(2))?.row)
+    }
+    @Test fun fishStageIsOrdinalTieBreakNotCountOfHits() {
+        val locked=target.copy(row=1,label="fish_locked",targetIds=setOf("fish"),obstacleLayers=3)
+        val loose=target.copy(row=2,label="fish_loose",targetIds=setOf("fish"),obstacleLayers=0)
+        assertEquals(2,WgDartPlanner.choose(listOf(locked,loose),mapOf("fish" to 1))?.row)
+        assertNull(WgDartPlanner.choose(listOf(locked,loose),mapOf("fish" to 0)))
     }
     @Test fun unsolicitedConfirmationAndUnknownCurrencyNeverBuy() {
         val e=WgEngine()

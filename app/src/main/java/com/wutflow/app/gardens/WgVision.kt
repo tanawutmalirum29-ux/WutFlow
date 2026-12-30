@@ -24,7 +24,7 @@ class WgVision {
             val reference=boardReference
             if(reference!=null && reference.first.packageName==frame.packageName && frame.frameId>reference.first.frameId && prior?.scene==WgScene.BOARD && frame.width>=120 && frame.height>=120){
                 val pixels=Pixels(frame); val old=reference.second; val cells=reference.first.board.mapNotNull{cell->pixels.relocate(old,cell)}
-                if(cells.size==reference.first.board.size && cells.size>=4 && reference.first.targets.isNotEmpty() && reference.first.darts!=null) current=current.copy(board=cells,targets=reference.first.targets,darts=reference.first.darts,moves=reference.first.moves)
+                if(cells.size==reference.first.board.size && cells.size>=4 && reference.first.targets.isNotEmpty() && reference.first.darts!=null) current=current.copy(board=cells,targets=reference.first.targets,darts=reference.first.darts,moves=reference.first.moves) else boardReference=null
             }
         } else if(current.scene!=WgScene.BOARD || (boardReference!=null && current.board.map{it.label}!=boardReference?.first?.board?.map{it.label})) boardReference=null
         val previous = prior
@@ -46,6 +46,14 @@ class WgVision {
         val stable=current.copy(stable = repeats >= 2 && current.scene != WgScene.UNKNOWN)
         if(stable.stable && stable.scene==WgScene.BOARD && !stable.dartArmed && stable.board.size>=4 && stable.targets.isNotEmpty() && stable.darts!=null)boardReference=stable to Pixels(frame).compact()
         return stable
+    }
+    /** Isolated artwork fixture classifier; gameplay uses localized grid patches instead. */
+    internal fun classifyFishCrop(frame:WgFrame):String? {
+        if(frame.width<32 || frame.height<32 || frame.width.toLong()*frame.height!=frame.argb.size.toLong())return null
+        val p=Pixels(frame)
+        val image=Box(0,0,p.w-1,p.h-1,0)
+        val ranked=fishStages.map{it.label to p.patchScore(image,it.crop)}.sortedBy{it.second}
+        return ranked.first().first.takeIf{ranked.first().second<.11 && ranked[1].second-ranked.first().second>.035}
     }
     private data class Box(val x:Int,val y:Int,val r:Int,val b:Int,val n:Int) {
         val w get()=r-x+1; val h get()=b-y+1; val cx get()=(x+r)/2.0; val cy get()=(y+b)/2.0
@@ -79,7 +87,7 @@ class WgVision {
             }
             return best
         }
-        fun digits(box:Box):Int? {
+        fun digits(box:Box, glyphs:List<Pair<Int,String>> = digitTemplates, ignoreTiny:Boolean=false):Int? {
             val x0=(box.x.toLong()*f.width/w).toInt().coerceIn(0,f.width-1)
             val x1=((box.r+1L)*f.width/w).toInt().coerceIn(x0+1,f.width)
             val y0=(box.y.toLong()*f.height/h).toInt().coerceIn(0,f.height-1)
@@ -95,11 +103,11 @@ class WgVision {
             val out=StringBuilder()
             for(run in runs){
                 val ys=(y0 until y1).filter { y -> run.any { x -> white(x,y) } }
-                if(ys.isEmpty() || run.count()<2 || ys.last()-ys.first()<4)return null
+                if(ys.isEmpty() || run.count()<2 || ys.last()-ys.first()<4){if(ignoreTiny)continue else return null}
                 val height=ys.last()-ys.first()+1
-                if(height<(y1-y0)*.20 || height>(y1-y0)*.98 || run.count()>height*1.2)return null
+                if(height<(y1-y0)*(if(ignoreTiny).35 else .20) || height>(y1-y0)*.98 || run.count()>height*1.2)return null
                 val mask=buildString { for(j in 0 until 12)for(i in 0 until 8) append(if(white(run.first+((i+.5)*run.count()/8).toInt(),ys.first()+((j+.5)*height/12).toInt()))'1' else '0') }
-                val scores=digitTemplates.groupBy{it.first}.mapValues{(_,variants)->variants.minOf{(_,v)->v.indices.count{v[it]!=mask[it]}}}.toList().sortedBy{it.second}
+                val scores=glyphs.groupBy{it.first}.mapValues{(_,variants)->variants.minOf{(_,v)->v.indices.count{v[it]!=mask[it]}}}.toList().sortedBy{it.second}
                 if(scores.first().second>24 || scores[1].second-scores.first().second<3)return null
                 out.append(scores.first().first)
             }
@@ -281,7 +289,7 @@ class WgVision {
         // right-side stack of separate cream buttons. These relationships scale with capture size.
         val field=teals.firstOrNull { it.w>p.w*.53 && it.h>p.h*.48 }
         if(field==null){
-            val arm=reds.firstOrNull{it.w in (p.w*.07).toInt()..(p.w*.17).toInt() && p.patchScore(it,armPatch)<.10}
+            val arm=reds.firstOrNull{it.w in (p.w*.07).toInt()..(p.w*.17).toInt() && min(p.patchScore(it,armPatch),p.patchScore(it,armPatchNew))<.10}
             val base=creams.firstOrNull{it.w>p.w*.20 && it.h>p.h*.45}
             if(arm!=null && base!=null && base.x>arm.x && abs(base.y-arm.y)<base.h*.35){
                 // The overlay hides counters; retain only immediately preceding stable board
@@ -292,35 +300,57 @@ class WgVision {
         if(field!=null) {
             val side=creams.filter { it.w in (field.w*.065).toInt()..(field.w*.14).toInt() &&
                 it.h in (field.h*.09).toInt()..(field.h*.18).toInt() && it.cx>field.x+field.w*.86 && it.cy>field.y }
-            val rack=teals.firstOrNull { it.x>field.x+field.w*.58 && it.r<field.r && it.w>field.w*.14 && it.h>field.h*.22 && it.n<field.n }
+            val base=creams.firstOrNull{it.w>field.w*.30 && it.h>field.h*.60 && it.x>field.x && it.r<field.r}
             val panel=reds.firstOrNull { it.x<field.x+field.w*.12 && it.w<field.w*.25 && it.h>field.h*.50 }
             val armIcon=reds.firstOrNull { it.x<field.x+field.w*.15 && it.w in (field.w*.07).toInt()..(field.w*.19).toInt() && it.h in (field.h*.12).toInt()..(field.h*.27).toInt() }
             val stack=side.sortedBy{it.cy}
             val normal=panel!=null && stack.size>=4 && stack.take(4).maxOf{it.cx}-stack.take(4).minOf{it.cx}<field.w*.04
             val armed=panel==null && armIcon!=null && stack.size==1
-            if((normal||armed) && rack!=null) {
-                // The target labels/counts cannot be inferred from colour alone. Keep them empty;
-                // no dart activation or fallback move is issued without positively decoded goals.
+            if((normal||armed) && base!=null) {
                 val boxes=if(normal)mapOf(WgControl.DART to stack[1]) else emptyMap()
                 val moves=panel?.let{p.digits(Box(it.x+it.w*2/5,it.y+it.h*83/100,it.r,it.b-it.h/30,0))}
                 val goalPanel=panel?.let{pan->whites.firstOrNull{it.x>=pan.x && it.r<=pan.r && it.y>pan.y+pan.h*.3 && it.b<pan.b && it.w>pan.w*.6 && it.h>pan.h*.25}}
                 val targets=mutableMapOf<String,Int>()
+                var completeGoals=false
                 if(goalPanel!=null){
-                    for((id,patch) in listOf("rainbow" to goalRainbow,"ice" to goalIce,"bow" to goalBow)){
-                        val scale=goalPanel.w/46.0
-                        val hit=p.locate(patch,goalPanel,(19*scale).roundToInt(),(13*scale).roundToInt())
-                        if(hit!=null && hit.second<.17){
-                            val b=hit.first
-                            val count=p.digits(Box(b.x+(b.w*.58).roundToInt(),b.b,min(goalPanel.r,b.r+b.w/6),min(goalPanel.b,b.b+(b.h*.7).roundToInt()),0))
-                            if(count!=null)targets[id]=count
-                        }
+                    val scale=goalPanel.w/46.0
+                    val definitions=listOf("rainbow" to goalRainbow,"ice" to goalIce,"bow" to goalBow,
+                        "box" to goalBox,"owl" to goalOwl,"bone" to goalBone,"fish" to goalFish)
+                    val hits=definitions.mapNotNull{(id,patch)->
+                        p.locate(patch,goalPanel,(19*scale).roundToInt(),(13*scale).roundToInt())?.takeIf{it.second<.14}?.let{Triple(id,it.first,it.second)}
+                    }.sortedBy{it.third}
+                    val accepted=ArrayList<Pair<String,Box>>()
+                    for((id,b,score) in hits){
+                        // Distinct visual target icons must not claim the same slot.
+                        if(accepted.any{(_,prev)->hypot(prev.cx-b.cx,prev.cy-b.cy)<b.w*.65})continue
+                        if(hits.any{(other,q,error)->other!=id && hypot(q.cx-b.cx,q.cy-b.cy)<b.w*.65 && abs(error-score)<.025})continue
+                        accepted+=id to b
+                        val tickRoi=Box(b.x+b.w/3,b.y+b.h/2,min(goalPanel.r,b.r+b.w/3),min(goalPanel.b,b.b+b.h),0)
+                        val tick=p.locate(goalTick,tickRoi,(13*scale).roundToInt(),(10*scale).roundToInt())
+                        val count=if(tick!=null && tick.second<.12)0 else p.digits(
+                            Box(b.x+(b.w*.58).roundToInt(),b.b+(if(id=="owl")2 else 1)*max(1,(scale).roundToInt()),min(goalPanel.r,b.r+b.w/6),min(goalPanel.b,b.b+(b.h*.62).roundToInt()),0),
+                            goalDigitTemplates+digitTemplates,ignoreTiny=true)?.takeIf{it>0}
+                        if(count!=null)targets[id]=count
                     }
+                    // Reject a partial readout if any substantial non-background artwork
+                    // remains unexplained by observed icon+badge regions. A missing slot is
+                    // not zero; only a localized positive tick establishes completion.
+                    var unexplained=0
+                    for(y in goalPanel.y+4..goalPanel.b-4)for(x in goalPanel.x+2..goalPanel.r-2){
+                        val c=p.rgb(x,y);val rr=c shr 16 and 255;val gg=c shr 8 and 255;val bb=c and 255
+                        if(maxOf(rr,gg,bb)-minOf(rr,gg,bb)<70 && rr>180 && gg>145 && bb>130)continue
+                        if(accepted.none{(_,b)->x in b.x-2..b.r+b.w/4 && y in b.y-2..b.b+b.h})unexplained++
+                    }
+                    completeGoals=accepted.isNotEmpty() && accepted.size==targets.size && unexplained<goalPanel.w*goalPanel.h*.025
                 }
                 val dartTile=boxes[WgControl.DART]
-                val darts=dartTile?.let{ tile->blues.firstOrNull{it.cx>tile.cx && it.cx<tile.r+tile.w*.15 && it.cy>tile.cy && it.cy<tile.b+tile.h*.25 && it.w<tile.w*.6}?.let{p.digits(it)}}
-                val base=creams.firstOrNull{it.w>field.w*.30 && it.h>field.h*.60}
+                val darts=dartTile?.let{ tile->
+                    val nearby={b:Box->b.cx>tile.cx && b.cx<tile.r+tile.w*.22 && b.cy>tile.cy && b.cy<tile.b+tile.h*.25 && b.w<tile.w*.6}
+                    val plus=greens.firstOrNull{nearby(it) && it.w>=tile.w*.2 && p.patchScore(it,dartPlusPatch)<.14}
+                    if(plus!=null)0 else blues.firstOrNull{nearby(it)}?.let{p.digits(it)}
+                }
                 val cells=ArrayList<WgCell>()
-                if(base!=null){
+                run {
                     val pieces=(reds+greens+golds).filter{it.inside(base) && it.w in (base.h*.075).toInt()..(base.h*.13).toInt() && it.h in (base.h*.065).toInt()..(base.h*.13).toInt()}
                     val pitches=pieces.flatMap{a->pieces.mapNotNull{b->abs(a.cx-b.cx).takeIf{abs(a.cy-b.cy)<base.h*.018 && it in (base.h*.09)..(base.h*.15)}}}
                     if(pitches.size>=4){
@@ -341,9 +371,73 @@ class WgVision {
                                 if(row>=0 && col>=0 && cells.none{it.row==row&&it.col==col})cells+=WgCell(row,col,p.p(b),"bow",.92,targetIds=setOf("bow"),bounds=p.bounds(b))
                             }
                         }
+                        // The lattice is measured from repeated visible piece components.
+                        // Search actual small patches on its intersections, including the
+                        // bottom obstacle rows. Never emit a lattice guess without a match.
+                        val learnedCells=listOf("owl_house" to owlHouseCell,"purple_lock" to purpleLockCell,
+                            "purple_crate" to purpleCrateCell,"purple" to purpleGrapeCell)
+                        val size=pitch.roundToInt()
+                        val maxRow=((min(field.b-4,base.b+size*2)-originY)/pitch).roundToInt().coerceAtMost(15)
+                        val maxCol=((base.r-originX)/pitch).roundToInt().coerceAtMost(15)
+                        for(row in 0..maxRow)for(col in 0..maxCol){
+                            if(cells.any{it.row==row&&it.col==col})continue
+                            val xx=(originX+col*pitch).roundToInt();val yy=(originY+row*pitch).roundToInt()
+                            if(xx-size/2<base.x-4 || xx+size/2>base.r+4 || yy-size/2<base.y-4)continue
+                            val roi=Box(xx-size/2-2,yy-size/2-2,xx+size/2+2,yy+size/2+2,0)
+                            val ranked=learnedCells.mapNotNull{(name,patch)->p.locate(patch,roi,size,size)?.let{Triple(name,it.first,it.second)}}.sortedBy{it.third}
+                            if(ranked.size>=2 && ranked[0].third<.12 && ranked[1].third-ranked[0].third>.025){
+                                val (name,b,_)=ranked[0]
+                                // Artwork alone does not prove how a blocker advances a goal.
+                                // The planner must learn observed left-HUD progress, not guess.
+                                val target=when(name){
+                                    "owl_house"->setOf("owl")
+                                    "purple_crate"->setOf("box")
+                                    else->emptySet()
+                                }
+                                // Different visible fish container stages retain distinct labels;
+                                // one obstacle layer records a visible blocker, not inferred hits.
+                                cells+=WgCell(row,col,p.p(b),name,.91,obstacleLayers=if(target.isNotEmpty())1 else 0,targetIds=target,bounds=p.bounds(b))
+                            }
+                        }
+                        // Multi-cell fish pieces need their whole artwork to distinguish the
+                        // orange locks, closed lid, open two-pack crate, and escaped individual
+                        // pack. A single blue quarter is not sufficient evidence of its stage.
+                        data class FishHit(val stage:FishStagePattern,val row:Int,val col:Int,val bounds:Box,val score:Double)
+                        val fishHits=ArrayList<FishHit>()
+                        for(row in 0..maxRow)for(col in 0..maxCol){
+                            val xx=(originX+col*pitch-size/2).roundToInt();val yy=(originY+row*pitch-size/2).roundToInt()
+                            for(cols in 1..2){
+                                val ww=size*cols;val hh=size*2
+                                if(xx<base.x-5 || xx+ww>base.r+5 || yy<base.y-5 || yy+hh>field.b+1)continue
+                                var blueCount=0
+                                for(y in yy until yy+hh step 2)for(x in xx until xx+ww step 2)if(blue(p.rgb(x,y)))blueCount++
+                                if(blueCount<ww*hh*(if(cols==1).012 else .025))continue
+                                val roi=Box(xx-3,yy-3,xx+ww+2,yy+hh+2,0)
+                                val ranked=fishStages.filter{it.cols==cols}.mapNotNull{stage->
+                                    p.locate(stage.board,roi,ww,hh)?.let{FishHit(stage,row,col,it.first,it.second)}
+                                }.sortedBy{it.score}
+                                val hit=ranked.firstOrNull()?:continue
+                                if(hit.score<.075 && (ranked.size==1 || ranked[1].score-hit.score>.023))fishHits+=hit
+                            }
+                        }
+                        val used=mutableSetOf<Pair<Int,Int>>()
+                        // Non-overlapping best match wins. A 2×2 crate gets one actual
+                        // matching patch point per covered row, rather than four duplicate
+                        // goal guesses; the two escaped 1×2 packs remain separate objects.
+                        for(hit in fishHits.sortedBy{it.score}){
+                            val slots=(hit.row until hit.row+2).flatMap{r->(hit.col until hit.col+hit.stage.cols).map{c->r to c}}
+                            if(slots.any{it in used})continue
+                            used+=slots
+                            cells.removeAll{(it.row to it.col) in slots}
+                            for(ry in 0..1){
+                                val b=Box(hit.bounds.x,hit.bounds.y+ry*size,hit.bounds.x+size-1,hit.bounds.y+(ry+1)*size-1,0)
+                                cells+=WgCell(hit.row+ry,hit.col,p.p(b),hit.stage.label,.94,
+                                    obstacleLayers=hit.stage.ordinal,targetIds=setOf("fish"),bounds=p.bounds(b))
+                            }
+                        }
                     }
                 }
-                return result(WgScene.BOARD,.92,boxes.mapValues{p.p(it.value)},board=cells.sortedWith(compareBy<WgCell>{it.row}.thenBy{it.col}),armed=armed,boxes=boxes,pixels=p,moves=moves,darts=darts,targets=if(targets.size==3)targets else emptyMap())
+                return result(WgScene.BOARD,.92,boxes.mapValues{p.p(it.value)},board=cells.sortedWith(compareBy<WgCell>{it.row}.thenBy{it.col}),armed=armed,boxes=boxes,pixels=p,moves=moves,darts=darts,targets=if(completeGoals)targets else emptyMap())
             }
         }
         val star=golds.firstOrNull{it.w>p.w*.12 && it.h>p.h*.17 && it.h< p.h*.36 && it.w<p.w*.28 && it.w.toDouble()/it.h in .7..1.5 && p.patchScore(it,victoryPatch)<.24}
@@ -438,3 +532,46 @@ private val boosterInfinity = "0b950a03a50401a90c05a60b029c0601a1030daf0422ba051
 private val homeStar = "63b0a85a7161817f73f7f7ffd9e6f7b5c6e2897a59ffec36ffe931ffb80ef1ac2d8f7e6e7e8ca98793ab8894ac8d97b0e2f4ffe2eafdd4e6fcbed4fb9cb3d38d7f4effec49fdf343ffee58f9bf15fbb100f9a811ea8a34ec8c35e88c37e98a369b8a76caa54cfbd74ffde64bfde52bffe22ffded36fef769fff293f6c82affc20ffcc60efcc513ffc212ffba1afbab20e5b030fbcd18fada23ffe83efdec3cfae443fae52afff256fff597f6d138ffdc27fbdc22ffcd21ffc313feb109ffa904a8bba79c8152d07910fda505f8c51cffe139feed6bfdd456f39d0af8b204fbcf18ffd426f28e04f68306f88518c55c09bab690acae87949a76d7c348fee147ffe95ffecc49fd9300f89901feac08fbab00ffc013ffc614fbaa13b55a09cf7330b0b189acaf90808c68fdd349ffe150f4a417ff9505ff870dfa8f05ffac04ffac04fda305fec10effb612db7a07d9742c8ea98859a99e4b7871f9ce4bfd9c0dfd8e0bf98113da6112a45417cc640feb8310ff9a12fc9508ff9f0ace670a8f3f1a"
 
 private val homeCoin = "959796eef1fadee3f7d1c9befff678fdf346fbf336fbeb34ffe62fffe22fffe92bfee02affe33dc39f3f978b8b8191aabec8d4bfc7d2a18e42fff468ffcf2de78a00ed790aee810cee8f0ff69c10ec8100eb7d02ffc51cfbd71fffd123e89a1cc3a372f7d13effec39ffe934fba504f7b811f5d149fff359fbf235fcf135feea3de6ab13feaa0af4ae0effd11fffcd1cb8831dfedd36ffe222fabf19f4b60bfff04cfeee36ffec36dd9608e78c00e98c09f5ac0ffcb908f39b03ffca31fdc816c78122ffd427fdd923ffd936ffb617f4b917ffe72efbe226fbe225fee123fddc2fe2a902ffb605ec9900ffde3eefc822ab8254f29f1ffbcc1cffd828eea700ffb60bfba615e29200ffd92cffdc28ed9102ee8b00f9a504e4e85d45a90851e221a29e8395642ae98f17ffc01dffda37ffe64df6c022e89b00f29c0bef9e07db9400f8b823edd03614a1040bb50a5bb261afa989a49f829a8f718b5b2dfe9f0fffb70dfeba0dffbc13ffbb0effba16ffba07ffb90bdea0170c950906a709007905"
+
+private val goalBox = "fdd5d3ffdad7ffded9ffdddbffdedcffe1dffee2defee1ddffdfe2fee0e0fce0ddfde1ddfee0defededffde0e4fddfddfed6d4ffdad7ffded9ffdfdae6c88af4d94afdd929fad524fcd123fed11efed018fdd013fecf0fffd10affcf11fdcb1cffd9d6fedcdbfedcdaf2c9a9ffce29fdcd0bf9be0ceea50aeea50beea40df2a813f4aa15f2a90fe8a70bffce1afac20dffdcd7ffddd9ffdddbefc4a4ffd028ffd511ffc320ab5c00a75700b56100ad5300b35f00ab5600ba6f00ffd419ffc50afbdae19ba6b880d6f146c5f03ec2f23fc4f137beed31bbea30beee2ebcec28bcec2dc1f145c1dde5a000fec919ffc40ecadbef58bde91ca9de21b7f221bbef21b8f11bb6ef1bb7e81aaeea1aaeea1eafe61cade623b3e8d8a00dffc50cfdc0108fabc135bdf122b7f10165a00e6ca2075c930c69a40463990a5c8c0e6fa6127ab125b7f220b6e8c9a024fbc30cfec0138fa5bc31b4e826bcf11395cf2bbaf41b9bd82abcf827bef728b0e421b7ec1298cd1ab3f621b4eac49722fbbd0afabc07"
+
+private val goalOwl = "fedfddffe0deffe0deffe0deffe0deffdfe2fadeddfedfddffe1dcffe1dffee0e2ffe2e0ffe0deffdedcffdedcffdedcffddddffdedcffdedcffdfdaffdedcffe0e4f4d2c8ae6441ba602c92441ea159319b55337a4535ffdedcffdedcffdedcffded9ffded9ffded9fedfdcffded7ffe5ddb68372924b2dc76f41b35b2ba14923722b0d81432cffdedcffdddbffdddbffded9ffdddcffdddcfcdddafddbd28e472bb36439bf6a4bb55d35be6b43ac5a2bad5b36a9603de4baaefddedcffdfe1ffded9feddd4fedcda905945a95b343d120bfff7f5fff9f9b17455bf714da58a77fefffbf8fdf9a05d4a854f35ecc4b8ffded9fcdfdbffdfdd8e4b309f5633fff9f6fafefd807f7aeed2c4a7735bb2a89f3d3437fff8fb6f3a28955237724333feddd8fedbd9fad7d3944b2ba06440efebecd4d8e30c1c3536241aa573521c1d2f12203d252d389a7461a45e4483462affdcdafed5d17a3e24a35d39cfa180f8eadde1cebdd1b258ffd531fcd02ff8cd43d0ad51d4bca4f0d2c7bc896c935033"
+
+private val goalBone = "ffd7d5ffdad7ffdfdaffded9ffded9ffded9ffded9fdded9ffded7ffd9c5f9c7a6ffd4b6ffdfd2ffded9ffded9ffded9ffd7d5ffd9d6ffded9ffded9ffdddbffdddcffdddefadbd8ee7e1aff901cff9824ff921fff8e24ffe1ceffe2e0fcdddbffd7d5ffdad7feddd8ffded9feddd8fddedbfddddeffe0e1fb8c20ff9c25ff9b25ff9b23fe9a20fe9424ed8b2aab540fffd7d5ffdad7feddd8ffded9fdded9ffdddcfeddd8ffd8c1fc9725ff9a24ff9d28fd9c27fc9b26ff9b29ff9829eb8020ffd7d7ffd9dafedcdafedbd7feddd8f2ba99d4761eff9422fe9e25ffa02afea02cffa234f89327fd9427ee801fc6560effd9d8ffdad9ffdbd2f7bea0d19e6fdd781efe9424faa025fe9f27ffa12dfea432f99526db6c12d15f09b64500a93c03ffd0c0ae5f1cf79125fd9f2eff9d23fe9f2bff9f2effa02affa53afc952cdb6d16ac40029f3d10b64e11a6450e833004f6b692d97517fd9826ffaa36ffa634ffa431ffa12dffa22ed06209a339079f3e148c311c8d4752fec5ce975f6883565b"
+
+private val goalFish = "ffded9ffded9ffded9ffded9ffded9ffdddafedcdafee0e2fbddddf7dbdaffe1dffbdcd7fcdedefddcd7ffded9ffded9ffded9ffdbdbfeddd8fcdadbf1dde65b72c04569e33e70f74865f15b59ad8f6976d77b32e5791ec6641df0ad90ffded5ffded9ffdfd9fbdcdaa09dd2426ded336afb4966de94676aff9f10fec224dfbb67fff2dbefe6d5dc9940ffac24f48206ffded9feddd8fddedb3e4ca43968fe436af5845977f68a1effb50ef6bf2effedc4f6f0e0ada79bfbcd8fffae29fc8b13ffded9ffdfdefedcda4062d04270f98c6779f58e15ffa612febb14ffc123deb247f0d29eb4a07be4a62fffae19fb870cffded9fcdddbfddad63c63cc4a69f5c07555fc980fffa410fbb30ff9b60dffbf16e7ac34d09b35ffb81cfa9a07f67613ffded9fcdbd4fbdad53e56b84c68e5e07e33fe8c10ff9308ff9209fb8902ff8f0dff950bfe940cfb7907f86e13d8712efdded9ffdad7a49ccb507aff4361db846f82b89e9fcfab9bf56908ef670fee6b11e86714ec6c25b5493fee919c7b434c"
+
+private val goalTick = "ffa332fd902bd5630dd5630db93e02a63d0e8e401c8a5d578a5d57905956966964d4a9a3f2c4c7f2c4c7ffe1dcffe2dafe9c2dca6610a33a01a33a01a63c1583371de1afa4e9cfd2e9cfd2ebcdcbf3ccc7d6c6a467913f67913f8f9d6cf7dccbfea63ce38d3863510f63510f71a04f567f33ebe3bcfee1d3fee1d3f5f0d04d8a2b74ce3966c90e66c90e6ac31b39841dfa9e3b84821db1ea7fb1ea7f90d9416dcb2c4d8427edeacbedeacb53832d72d23d65c71a60c40960c40953b1121e6916e0822a55981583dd2e83dd2e74d90f65cf0d55b21b3e85253e852564c42f5bc71154c90950c00650c00612711343663c9a3c002d6003329d00329d006ad00a60cb035ec40068c82068c8205cc2065cc0084ebb101f85061f85066f735aecd3ce8d4218c79a87a2a07aa2a07a23680b379e1154c30c5fc5095fc50952b61534931d1d5612b9b19cb9b19cfbd8d2fddad6d2aca1f2d0cef1d0c9f1d0c9b4b5951f58112b8a0c47b11d47b11d1e7c0c1c531aa7a896fcdbd2fcdbd2ffd8d3ffd9d6"
+
+private val dartPlusPatch = "ce2800a82a0266490066490035980798f66288f34383f44283f44290fa5a6ce142319012cdb77dcdb77dce7162d94d5a58520641bc2546db1d46db1d25da032fc5254991476598536598530d78101ed70d2cdd0961e63761e6373d8a1a9d5d44138d0025e2120fd1000fd10002cc000a7610f6fff3fbfcf7fbfcf78ac59509ba1200cf0011d50511d50533dd242d6c1311ce0f0bb810569254569254f5fff0f9fff1f0f0e8f6f2e9f6f2e9fafaf0f5f9ead1f7d2088a0e088a0e00c20113c31801bd0610a913d3fbc9d3fbc9f7f2eefdf4edf6f3eafbf4ecfbf4ecfff1eef7efe4e6fae1006f01006f0107ba090ab10b00a80d00a70c008009008009005700184618f0f1e1f2f0e3f2f0e398bc98004e060065060f9f1b0f9f1b03ac0b0597120b881302ad0f0ba50f0ba50f02a6110a620ee5f2d8ecf1dbecf1db8dbc880e9a1503a40900a30600a30609a21413751273562c156413007e10007e10069917069d1002860c02820b02820b069612009c0d009215017512017512314719943b3d"
+
+private val owlHouseCell = "d0b08aceb08aceb68ad6b999d4bb93d6b999deb889e1a332e4a227e0a652dab589d7b693d5b89ad5b991d3b38dc0aa92cbaf88dab78de2bc8df1ad28f7b516ffd616ffe019fdd408ffd109fecf07ffd10bfcad08fda50fd29447e6b781d4b694dd9f26ffd912fdd305fecf03ffd004fec80cffbd15b53704ab1b10e07115ffb40efec804ffc602fdc204fec806ffc614c88b38ffb21ce38720bc1a18dd2523d35546ffe0b1f8c99bf6cb9ef2cc9df5d9aac1291bd225219d2604da7614ffb720ccb48eab2526d92026ff262eed302efdcd9da968428c382d8f3b308632287b2612ffd0a2b9301edf2121bf2722e4baa4d3b092ae3930de2128f42434f32e38fecea0f8c590953525933128843318c49962ffbb9fc82b26dd2024c5292ad8b595d3b38dbe382fdb2027fd202ffc3039f52a2ed1241ef8aa86ffc89de58a6bc22921e9242bea252cdb2325c22d29e6b493d3a583d92129f32635ec3b41fa4d4fefc3a0edd2a5f1dcadf2dcadecd0a1dfc092e0534aef4246e2272ed6312fbe5849"
+
+private val purpleLockCell = "d0b290ceb283d3b092d5b59cd9b6a0d2aba4d0a8a8cfa1abd0a0b0d3a3afd0a5acd5b1a3d7b4a1d9b59bd5b398d0b28ec8ac876f2c7c8c3bbc9744c89744c8953fc4943ec5913bc0913cbe8e38bd8d37be8a34bb8933ba8731b8802fb0ad7fa3cdaf8d6f2f7bc16beac262eac364e6c364e6bd5de2bd5ceabc5aefba58edb756e3b753e7b653e4b351e2a448d7ad809fcdae8f7b29959847bdea87ffe385e6e9ad01f4bc11b97196d571f8d2976fffd820fcce33b56a81ac51dc8839b9612a61cdad96ad5aceba66dfb659ceb6608decaf00ffc50cfdcf22fdcd13fac521ffca1cffbc0bfebd3b9538bd8838b57b349cd7ae9a8636b1953ec1973dc1a35469fdb302fdb400d27937ac552ade9256f9ae17f7ac00fca73a8332b27f2dab7333a5d1af938837af8a38b48735b18837afa34e65d97a36f69d39732555f39521f9962e7724587f319f7e2fa67628a0783390d0aa83f39100ffa701fcb201f9b70bfbbd2cf1b727f8bd35fabe42fcbe35fabc2bfab327feb413f9ae00f8a000d56b07"
+
+private val purpleCrateCell = "cbac8fc2a59d8e77c9ac92ffaa8efca58afba58afbaa90fea78dfba388fda186fb9f84f9997df69977f29576eda2869ccdafad8873eca595f79a86f99480f1a090fda08fffa08fff9f8efe9e8bfe9986fc9782f99b82ff836ae9937dfc6b49d4c9ada96647d3977efe8f76de917bdf957cfe957cfe947aff9379fe9379ff937cff957bff9d80ff947cde987cf56042c8caafa47a5fe4856df98b70fd8d72fd8f74ff8e73ff8e71ff8e73ff8f72ff8e71ff8e71ff8e73fe8d6dfc8c6cfd5a43b7c9aea3876df29885f89e87fc9c85fa9d86fb9b86fb9886fc9885fb9781fd9781fd9482fc9d85ff9882ff937cfe7052d6c7afa5836cf09a82fed1c1deac9ab09980ff987fff947aff9278fd9379ff9379ff947aff694cc2a795a58267b85c44bcccb1a67c63e38c6ffb8e71ff8a6dfd8e6eff8c6cfe8d6dff8d6dff8c6cfb8d6dfc8e6efd8b70fd8867fc8868fa674ccfc4aa9b5645af6044cc654ad5654ad9674bd3664bd06749cf6749cf654bd0664cd1644acf624ad26349ce634acc533bad"
+
+
+private val purpleGrapeCell = "264c59b7a786c4aa89cdb088d1b58eccaf8dd8b58bd4b78fd2b99ac3bb97d3b89bd0af8cd3b38cd0b48cd1b590d4b390a59e8ed4b28dd6b690cab48fd2b593a69bac2f737c0fa67b18ab8126b6852cb4901eab88178376d6bba8d4b692d5b994b09d7fd3b18ed0b48f664ba87c5cff8e78ff8a73ff4658ba4868b55f69da3558aa5145cb7666fa6c4cf5643de4cbb29eb1a082d2b18ecdad9e6739e26b3df56d46ef613ee27860ff7764fe7661fa7356fe6044e45334d76040e1603ae5623d8db3a491cdb39855316f7750f97a55fd8265ff8b74ff694fe85b3cdf5d3fdd664ddf8168ff7a5afd5c38e06640ed5f38e1a49c85cbae8cbc9e945d30e35e34de714df77352fb704cf46a47ec6c4bf07057f97051f56945ed6039e05733df582da39b998aceb388d0b28e684b835b2fca5933d65b2fda5c31d85b30d85f34dc6032db5d2fd85a2ed95c34d55b2fc0ddc2ad898b80d1b18ad3b58fd1b792c8b08e83657d5433785932cd5930d65a2cd75a2cd5542fa357368fac9186cbb38fd5b69a"
+
+
+private val goalDigitTemplates=listOf(
+Pair(1, "000011110111111111111111011111110000111100001110000011100000011000001110000011100000111000000100"),
+Pair(0, "001111000111111001111110010000100100001111000011110000110100001001000010010001100111111000011000"),
+Pair(1, "000111100111111111111111011111110000011100000110000011110000111000001110000011100000110000001100"),
+Pair(2, "111111101111111100001111000011110000111000001110001111000011100001110000111100001111000011111110"),
+Pair(5, "111111011111111011100000011000001110000001111110000111100000011100000001100000111111111110100011"),
+Pair(4, "010000000110001001000010011001100111111101111111000001100000001000000010000000001000000010000000"),
+Pair(4, "100000001100110011001100000011000000110001111110011111110000110000000100000011000000010000000000"),
+Pair(7, "111111100000011000000110000001100001110000011000000100000000000000000000000000000000000000000000"),
+)
+
+private val armPatchNew = "0c66bc34252236281b572d15461a0dab2800ff4812fe4e15fe5214fd5315fe5512fb662479140a3d211e2f11131f0b0c0471f20172ea0374eaab4338fa3a09eba081f2e3ceefe8d6f5e9d9fff7e3fff4dcf42f0cff5112ff7e4bfb422e28110b0387f6005bda0049b60074d90a74beffe067ec861aff3c02fe671efbb39bf8ebdaffe9d9fd460afd5318ef3e1ce444360780f5c043416652771a72d3e99811fc9202ff9205df2e02ff3602dd3e20fdede0fce9daff4306fd4f1cd22401c3301ce0320dff5a22f0c5ccd8c7cfb42402b62101bc2200e52f00e9330bfeeae9fbe8e2f03f13fc3c0bd12b05c62b00590f06b83114ff3503ba350acbbec7cabdc7cbc2c7d8cfd2f8e7d7f7e2dfe67064fc3804fc3605c62400c727039b1d0449281557472dc23114f83300ff3400fc4003fd460aff4502ff3502fe3501e63104c22600c72906c7301b5132204825113b1d1263473164442d554128673d24cb331bcc2610c5250dc6260cd22a0fc1301f6e2a136d52375b432b473022371a12261110"
+
+private data class FishStagePattern(val label:String,val ordinal:Int,val cols:Int,val board:String,val crop:String)
+private val fishStages=listOf(
+FishStagePattern("fish_locked",3,2,"c9ac8cd7b9934d72da5377e95574e95576e95177e65175e55276e65074e45273e45074e45173e14c72dd4e6fe0d4b795cdaf895e649e6a7cc85072dd4e74e34e72e24e72e24d73e24e72e24d71e14d71e14d71e14d71e15a70e0a171654e4b76c9af945c61b3fea515ec7c265377e55175e55074e24d6be74c6ae44c6ae44c6ae44260dc5071e2f77c1cfea314585eaac5afa2607be4ffa214ea7d2b5273e4506ee84c6ae44f6de74e6ce64b69e3617df84664e05172e3f87d1ffea316546dcac0aea2c06f52fda216e37b245f83f15e80ee506ee6506ee64f6de74f6de74f6de75276e64f73e5f57e24ffa119d8712fcdad87a45b6e6183ef6581ec5d82ec5e83ee5d82ed5d81ef5a7eee5a7eec577be95478e85177e65273e65178df90556bcdac8bd8bb993a5cc85f81ef6286f65f83f35b7fef5c80f05b7fef5a7eee5a7eee5a7eec5a7eee557ae53759c5a18f81ccb089d4bb9247568f3d5ec93a5cc03555b83658ba3b5dc93c5ecc3e5ecb2e50b13652b33253b23e59cc3f56a2d6ba95","116e761c65741963701c64731a646f1c626a1c626e1e5f711d616e1d616e1c66731c64721a627118647119666e1c6171535f5fd4b586546ae15776e2587ae8597deb587eed5579e95278e5547ae75579e95276e45478e85272e9616894d7b993605d54cc7935fe9613fc85054d76e84f73e14e72e05174e84867e44c70e24d71e14c70e0686ba2fd9c11e97623d7bb93394b4d617ce3fe9714f9841b607cea4b68dd5d7af24e6ce64e6ce6617df84f6be64b68e6766792ff9b198b5d604148962a454e796797fd9115f9891d6280ee5c81ec516ee45471e7506ee64f6de74e71e75076e36f67a0ff9e1cf37924455183565950e3b1985f84ef5c7ae85c81eb5d82ec5d82ec5e80ec5d7feb5b7de9547ae75177e44f75e24f75e24b62cad6b5965d6059d7b6934d559d3654b6304dab2f47a73048aa334daa324eb12e4cac2d45a52c46a32b4eaa3155b5998c7cd7b993146c782d5557a09b88a39384a2917f918f826d79795f726e566c6a586b696d7a73918986a392827b868266727254696e"),
+FishStagePattern("fish_closed",2,2,"c7b392d7bb965672dd5675e95278e55177e65478e85277e95475e85276e85175e55175e75074e25274e05274e0c9b594cdb0925a6592597deb4f73e34f73e34f73e34f73e34e72e24e72e24c70e04d71e14d71e14c70e04e74e35074e4454e85c8aa925f7aed567ae85377e55377e75276e45375e34c6ae64c6ae44e6ae5526be94563dd4e72e04d71e14e74e35071e2c0aa9f6181f2587cea587de84e72e2506eea506ee84f6de74d6be54e6ce6617ff94967e14f70e34e72e24f73e35273e4c4ac945779e75a7eec5e82f05d81ef6081f4516fe7516fe74f6de74f6de74e6ce45276e85175e54d73e25076e5496adbd1b58e6467945e80ee5d82ed5d82ed5d82ed5d82ed5d81ef5b7fed5a7eec567ae85478e85076e55076e55276e6374284cbad8bd0b3913656c35b7fed6387f56185f35e82f05e82f25d81f15b7fef5b7fed5c80ee5a7eec5377e74161cea09287cbab85d4b98e4b5e993b5bca385abe3556b73654b6375dc83c5ecc3d5dcc3451b73450b13855b93a5ac93b52a0d3b792","1a6c771e6e79176a721969741565701c6a761767721a6a751b6d791a66731868731c6c771769741a6c77186c761767721e66725a6465d0b290d1b38fc4b4bea694a2817d8b6d698a6b668e716690776d88968a98bda9b2d1b397d2b28bcfb18f1f5466c9aa8d5774da5278e55175e54f73e34e72e24b73e24e72e24c70e04d71e34d71e14f6fde486cdc4d6ad2d7b9931e5365c1afab5c80f24a70db5478e65377e55276e44f6de94c6ae44e6ae7536fec4763e04c72e1496ddd4a75de444b991c4f60baa7a95c80ee5276e45c81eb6383f4516fe7506ee84f6de74e6ce64f6de94d6be34f73e34b6fdf5076e1444a941d5566cdad845a7adf547be45d82ec5d82ec5d82ec5f81ed5d81f35b7de9547ae75377e75076e3496fdc5170dcd7ba981b5465c6ac89c5aea63658c4587cec6488f86084f46084f45d81ef5d81f35c80f25d81ef5074e43a5bc6535375d7b9951e646ec5aa8dd1b792a896824b54997a75797a71863e52a8405ab74157ac7f7b898c8388585fa38e848cd2b492d6b592"),
+FishStagePattern("fish_open",1,2,"ceb08cceb3964f67c7577ce74d72dd4f70d94e6fda4d6fda4c6ed94b6ed6486ad54f71dc5271db5474e15465b7d8ba94ceae87666b95687ec9a3aae0d6dcfcd4ddfcd1d6febbc8ea3f57bbbec9f6d6dbf8dbe0ffdadffdaebbef3b50adb0a2afcfb0915a6fcca9b9f4bdc9f9ddcfc6dcd9ead2c9c28c99d0324a94cddbffddd2cedacfc9cecad9cec1bb596bb7646e9fd3b28f5c70cfa9b9f5c3d2f9c6d4fbc4d0f8aabaed95a5e045589dd3e0ffd0dcffc5d3f8a8bbe6c1d0f97f90d5595f99cfaf895c71ceb4bffdd2dbf8dbdceedfe5f5e1dbe9989fd54959a6d6e1ffdaddece3e4e9dedbeed8cbd27a8dd1535b99cfad884958b3a4b3f4d0d6f0eef0fce2dfeadddcee91a2ea3a519fd0dafef4f3fbe6e4efe2dff0b3bdf25269b5807a84ccb08bcdb29d516fd14e71d54d70d65275db4868cb4965c64a64c55b72d25574cf5775d75072d65075df405dc5b59b80ccaf87d8bc973953a03b5cd0375ac23354b33456b83b5dc93c5eca3d5dca3751ae3553ab3757bc3859c4545f8cd4b893","d6b9977072a35672d65474db5071e24f72d65172dd5372dc5170dc5172dd5172dd5274df5374db5070d5a699aad7b995cfb9ab415ac199a5dfcad2f6c4cef2cdceecced8fb8fa4dbd9e2ffd6dffec7cff3c2c9f3d3ddf8acbced4364cfceb395a59da83c56b796a1d9dfcdcbe2ccb4dfcba8d2b4b4c3d1ffb6beecc2c7eddeccbee1ccaddbc0a397a2e23a55bcad9e9798909b425bb7a3b3e7c3cff5b2c1eacccce4c8d1fcbdcafea4b2e1c9d6f9bdccf5b1bae5d2d4eb7d95d53c58b9a79895b1a9b4435fc29da7e2e8eaf6e0e0eadbdbddd7cdd8cad9ffcdd7f2ebeefde3e5f2dddce4dcd6d88693d94868cdb9a292d4ba95617fe15172d94a63b5788ed98092de7f93da8294dca2acf4afbcf18b9fdc758cd24d6bc34d72dd3d5ebbc9ac8cd5b7919993933b5cc7395ec83757bc3857b43c5ecc3d5cc83e5cca395ec93652b53650b1395cc43e5bc3af9879d7b9931b63711861701d6070195e6d1c5f6f1d60701b63711c64701763711d627117606f1d5f6f1c617018617018626f1a6471"),
+FishStagePattern("fish_loose",0,1,"d0b597cbd1f1dae6fcc3ccf7a8b6e3afc0ecb2c3f1b3c2ebb3c2ebb5c2eeb2bfecafbdeeacb9e6cddcfdcedffbd0b598b4a5a2bcc8f28a95cbbecdf6b8c6f5c4c1d2d8c6c4ddd0c0d6d4d7d4d6ebb9bbcad5c1a9debca0bcb8db95a7e57574849c9398a7b4eb7d8bc8bccbf4cdc8dcdacdc7deccbee0c4aedfc4a9e4c0aae3c0a4deb19adab0a2ced1f292a3eb9199be8888949eaeec808ecfc9d3f6c9d2fdc2d1f8c4d1f4b6c2ecb3bfe9b4bfecb1beeaacbeecabbdedcbdaff93a3eea7add19d969e9aa9e48995cfd7e2f8d0def8d6dcf6daddeee2dde3e0dfe7dee4f4d4d7e8d7d1d5ddcdcdcdceea8fa2e6aaadd0c3afa6cfd8f7b6c1eef0f7fdf0f3fcedeffce7e9f6e0e2eededee8dedbe4ded8e2ded2dcdacddea3b0e797a9f18790b7ceb7a5cfd7eaf9fefff2f9ffeef2fedae0f6c4d2efafc1e9abbce7b0bde9b0bde9b2c0e7c7d5fcceddf4cfdefd71739ad0af8c696b913a59b44164e24169e299b1f1889bd6818fcc8292cd8094c7849bcd3c5494334e953856ae3f529fc2a789","cbad87d1b7968a8fb7d8def8c0d0f1b7bfedb5bff0b5c3f0b9c6f3bec2efb1c1e3c3cefcd4dff3cebab3d6ba93d6ba93c7ab86a9a0b1cad3f4cbd3f8b3c4fcb3bff1dac5c2ddd1bbdbdceed0cee4d9c3abd8bba98c9adbc0c7f5cbb9950da30ec4ac889891a3b2b9efd7e0ffc0c6e8dcd1cbdecdbbdfc6b2e0c5aadfbfa6e0b49bd9b0ae8d9cdfcbd3f8cfbc9c0f8513ccaf878a8393a4b3eadbe5ffc7d3f9c6d2fac0d2f8b3c5ebb1bce9b4bfecb0bde7aebfed8b9bd9ccd5fec8b29bd5b992d8bb93908c9ba6b4e5e5eeffd3dcf9d5dbfddfdee6e1e2e4dee4fcced6ebd7d1dbe0cacc8a91c8cfd7fbcdb7a0d8ba9498ac6db1a5b3e0e7f9c2c6ebedf1fcecf0fbe4e8f3e1e1ebdddce4e0dbe2ded1dad7cadb8799e3ccd6facab9a5e48a6fd6ba92cfb6a0bec7e4f8f9fdf4f7fee3eafdcbd2efb2bce0b0b9e4b4bfecc6d4ffd3dcfbd4dafaafb4ecd1b496c73621d4b690ceb08caca4b14262d3446bee5a73cf9298d48a96d08b96ce90a0d138508e324f9d3c5bb6b8a086cfb68ed6ba92"),
+)

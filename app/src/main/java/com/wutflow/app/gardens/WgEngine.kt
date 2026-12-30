@@ -92,9 +92,10 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
                             failedRowSignature = signature(o)
                             failedRows += cell.row
                         }
-                        val boardChanged = o.board.isNotEmpty() && o.board != p.before.board
-                        val targetsChanged = o.targets != p.before.targets
-                        if (boardChanged || targetsChanged) for (id in cell.targetIds) {
+                        // Goal HUD is the progress receipt. Falling pieces, explosions
+                        // and individual cell movement are not success by themselves.
+                        // Learn only from the complete left-side counters before/after.
+                        if (completeTargetReceipt(p.before,o)) for (id in cell.targetIds) {
                             val before = p.before.targets[id]
                             val after = o.targets[id]
                             if (before != null && after != null && before > 0)
@@ -155,13 +156,22 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
         o.currency == WgCurrency.COINS && price > 0 && o.coins != null && o.coins.toLong() >= price.toLong() + reserveCoins
     private fun increased(a: Int?, b: Int?) = a != null && b != null && b > a
     private fun decreased(a: Int?, b: Int?) = a != null && b != null && b < a
+    private fun completeTargetReceipt(before:WgObservation,after:WgObservation):Boolean =
+        before.targets.isNotEmpty() && before.targets.keys==after.targets.keys &&
+            before.targets.values.all { it>=0 } && after.targets.all { (id,n)->n>=0 && n<=before.targets.getValue(id) }
+    private fun goalProgress(before:WgObservation,after:WgObservation):Boolean =
+        completeTargetReceipt(before,after) && after.targets.any { (id,n)->n<before.targets.getValue(id) }
     private fun verified(p: Pending, o: WgObservation): Boolean = when (p.kind) {
         Kind.START -> o.scene == WgScene.LEVEL_PREP
         Kind.BOOSTER -> o.scene == WgScene.LEVEL_PREP && p.booster in o.selectedBoosters
         Kind.PLAY -> o.scene == WgScene.BOARD
         Kind.ARM -> o.scene == WgScene.BOARD && o.dartArmed && o.darts == p.before.darts
         Kind.OPEN_DARTS -> o.scene == WgScene.OUT_OF_DARTS
-        Kind.DART -> o.scene in setOf(WgScene.BOARD, WgScene.VICTORY, WgScene.OUT_OF_DARTS) && decreased(p.before.darts, o.darts)
+        // The confirmed goal counter can finish verification even if the
+        // inventory badge is temporarily unreadable. An unarmed stable frame
+        // is mandatory; coin purchase receipts remain separately strict.
+        Kind.DART -> !o.dartArmed && o.scene in setOf(WgScene.BOARD, WgScene.VICTORY, WgScene.OUT_OF_DARTS) &&
+            (decreased(p.before.darts, o.darts) || (o.scene==WgScene.BOARD && goalProgress(p.before,o)))
         Kind.SWAP -> o.scene in setOf(WgScene.BOARD, WgScene.OUT_OF_MOVES, WgScene.VICTORY) && decreased(p.before.moves, o.moves)
         Kind.PURCHASE -> o.coins != null && p.before.coins != null &&
             p.before.coins.toLong() - o.coins == p.price.toLong() &&
@@ -212,7 +222,14 @@ internal object WgDartPlanner {
             val eligible = contents.filter { it.targetIds.any { id -> (goals[id] ?: 0) > 0 } }
             if (eligible.isEmpty()) return@mapNotNull null
             val count = goals.entries.sumOf { (id, needed) -> minOf(needed.coerceAtLeast(0),eligible.count { id in it.targetIds }) }
-            val layers = eligible.sumOf { it.obstacleLayers.coerceIn(0,3) }
+            val layers = eligible.sumOf {
+                // User-confirmed fish stages: a loose pack is closer to
+                // collection than a still-locked crate. This is an ordinal
+                // tie-break, NOT a promised number of hits or collected fish.
+                if(it.label in setOf("fish_locked","fish_closed","fish_open","fish_loose"))
+                    3-it.obstacleLayers.coerceIn(0,3)
+                else it.obstacleLayers.coerceIn(0,3)
+            }
             val learning = eligible.sumOf { knowledge.score(it.label,it.targetIds) }
             val anchor = eligible.sortedWith(compareByDescending<WgCell> { it.confidence }.thenBy { it.col }).first()
             Triple(anchor,count * 100 + layers * 10 + learning,row)

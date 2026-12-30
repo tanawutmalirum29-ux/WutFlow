@@ -135,3 +135,9 @@ screen capture, Android audio/network lifecycle หรือ 24-hour soak.
 ## Follow-up: selected boosters and level button (19:31 Bangkok)
 
 Replayed the new actual before/after setup references and HOME frame (10 distinct real supplied positive screenshots total). Paired state recognized selected={2} then selected={1,2,3}; planner replays 1→3→Play without toggling timed unlimited Rainbow Blast. Synthetic variants remove check/∞ or level-number evidence (no tap), change garden background (same detected button bounds), and replace a captured digit (19002→19000). Combined final pure JVM checks **43/43** passed; 120 synthetic rounds remain unchanged (not actual play). Prior draft Android APK and independent device CI passed on head `6936351`; this follow-up has to be checked on its own SHA. No APK released, no real actions. See [visual report](WG-VISION.md).
+
+## Follow-up: goal HUD and fish stages (19:43 Bangkok)
+
+User clarified that the post-action progress authority is the left HUD target count/checkmark, not the animation or individual pieces disappearing. Current engine accepts verified stable unarmed target reduction, refuses hidden/missing goal evidence as a zero, and keeps exact coin/receipt guard. Fish ordinal tie-break favors closer-to-collection stage, never claims a known number of hits.
+
+Actual reference readouts: (moves/darts) 26/0, 25/0, 24/3; box 10/10/10, owl 60/54/47, bone 10/0/0, fish 12/12/12. Four actual cropped fish stages classified correctly, full board/armed pair re-localized 81 detected row/cell patches. See [vision report](WG-VISION.md). Combined standalone JVM **49/49 passed** (15 engine, 2 knowledge, 16 replay/fault, 7 private vision, 9 capture lease); 6.32s JUnit time. No actual action or spend. Unknown target designs, independent accuracy and real Redfinger are still unverified. Earlier home/booster SHA `a46758c` passed Android APK CI and independent device checks; this update requires exact new CI.
