@@ -42,7 +42,8 @@ internal class PoolObserver(
     private val preferences=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
     private var generation=0
     private var tracker: PoolTracker?=null
-    private var clips=if (share) PoolScreenClip(context,store) else null
+    private var clips=if (share) PoolScreenClip(context,store,settings=JSONObject()
+        .put("target_pct",practice.target).put("live_route",preferences.getBoolean("live-route",true))) else null
     private var history:PullHistory?=null
     private var powerHistory:PowerHistory?=null
     private fun untracked(plan:PowerPlan)=PoolData.base(BuildConfig.VERSION_NAME,store.model(),
@@ -54,9 +55,9 @@ internal class PoolObserver(
     }
     private var lastStroke=""
     private fun save(record:JSONObject) {
-        store.saveObserved(record,share)
+        store.saveObserved(record,share=false,linked=share)
+        clips?.shot(record)
         if (record.has("power_action")) powerHistory=store.powerHistory()
-        if (share) PoolUploadJob.schedule(context)
         record.optJSONObject("stroke")?.let {
             history=store.pulls()
             lastStroke="ดึง ${(it.getDouble("pull")*100).toInt()}% • ความเร็ว ${it.opt("speed") ?: "–"} • ระยะ ${it.opt("travel") ?: "–"}"
@@ -177,13 +178,10 @@ internal class PoolObserver(
             routes.reset()
             runCatching { interrupt() }
             tracker=null
-            runCatching { clips?.close() }.onFailure {
-                runCatching { store.transfer("ปิดคลิปไม่สำเร็จ • ตรวจพื้นที่ว่างและตัวเข้ารหัส",-1) }
-            }
         }
     }
 
-    fun close() {
+    fun close(done:(PoolClipOffer?)->Unit={}) {
         if (closed) return
         closed=true
         guide.hide()
@@ -194,8 +192,10 @@ internal class PoolObserver(
             runCatching { clips?.close() }.onFailure {
                 runCatching { store.transfer("บันทึกคลิปไม่สำเร็จ • ตรวจพื้นที่ว่างและตัวเข้ารหัส",-1) }
             }
+            val finished=clips?.offer
             clips=null
             tracker=null
+            main.post { done(finished) }
         }
     }
 }
@@ -259,13 +259,55 @@ internal class PoolPanel(
     private val redraw: ()->Unit,private val expand:()->Unit,private val resume:()->Unit,
     private val requestCapture: ()->Unit
 ) {
-    private enum class Page { HOME, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, SEND, MODEL }
+    private enum class Page { HOME, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, SEND, MODEL, VIDEO }
     private val main=Handler(Looper.getMainLooper())
     private val prefs=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
     private val store=PoolStore(context)
     private val power=context.getSystemService(PowerManager::class.java)
     private var page=Page.HOME
     private var sharePractice=false
+    private var videoOffer:PoolClipOffer?=null
+    private var videoSending=false
+    private var videoStatus:TextView?=null
+    private var finishingClip=false
+    private val videoPoll=object:Runnable {
+        override fun run() {
+            val offer=videoOffer ?: return
+            if(closed || page!=Page.VIDEO || !videoSending) return
+            background({ store.screenStatus(offer.id) }) { state ->
+                if(videoOffer!=offer || !videoSending) return@background
+                val live=PoolTransfer.current?.takeIf { it.screenId==offer.id }
+                if(state=="received" || state=="stored") {
+                    videoSending=false
+                    videoOffer=null
+                    page=Page.HOME
+                    message("ส่งคลิปพร้อมรายงานเข้าคิวคลังส่วนตัวแล้ว")
+                    redraw()
+                } else {
+                    videoStatus?.text=live?.display()?.tag ?: "กำลังเตรียมส่ง • รอเครือข่าย"
+                    main.postDelayed(this,300L)
+                }
+            }
+        }
+    }
+    private fun sendClip(offer:PoolClipOffer) {
+        if(videoSending) return
+        videoSending=true
+        redraw()
+        background({ store.confirmScreen(offer.id);PoolUploadJob.schedule(context) }) {
+            main.removeCallbacks(videoPoll)
+            main.post(videoPoll)
+        }
+    }
+    private fun stopClip(offer:PoolClipOffer) {
+        videoSending=false
+        PoolTransfer.current?.cancelScreen(offer.id)
+        background({ store.pauseScreen(offer.id) }) {
+            PoolTransfer.current?.cancelScreen(offer.id)
+            message("หยุดส่ง • คลิปยังอยู่ใน WutFlow")
+            redraw()
+        }
+    }
     private var targetPct=prefs.getInt("target-pct",50).coerceIn(1,100)
     private val shotWindow=PoolShotWindow(context)
     private var monitor:TextView?=null
@@ -313,7 +355,7 @@ internal class PoolPanel(
     }
     private var detail=""
     private fun stripText():String {
-        val line=shortUpload ?: if (observer?.share==true) "● บันทึกและส่ง" else "ในเครื่อง"
+        val line=shortUpload ?: if (observer?.share==true) "● กำลังบันทึก" else "ในเครื่อง"
         return "$compact\n$line • $detail"
     }
 
@@ -583,9 +625,20 @@ internal class PoolPanel(
     }
     fun endObservation(reason: String) {
         reviewing=null
-        observer?.close()
+        val owner=observer
+        if(owner==null) return
         observer=null
-        message(reason)
+        finishingClip=owner.share
+        message(if(finishingClip) "กำลังบันทึกวิดีโอและรายงาน…" else reason)
+        owner.close { offer ->
+            if(closed) return@close
+            finishingClip=false
+            if(offer!=null) {
+                videoOffer=offer
+                page=Page.VIDEO
+                expand()
+            } else { message(if(owner.share) "ไม่มีวิดีโอที่บันทึกสำเร็จ • ไม่ส่งข้อมูล" else reason);redraw() }
+        }
         redraw()
     }
     fun detach() {
@@ -597,6 +650,7 @@ internal class PoolPanel(
         transferLabel=null
         uploadLabel=null
         uploadBar=null
+        videoStatus=null
         shortUpload=null
         main.removeCallbacks(updateUpload)
         main.removeCallbacks(poll)
@@ -648,8 +702,8 @@ internal class PoolPanel(
                     LinearLayout.LayoutParams(0,-2,1f))
             })
         }
-        if (page!=Page.HOME) action("‹ เมนู WP") { show(Page.HOME) }
-        if (page!=Page.HOME && page!=Page.POWER && status.isNotBlank()) {
+        if (page!=Page.HOME && page!=Page.VIDEO) action("‹ เมนู WP") { show(Page.HOME) }
+        if (page!=Page.HOME && page!=Page.POWER && page!=Page.VIDEO && status.isNotBlank()) {
             add(ui.note(status,true).also { statusLabel=it })
         }
         when (page) {
@@ -657,15 +711,16 @@ internal class PoolPanel(
                 val owner=observer
                 when {
                     training -> action("หยุดฝึก",accent=true) { stopTraining(); message("หยุดฝึกแล้ว"); redraw() }
-                    owner==null -> action("บันทึกและส่ง",accent=true) { observe(true) }
+                    finishingClip -> action("กำลังบันทึกวิดีโอและรายงาน…",active=false) {}
+                    owner==null -> action("บันทึกคลิป",accent=true) { observe(true) }
                     else -> pair("กลับไปยิง",resume,"หยุด",{ observe() },true)
                 }
                 if (!training) {
                     pair("แรง $targetPct%",{ show(Page.POWER) },"เพิ่มเติม",{ show(Page.MORE) })
                     if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ W") { access() }
                     note(if (owner==null)
-                        "เล็งเอง • แตะ W ยิง • ลาก W ย้าย\nบันทึกและส่งทั้งจอรวมแจ้งเตือนไป Cloudflare ของผู้พัฒนา ใช้ในสนามฝึกเท่านั้น"
-                    else if (owner.share) "พักการส่งภาพ • แตะ W ยิง • ลาก W ย้าย"
+                        "เล็งเอง • แตะ W ยิง • ลาก W ย้าย\nบันทึกทั้งจอและรายงาน • เลือกส่งหลังหยุดเท่านั้น ใช้ในสนามฝึกเท่านั้น"
+                    else if (owner.share) "พักการบันทึกภาพ • แตะ W ยิง • ลาก W ย้าย"
                     else "พักการอ่านในเครื่อง • แตะ W ยิง • ลาก W ย้าย")
                 }
                 if (owner==null && status.isNotBlank()) add(ui.note(status,true).also { statusLabel=it })
@@ -679,6 +734,12 @@ internal class PoolPanel(
                     }
                     action("ตรวจเส้นบนภาพล่าสุด") { inspect(owner.images.current) }
                     action("ตรวจภาพก่อนลูกเคลื่อน") { inspect(owner.images.before) }
+                }
+                action("คลิปล่าสุดที่ยังไม่ส่ง") {
+                    background({ store.lastScreenOffer(context) }) { offer ->
+                        if(offer==null) message("ไม่มีคลิปที่ยังไม่ส่ง")
+                        else { videoOffer=offer;show(Page.VIDEO) }
+                    }
                 }
                 action("คิวส่ง • Cloudflare") { show(Page.SEND) }
                 if (observer==null) action("สนามจำลอง") { show(Page.PRACTICE) }
@@ -808,7 +869,7 @@ internal class PoolPanel(
             Page.SEND -> {
                 add(ui.note(summary).also { transferLabel=it })
                 main.post(poll)
-                note("ส่งรายการในเครื่องถึงรอบนี้ รวมรอบผิด ทั้งข้อมูลตัวเลขและภาพจำลองเข้า Cloudflare R2 ส่วนตัว คลิปเต็มจอส่งเฉพาะเมื่อเลือกบันทึกและส่ง")
+                note("คิวส่งข้อมูลสนามฝึก • คลิปเต็มจอและรายงานส่งเป็นชุดเดียวจากหน้าหลังหยุดบันทึก ไม่สร้างคลิปจำลองจากช็อตที่อยู่ในคลิปจริง")
                 action("ยืนยันส่งชุดนี้",confirmReady && lastId>0,true) {
                     val upTo=lastId
                     confirmReady=false
@@ -816,6 +877,24 @@ internal class PoolPanel(
                     background({ store.confirm(upTo); PoolUploadJob.schedule(context) }) {
                         message("บันทึกคิวในเครื่องแล้ว • รอใบรับ")
                         refresh()
+                    }
+                }
+            }
+            Page.VIDEO -> {
+                val offer=videoOffer
+                if(offer==null) action("กลับเมนู WP") { show(Page.HOME) }
+                else {
+                    add(ui.note("บันทึกวิดีโอสำเร็จแล้ว",true))
+                    note("ระยะเวลา "+com.wutflow.app.plantingTime(offer.duration)+" • "+"%.1f".format(offer.bytes/1048576.0)+" MB")
+                    note("ส่งคลิปนี้พร้อมการตั้งค่าและบันทึกการตรวจ/คำสั่ง AI ไปคลัง Cloudflare R2 ส่วนตัวหรือไม่? ไม่มีการส่งเอง")
+                    add(ui.note(if(videoSending) "กำลังส่ง…" else "เลือกส่งเฉพาะคลิปที่เพิ่งบันทึก").also { videoStatus=it })
+                    if(videoSending) {
+                        action("หยุดส่ง") { stopClip(offer) }
+                        main.removeCallbacks(videoPoll)
+                        main.post(videoPoll)
+                    } else {
+                        action("ส่งคลิปนี้",accent=true) { sendClip(offer) }
+                        action("ไม่ส่ง") { videoOffer=null;show(Page.HOME) }
                     }
                 }
             }

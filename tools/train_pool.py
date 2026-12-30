@@ -224,14 +224,17 @@ def process(folder, output, old, version):
     screen_frames = 0
     for key, row in rows.items():
         if row['source'] == 'screen':
-            screen_frames += len(row['frames'])
-            missing_frames += sum(frame[1] is None for frame in row['frames'])
-            frame_issues.update(audit[0] for audit in row.get('diagnostics', []))
+            screen_frames += row.get('captured_frames',len(row['frames']))
+            missing_frames += row.get('unreadable_frames',sum(frame[1] is None for frame in row['frames']))
+            frame_issues.update(row.get('frame_issues') or (audit[0] for audit in row.get('diagnostics', [])))
             write(output/'observations'/(key+'.json'), dict(time_ms=row['time_ms'], frames=row['frames'],
                   resolution=row['resolution'], usable=False, session_id=row.get('session_id'),
                   part=row.get('part'), diagnostics=row.get('diagnostics'), encode_ms=row['encode_ms'],
                   first_frame=row.get('first_frame'), session_ms=row.get('session_ms'),
-                  decisions=row.get('decisions'), focus_review=row.get('focus_review')))
+                  decisions=row.get('decisions'), focus_review=row.get('focus_review'),
+                  frame_indices=row.get('frame_indices'), captured_frames=row.get('captured_frames'),
+                  focus_reviews=row.get('focus_reviews'), shot_records=row.get('shot_records'),
+                  sample_stride=row.get('sample_stride'), capture_settings=row.get('capture_settings')))
             write(output/'model_versions'/(key+'.json'), row['model_versions'])
             continue
         if 'forecast' in row:

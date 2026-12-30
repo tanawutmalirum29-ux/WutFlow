@@ -58,18 +58,18 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
     fun count(status: String)=readableDatabase.rawQuery(
         "SELECT COUNT(*) FROM records WHERE sharing=?",arrayOf(status)).use { it.moveToFirst(); it.getInt(0) }
 
-    private fun add(item: JSONObject,summary: String,share:Boolean=false) {
+    private fun add(item: JSONObject,summary: String,share:Boolean=false,linked:Boolean=false) {
         val payload=item.toString()
         check(payload.toByteArray().size<=198_000)
         writableDatabase.execSQL("INSERT INTO records(id,summary,payload,sharing,source) VALUES(?,?,?,?,?)",
-            arrayOf(item.getString("id"),summary,payload,if (share) "queued" else "local",item.getString("source")))
+            arrayOf(item.getString("id"),summary,payload,if (linked) "linked" else if (share) "queued" else "local",item.getString("source")))
     }
 
     fun screenResult()=read("screen-result")?.getString("text")
     fun pulls()=PullHistory(read("pull-history") ?: JSONObject())
     fun powerHistory()=PowerHistory(read("power-v1") ?: JSONObject())
     fun lastPower()=read("last-power")?.getString("text")
-    fun saveObserved(record: JSONObject,share:Boolean=false) = transaction {
+    fun saveObserved(record: JSONObject,share:Boolean=false,linked:Boolean=false) = transaction {
         val stroke=record.optJSONObject("stroke")
         val power=record.optJSONObject("power_action")
         val measured=power?.optString("status")=="MEASURED"
@@ -98,7 +98,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         val label=if (record.has("forecast")) "มีคำทาย" else "ภาพจริง"
         val bar=power?.let { "เป้า ${it.getInt("target_pct")}% • วัด ${it.opt("measured_pct") ?: "–"}% • " }.orEmpty()
         add(record,bar+detail+label+" • ${record.getJSONArray("trajectories").length()} จุด • "+
-            if (record.getString("failed_cases")=="none") "หยุดแล้ว" else "ข้อมูลไม่ครบ",share)
+            if (record.getString("failed_cases")=="none") "หยุดแล้ว" else "ข้อมูลไม่ครบ",share,linked)
     }
 
     fun saveScreen(record:JSONObject) {
@@ -109,9 +109,9 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         val partial=if (diagnostics==null) 0 else (0 until diagnostics.length()).count {
             !frames.getJSONArray(it).isNull(1) && diagnostics.getJSONArray(it).getString(0)!="OK"
         }
-        val summary="เต็มจอ WP • ${frames.length()} เฟรม • ครบ ${frames.length()-partial-missing} • อ่านบางส่วน $partial • อ่านไม่ได้ ${missing-overlays} • หน้าผลเกม $overlays"
+        val summary="เต็มจอ WP • ${record.optLong("captured_frames",frames.length().toLong())} เฟรม (รายงาน ${frames.length()}) • ครบ ${frames.length()-partial-missing} • อ่านบางส่วน $partial • อ่านไม่ได้ ${missing-overlays} • หน้าผลเกม $overlays"
         transaction {
-            add(record,summary,true)
+            add(record,summary,false)
             write("last-screen",JSONObject().put("summary",summary))
         }
     }
@@ -204,7 +204,31 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         it.moveToFirst(); it.getLong(0)
     }
     fun confirm(upTo: Long) {
-        writableDatabase.execSQL("UPDATE records SET sharing='queued' WHERE sharing='local' AND seq<=?",arrayOf(upTo))
+        writableDatabase.execSQL("UPDATE records SET sharing='queued' WHERE sharing='local' AND source='simulator' AND seq<=?",arrayOf(upTo))
+    }
+
+    fun confirmScreen(id:String) {
+        writableDatabase.execSQL("UPDATE records SET sharing='queued' WHERE source='screen' AND id=? AND sharing='local'",arrayOf(id))
+    }
+    fun screenStatus(id:String):String?=readableDatabase.rawQuery(
+        "SELECT sharing FROM records WHERE id=? AND source='screen'",arrayOf(id)).use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+    fun pauseScreen(id:String)=transaction { db ->
+        db.execSQL("DELETE FROM outbox WHERE digest IN (SELECT batch FROM records WHERE id=? AND source='screen' AND sharing='queued')",arrayOf(id))
+        db.execSQL("UPDATE records SET sharing='local',batch=NULL WHERE id=? AND source='screen' AND sharing='queued'",arrayOf(id))
+    }
+    fun lastScreenOffer(context:Context):PoolClipOffer?=readableDatabase.rawQuery(
+        "SELECT payload FROM records WHERE source='screen' AND sharing='local' ORDER BY seq DESC",null).use {
+        while(it.moveToNext()) {
+            val item=JSONObject(it.getString(0))
+            val file=PoolScreenClip.path(context,item)
+            if(file.exists()) {
+                val duration=runCatching { PoolReplay.duration(file) }.getOrNull() ?: continue
+                return@use PoolClipOffer(item.getString("id"),file.length(),duration)
+            }
+        }
+        null
     }
 
     /** Freeze exact bytes before opening the socket. Later records cannot

@@ -110,7 +110,7 @@ class PoolUploadJob : JobService() {
             (0 until events.length()).all { events.getJSONObject(it).getJSONObject("data").optString("source")=="observation" } -> "สังเกต"
             else -> "ชุดข้อมูล"
         }
-        val live=PoolTransfer(kind,events.length(),bytes.size,db.count("queued"),cancel)
+        val live=PoolTransfer(kind,events.length(),bytes.size,db.count("queued"),cancel,if(screen) first.getString("id") else null)
         PoolTransfer.current=live
         try {
             val start=SystemClock.elapsedRealtime()
