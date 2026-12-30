@@ -115,7 +115,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 // repeating the drag. Never carry the old registration.
                 if(recoveryZooms<2) {
                     val protected=CameraPanSafety.interactive(matches)+listOfNotNull(picker)
-                    val pinch=FarmCamera.pinch(f,controls,protected,false,center=previous.start)
+                    val pinch=FarmCamera.pinch(f,controls,protected,false,center=previous.start,preferAway=CameraPanSafety.cropAreas(matches,beds))
                     if(pinch!=null) {
                         recoveryZooms++;recoveryZoom=RecoveryZoom(f,pinch)
                         pending=null;stationary=0;registration=null;progressFrom=null
@@ -175,7 +175,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             if(unlocatedVotes>=3) {
                 if(recoveryZooms>=2)return inspect(Status.LIMIT)
                 val protected=CameraPanSafety.interactive(matches)+listOfNotNull(picker)
-                val pinch=FarmCamera.pinch(f,controls,protected,false)
+                val pinch=FarmCamera.pinch(f,controls,protected,false,preferAway=CameraPanSafety.cropAreas(matches,beds))
                 if(pinch!=null) {
                     recoveryZooms++
                     recoveryZoom=RecoveryZoom(f,pinch)
@@ -271,7 +271,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                     return inspect(Status.RELOCALIZE)
                 }
                 val protected = CameraPanSafety.interactive(matches)+listOfNotNull(picker)
-                val pinch = FarmCamera.pinch(f,controls,protected,zoom)
+                val pinch = FarmCamera.pinch(f,controls,protected,zoom,preferAway=CameraPanSafety.cropAreas(matches,beds))
                 if (pinch!=null) {
                     zooms++
                     zoomIn=zoom
