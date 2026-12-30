@@ -20,7 +20,7 @@ internal data class CameraGoal(val dx: Double, val dy: Double, val scale: Double
     }
 }
 
-internal data class Pinch(val first: List<OverlayPoint>, val second: List<OverlayPoint>, val enlarge: Boolean) {
+internal data class Pinch(val first: List<OverlayPoint>, val second: List<OverlayPoint>, val enlarge: Boolean, val terrain:Boolean=false) {
     init { require(first.size == 2 && second.size == 2) }
 }
 

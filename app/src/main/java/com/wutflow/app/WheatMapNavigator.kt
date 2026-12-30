@@ -143,7 +143,7 @@ internal object WheatMapNavigator {
             calibration?.gain?:CameraPanCalibration.FIRST_GAIN,if(calibration==null).20 else if(hint.anchors>=2).30 else .24)?.let{Step.Pan(it,true)} ?: Step.Inspect
     }
 
-    /** Start on verified grass outside recognized and mapped objects.
+    /** Prefer verified grass; use real textured road if no grass origin exists.
      * Long drags only; do not start or cross interactive UI.
      * Motion verification in WheatSearch remains mandatory after every pan. */
     internal fun cameraDrag(f:HarvestFrame,mask:ScanBox?,preferredObstacles:List<ScanBox>,
@@ -167,13 +167,13 @@ internal object WheatMapNavigator {
         // Move as far toward the measured goal as safe visible endpoints
         // allow, compensating for actual drag-to-camera displacement.
         val lawn = CameraLawn(f, preferredObstacles + avoid + interactive + listOfNotNull(mask))
-        for(length in listOf(1.0,.72,.50)){
+        for(useTerrain in listOf(false,true)) for(length in listOf(1.0,.72,.50)){
                 val delta=OverlayPoint((base.x*length).roundToInt(),(base.y*length).roundToInt())
                 val mx=delta.x;val my=delta.y
                 if(hypot(mx.toDouble(),my.toDouble())<maxOf(12.0,f.h*.03))continue
                 for(start in CameraPanSafety.cameraPoints(f)){
                     val px=start.x;val py=start.y
-                    if (!lawn.clear(px,py)) continue
+                    if (!(if(useTerrain)lawn.clearTerrain(px,py) else lawn.clear(px,py))) continue
                     val q=OverlayPoint(px+mx,py+my)
                     if(q.x !in (f.w*.12).toInt()..(f.w*.88).toInt()||q.y !in (f.h*.14).toInt()..(f.h*.82).toInt())continue
                     val path=ScanBox(minOf(px,q.x)-5,minOf(py,q.y)-5,abs(mx)+11,abs(my)+11)

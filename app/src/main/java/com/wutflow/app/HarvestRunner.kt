@@ -290,7 +290,7 @@ internal class HarvestRunner(
             tr("ภาพยังยืนยันการเลื่อนไม่ได้ • ตรวจซ้ำ", "Camera measurement uncertain; rechecking")
             else tr("ยืนยันการเลื่อนไม่ได้ • หยุด", "Camera movement unverified; stopped")
         if (read.recoveryReason=="ZOOM_UNVERIFIED") return tr("ซูมแล้วภาพไม่เปลี่ยน • หยุดซูม","Zoom unverified. Stopped zooming.")
-        if (read.recoveryReason=="NO_SAFE_PINCH") return tr("ไม่มีแนวหญ้าว่าง • ข้ามซูม","No clear lawn. Zoom skipped.")
+        if (read.recoveryReason=="NO_SAFE_PINCH") return tr("ไม่พบพื้นฟาร์มปลอดภัย • ข้ามซูม","No safe farm surface. Zoom skipped.")
         val action=when(read.status){
             WheatSearch.Status.SCANNING->tr("กำลังสแกนหาจุดอ้างอิง","Scanning for landmarks")
             WheatSearch.Status.LANDMARKS->tr("กำลังเทียบผัง","Matching layout")
@@ -539,7 +539,7 @@ internal class HarvestRunner(
 
     private fun sendZoom(check: ZoomCheck, dw: Int, dh: Int) {
         val (pinch,fw,fh) = check
-        val gesture = Pinch(screenPath(pinch.first,fw,fh,dw,dh), screenPath(pinch.second,fw,fh,dw,dh),pinch.enlarge)
+        val gesture = Pinch(screenPath(pinch.first,fw,fh,dw,dh), screenPath(pinch.second,fw,fh,dw,dh),pinch.enlarge,pinch.terrain)
         if ((gesture.first+gesture.second).any { it.x !in 1 until dw || it.y !in 1 until dh }) return end(changed)
         if (waitForControls(listOf(gesture.first, gesture.second))) return
         main.removeCallbacks(timeout)
@@ -549,7 +549,7 @@ internal class HarvestRunner(
         val shop = check.shop
         if(request.record)request.trace.event(if (shop == null) "zoom" else "shop_action",if(shop==null)request.plotNumber else null,
             pathTrace(gesture.first,dw,dh).apply { if (shop != null) put("action",shop.kind.name) }
-                .put("lawn_verified",true).put("second",JSONArray(gesture.second.map{JSONArray(listOf(it.x,it.y))}))
+                .put("lawn_verified",!pinch.terrain).put("terrain_verified",pinch.terrain).put("second",JSONArray(gesture.second.map{JSONArray(listOf(it.x,it.y))}))
                 .put("enlarge",pinch.enlarge).put("duration_ms",timing.durationMs).put("start_dwell_ms",0)
                 .put("android_sdk",timing.sdk).put("estimated_sample_ms",timing.sampleMs?:JSONObject.NULL)
                 .put("refresh_hz",timing.refreshHz?.toDouble()?:JSONObject.NULL))
