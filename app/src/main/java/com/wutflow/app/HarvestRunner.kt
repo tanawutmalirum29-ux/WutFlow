@@ -472,11 +472,15 @@ internal class HarvestRunner(
         main.removeCallbacks(timeout)
         main.postDelayed(timeout,4500)
         FloatingOverlayService.wheatProgress(request,if(pinch.enlarge)tr("ซูมเข้า","Zoom in") else tr("ซูมออก","Zoom out"))
+        val timing=HarvestAccess.pinchTiming()
         if(request.record)request.trace.event("zoom",request.plotNumber,
-            pathTrace(gesture.first,dw,dh).put("second",JSONArray(gesture.second.map{JSONArray(listOf(it.x,it.y))})).put("enlarge",pinch.enlarge).put("duration_ms",HarvestAccess.PINCH_DURATION_MS).put("start_dwell_ms",0))
+            pathTrace(gesture.first,dw,dh).put("second",JSONArray(gesture.second.map{JSONArray(listOf(it.x,it.y))}))
+                .put("enlarge",pinch.enlarge).put("duration_ms",timing.durationMs).put("start_dwell_ms",0)
+                .put("android_sdk",timing.sdk).put("estimated_sample_ms",timing.sampleMs?:JSONObject.NULL)
+                .put("refresh_hz",timing.refreshHz?.toDouble()?:JSONObject.NULL))
         FloatingOverlayService.suspendPerformanceGesture(request,gesture.first+gesture.second)
         screenScanner.resetCamera()
-        if (!valid() || !HarvestAccess.pinch(gesture) { ok ->
+        if (!valid() || !HarvestAccess.pinch(gesture,timing) { ok ->
             if (request.record) {
                 request.trace.event("gesture_result",request.plotNumber,JSONObject().put("action","zoom").put("ok",ok))
             }
@@ -874,9 +878,12 @@ internal class HarvestRunner(
                             ShopVisit.Kind.RESET_LEFT,ShopVisit.Kind.NEXT_PAGE->tr("เลื่อนหน้าร้าน","Shop page")
                             else->tr("หาร้านริมทาง","Find roadside shop")
                         };FloatingOverlayService.wheatProgress(request,shopStatus)
+                        val timing=pinch?.let{HarvestAccess.pinchTiming()}
                         if(request.record)request.trace.event("shop_action",null,pathTrace(routes.flatten(),dw,dh).put("action",step.kind.name)
                             .apply{
-                                if(pinch!=null)put("duration_ms",HarvestAccess.PINCH_DURATION_MS).put("start_dwell_ms",0)
+                                if(timing!=null)put("duration_ms",timing.durationMs).put("start_dwell_ms",0)
+                                    .put("android_sdk",timing.sdk).put("estimated_sample_ms",timing.sampleMs?:JSONObject.NULL)
+                                    .put("refresh_hz",timing.refreshHz?.toDouble()?:JSONObject.NULL)
                                 else if(step.kind==ShopVisit.Kind.FIND_PAN && path.size==2 && path[0]!=path[1])
                                     put("duration_ms",CameraGestureTiming.panMs(path,dh)).put("start_dwell_ms",0)
                             })
@@ -890,7 +897,7 @@ internal class HarvestRunner(
                             }
                         }
                         val accepted=when{
-                            pinch!=null->HarvestAccess.pinch(pinch,done)
+                            pinch!=null->HarvestAccess.pinch(pinch,requireNotNull(timing),done)
                             step.kind==ShopVisit.Kind.FIND_PAN->HarvestAccess.pan(path,dh,done)
                             else->HarvestAccess.perform(path,durationMs=650L,finished=done)
                         }
