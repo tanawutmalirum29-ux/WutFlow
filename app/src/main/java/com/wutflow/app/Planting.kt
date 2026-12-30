@@ -133,7 +133,7 @@ internal data class PlotPlan(
         similarity = score, failures = 0, wake = now
     )
 
-    /** Only two fresh all-soil frames of the same plot close an identified crop.
+    /** A verified empty plot or a user-authorized full completed harvest route closes an identified crop.
      * Once closed, repeated empty observations are idempotent, even for [W,W]. */
     fun empty(now: Long): PlotPlan {
         val bare = copy(phase = PlotPhase.EMPTY, current = null, plantedAt = 0, due = 0,

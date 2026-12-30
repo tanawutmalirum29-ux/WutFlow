@@ -52,6 +52,9 @@ internal object ActiveVision {
         private val tried=mutableSetOf<Pair<Problem,Method>>()
         private var start:Long?=null
         private var actions=0
+        /** A finished crop action starts a new recovery budget, but keeps
+         * accumulated verified history shared by the same visit. */
+        fun nextAction(){pending=null;tried.clear();start=null;actions=0}
         fun timedOut(now:Long)=start?.let{now-it>=12_000}==true
         fun exhausted(now:Long) = actions>=4 || timedOut(now)
         fun observe(now:Long, confidence:Double, verified:Boolean) {

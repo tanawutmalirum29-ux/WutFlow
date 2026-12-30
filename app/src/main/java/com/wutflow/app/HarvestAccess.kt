@@ -36,6 +36,8 @@ class HarvestAccess : AccessibilityService() {
 
     companion object {
         const val GAME = "com.supercell.hayday"
+        // Both fingers move and release well before the game recognizes a hold.
+        internal const val PINCH_DURATION_MS = 180L
         private var instance = WeakReference<HarvestAccess>(null)
         val connected get() = instance.get() != null
         internal var onWindowChange: (() -> Unit)? = null
@@ -60,7 +62,7 @@ class HarvestAccess : AccessibilityService() {
                     moveTo(a.x.toFloat(),a.y.toFloat())
                     lineTo(b.x.toFloat(),b.y.toFloat())
                 }
-                builder.addStroke(GestureDescription.StrokeDescription(path,0L,640L))
+                builder.addStroke(GestureDescription.StrokeDescription(path,0L,PINCH_DURATION_MS))
             }
             return runCatching {
                 service.dispatchGesture(builder.build(), object : GestureResultCallback() {

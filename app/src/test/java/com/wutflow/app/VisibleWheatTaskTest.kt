@@ -300,8 +300,7 @@ class VisibleWheatTaskTest {
             val drag = check(sicklePicker()) as PlantingVisit.Step.Drag
             assertFalse(drag.sow)
             assertEquals(0L, drag.checkpoint.completed)
-            assertEquals(PlantingVisit.Step.Again, check(farm()))
-            val done = (check(farm()) as PlantingVisit.Step.End).plan
+            val done = (check(farm()) as PlantingVisit.Step.Open).plan
             assertEquals(Crop.CORN, done.crop)
             assertEquals(1, done.index)
             assertEquals(1L, done.completed)
@@ -428,45 +427,62 @@ class VisibleWheatTaskTest {
         assertEquals(0, done.plan.index)
     }
 
-    @Test fun newQueueCannotAdvanceOnUnchangedHarvestOrOneSoilFrame() {
-        for (success in listOf(true, false)) {
-            val work = visit(ripe = true)
-            fun check(f: HarvestFrame) = work.inspect(f, null, 120_000, 9000, 119_000)
-            assertTrue(check(ripeFarm()) is PlantingVisit.Step.Navigate)
-            val opened = check(ripeFarm())
-            assertTrue(opened.toString(), opened is PlantingVisit.Step.Open)
-            assertEquals(PlantingVisit.Step.Again, check(sicklePicker()))
-            val drag = check(sicklePicker())
-            assertTrue(drag.toString(), drag is PlantingVisit.Step.Drag)
-            assertFalse((drag as PlantingVisit.Step.Drag).sow)
-            assertEquals(PlantingVisit.Step.Again, check(farm()))
-            if (success) {
-                val done = check(farm()) as PlantingVisit.Step.End
-                assertEquals(1, done.plan.index)
-                assertEquals(Crop.CORN, done.plan.crop)
-            } else {
-                repeat(8) { assertEquals(PlantingVisit.Step.Again, check(ripeFarm())) }
-                val blocked = check(ripeFarm()) as PlantingVisit.Step.End
-                assertTrue(blocked.plan.active)
-                assertEquals(PlotPhase.HARVESTING,blocked.plan.phase)
-                assertEquals(0, blocked.plan.index)
-                assertEquals(0L, blocked.plan.completed)
-            }
-        }
+    @Test fun completedHarvestImmediatelyOpensNextSeedWithoutTwoSoilFrames() {
+        val work=visit(ripe=true)
+        fun check(f:HarvestFrame,completed:Long=0)=work.inspect(f,null,120_000,9000,completed)
+        check(ripeFarm());assertTrue(check(ripeFarm()) is PlantingVisit.Step.Open)
+        check(sicklePicker())
+        val dragged=check(sicklePicker()) as PlantingVisit.Step.Drag
+        assertFalse(dragged.sow)
+        assertEquals(12,dragged.route.drop(1).distinct().size)
+        val next=check(farm(),119_000) as PlantingVisit.Step.Open
+        assertTrue(next.sow)
+        assertEquals(Crop.CORN,next.plan.crop)
+        assertEquals(1,next.plan.index)
+        assertEquals(1L,next.plan.completed)
+        // No native seed fan means no sow drag even though the route closed.
+        assertEquals(PlantingVisit.Step.Again,check(farm()))
     }
 
-    @Test fun lateHarvestConfirmationGetsSecondFreshFrame() {
+    @Test fun rewardOcclusionDoesNotBlockNextSeedWhenCameraIsRegistered(){
+        fun textured(f:HarvestFrame):HarvestFrame{
+            for(i in f.rgb.indices)if(f.rgb[i]==0x6CAA39 && ((i%f.w)/4+(i/f.w)/5)%2==0)
+                f.rgb[i]=0x427f23
+            return f
+        }
         val work=visit(ripe=true)
-        fun check(f:HarvestFrame)=work.inspect(f,null,120_000,9000,119_000)
+        fun check(f:HarvestFrame,completed:Long=0)=work.inspect(textured(f),null,120_000,9000,completed)
         check(ripeFarm());assertTrue(check(ripeFarm()) is PlantingVisit.Step.Open)
         check(sicklePicker());assertTrue(check(sicklePicker()) is PlantingVisit.Step.Drag)
-        // Nine obscured/unconfirmed readings, then the first clear soil frame.
-        repeat(9){assertEquals(PlantingVisit.Step.Again,check(ripeFarm()))}
-        assertEquals(PlantingVisit.Step.Again,check(farm()))
-        val end=check(farm()) as PlantingVisit.Step.End
-        assertEquals(PlotPhase.EMPTY,end.plan.phase)
+        val reward=farm()
+        val field=VisibleWheatVision.fields(reward).single()
+        for(p in field.points)for(y in p.y-9..p.y+9)for(x in p.x-14..p.x+14)
+            reward.rgb[y*reward.w+x]=0x3198e9
+        assertTrue(VisibleWheatVision.empty(reward,field,null)<field.tileCount)
+        val next=check(reward,119_000) as PlantingVisit.Step.Open
+        assertTrue(next.sow)
+        assertEquals(1L,next.plan.completed)
+    }
+
+    @Test fun absentCompletionDoesNotAdvanceOrPlant() {
+        val work=visit(ripe=true)
+        fun check(f:HarvestFrame)=work.inspect(f,null,120_000,9000,0)
+        check(ripeFarm());assertTrue(check(ripeFarm()) is PlantingVisit.Step.Open)
+        check(sicklePicker());assertTrue(check(sicklePicker()) is PlantingVisit.Step.Drag)
+        repeat(2){assertEquals(PlantingVisit.Step.Again,check(farm()))}
+        val blocked=check(farm()) as PlantingVisit.Step.End
+        assertEquals(PlotPhase.HARVESTING,blocked.plan.phase)
+        assertEquals(0,blocked.plan.index)
+        assertEquals(0L,blocked.plan.completed)
+    }
+
+    @Test fun completedFinalNonRepeatingHarvestDoesNotSowAgain() {
+        val work=visit(ripe=true){it.copy(rotation=Rotation(listOf(Crop.WHEAT),false))}
+        fun check(f:HarvestFrame,completed:Long=0)=work.inspect(f,null,120_000,9000,completed)
+        check(ripeFarm());check(ripeFarm());check(sicklePicker());assertTrue(check(sicklePicker()) is PlantingVisit.Step.Drag)
+        val end=check(ripeFarm(),119_000) as PlantingVisit.Step.End
+        assertEquals(PlotPhase.FINISHED,end.plan.phase)
         assertEquals(1L,end.plan.completed)
-        assertEquals(Crop.CORN,end.plan.crop)
     }
 
     @Test fun uncertainMatureCropUsesNativeSickleProbeWithoutInventingSpecies(){
@@ -482,8 +498,8 @@ class VisibleWheatTaskTest {
         val drag=check(sicklePicker()) as PlantingVisit.Step.Drag
         assertFalse(drag.sow)
         assertEquals(13,drag.route.size)
-        assertEquals(PlantingVisit.Step.Again,check(farm(),119_000))
-        val done=check(farm(),119_000) as PlantingVisit.Step.End
+        val done=check(farm(),119_000) as PlantingVisit.Step.Open
+        assertTrue(done.sow)
         assertEquals(PlotPhase.EMPTY,done.plan.phase)
         assertEquals(0,done.plan.index)
     }
