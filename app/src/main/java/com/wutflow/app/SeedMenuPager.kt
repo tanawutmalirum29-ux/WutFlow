@@ -55,8 +55,17 @@ internal object SeedMenuPager {
         val t=maxOf(0,p.y-ry);val bottom=minOf(f.h,p.y+ry)
         val w=r-l;val h=bottom-t
         if(w<=0 || h<=0)return emptyList()
-        val marks=BooleanArray(w*h){i->orange(f.rgb[(t+i/w)*f.w+l+i%w])}
-        val queue=IntArray(marks.size);val out=mutableListOf<Button>()
+        val marks=BooleanArray(w*h)
+        var count=0
+        for (y in t until bottom) for (x in l until r) {
+            if (orange(f.rgb[y*f.w+x])) {
+                marks[(y-t)*w+x-l]=true
+                count++
+            }
+        }
+        // Each arrow needs at least 20 x 12 pixels with 27% orange.
+        if (count < 2*65) return emptyList()
+        val queue=IntArray(count);val out=mutableListOf<Button>()
         for(i in marks.indices){
             if(!marks[i])continue
             marks[i]=false;queue[0]=i;var head=0;var tail=1
@@ -137,6 +146,32 @@ internal object SeedMenuPager {
         }
         return valid.singleOrNull()
     }
+    /** Opposed arrows and a unique active dot veto camera gestures even
+     * when compression split the selected outline. Never a seed/tap vote. */
+    fun panelVisible(f: HarvestFrame): Boolean {
+        if (f.w < 240 || f.h < 135) return false
+        // The selected tile is unknown. Cover the same button sizes as
+        // onBed, including the large native page controls on small displays.
+        val extent = maxOf((f.w+15)/16, (f.h+4)/5)
+        return controls(f, OverlayPoint(f.w/2,f.h/2), extent, null) != null
+    }
+
+    /** The picker may stay fixed while the game continues centering the
+     * selected tile. Match against the last closed view, then require both
+     * a highlighted tile on this frame and independent background texture. */
+    fun reacquire(origin: WheatBedLock, f: HarvestFrame, selected: Int, mask: ScanBox?): Pair<VisibleWheatField,Page>? {
+        val shift = ScreenCameraMotion.estimate(origin.frame,f,mask) ?: return null
+        val field = origin.field.translated(shift.dx,shift.dy)
+        if (!field.points.all { VisibleWheatVision.inside(f,it,field.tileW,field.tileH,mask) }) return null
+        val page = onBed(f,field,selected,mask) ?: return null
+        // The native fan can cover half the screen. Use the same distributed
+        // raw texture test as post-action registration, with the fan excluded
+        // only at the destination. The source is the original closed view.
+        if (!ScreenCameraMotion.registeredOutsideRegions(origin.frame,f,listOfNotNull(mask),
+                listOfNotNull(mask,page.area),shift,(field.tileW/12).coerceIn(2,8))) return null
+        return field to page
+    }
+
     /** Compressed native captures can reduce the white outline to neutral
      * grey pixels. Only after proving the real paired page controls, require
      * all four diamond edges, not a relaxed generic white-pixel detector. */

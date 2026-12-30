@@ -147,6 +147,25 @@ internal object PlantingVision {
         return MappedWheatVision.locate(HarvestFrame(f.w, f.h, segmented), mask, region, shape, reference)
     }
 
+    /** Only for a missed menu tap after a completed harvest. One far
+     * corner may be washed out by a cloud. Require real furrows in both
+     * lower samples within that diamond, and strict bare soil at the tap.
+     * This is never a crop-state vote or permission to drag. */
+    fun canReopen(f: HarvestFrame, field: VisibleWheatField, selected: Int, mask: ScanBox?): Boolean {
+        val bare = VisibleWheatVision.vacancies(f,field,mask)
+        if (selected !in bare) return false
+        if (bare.size == field.tileCount) return true
+        if (field.tileCount != 12 || bare.size != 11) return false
+        val p = field.points[field.points.indices.single { it !in bare }]
+        val w = field.tileW
+        val h = field.tileH
+        if (!VisibleWheatVision.inside(f,p,w,h,mask) ||
+            WheatSurvey.occupied(f,p,w,h) || foliage(f,p,w,h)) return false
+        val y = p.y + h*18/100
+        return PlantVision.isSoil(f,OverlayPoint(p.x-w/11,y),w*2/3,h/2) &&
+            PlantVision.isSoil(f,OverlayPoint(p.x+w/11,y),w*2/3,h/2)
+    }
+
     fun inspect(frame: HarvestFrame, field: VisibleWheatField, mask: ScanBox?,
                 classify: (HarvestFrame, List<ScanBox>) -> List<Pair<ScanBox, Candidate>> = VisionBrain::plantingHints): Observation {
         val w = field.tileW

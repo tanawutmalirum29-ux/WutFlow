@@ -46,6 +46,10 @@ internal class PlantingVisit(
     private var pageCeiling = 6
     private var pageWait=0
     private var pageArea:ScanBox?=null
+    private var seedOrigin:WheatBedLock?=null
+    private var reopenUsed=false
+    private var clearSoil:VisibleWheatField?=null
+    private var blockedMenuFrames=0
     private var bareBeforeSow:WheatBedLock?=null
     private val sowVotes=SowResultEvidence.Consensus()
     private var lastSowFrame:HarvestFrame?=null
@@ -67,7 +71,8 @@ internal class PlantingVisit(
     /** Shorten only the wait for a second positive reading. The runner still
      * waits for animations after input and requests a fresh capture each time. */
     val confirming: Boolean get() = when {
-        lock == null -> previous != null && lastState != null && lastState?.state != PlantingVision.State.UNCLEAR
+        lock == null -> previous != null && (priorProbeCandidate || sowAfterHarvest ||
+            plan.phase == PlotPhase.SOWING || lastState?.let { it.state != PlantingVision.State.UNCLEAR } == true)
         dragged -> confirmed == 1
         else -> lastTool != null || previousPage != null
     }
@@ -83,6 +88,7 @@ internal class PlantingVisit(
     private fun restartMap() {
         search=WheatSearch(template,point,cameraCalibration);lock=null;previous=null;lastState=null
         priorProbeCandidate=false;maturityProbe=false;probePanelVotes=0
+        seedOrigin=null;clearSoil=null
         actionReference=null;actionToolArea=null
         lastTool=null;previousPage=null;pendingPage=null;pageArea=null
         navigationFrames=0;attempts=0
@@ -122,6 +128,8 @@ internal class PlantingVisit(
                 search.interruptView()
                 previous = null
                 lastState = null
+                clearSoil = null
+                seedOrigin = null
                 lastTool = null
                 previousPage = null
                 confirmed = 0
@@ -178,15 +186,17 @@ internal class PlantingVisit(
             }
         val measuredPage=if(clear && sow && !dragged && sameGeometry)
             SeedMenuPager.onBed(f,requireNotNull(measured),selected,mask) else null
-        val pickerField=if(measuredPage!=null)requireNotNull(measured) else field
-        val pager=measuredPage ?: if(clear && sow && !dragged)SeedMenuPager.onBed(f,field,selected,mask) else null
+        val currentPage=measuredPage ?: if(clear && sow)SeedMenuPager.onBed(f,field,selected,mask) else null
+        val recovered=if(sow && currentPage==null)seedOrigin?.let{SeedMenuPager.reacquire(it,f,selected,mask)} else null
+        val pickerField=recovered?.first ?: if(measuredPage!=null)requireNotNull(measured) else field
+        val pager=currentPage ?: recovered?.second
         if(sow && pager!=null){pageArea=pager.area}
         val toolArea = pager?.area ?: if(sow && !dragged)pageArea else sickle?.let { ScanBox(it.point.x-field.tileW,it.point.y-field.tileH*2,
             field.tileW*3,field.tileH*5) }
         val translatedPicker=sow && !dragged && pager!=null && shift!=null &&
             ScreenCameraMotion.translatedOutsideTool(bed.frame,f,mask,pager.area,shift,
                 (field.tileW/12).coerceIn(2,8))
-        val same = clear && (translatedPicker || sameGeometry || measured==null && ScreenCameraMotion.stationary(bed.frame,f,mask) ||
+        val same = recovered!=null || clear && (translatedPicker || sameGeometry || measured==null && ScreenCameraMotion.stationary(bed.frame,f,mask) ||
             toolArea!=null && (sow || measured==null) && ScreenCameraMotion.stationaryOutsideTool(bed.frame,f,mask,toolArea,
                 if(sow)(field.tileW/7).coerceIn(3,12) else (field.tileW/12).coerceIn(2,8),
                 minimumQuadrants=if(sow)2 else 3))
@@ -213,9 +223,13 @@ internal class PlantingVisit(
             }
             probePanelVotes=0
         }
+        val unregisteredMenu = sow && pager==null && SeedMenuPager.panelVisible(f)
         val tool = when {
             !same -> null
-            sow && (pager==null || pager.page==1) -> PlantingVision.seed(f, pickerField, selected, mask, plan.crop,pager,classify)
+            // Page two can return to the compact, unpaged seed fan.
+            // Missing outlines on a still-visible pager never count as that transition.
+            sow && (pager?.page==1 || pager==null && (pageArea==null || pendingPage==2) &&
+                !unregisteredMenu) -> PlantingVision.seed(f,pickerField,selected,mask,plan.crop,pager,classify)
             sow -> null
             else -> sickle
         }
@@ -223,6 +237,8 @@ internal class PlantingVisit(
         // page is positively verified, tap the real back arrow only after two
         // matching frames and re-observe the page before any further gesture.
         if(sow) {
+            if(same && pager!=null && seedOrigin==null)seedOrigin=bed
+            if(recovered!=null)traceCheck?.invoke("seed_recenter",true,pager?.page,attempts)
             val waiting=pendingPage
             if(waiting!=null) {
                 val changed=same && (pager!=null && pager.page==waiting-1 ||
@@ -232,6 +248,7 @@ internal class PlantingVisit(
                     if(++pageWait>=7)return recheck(now)
                     return Step.Again
                 }
+                if (pager==null) pageArea=null
                 pendingPage=null;pageWait=0;attempts=0
                 // A navigation result is not a fresh seed-tool confirmation.
                 lastTool=null;previousPage=null
@@ -258,6 +275,22 @@ internal class PlantingVisit(
             }
             previousPage=null
         }
+        // A tap during harvest rewards can be consumed without opening
+        // anything. Retry only the *open*, once, after two measured bare
+        // views of the same bed. Never repeat a drag or advance the plan.
+        val waitingForSoil = sowAfterHarvest && sow && !topUp && !reopenUsed && pageArea==null && tool==null
+        if (waitingForSoil) {
+            val bare = measured?.takeIf { attempts>=2 && shift==null && bed.field.stable(it) &&
+                PlantingVision.canReopen(f,it,selected,mask) && SowResultEvidence.growthPanel(f)==null &&
+                !unregisteredMenu && CameraPanSafety.picker(f,mask)==null }
+            if (bare!=null && clearSoil?.stable(bare)==true) {
+                reopenUsed=true
+                clearSoil=null
+                traceCheck?.invoke("reopen_after_rewards",true,null,attempts)
+                return openNextSeed(f,mask,bare,null,elapsed) ?: recheck(now)
+            }
+            clearSoil=bare
+        } else clearSoil=null
         val prior = lastTool
         lastTool = tool
         val actionField=if(sow && pager!=null)pickerField else field
@@ -284,7 +317,9 @@ internal class PlantingVisit(
         traceCheck?.invoke(if(sow)"seed_check" else "sickle_check",tool!=null&&steady,pager?.page,attempts)
         if (tool == null || prior == null || !steady ||
             abs(tool.point.x - prior.point.x) + abs(tool.point.y - prior.point.y) > maxOf(5, f.h / 72)) {
-            if (++attempts >= 8 && (tool == null || attempts > 8)) {
+            // Allow a bounded grace period for the last XP sprites to fade.
+            val limit = if (waitingForSoil && elapsed-actionStarted < 4_000) 12 else 8
+            if (++attempts >= limit && (tool == null || attempts > limit)) {
                 // An unconfirmed seed is not evidence of zero stock. Let
                 // other plots run and reopen on a fresh visit.
                 return if(sow || maturityProbe)recheck(now) else fail(PlotPhase.CONFIRM,now)
@@ -301,6 +336,7 @@ internal class PlantingVisit(
             (vacancies==null && path.distinct().size!=actionField.tileCount))return fail(PlotPhase.CONFIRM,now)
         plan = plan.copy(phase = if (sow) PlotPhase.SOWING else PlotPhase.HARVESTING, checkedAt = now)
         dragged = true
+        seedOrigin=null
         sowVotes.clear();lastSowFrame=null;confirmed=0
         attempts = 0
         previous = null
@@ -407,7 +443,8 @@ internal class PlantingVisit(
         if(!field.points.all{VisibleWheatVision.inside(f,it,field.tileW,field.tileH,mask)})return null
         // Prefer the normal leftmost eligible route start; never tap the
         // growth panel/premium button or a floating app control.
-        selected=field.points.indices.sortedBy{field.points[it].x}.firstOrNull{i->
+        val starts=if (reopenUsed) listOf(selected) else field.points.indices.sortedBy{field.points[it].x}
+        selected=starts.firstOrNull{i->
             val p=field.points[i]
             field.harvestRoute(i).distinct().size==field.tileCount &&
                 panel?.overlaps(ScanBox(p.x-8,p.y-8,17,17))!=true
@@ -420,19 +457,16 @@ internal class PlantingVisit(
     private fun navigate(f: HarvestFrame, mask: ScanBox?, now: Long, elapsed: Long, controls: ScanBox?): Step {
         if (++navigationFrames > 40) return fail(PlotPhase.LOST, now)
         val picker = CameraPanSafety.picker(f, mask)
+        if (picker==null && SeedMenuPager.panelVisible(f)) {
+            search.interruptView()
+            previous=null;lastState=null;priorProbeCandidate=false
+            return if (++blockedMenuFrames>=3) fail(PlotPhase.UNCLEAR,now,true) else Step.Again
+        }
+        blockedMenuFrames=0
         val matches = if (picker == null) scan(f, mask, search.expectedDrag, confirming) else emptyList()
-        // On the confirmation frame, independently remeasure the small
-        // already-located plot first. The navigator still checks the fresh
-        // landmark fit; a missing/moved footprint falls back to full survey.
-        val fastBed = if(picker==null && confirming && search.expectedDrag==null) previous?.let{prior->
-            PlantingVision.measure(f,mask,prior.bounds(),prior.shape,prior)
-                ?.takeIf{prior.stable(it)}
-                ?.let{WheatSurvey.verifyLocal(f,mask,it)}
-        } else null
-        val beds = if(picker==null) fastBed?.let{listOf(it)}?:WheatSurvey.read(f,mask) else emptyList()
-        // Use the existing landmark fit, pan verification and grass safety, but
-        // never delegate an action to the wheat-only choice function.
-        val reading = search.observe(f, mask, matches, beds, picker, controls) { emptyList() }
+        val reading = search.observe(f,mask,matches,picker=picker,controls=controls,
+            reference=previous.takeIf { confirming }) { emptyList() }
+        val beds = reading.beds
         when (reading.status) {
             WheatSearch.Status.WRONG_WAY, WheatSearch.Status.PICKER_BLOCKED -> return fail(PlotPhase.LOST, now, true)
             WheatSearch.Status.LIMIT, WheatSearch.Status.NO_MOTION -> return fail(PlotPhase.POSITION, now)
@@ -503,7 +537,7 @@ internal class PlantingVisit(
             (result.state==PlantingVision.State.UNCLEAR || reading.selected?.tiles?.any{it==WheatTile.RIPE}==true ||
                 plan.due>0L && now>=plan.due ||
                 plan.due==0L && result.state==PlantingVision.State.GROWING)
-        val occupied=maybeMature && field.points.all{p->
+        val occupied=result==local && maybeMature && field.points.all{p->
             VisibleWheatVision.inside(f,p,field.tileW,field.tileH,mask) &&
                 !PlantVision.isSoil(f,p,field.tileW,field.tileH) &&
                 (WheatSurvey.occupied(f,p,field.tileW,field.tileH) || PlantingVision.foliage(f,p,field.tileW,field.tileH))
@@ -543,7 +577,7 @@ internal class PlantingVisit(
             }
             // One extra capture for a first clear observation right at the limit.
             return if (++attempts >= 6 && (!confirming || attempts > 6)) fail(PlotPhase.UNCLEAR, now)
-                else Step.Navigate(reading)
+                else Step.Navigate(if (confirming) reading.copy(status=WheatSearch.Status.VERIFY_BED) else reading)
         }
         recovery.observe(elapsed,1.0,true)
         when (result.state) {

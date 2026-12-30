@@ -61,6 +61,7 @@ class ScreenCameraMotionTest {
         assertTrue(scan.observe(frame, confirming = true).isEmpty())
         assertEquals(64, scan.lastChecked)
         assertEquals(2, scan.observe(frame).size)
+        assertEquals(64, scan.lastChecked)
         assertEquals(true, scan.registration?.stable)
         val pending = scan.remaining
         assertEquals(2, scan.observe(frame, confirming = true).size)
@@ -77,6 +78,21 @@ class ScreenCameraMotionTest {
         scan.resetCamera()
         assertTrue(scan.observe(changed, confirming = true).isEmpty())
         assertEquals(64, scan.lastChecked)
+
+        scan.resetCamera()
+        assertTrue(scan.observe(frame,navigating=true).isEmpty())
+        assertEquals(64,scan.lastChecked)
+        assertEquals(2,scan.observe(frame,navigating=true).size)
+        assertEquals(2,scan.lastChecked)
+        val queued=scan.remaining
+        assertTrue(queued>0)
+        assertEquals(2,scan.observe(frame,confirming=true,navigating=true).size)
+        assertEquals(0,scan.lastChecked)
+        assertEquals(queued,scan.remaining)
+        scan.observe(changed,confirming=true,navigating=true)
+        assertEquals(64,scan.lastChecked)
+        scan.observe(changed,ScanBox(0,0,25,25),confirming=true,navigating=true)
+        assertEquals(64,scan.lastChecked)
     }
     @Test fun fullOvenAndLearnedFragmentsDoNotBecomeThreeMachines() {
         val whole=ScanBox(180,75,110,100,ScanHint.BAKERY)

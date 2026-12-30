@@ -22,6 +22,8 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
     private data class Pending(val frame:HarvestFrame,val delta:OverlayPoint,val fit:LayoutFit?,val start:OverlayPoint,val searching:Boolean,
                                val landmarks:List<ScanMatch>,val goal:CameraGoal)
     private var pending:Pending?=null
+    private var glide:ScreenPan?=null
+    private var reacquireBearing = false
     private var progressFrom: CameraGoal? = null
     private var suspect = 0
     private var zooms = 0
@@ -68,26 +70,27 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         recoveryZoom?.votes = 0
         zoomVotes = 0
         stationary = 0
+        glide = null
         menuClearFrames = 0
         unreadableFrames = 0
         registration = null
     }
 
-    fun observe(f:HarvestFrame,mask:ScanBox?,matches:List<ScanMatch>,beds:List<WheatObservation>,
+    fun observe(f:HarvestFrame,mask:ScanBox?,matches:List<ScanMatch>,survey:List<WheatObservation>?=null,
                 picker:ScanBox?=CameraPanSafety.picker(f,mask),
-                controls:ScanBox?=mask,
+                controls:ScanBox?=mask, reference:VisibleWheatField?=null,
                 choose:(List<WheatObservation>)->List<WheatBedChoice>):Reading {
         // A confirmed tool picker can consume the gesture and make landmarks
         // disappear. Close it only by tapping verified bare grass outside it.
         if(picker!=null){
             menuClearFrames=0
             pending?.let{avoid+=CameraPanSafety.failedStart(f,it.start)}
-            pending=null;stationary=0;progressFrom=null;heldBearing=null;bearingFrames=0;boardSighted=false
+            pending=null;stationary=0;glide=null;progressFrom=null;heldBearing=null;bearingFrames=0;boardSighted=false
             recoveryZoom=null;unlocatedFrame=null;unlocatedVotes=0
             if(dismissals>0 && menuWait++<3)
                 return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PICKER)
             if(dismissals>=2)return Reading(WheatMapNavigator.Step.Inspect,Status.PICKER_BLOCKED)
-            val obstacles=matches.map{it.box}+beds.map{it.box}+avoid+dismissAvoid+
+            val obstacles=matches.map{it.box}+survey.orEmpty().map{it.box}+avoid+dismissAvoid+
                 CameraPanSafety.mappedObstacles(template,registration,f)+listOfNotNull(SowResultEvidence.growthPanel(f))
             val point=CameraPanSafety.dismissPoint(f,controls,obstacles,picker)
                 ?:return Reading(WheatMapNavigator.Step.Inspect,Status.PICKER_BLOCKED)
@@ -100,12 +103,35 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             if(++menuClearFrames<2)return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PICKER)
             dismissals=0;menuWait=0;menuClearFrames=0;missed=0;dismissAvoid.clear()
         }
-        val seen=WheatMapNavigator.landmarks(template,matches,beds)
+        val direct=WheatMapNavigator.landmarks(template,matches,emptyList())
         val previous=pending
         var motion:ScreenPan?=null
         if(previous!=null){
             motion=ScreenCameraMotion.estimate(previous.frame,f,mask,previous.delta)
-                ?: FarmCamera.translation(template,previous.landmarks,seen,f.h)
+                ?: FarmCamera.translation(template,previous.landmarks,direct,f.h)
+            // A fast flick may leave only a narrow strip of common pixels.
+            // Confirm the same displacement twice before learning from it.
+            // Never carry old coordinates or issue a corrective drag from
+            // this measurement: reacquire a fresh independent layout.
+            val extended = if (motion == null) !ScreenCameraMotion.stationary(previous.frame,f,mask)
+                else !aligned(previous.delta,motion) && aligned(previous.delta,motion,true)
+            if (extended) {
+                val measured = CameraGlide.measure(previous.frame,f,mask,previous.delta)
+                if (motion != null && (measured == null ||
+                        abs(motion.dx-measured.dx)+abs(motion.dy-measured.dy) > maxOf(6,f.h/60)))
+                    return Reading(WheatMapNavigator.Step.Inspect,Status.WRONG_WAY)
+                motion = measured
+            }
+            val priorGlide = glide
+            glide = null
+            if (motion != null && extended) {
+                if (!aligned(previous.delta,motion,true)) return Reading(WheatMapNavigator.Step.Inspect,Status.WRONG_WAY)
+                if (priorGlide == null || abs(priorGlide.dx-motion.dx)+abs(priorGlide.dy-motion.dy) > maxOf(4,f.h/80)) {
+                    if (++stationary >= 5) return Reading(WheatMapNavigator.Step.Inspect,Status.NO_MOTION)
+                    glide = motion
+                    return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PAN,motion=motion)
+                }
+            }
             if(motion==null){
                 if(++stationary<5)return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PAN)
                 if(failedPans>=2 || !ScreenCameraMotion.stationary(previous.frame,f,mask))
@@ -115,7 +141,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 // repeating the drag. Never carry the old registration.
                 if(recoveryZooms<2) {
                     val protected=CameraPanSafety.interactive(matches)+listOfNotNull(picker)
-                    val pinch=FarmCamera.pinch(f,controls,protected,false,center=previous.start,preferAway=CameraPanSafety.cropAreas(matches,beds))
+                    val pinch=FarmCamera.pinch(f,controls,protected,false,center=previous.start,preferAway=CameraPanSafety.cropAreas(matches,survey ?: WheatSurvey.read(f,mask)))
                     if(pinch!=null) {
                         recoveryZooms++;recoveryZoom=RecoveryZoom(f,pinch)
                         pending=null;stationary=0;registration=null;progressFrom=null
@@ -132,17 +158,26 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 if(previous.searching)probes=(probes-1).coerceAtLeast(0)
                 pending=null;stationary=0
             }else{
-                if(!aligned(previous.delta,motion))return Reading(WheatMapNavigator.Step.Inspect,Status.WRONG_WAY)
-                calibration.observe(previous.delta,motion)
-                registration=previous.fit?.moved(motion.dx,motion.dy)
-                progressFrom=previous.goal
+                if(!aligned(previous.delta,motion,extended))return Reading(WheatMapNavigator.Step.Inspect,Status.WRONG_WAY)
+                calibration.observe(previous.delta,motion,extended)
+                registration=if(extended)null else previous.fit?.moved(motion.dx,motion.dy)
+                // An overshoot can legitimately cross the target. Before
+                // changing direction require a new stable bearing instead.
+                reacquireBearing=extended
+                progressFrom=if(extended)null else previous.goal
                 heldBearing=null
                 bearingFrames=0
                 boardSighted=false
                 pending=null;stationary=0;failedPans=0;avoid.clear()
             }
         }
-        val fit=WheatMapNavigator.readyFit(template,matches,f,beds,registration)
+        // Defer the expensive whole-screen crop pass until motion is proved.
+        // The focused path never registers a map from the bed it just found.
+        val focused=if(survey==null && previous==null && zoomFrom==null && recoveryZoom==null)
+            WheatMapNavigator.focus(template,target,direct,f,mask,reference) else null
+        val beds=survey ?: focused?.let{listOf(it.bed)} ?: WheatSurvey.read(f,mask)
+        val seen=if(focused!=null || beds.isEmpty())direct else WheatMapNavigator.landmarks(template,matches,beds)
+        val fit=focused?.fit ?: WheatMapNavigator.fitObserved(template,seen,f,beds,registration)
         val hint = fit ?: FarmCamera.bearing(template,seen,f)
         val goal = hint?.let { CameraGoal.of(f,target,it) }
         val landmarks = seen.filter { it.label.category!="crop" }
@@ -246,6 +281,10 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             hypot(prior.x(target)-hint.x(target),prior.y(target)-hint.y(target)) < .35*hint.scale)
             bearingFrames+1 else if (hint==null) 0 else 1
         heldBearing=hint
+        if (reacquireBearing && hint!=null) {
+            if (bearingFrames<2) return inspect(Status.RELOCALIZE)
+            reacquireBearing=false
+        }
         if (fit!=null) missed=0 else missed++
         // A unique fixed order board establishes a reliable bearing even
         // at a close zoom, but it never establishes the selected bed. Prefer
@@ -294,7 +333,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         val initial=WheatMapNavigator.targetBed(beds,target,fit)
         // A detected crop fragment may overlap the mapped area but not
         // establish all cells. It must not prevent local edge recovery.
-        val recovered=if(projected!=null && (initial==null || initial.choice==null))
+        val recovered=if(focused==null && projected!=null && (initial==null || initial.choice==null))
             WheatSurvey.local(f,mask,projected,target.wheatShape) else null
         val visible=if(recovered==null || beds.any{it.choice!=null && it.field.shape==recovered.field.shape && it.box.sameObject(recovered.box)})beds else {
             val recoveredKnown=recovered.tiles.count{it!=WheatTile.UNKNOWN}
@@ -374,10 +413,12 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         internal fun needsOverview(hasBearing:Boolean,hasFit:Boolean,zoomPending:Boolean)=
             !hasBearing && !hasFit && !zoomPending
 
-        fun aligned(delta:OverlayPoint,motion:ScreenPan):Boolean {
+        fun aligned(delta:OverlayPoint,motion:ScreenPan,glide:Boolean=false):Boolean {
             val expected=hypot(delta.x.toDouble(),delta.y.toDouble())
             val actual=hypot(motion.dx.toDouble(),motion.dy.toDouble())
             val dot=delta.x*motion.dx+delta.y*motion.dy
+            if(glide) return expected>0 && motion.score>=.55 && actual in expected*1.30..expected*CameraGlide.MAX_GAIN &&
+                dot>=.98*expected*actual
             return expected>0 && actual in expected*.18..expected*1.8 && dot>=.90*expected*actual
         }
     }

@@ -263,11 +263,18 @@ internal class HarvestRunner(
 
     private fun guide(message:String,fw:Int,fh:Int,dw:Int,dh:Int,
                       reading:WheatSearch.Reading?=null,path:List<OverlayPoint> = emptyList()){
-        if(request.record && reading!=null)request.trace.event("navigation",request.plotNumber,ReadingTrace(reading),sample=true)
+        if(request.record && reading!=null)
+            request.trace.event("navigation",request.plotNumber,ReadingTrace(reading),sample=path.isEmpty())
         val name=tr("แปลง","Plot")+" "+(request.plotNumber ?: target?.number?:"–")
         val status="$name  ·  #${request.scanFrames}  ·  $message"
         FloatingOverlayService.wheatProgress(request,message)
-        FloatingOverlayService.wheatFrame(request,WheatGuide(status,reading,path,showStatus=false),fw,fh,dw,dh)
+        FloatingOverlayService.wheatFrame(request,WheatGuide(status,reading.takeIf { path.isEmpty() },path,showStatus=false),fw,fh,dw,dh)
+    }
+
+    private fun navigationDelay(status: WheatSearch.Status, fallback: Long) = when (status) {
+        WheatSearch.Status.CHECK_PAN -> 75L
+        WheatSearch.Status.LANDMARKS, WheatSearch.Status.SCANNING -> 90L
+        else -> fallback
     }
 
     private fun describe(read:WheatSearch.Reading):String {
@@ -316,14 +323,14 @@ internal class HarvestRunner(
                 if(navigating){
                     val picker=CameraPanSafety.picker(f,controls)
                     val matches=if(picker==null)screenScanner.observe(f,controls,expectedDrag=search?.expectedDrag,
-                        confirming=lastFound!=null) else emptyList()
+                        confirming=lastFound!=null,navigating=true) else emptyList()
                     // Never train from an opened picker while navigating.
                     if(picker==null){
                         runCatching{ScanLearningCollector.consider(context,screenScanner,matches,controls,fw,fh)}
                         runCatching{ReviewSyncScheduler.request(context)}
                     }
-                    val beds=if(picker==null)WheatSurvey.read(f,controls) else emptyList()
-                    val reading=requireNotNull(search).observe(f,controls,matches,beds,picker,controls){ visible ->
+                    val reading=requireNotNull(search).observe(f,controls,matches,picker=picker,
+                        controls=controls,reference=lastFound?.field){ visible ->
                         production.choices(f,controls,visible)
                     }
                     Analysis(f,reading,null)
@@ -340,7 +347,7 @@ internal class HarvestRunner(
                     val nav=report.step
                     val path=(nav as? WheatMapNavigator.Step.Pan)?.points.orEmpty()
                     // Never leave stationary boxes behind once the map starts moving.
-                    guide(status,fw,fh,displayWidth,displayHeight,report.takeIf{path.isEmpty()},path)
+                    guide(status,fw,fh,displayWidth,displayHeight,report,path)
                     if(!valid())return@post
                     when(report.status){
                         WheatSearch.Status.NO_MOTION,WheatSearch.Status.WRONG_WAY,WheatSearch.Status.LIMIT,WheatSearch.Status.PICKER_BLOCKED->{
@@ -371,12 +378,12 @@ internal class HarvestRunner(
                             if(++navigationFrames>=32){
                                 if(report.status==WheatSearch.Status.NO_GRASS)end(status)
                                 else end(tr("จุดอ้างอิงไม่พอ • ให้เห็นแปลงและเล้าไก่หรือเครื่องผลิตในจอ","Show plots and coops or machines together."))
-                            }else next(180)
+                            }else next(navigationDelay(report.status,180))
                         }
                         is WheatMapNavigator.Step.Found->{
                             val prior=lastFound;lastFound=nav.choice
                             if(prior==null||prior.sowing!=nav.choice.sowing||!prior.field.stable(nav.choice.field)){
-                                if(++navigationFrames>=40)end(changed)else next(110)
+                                if(++navigationFrames>=40)end(changed)else next(45)
                             }else{
                                 if(!selectedBed){production.select(nav.choice,read.frame);selectedBed=true}
                                 else production.returnToBed(nav.choice,read.frame,SystemClock.elapsedRealtime())
@@ -692,7 +699,7 @@ internal class HarvestRunner(
             .put("phase",plan.phase.name).put("planned_crop",plan.crop.key))
         dragCompletedAt = 0
         visit = PlantingVisit(template, point, plan, scan = { frame, mask, delta, confirming ->
-            screenScanner.observe(frame, mask, expectedDrag = delta, confirming = confirming)
+            screenScanner.observe(frame, mask, expectedDrag = delta, confirming = confirming,navigating=true)
         }, trace={observation,field->
             if(request.record)request.trace.event("crop_observation",point.number,JSONObject()
                 .put("state",observation.state.name).put("crop",observation.crop?.id ?: JSONObject.NULL)
@@ -773,13 +780,13 @@ internal class HarvestRunner(
                     is PlantingVisit.Step.Navigate -> {
                         val nav = step.reading.step
                         val path = (nav as? WheatMapNavigator.Step.Pan)?.points.orEmpty()
-                        guide(describe(step.reading), fw, fh, dw, dh, step.reading.takeIf { path.isEmpty() }, path)
+                        guide(describe(step.reading), fw, fh, dw, dh, step.reading, path)
                         if (!valid() || visit !== active) return@post
                         when (nav) {
                             is WheatMapNavigator.Step.Zoom -> dispatchZoom(nav.pinch,fw,fh,dw,dh)
                             is WheatMapNavigator.Step.Pan -> dispatchPan(path, fw, fh, dw, dh)
                             is WheatMapNavigator.Step.Dismiss -> dispatchPan(listOf(nav.point), fw, fh, dw, dh, true)
-                            else -> next(if (active.confirming) 110 else 200)
+                            else -> next(if (active.confirming) 45 else navigationDelay(step.reading.status,200))
                         }
                     }
                     is PlantingVisit.Step.Recover -> {
@@ -800,7 +807,7 @@ internal class HarvestRunner(
                             ActiveVision.Method.RELOCALIZE -> next(180)
                         }
                     }
-                    PlantingVisit.Step.Again -> next(if (active.confirming) 110 else 230)
+                    PlantingVisit.Step.Again -> next(if (active.confirming) 55 else 230)
                     PlantingVisit.Step.Dim -> {
                         screenScanner.resetCamera()
                         FloatingOverlayService.hideScanAnnotations(request)

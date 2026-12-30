@@ -367,6 +367,40 @@ class VisibleWheatTaskTest {
         })
     }
 
+    @Test fun seedRecenterNeedsTheSameHighlightedCellAndIndependentBackground() {
+        fun textured(f: HarvestFrame): HarvestFrame {
+            for(i in f.rgb.indices) if(f.rgb[i]==0x6CAA39) {
+                val n=(i/f.w/4)*160+i%f.w/4
+                f.rgb[i]=((n*1103515245+12345) xor (n*7919)) ushr 8
+            }
+            return f
+        }
+        val field=VisibleWheatVision.fields(farm()).single()
+        val origin=WheatBedLock(field,textured(farm()))
+        val src=textured(picker())
+        val dx=48;val dy=12
+        val shifted=HarvestFrame(src.w,src.h,IntArray(src.rgb.size){i->
+            val x=i%src.w-dx;val y=i/src.w-dy
+            if(x>=0 && y>=0)src.rgb[y*src.w+x] else 0x6CAA39
+        })
+        SeedPageFixture.draw(shifted,100,260,64,page=1)
+        val result=requireNotNull(SeedMenuPager.reacquire(origin,shifted,8,null))
+        assertTrue(field.translated(dx,dy).stable(result.first))
+        assertEquals(1,result.second.page)
+        assertNull(SeedMenuPager.reacquire(origin,shifted,9,null))
+        assertNull(SeedMenuPager.reacquire(origin,shifted,8,result.first.bounds()))
+        assertNull(SeedMenuPager.reacquire(WheatBedLock(field,farm()),shifted,8,null))
+    }
+
+    @Test fun visiblePagerWithoutSelectionBlocksAllNavigationAndTimesOut() {
+        val work=visit(screen={ error("do not scan through a picker") })
+        val view=farm()
+        SeedPageFixture.draw(view,100,260,64,page=1)
+        fun check()=work.inspect(view,null,100_000,9000,0)
+        repeat(2){assertEquals(PlantingVisit.Step.Again,check())}
+        assertTrue((check() as PlantingVisit.Step.End).halt)
+    }
+
     @Test fun alternatingPageNumbersCannotHoldTheScreenForever() {
         val work = visit()
         fun check(f: HarvestFrame) = work.inspect(f, null, 100_000, 9000, 0)
@@ -442,6 +476,49 @@ class VisibleWheatTaskTest {
         assertEquals(1L,next.plan.completed)
         // No native seed fan means no sow drag even though the route closed.
         assertEquals(PlantingVisit.Step.Again,check(farm()))
+    }
+
+    @Test fun postHarvestRetryChecksRealFurrowsOnTheObscuredTileAndNeverUsesItForTheTap() {
+        val field=VisibleWheatVision.fields(farm()).single()
+        val f=farm()
+        fun cloud(index: Int, bottom: Int) {
+            val p=field.points[index]
+            for(y in p.y-field.tileH/4..p.y+bottom)for(x in p.x-field.tileW/5..p.x+field.tileW/5)
+                f.rgb[y*f.w+x]=0xdfe5e0
+        }
+        cloud(0,0)
+        assertEquals(11,VisibleWheatVision.empty(f,field,null))
+        assertTrue(PlantingVision.canReopen(f,field,8,null))
+        assertFalse(PlantingVision.canReopen(f,field,0,null))
+        assertFalse(PlantingVision.canReopen(f,field,8,field.bounds()))
+        assertEquals(PlantingVision.State.UNCLEAR,PlantingVision.inspect(f,field,null).state)
+        cloud(0,field.tileH/3)
+        assertFalse(PlantingVision.canReopen(f,field,8,null))
+        cloud(1,0)
+        assertFalse(PlantingVision.canReopen(f,field,8,null))
+        assertFalse(PlantingVision.canReopen(farm(true),field,8,null))
+    }
+
+    @Test fun missedOpenCanRetryOnlyOnceAfterTwoClearViewsAndCannotSowWithoutASeed() {
+        val work=visit(ripe=true)
+        fun check(f:HarvestFrame,completed:Long=0)=work.inspect(f,null,120_000,9000,completed)
+        check(ripeFarm());check(ripeFarm())
+        check(sicklePicker());assertTrue(check(sicklePicker()) is PlantingVisit.Step.Drag)
+        val first=check(farm(),119_000) as PlantingVisit.Step.Open
+        // Simulate reward sprites hiding the soil, even past the old timeout.
+        val reward=farm()
+        val field=VisibleWheatVision.fields(reward).single()
+        for(p in field.points)for(y in p.y-9..p.y+9)for(x in p.x-14..p.x+14)
+            reward.rgb[y*reward.w+x]=0x3198e9
+        repeat(8){assertEquals(PlantingVisit.Step.Again,check(reward))}
+        assertEquals(PlantingVisit.Step.Again,check(farm()))
+        val retry=check(farm()) as PlantingVisit.Step.Open
+        assertTrue(retry.sow)
+        assertEquals(first.point,retry.point)
+        assertEquals(first.plan,retry.plan)
+        repeat(7){assertEquals(PlantingVisit.Step.Again,check(farm()))}
+        val end=check(farm()) as PlantingVisit.Step.End
+        assertEquals(1L,end.plan.completed)
     }
 
     @Test fun rewardOcclusionDoesNotBlockNextSeedWhenCameraIsRegistered(){

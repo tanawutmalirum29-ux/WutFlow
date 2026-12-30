@@ -57,6 +57,24 @@ class MappedWheatVisionTest {
         return HarvestFrame(w,height,pixels)
     }
 
+    @Test fun focusNeedsARealCompletePlotAndIndependentLandmarks() {
+        val w=800
+        val f=scene(w,pattern="EEEEEEEEEEEE")
+        val hits=anchors(w)
+        val focused=requireNotNull(WheatMapNavigator.focus(map,one,hits,f,null,null))
+        val field=focused.bed.field
+        assertEquals(12,field.tileCount)
+        assertFalse(WheatTile.UNKNOWN in focused.bed.tiles)
+        assertNotNull(WheatMapNavigator.focus(map,one,hits,f,null,field))
+        assertNull(WheatMapNavigator.focus(map,one,hits.take(2),f,null,null))
+        val fromMap=hits.map { it.copy(box=it.box.copy(hint=ScanHint.LAYOUT)) }
+        assertNull(WheatMapNavigator.focus(map,one,fromMap,f,null,null))
+        val lawn=HarvestFrame(w,f.h,IntArray(w*f.h){0x6CAA39})
+        assertNull(WheatMapNavigator.focus(map,one,hits,lawn,null,null))
+        assertNull(WheatMapNavigator.focus(map,one,hits,f,field.bounds(),null))
+        assertNull(WheatMapNavigator.focus(map,one,hits,f,null,field.translated(45,0)))
+    }
+
     @Test fun twoWheatPatchesTouchingRoadAreOneHarvestableBedAtThreeZoomLevels(){
         for(w in listOf(640,800,1024)){
             val f=scene(w)

@@ -13,11 +13,11 @@ internal class CameraPanCalibration(private val initialGain:Double=1.12) {
         val mid=sorted.size/2
         if(sorted.size%2==0)(sorted[mid-1]+sorted[mid])/2 else sorted[mid]
     }
-    fun observe(request:OverlayPoint,motion:ScreenPan) {
+    fun observe(request:OverlayPoint,motion:ScreenPan,glide:Boolean=false) {
         val length=hypot(request.x.toDouble(),request.y.toDouble())
-        if(length<24 || motion.score<.48 || !WheatSearch.aligned(request,motion))return
+        if(length<24 || motion.score<.48 || !WheatSearch.aligned(request,motion,glide))return
         val ratio=(request.x.toDouble()*motion.dx+request.y.toDouble()*motion.dy)/(length*length)
-        if(!ratio.isFinite() || ratio !in .65..1.40)return
+        if(!ratio.isFinite() || ratio !in .65..(if(glide) CameraGlide.MAX_GAIN else 1.40))return
         // Short/long drags and different screen sizes share a dimensionless
         // ratio. Recent verified observations adapt to the current device.
         gains.addLast(ratio)
@@ -37,7 +37,10 @@ internal class CameraPanCalibration(private val initialGain:Double=1.12) {
 
         fun command(dx:Double,dy:Double,width:Int,height:Int,gain:Double,reach:Double,length:Double=1.0):OverlayPoint {
             val x=dx/gain;val y=dy/gain
-            val factor=maxOf(1.0,kotlin.math.abs(x)/(width*reach),kotlin.math.abs(y)/(height*reach))
+            // On a device with measured inertia, bound the predicted view
+            // displacement, not just the finger displacement.
+            val limit=reach*minOf(1.0,1.24/gain)
+            val factor=maxOf(1.0,kotlin.math.abs(x)/(width*limit),kotlin.math.abs(y)/(height*limit))
             return OverlayPoint((x*length/factor).roundToInt(),(y*length/factor).roundToInt())
         }
     }
