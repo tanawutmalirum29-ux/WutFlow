@@ -31,6 +31,18 @@ internal object GuideInk {
                 for (i in 1 until ring.size) draw(end+ring[i-1]*r,end+ring[i]*r,color)
             }
         }
+        // A small diamond marks a contact, distinct from a full-sized
+        // destination circle or the cross marking a pocket.
+        if (plan!=null) for (event in plan.contacts) {
+            val p=pixel(t,event.surface)
+            val r=max(2.5,t.h*.01)
+            val dx=V(r,0.0)
+            val dy=V(0.0,r)
+            draw(p-dy,p+dx,SECONDARY)
+            draw(p+dx,p+dy,SECONDARY)
+            draw(p+dy,p-dx,SECONDARY)
+            draw(p-dx,p-dy,SECONDARY)
+        }
         polyline(d.measured,t,OBSERVED,draw)
         for (path in d.others) polyline(path,t,OBSERVED,draw)
     }

@@ -4,7 +4,9 @@ package com.wutflow.app.pool
  * painted numbers. No calculated endpoint enters an observation or a label. */
 internal data class BoardLine(val index:Int,val cue:Boolean,val radius:Double,
     val points:List<V>,val potted:Boolean)
-internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val calibrated:Boolean) {
+internal data class BoardContact(val ms:Int,val surface:V)
+internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val calibrated:Boolean,
+    val contacts:List<BoardContact>) {
     companion object {
         fun fromTrace(balls:List<Ball>,trace:Trace,calibrated:Boolean):BoardPlan {
             val hit=trace.events.firstOrNull { it.kind==Impact.BALL && (it.id==0 || it.other==0) }
@@ -30,7 +32,10 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
                 if ((end-points.last()).length()>.002) points+=end else if (points.size>1) points[points.lastIndex]=end
                 if (points.size<2) null else BoardLine(index,b.id==0,b.radius,points,b.id in trace.potted)
             }
-            return BoardPlan(paths,target,calibrated)
+            // Surface points differ from both ball centres. Preserve every
+            // secondary contact, even if one ball barely moves afterwards.
+            val contacts=trace.events.filter { it.kind==Impact.BALL }.map { BoardContact(it.ms,it.contact) }
+            return BoardPlan(paths,target,calibrated,contacts)
         }
 
         /** A pulled but not yet locally calibrated cue can still be previewed

@@ -126,6 +126,10 @@ class PoolRouteTest {
         assertEquals(1,strong.lines.count { it.cue })
         val simulation=PoolPhysics.play(d.balls.mapIndexed { i,b -> Ball(i,b.center,b.radius) },
             Shot(0.0,.7),PoolCourse.baseline.k)
+        assertTrue(strong.contacts.size>=2)
+        assertEquals(.62,strong.contacts[0].surface.x,.004)
+        assertEquals(.97,strong.contacts[1].surface.x,.004)
+        assertTrue(strong.contacts[1].ms>strong.contacts[0].ms)
         for (line in strong.lines) {
             assertEquals(simulation.end[line.index].p,line.points.last())
             assertEquals(line.index in simulation.potted,line.potted)

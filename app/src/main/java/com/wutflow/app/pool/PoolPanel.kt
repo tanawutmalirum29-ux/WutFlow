@@ -646,7 +646,7 @@ internal class PoolPanel(
                     prefs.edit().putBoolean("live-route",!live).apply()
                     redraw()
                 }
-                note("ประ = ทิศ • วง = จุดหยุดตามแรง • กากบาท = คาดว่าลงหลุม • ประมาณ = ยังไม่สอบเทียบความเร็ว")
+                note("ประ = ทิศ • ข้าวหลามตัด = จุดชน • วง = จุดหยุดตามแรง • กากบาท = คาดว่าลงหลุม • ประมาณ = ยังไม่สอบเทียบความเร็ว")
                 val showMini=prefs.getBoolean("focus-mini",true)
                 action(if (showMini) "ซ่อนแนวในแถบ WP" else "แสดงแนวในแถบ WP") {
                     prefs.edit().putBoolean("focus-mini",!showMini).apply()
