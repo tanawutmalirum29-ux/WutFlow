@@ -685,7 +685,12 @@ class FloatingOverlayService : Service() {
         val strip=watching && !expanded
         val width = if (strip) min(dp(252),screenWidth*38/100) else
             min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
-        val height = min(screenHeight, dp(if (expanded) listOf(382, 416, 456)[scale] else if (strip) 34 else bubble))
+        val homeHeight=wp?.homeHeightDp
+        val height = min(screenHeight,dp(when {
+            expanded -> homeHeight ?: listOf(382,416,456)[scale]
+            strip -> 34
+            else -> bubble
+        }))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
         var p = position(bounds.orientationKey)
         if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
@@ -713,7 +718,7 @@ class FloatingOverlayService : Service() {
             panel==null -> buildPanel(pendingTitle)
             else -> ui.panel("WP • 8 Ball Pool",emptyList(),OverlayTopic.AI,
                 { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},panel.body(),
-                if (panel.pageId=="pool-HOME") 0 else scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
+                if (homeHeight!=null) 0 else scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
                     panelScroll=scroll
                     scrollPage=panel.pageId
                 }

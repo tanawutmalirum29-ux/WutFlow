@@ -402,6 +402,13 @@ internal class PoolPanel(
     var observer: PoolObserver?=null
         private set
     val pageId get() = "pool-"+page.name
+    val homeHeightDp:Int? get() {
+        if (page!=Page.HOME || training) return null
+        val needsAccess=!PoolPowerAccess.connected
+        val extra=if (observer==null && status.isNotBlank()) 54 else 0
+        val base=if (observer==null) 258 else 214
+        return base+extra+if (needsAccess) 53 else 0
+    }
 
     init { refresh() }
 
