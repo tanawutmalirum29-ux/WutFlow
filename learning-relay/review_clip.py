@@ -34,11 +34,12 @@ def get(game,route,token,max_bytes):
         h=Parser().parsestr(blocks[-1].partition('\n')[2])
         return b,h
 
-def items(game,token):
+def items(game,token,getter=None):
+    getter=getter or get
     cursor=None;seen=set()
     while True:
         path='list'+('?' + urllib.parse.urlencode({'cursor':cursor}) if cursor else '')
-        data=json.loads(get(game,path,token,512*1024)[0])
+        data=json.loads(getter(game,path,token,512*1024)[0])
         for m in data['items']:
             if m['game_id']!=game or not ID.fullmatch(m['id']) or m['state']!='queued' or m['id'] in seen:raise ValueError('review metadata')
             seen.add(m['id']);yield m
@@ -46,7 +47,8 @@ def items(game,token):
         if cursor is None:break
         if not re.fullmatch(r'\d{1,16}:[a-f0-9]{32}',cursor):raise ValueError('invalid cursor')
 
-def download(game,token,m,directory):
+def download(game,token,m,directory,getter=None):
+    getter=getter or get
     for k in ['sha256','trace_sha256']:
         if not HASH.fullmatch(m[k]):raise ValueError('invalid hash')
     n=m['bytes'];count=m['chunk_count'];ident=m['id']
@@ -60,11 +62,11 @@ def download(game,token,m,directory):
         t=Path(tmp); movie=t/'movie.mp4'; side=t/'trace.json';digest=hashlib.sha256()
         with movie.open('wb') as out:
             for i in range(count):
-                size=min(CHUNK,n-i*CHUNK);b,h=get(game,f'{ident}/chunk/{i}',token,size)
+                size=min(CHUNK,n-i*CHUNK);b,h=getter(game,f'{ident}/chunk/{i}',token,size)
                 if len(b)!=size or hashlib.sha256(b).hexdigest()!=h.get('X-Chunk-SHA256'):raise ValueError('chunk integrity')
                 digest.update(b);out.write(b)
         if movie.stat().st_size!=n or digest.hexdigest()!=m['sha256']:raise ValueError('video integrity')
-        b,h=get(game,ident+'/trace',token,m['trace_bytes'])
+        b,h=getter(game,ident+'/trace',token,m['trace_bytes'])
         if len(b)!=m['trace_bytes'] or hashlib.sha256(b).hexdigest()!=m['trace_sha256'] or h.get('X-Trace-SHA256')!=m['trace_sha256']:raise ValueError('trace integrity')
         j=json.loads(b);settings=j['settings'];mode=settings.get('mode');g=settings.get('game_id')
         if (game=='pool' and (g!='pool' or mode!='POOL_REPLAY')) or (game=='hayday' and (g not in (None,'hayday') or mode in ('POOL_REPLAY','SYNTHETIC_TEST'))):raise ValueError('game mismatch')
