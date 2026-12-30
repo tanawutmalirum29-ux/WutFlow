@@ -1,0 +1,153 @@
+package com.wutflow.app.pool
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.widget.Button
+import androidx.core.content.edit
+import com.wutflow.app.OverlayBounds
+import com.wutflow.app.OverlayPanelViews
+import com.wutflow.app.OverlayPosition
+import kotlin.math.roundToInt
+
+/** WP only. The monitoring strip pauses capture while it is being touched.
+ * The shot button needs its own small window so a tap leaves the strip idle. */
+internal class PoolShotWindow(private val context:Context) {
+    private val wm=requireNotNull(context.getSystemService(WindowManager::class.java))
+    private val prefs=context.getSharedPreferences("pool-overlay",Context.MODE_PRIVATE)
+    private var button:Button?=null
+    private val density=context.resources.displayMetrics.density
+    private fun dp(n:Int)=(n*density).roundToInt().coerceAtLeast(1)
+    private val size=dp(48)
+    private val circle=GradientDrawable().apply {
+        shape=GradientDrawable.OVAL
+        setColor(OverlayPanelViews.INK)
+    }
+
+    fun refresh(ready:Boolean) {
+        val b=button ?: return
+        val tint=when {
+            !PoolPowerAccess.connected -> OverlayPanelViews.ACCENT
+            ready -> 0xFF70F2B1.toInt()
+            else -> Color.WHITE
+        }
+        if (b.currentTextColor!=tint || b.tag==null) {
+            b.tag=tint
+            b.setTextColor(tint)
+            circle.setStroke(dp(2),tint)
+        }
+    }
+
+    private fun box(view:View):Rect {
+        val p=IntArray(2)
+        view.getLocationOnScreen(p)
+        return Rect(p[0],p[1],p[0]+view.width,p[1]+view.height)
+    }
+
+    @SuppressLint("RtlHardcoded","ClickableViewAccessibility")
+    fun attach(width:Int,height:Int,strip:View,click:(Rect,Rect)->Unit) {
+        detach()
+        val bounds=OverlayBounds(width,height,size,size)
+        val key="shot-"+bounds.orientationKey
+        val start=bounds.project(OverlayPosition(prefs.getFloat("$key-x",.24f),prefs.getFloat("$key-y",0f)))
+        val lp=WindowManager.LayoutParams(size,size,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT).apply {
+            title="WutFlow WP shot"
+            gravity=Gravity.TOP or Gravity.LEFT
+            x=start.x
+            y=start.y
+        }
+        val b=Button(context).apply {
+            text="W"
+            contentDescription=context.getString(com.wutflow.app.R.string.pool_shot_button)
+            isAllCaps=false
+            setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+            textSize=23f
+            includeFontPadding=false
+            gravity=Gravity.CENTER
+            setPadding(0,0,0,0)
+            minWidth=0
+            minHeight=0
+            stateListAnimator=null
+            background=circle
+            setOnClickListener {
+                if (it===button && it.isAttachedToWindow && strip.isAttachedToWindow) click(box(it),box(strip))
+            }
+        }
+        val touch=ShotTouch(ViewConfiguration.get(context).scaledTouchSlop)
+        var originX=0
+        var originY=0
+        fun move(x:Int,y:Int) {
+            val point=bounds.clamp(x,y)
+            lp.x=point.x
+            lp.y=point.y
+            if (button===b && b.isAttachedToWindow) wm.updateViewLayout(b,lp)
+        }
+        fun avoidStrip() {
+            if (button!==b || !b.isAttachedToWindow || !strip.isAttachedToWindow) return
+            val circleBox=box(b)
+            val bar=box(strip)
+            if (!Rect.intersects(circleBox,bar)) return
+            val below=lp.y+bar.bottom-circleBox.top+dp(3)
+            move(lp.x,if (below+size<=height) below else lp.y+bar.top-circleBox.bottom-dp(3))
+        }
+        b.setOnTouchListener { view,event ->
+            if (button!==view) return@setOnTouchListener true
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    originX=lp.x
+                    originY=lp.y
+                    touch.down(event.rawX,event.rawY)
+                    view.isPressed=true
+                    view.alpha=.8f
+                }
+                MotionEvent.ACTION_UP,MotionEvent.ACTION_MOVE -> {
+                    for (i in 0 until event.historySize) {
+                        touch.move(event.getHistoricalX(i)+event.rawX-event.x,event.getHistoricalY(i)+event.rawY-event.y)
+                    }
+                    touch.move(event.rawX,event.rawY)
+                    if (touch.dragging) move(originX+touch.dx.roundToInt(),originY+touch.dy.roundToInt())
+                    if (event.actionMasked==MotionEvent.ACTION_UP) {
+                        view.isPressed=false
+                        view.alpha=1f
+                        val dragged=touch.dragging
+                        if (touch.up()) view.performClick()
+                        else if (dragged) view.post {
+                            if (button!==b) return@post
+                            avoidStrip()
+                            val pos=bounds.normalize(bounds.clamp(lp.x,lp.y))
+                            prefs.edit { putFloat("$key-x",pos.x); putFloat("$key-y",pos.y) }
+                        }
+                    }
+                }
+                MotionEvent.ACTION_CANCEL,MotionEvent.ACTION_POINTER_DOWN,MotionEvent.ACTION_POINTER_UP -> {
+                    touch.cancel()
+                    view.isPressed=false
+                    view.alpha=1f
+                }
+            }
+            true
+        }
+        wm.addView(b,lp)
+        button=b
+        refresh(false)
+        b.post { avoidStrip() }
+    }
+
+    fun detach() {
+        val b=button ?: return
+        button=null
+        b.setOnClickListener(null)
+        runCatching { wm.removeViewImmediate(b) }
+    }
+}

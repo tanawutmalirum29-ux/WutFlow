@@ -334,7 +334,8 @@ class FloatingOverlayService : Service() {
                 return START_NOT_STICKY
             }
             if (pool) {
-                wp=PoolPanel(overlayContext,ui,::showOverlay) {
+                wp=PoolPanel(overlayContext,ui,::showOverlay,
+                    { expanded=true; showOverlay() },{ expanded=false; showOverlay() }) {
                     monitorPosition=null
                     expanded=false
                     openOwn(CaptureConsentActivity::class.java,observePool=true)
@@ -682,10 +683,9 @@ class FloatingOverlayService : Service() {
         val bubble = if (pool) 48 else if (harvest != null) listOf(72, 80, 88)[scale] else listOf(48, 56, 64)[scale]
         val watching=pool && wp?.observer!=null
         val strip=watching && !expanded
-        val powerStrip=strip && wp?.observer?.practice!=null
-        val width = if (powerStrip) min(dp(295),screenWidth*44/100) else if (strip) min(dp(232),screenWidth*35/100) else
+        val width = if (strip) min(dp(252),screenWidth*38/100) else
             min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
-        val height = min(screenHeight, dp(if (expanded) listOf(382, 416, 456)[scale] else if (powerStrip) 40 else if (strip) 24 else bubble))
+        val height = min(screenHeight, dp(if (expanded) listOf(382, 416, 456)[scale] else if (strip) 34 else bubble))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
         var p = position(bounds.orientationKey)
         if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
@@ -713,12 +713,13 @@ class FloatingOverlayService : Service() {
             panel==null -> buildPanel(pendingTitle)
             else -> ui.panel("WP • 8 Ball Pool",emptyList(),OverlayTopic.AI,
                 { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},panel.body(),
-                scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
+                if (panel.pageId=="pool-HOME") 0 else scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
                     panelScroll=scroll
                     scrollPage=panel.pageId
                 }
         }
         mountWindow(view, layout, bounds)
+        if (strip) panel?.mountShot(screenWidth,screenHeight,view)
         if (harvest != null) refreshLiveButton()
         if (!pool && !debugMode && (harvest?.mode == HarvestMode.PLANTING ||
                 expanded && menu.topic == OverlayTopic.GAME_FEATURES)) handler.post(updatePlanting)
@@ -779,7 +780,8 @@ class FloatingOverlayService : Service() {
             contentDescription = if (pool) "WP เปิดแผงควบคุม ลากเพื่อย้าย" else tr("WutFlow เปิดแผงควบคุม ลากเพื่อย้าย", "WutFlow open controls, drag to move")
             if (pool && wp?.observer!=null) {
                 setPadding(dp(4),0,dp(4),0)
-                isSingleLine=true
+                isSingleLine=false
+                maxLines=2
                 includeFontPadding=false
                 textSize=11f
                 setAutoSizeTextTypeUniformWithConfiguration(8,12,1,android.util.TypedValue.COMPLEX_UNIT_SP)

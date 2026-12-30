@@ -36,3 +36,9 @@ Parts 0–8 were held out. Replaying identical MP4 frames with the original timi
 The new reader abstained on 51 active frames. Both the reference and the colour measurement observe the same bar. The agreement check selects which readings are reported. Adjacent frames are correlated. This is a single-session consistency check with no ground truth for physical force or gesture precision.
 
 In part 3 the cue reached the striped blue ball at 8.834 s. Its subsequent centre displacement was about 16 px left and 4 px up between 8.913 and 8.992 s. With a 389 px cloth height that gives approximately 0.54 table heights/s. The replay returned 0.536 and a contact estimate at (0.286, 0.212) of cloth width and height. The two reviewed cue launch intervals in parts 15 and 17 were consistent with the logged 1.79 and 2.52 table heights/s at different pulls. These local checks do not establish complete trajectories or justify publishing new physics coefficients.
+
+## Recording path check in 0.14.13
+
+Two additional sessions from 0.14.11 contained seven original 1024 × 576 recordings and 400 frames. All seven MP4/trace pairs passed hash and frame timestamp checks. Their five tracked events linked to three observation batches. None of these decisions or events contained a WP power command. The monitor shown in the images was the observation monitor. The five separate simulator batches were excluded.
+
+Using the same decoded frames, session ordering, presentation times and a 1024 × 576 test display, both revisions produced the same eligible paths for 25%, 50%, 75%, 100% and 43% on 207 of 400 frames. In the most recent segment the bar and table passed the gate on 75 of 80 frames. The idle controller generated zero commands without a button tap. This test exercises reading and planning only. It cannot measure Android gesture success or repeated shot variance.

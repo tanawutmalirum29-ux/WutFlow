@@ -129,8 +129,22 @@ internal class PowerGate(private val target:Int) {
 
 /** User button and gesture callbacks run on the main thread. Camera frames
  * and the SQLite handoff run on the WP worker. No timer can start a shot. */
-internal class PowerPractice(val target:Int) {
-    private val gate=PowerGate(target)
+internal class PowerPractice(target:Int) {
+    @Volatile var target=target
+        private set
+    private var gate=PowerGate(target)
+    private var waitReason="รอโต๊ะ"
+
+    /** Called on the WP worker after the expanded panel has flushed the shot. */
+    @Synchronized fun select(percent:Int) {
+        check(active==null)
+        if (target==percent) return
+        gate=PowerGate(percent)
+        target=percent
+        ready=null
+        lastResult=""
+        waitReason="รอโต๊ะ"
+    }
     private var ready:PowerPlan?=null
     private var active:Attempt?=null
     private var lastResult=""
@@ -174,7 +188,7 @@ internal class PowerPractice(val target:Int) {
     @Synchronized fun label():String {
         val a=active
         val state=when {
-            a==null -> if (ready==null) "รอแถบ/มุม" else "พร้อม"
+            a==null -> if (ready==null) waitReason else "พร้อม"
             a.cancelled -> "ยกเลิก"
             a.movement!=0L -> "ติดตาม"
             a.release!=0L -> "ปล่อยแล้ว"
@@ -182,14 +196,22 @@ internal class PowerPractice(val target:Int) {
             else -> "ดึง"
         }
         val read=if (a==null) lastResult else if (a.samples>=2) "%.1f%%".format(a.pct) else ""
-        return "เป้า $target% • วัด ${read.ifEmpty { "–" }} • $state"
+        return "$state • เป้า $target% • วัด ${read.ifEmpty { "–" }}"
     }
     @Synchronized fun available()=ready!=null && active==null
+    @Synchronized fun hint()=when {
+        active!=null -> "รอช็อตนี้จบก่อน"
+        ready!=null -> "รอภาพล่าสุด"
+        else -> waitReason
+    }
     @Synchronized fun begin(now:Long):PowerPlan? {
         val plan=ready ?: return null
         ready=null
         gate.reset()
-        if (active!=null || now-plan.capturedAt !in 0..200) return null
+        if (active!=null || now-plan.capturedAt !in 0..200) {
+            waitReason="รอภาพล่าสุด"
+            return null
+        }
         active=Attempt(plan,now)
         lastResult=""
         return plan
@@ -214,6 +236,15 @@ internal class PowerPractice(val target:Int) {
         val a=active
         if (a==null) {
             ready=gate.check(d?.takeIf { stable && !moving && shot==null },gauge,stamp,now,w,h,sw,sh,history)
+            waitReason=when {
+                moving || shot!=null -> "รอลูกหยุด"
+                sw<=sh || sh<=0 || w<=h || h<=0 || abs(w.toDouble()*sh/(sw.toDouble()*h)-1)>.05 -> "แชร์เต็มจอแนวนอน"
+                d==null || d.pockets.size<4 -> "รอโต๊ะ"
+                d.balls.count { it.number==0 && it.confidence>=.74 }!=1 -> "รอลูกขาว"
+                gauge?.idle!=true || (d.ui.pull ?: 1.0)>.015 -> "เปิดแถบแรงซ้าย"
+                d.ui.aimAngle==null && d.ui.cueAngle==null -> "รอแนวเล็ง"
+                else -> "เล็งให้นิ่ง"
+            }
             return null
         }
         if (now<a.start) return null

@@ -46,8 +46,8 @@ class PoolPowerAccess : AccessibilityService() {
             window.contains(p.x,p.y) && window.contains(p.x,p.endY)
     }
 
-    private fun pull(owner:PoolObserver,session:PowerPractice,p:PowerPlan,overlay:Rect):Boolean {
-        if (inFlight!=null || !permitted(owner,p) || Rect.intersects(overlay,Rect(p.x-1,p.y,p.x+2,p.endY+1)) ||
+    private fun pull(owner:PoolObserver,session:PowerPractice,p:PowerPlan):Boolean {
+        if (inFlight!=null || !permitted(owner,p) ||
             SystemClock.elapsedRealtime()-p.capturedAt !in 0..200) return false
         val path=Path().apply { moveTo(p.x.toFloat(),p.y.toFloat()); lineTo(p.x.toFloat(),p.endY.toFloat()) }
         val stroke=GestureDescription.StrokeDescription(path,0,p.dragMs,true)
@@ -81,13 +81,20 @@ class PoolPowerAccess : AccessibilityService() {
     companion object {
         private var service=WeakReference<PoolPowerAccess>(null)
         internal val connected get()=service.get()!=null
-        internal fun trigger(owner:PoolObserver,overlay:Rect):Boolean {
-            val session=owner.practice ?: return false
-            val current=service.get() ?: return false
-            val plan=session.begin(SystemClock.elapsedRealtime()) ?: return false
-            val started=runCatching { current.pull(owner,session,plan,overlay) }.getOrDefault(false)
-            if (!started) session.released(plan,SystemClock.elapsedRealtime(),false)
-            return started
+        /** Null means the one authorised attempt was dispatched. */
+        internal fun trigger(owner:PoolObserver,button:Rect,strip:Rect):String? {
+            val session=owner.practice
+            val current=service.get() ?: return "เปิดสิทธิ์ WutFlow • WP ฝึกแรง"
+            if (current.inFlight!=null) return "รอช็อตนี้จบก่อน"
+            val plan=session.begin(SystemClock.elapsedRealtime()) ?: return session.hint()
+            val path=Rect(plan.x-1,plan.y,plan.x+2,plan.endY+1)
+            val reason=when {
+                Rect.intersects(button,path) || Rect.intersects(strip,path) -> "ย้าย W และแถบ WP ให้พ้นแถบแรงซ้าย"
+                !runCatching { current.pull(owner,session,plan) }.getOrDefault(false) -> "เปิด 8 Ball Pool เต็มจอแล้วแตะ W อีกครั้ง"
+                else -> null
+            }
+            if (reason!=null) session.released(plan,SystemClock.elapsedRealtime(),false)
+            return reason
         }
     }
 }
