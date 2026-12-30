@@ -49,8 +49,25 @@ class RecoveryZoomTest {
         fun read()=search.observe(f,null,emptyList(),emptyList(),null){emptyList()}
         repeat(2){assertEquals(WheatMapNavigator.Step.Inspect,read().step)}
         assertTrue(read().step is WheatMapNavigator.Step.Zoom)
-        repeat(6){assertEquals(WheatSearch.Status.RELOCALIZE,read().status)}
+        assertEquals(WheatSearch.Status.RELOCALIZE,read().status)
         assertEquals(WheatSearch.Status.LIMIT,read().status)
+    }
+    @Test fun failedZoomAtLimitIsNotRepeatedForTheNextPlot() {
+        val calibration=CameraPanCalibration()
+        val f=scene()
+        val first=WheatSearch(t,p,calibration)
+        fun read(s:WheatSearch)=s.observe(f,null,emptyList(),emptyList(),null){emptyList()}
+        repeat(2){read(first)}
+        assertTrue(read(first).step is WheatMapNavigator.Step.Zoom)
+        assertEquals(WheatSearch.Status.RELOCALIZE,first.checkRecovery(f,null)?.status)
+        assertEquals("ZOOM_UNVERIFIED",first.checkRecovery(f,null)?.recoveryReason)
+        val other=WheatSearch(t,t.points.single{it.number==2},calibration)
+        repeat(2){read(other)}
+        assertEquals(WheatSearch.Status.LIMIT,read(other).status)
+        assertTrue(calibration.lawn.rejected(f,null,false))
+        assertFalse(calibration.lawn.rejected(f,null,true))
+        val shifted=HarvestFrame(w,h,IntArray(w*h){ i -> f.rgb[(i+95)%(w*h)] })
+        assertFalse(calibration.lawn.rejected(shifted,null,false))
     }
     @Test fun verifiedToolFanDoesNotInvalidateUnchangedFarmButCameraPanDoes() {
         val old=scene()

@@ -68,7 +68,7 @@ internal object WheatMapNavigator {
         return Focused(fit,bed).takeIf { WheatTile.UNKNOWN !in bed.tiles }
     }
 
-    private fun centered(f: HarvestFrame, target: LayoutPoint, fit: LayoutFit): Boolean {
+    internal fun centered(f: HarvestFrame, target: LayoutPoint, fit: LayoutFit): Boolean {
         val x=fit.x(target);val y=fit.y(target)
         val halfW=target.w*fit.scale/2;val halfH=target.h*fit.scale/2
         return x-halfW>=f.w*.12 && x+halfW<=f.w*.88 && y-halfH>=f.h*.14 && y+halfH<=f.h*.82 &&
@@ -102,7 +102,7 @@ internal object WheatMapNavigator {
         if(!visible && abs(dx)+abs(dy)>=f.h*.07) {
             val obstacles=matches.map{it.box}+beds.map{it.box}+choices.map{it.field.bounds()}+sceneObstacles
             return cameraDrag(f,mask,obstacles,avoid,matches,beds,dx,dy,
-                calibration?.gain?:1.0,if(calibration!=null).34 else .20)?.let{Step.Pan(it)} ?: Step.Inspect
+                calibration?.gain?:CameraPanCalibration.FIRST_GAIN,if(calibration!=null).34 else .20)?.let{Step.Pan(it)} ?: Step.Inspect
         }
         if(!visible)return Step.Inspect
         if(beds.isNotEmpty()){
@@ -124,7 +124,7 @@ internal object WheatMapNavigator {
         val dx=f.w*.5-fit.x(target);val dy=f.h*.48-fit.y(target)
         if(abs(dx)<f.w*.075 && abs(dy)<f.h*.075)return null
         return cameraDrag(f,mask,matches.map{it.box}+beds.map{it.box}+obstacles,
-            avoid,matches,beds,dx,dy,calibration?.gain?:1.0)?.let{Step.Pan(it)}
+            avoid,matches,beds,dx,dy,calibration?.gain?:CameraPanCalibration.FIRST_GAIN)?.let{Step.Pan(it)}
     }
 
     /** A single landmark may suggest which part of the farm to reveal, never a
@@ -140,16 +140,15 @@ internal object WheatMapNavigator {
         if (hypot(goal.dx,goal.dy) < f.h*.115) return Step.Inspect
         val obstacles=matches.map{it.box}+beds.map{it.box}
         return cameraDrag(f,mask,obstacles,avoid,matches,beds,-goal.dx,-goal.dy,
-            calibration?.gain?:1.0,if(calibration==null).20 else if(hint.anchors>=2).30 else .24)?.let{Step.Pan(it,true)} ?: Step.Inspect
+            calibration?.gain?:CameraPanCalibration.FIRST_GAIN,if(calibration==null).20 else if(hint.anchors>=2).30 else .24)?.let{Step.Pan(it,true)} ?: Step.Inspect
     }
 
-    /** Any world surface is a valid camera-drag origin.
+    /** Start on verified grass outside recognized and mapped objects.
      * Long drags only; do not start or cross interactive UI.
      * Motion verification in WheatSearch remains mandatory after every pan. */
-    @Suppress("UNUSED_PARAMETER")
     internal fun cameraDrag(f:HarvestFrame,mask:ScanBox?,preferredObstacles:List<ScanBox>,
                            avoid:List<ScanBox>,matches:List<ScanMatch>,beds:List<WheatObservation>,
-                           dx:Double,dy:Double,gain:Double=1.0,reach:Double=.20):List<OverlayPoint>? {
+                           dx:Double,dy:Double,gain:Double=CameraPanCalibration.FIRST_GAIN,reach:Double=.20):List<OverlayPoint>? {
         if(PlantingVision.covered(f))return null
         val interactive=CameraPanSafety.interactive(matches)+listOfNotNull(SowResultEvidence.growthPanel(f))
         // Existing WheatSearch closes a verified seed picker before navigation.
@@ -158,22 +157,23 @@ internal object WheatMapNavigator {
         // A long diagonal can move most of the shared texture off-screen.
         // Before extending past the original drag, use the verifier's current
         // texture lattice to find the longest leg that retains evidence.
-        // Use the high observed real-clip gain (1.24) as a buffer, then
-        // still require independent motion in the next fresh frame.
+        // Still require independent motion in the next fresh frame.
         val proposed=CameraPanCalibration.command(dx,dy,f.w,f.h,gain,reach)
-        val normal=CameraPanCalibration.command(dx,dy,f.w,f.h,gain,.20)
-        val overlap=if(reach>.20)ScreenCameraMotion.panOverlap(f,mask) else null
+        val normal=CameraPanCalibration.command(dx,dy,f.w,f.h,gain,.12)
+        val overlap=if(proposed!=normal)ScreenCameraMotion.panOverlap(f,mask) else null
         val upperGain=maxOf(1.24,gain)
         val base=if(overlap==null)proposed else
             CameraPanCalibration.evidenceBounded(proposed,normal,upperGain,overlap)
         // Move as far toward the measured goal as safe visible endpoints
         // allow, compensating for actual drag-to-camera displacement.
+        val lawn = CameraLawn(f, preferredObstacles + avoid + interactive + listOfNotNull(mask))
         for(length in listOf(1.0,.72,.50)){
                 val delta=OverlayPoint((base.x*length).roundToInt(),(base.y*length).roundToInt())
                 val mx=delta.x;val my=delta.y
-                if(hypot(mx.toDouble(),my.toDouble())<f.h*.05)continue
+                if(hypot(mx.toDouble(),my.toDouble())<maxOf(12.0,f.h*.03))continue
                 for(start in CameraPanSafety.cameraPoints(f)){
                     val px=start.x;val py=start.y
+                    if (!lawn.clear(px,py)) continue
                     val q=OverlayPoint(px+mx,py+my)
                     if(q.x !in (f.w*.12).toInt()..(f.w*.88).toInt()||q.y !in (f.h*.14).toInt()..(f.h*.82).toInt())continue
                     val path=ScanBox(minOf(px,q.x)-5,minOf(py,q.y)-5,abs(mx)+11,abs(my)+11)

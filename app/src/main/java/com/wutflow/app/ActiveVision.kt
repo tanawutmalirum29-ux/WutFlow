@@ -73,7 +73,8 @@ internal object ActiveVision {
                 verified && confidence>p.confidence+.01)
             history.record(outcome);trace(outcome);pending=null
         }
-        fun choose(f:HarvestFrame, controls:ScanBox?, observation:Observation, obstacles:List<ScanBox>, now:Long, preferAway:List<ScanBox> = emptyList()):Move? {
+        fun choose(f:HarvestFrame, controls:ScanBox?, observation:Observation, obstacles:List<ScanBox>, now:Long,
+                   objects:List<ScanBox> = emptyList(), fit:LayoutFit?=null, memory:CameraLawn.Memory?=null):Move? {
             if(exhausted(now))return null
             if(start==null)start=now
             val problem=observation.problem(f)
@@ -91,13 +92,14 @@ internal object ActiveVision {
             val blocked=obstacles+listOfNotNull(observation.obstruction)
             // Keep the primary physical remedy preferred initially; successful
             // verified history can reorder the alternatives for this problem.
+            val origins = objects + listOfNotNull(observation.target)
             val ranked=choices.sortedByDescending{ history.preference(problem,it) - choices.indexOf(it)*.08 }
             for(method in ranked){
                 if(!tried.add(problem to method))continue
                 val move=when(method){
-                    Method.PAN -> shortPan(f,controls,observation.target,blocked,observation.obstruction)
+                    Method.PAN -> shortPan(f,controls,observation.target,blocked,observation.obstruction,origins)
                         ?.let{Move(method,problem,it)}
-                    Method.ZOOM_IN,Method.ZOOM_OUT -> FarmCamera.pinch(f,controls,blocked,method==Method.ZOOM_IN,preferAway=preferAway)
+                    Method.ZOOM_IN,Method.ZOOM_OUT -> FarmCamera.pinch(f,controls,blocked+origins,method==Method.ZOOM_IN,fit=fit,memory=memory)
                         ?.let{Move(method,problem,pinch=it)}
                     else -> Move(method,problem)
                 }?:continue
@@ -111,17 +113,19 @@ internal object ActiveVision {
     /** Start and end on safe, visible play area. A growth panel (including the
      * adjacent diamond purchase control) and interactive UI are excluded.
      * Direction is based on free screen space, not a fixed swipe sequence. */
-    fun shortPan(f:HarvestFrame,mask:ScanBox?,target:ScanBox?,obstacles:List<ScanBox>,panel:ScanBox?):List<OverlayPoint>? {
+    fun shortPan(f:HarvestFrame,mask:ScanBox?,target:ScanBox?,obstacles:List<ScanBox>,panel:ScanBox?,
+                 objects:List<ScanBox> = emptyList()):List<OverlayPoint>? {
         target?:return null
         if(PlantingVision.covered(f))return null
         val cx=target.x+target.w/2;val cy=target.y+target.h/2
-        val n=(f.h*.10).roundToInt().coerceAtLeast(24)
+        val n=(f.h*.075).roundToInt().coerceAtLeast(12)
         val paths=listOf(0 to -n,0 to n,-n to 0,n to 0,-n to -n,n to -n,-n to n,n to n)
         val desiredX=f.w*.5-cx
         val desiredY=(if(panel!=null)f.h*.42 else f.h*.48)-cy
         val directions=paths.sortedByDescending{(dx,dy)->dx*desiredX+dy*desiredY}
         val growth=SowResultEvidence.growthPanel(f)
         val safe=ScanBox((f.w*.12).toInt(),(f.h*.15).toInt(),(f.w*.76).toInt(),(f.h*.64).toInt())
+        val lawn=CameraLawn(f,objects+obstacles+listOfNotNull(target,panel,growth,mask))
         for(preferOutsideTarget in listOf(true,false)) for((dx,dy) in directions){
             val moved=target.copy(x=target.x+dx,y=target.y+dy)
             // Never move an already clipped target farther off-screen.
@@ -129,6 +133,7 @@ internal object ActiveVision {
             val newVisible=visibleArea(moved,safe)
             if(newVisible<oldVisible || newVisible==0L)continue
             for(p in CameraPanSafety.cameraPoints(f)){
+                if (!lawn.clear(p.x,p.y)) continue
                 val q=OverlayPoint(p.x+dx,p.y+dy)
                 val pad=maxOf(6,f.h/36)
                 val sweep=ScanBox(minOf(p.x,q.x)-pad,minOf(p.y,q.y)-pad,abs(dx)+2*pad+1,abs(dy)+2*pad+1)

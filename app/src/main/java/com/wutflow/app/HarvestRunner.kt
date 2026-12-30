@@ -53,6 +53,11 @@ internal class HarvestRunner(
     private var navigating=true
     private val template=VisionBrain.farmTemplate()
     private val cameraCalibration=CameraPanCalibration()
+    private val moveGuard = FarmMoveGuard()
+    private data class ZoomCheck(val pinch: Pinch, val fw: Int, val fh: Int, val requested: Long,
+                                 val shop: ShopVisit.Step.Act?, val owner: ShopVisit?, val plot: PlantingVisit?)
+    private var zoomCheck: ZoomCheck? = null
+    private var sampleAfterZoom = false
     private val target=template.points.firstOrNull{it.field&&it.slot==request.targetSlot}
     private var navigationFrames=0
     private var cropWaitStarted=0L
@@ -137,6 +142,7 @@ internal class HarvestRunner(
         request.planting?.let { it.onEdit = null; it.onError = null }
         visit = null
         shopVisit = null
+        zoomCheck = null
         FloatingOverlayService.hideScanAnnotations(request)
         FloatingOverlayService.restoreVisionFrame(request)
         FloatingOverlayService.restorePerformance(request)
@@ -272,12 +278,14 @@ internal class HarvestRunner(
     }
 
     private fun navigationDelay(status: WheatSearch.Status, fallback: Long) = when (status) {
-        WheatSearch.Status.CHECK_PAN -> 75L
+        WheatSearch.Status.CHECK_PAN, WheatSearch.Status.RELOCALIZE -> 75L
         WheatSearch.Status.LANDMARKS, WheatSearch.Status.SCANNING -> 90L
         else -> fallback
     }
 
     private fun describe(read:WheatSearch.Reading):String {
+        if (read.recoveryReason=="ZOOM_UNVERIFIED") return tr("ซูมแล้วภาพไม่เปลี่ยน • หยุดซูม","Zoom unverified. Stopped zooming.")
+        if (read.recoveryReason=="NO_SAFE_PINCH") return tr("ไม่มีแนวหญ้าว่าง • ข้ามซูม","No clear lawn. Zoom skipped.")
         val action=when(read.status){
             WheatSearch.Status.SCANNING->tr("กำลังสแกนหาจุดอ้างอิง","Scanning for landmarks")
             WheatSearch.Status.LANDMARKS->tr("กำลังเทียบผัง","Matching layout")
@@ -318,18 +326,18 @@ internal class HarvestRunner(
         guide(scanning,fw,fh,displayWidth,displayHeight)
         worker.execute{
             val outcome=runCatching{
-                val pixels=IntArray(fw*fh);bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
-                val f=HarvestFrame(fw,fh,pixels)
+                val f=checkedFrame(bitmap,controls) ?: return@execute
                 if(navigating){
                     val picker=CameraPanSafety.picker(f,controls)
-                    val matches=if(picker==null)screenScanner.observe(f,controls,expectedDrag=search?.expectedDrag,
+                    val checking=if(picker==null)search?.checkRecovery(f,controls) else null
+                    val matches=if(picker==null && checking==null)screenScanner.observe(f,controls,expectedDrag=search?.expectedDrag,
                         confirming=lastFound!=null,navigating=true) else emptyList()
                     // Never train from an opened picker while navigating.
-                    if(picker==null){
+                    if(picker==null && checking==null){
                         runCatching{ScanLearningCollector.consider(context,screenScanner,matches,controls,fw,fh)}
                         runCatching{ReviewSyncScheduler.request(context)}
                     }
-                    val reading=requireNotNull(search).observe(f,controls,matches,picker=picker,
+                    val reading=checking ?: requireNotNull(search).observe(f,controls,matches,picker=picker,
                         controls=controls,reference=lastFound?.field){ visible ->
                         production.choices(f,controls,visible)
                     }
@@ -350,7 +358,7 @@ internal class HarvestRunner(
                     guide(status,fw,fh,displayWidth,displayHeight,report,path)
                     if(!valid())return@post
                     when(report.status){
-                        WheatSearch.Status.NO_MOTION,WheatSearch.Status.WRONG_WAY,WheatSearch.Status.LIMIT,WheatSearch.Status.PICKER_BLOCKED->{
+                        WheatSearch.Status.NO_GRASS,WheatSearch.Status.NO_MOTION,WheatSearch.Status.WRONG_WAY,WheatSearch.Status.LIMIT,WheatSearch.Status.PICKER_BLOCKED->{
                             end(status);return@post
                         }
                         else->Unit
@@ -393,7 +401,7 @@ internal class HarvestRunner(
                         }
                         is WheatMapNavigator.Step.Zoom->{
                             lastFound = null
-                            dispatchZoom(nav.pinch,fw,fh,displayWidth,displayHeight)
+                            dispatchZoom(nav.pinch,fw,fh)
                         }
                         is WheatMapNavigator.Step.Pan->{
                             lastFound=null
@@ -472,7 +480,60 @@ internal class HarvestRunner(
         return true
     }
 
-    private fun dispatchZoom(pinch: Pinch, fw:Int, fh:Int, dw:Int, dh:Int) {
+    /** Veto a lifted object before classification or scheduler decisions. */
+    private fun checkedFrame(bitmap: Bitmap, mask: ScanBox?): HarvestFrame? {
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w*h)
+        bitmap.getPixels(pixels,0,w,0,0,w,h)
+        val f = HarvestFrame(w,h,pixels)
+        val stop = moveGuard.observe(f,mask) ?: return f
+        bitmap.recycle()
+        main.post {
+            if (valid()) {
+                if (request.record) request.trace.event("camera_blocked",request.plotNumber,JSONObject().put("reason",stop.name))
+                end(tr("พบสัญญาณย้ายของ • หยุดแล้ว ตรวจฟาร์มก่อนเริ่มใหม่",
+                    "Possible object move. Stopped. Check the farm before restarting."))
+            }
+        }
+        return null
+    }
+
+    private fun dispatchZoom(pinch: Pinch, fw:Int, fh:Int, shop: ShopVisit.Step.Act? = null) {
+        zoomCheck = ZoomCheck(pinch,fw,fh,SystemClock.elapsedRealtime(),shop,shopVisit,visit)
+        next(0)
+    }
+
+    /** A slow recognition pass may outlive the view it analyzed. Check both
+     * strokes again right before dispatch. The first post-zoom capture is
+     * a cheap reference for the following ordinary frame, before any action. */
+    private fun verifyCamera(bitmap: Bitmap, dw: Int, dh: Int, taken: Long) {
+        val check = zoomCheck
+        zoomCheck = null
+        sampleAfterZoom = false
+        val mask = controlsInFrame(bitmap.width,bitmap.height,dw,dh)
+        worker.execute {
+            val clear = runCatching {
+                val f = checkedFrame(bitmap,mask) ?: return@execute
+                check == null || (check.fw == f.w && check.fh == f.h && moveGuard.stillClear(f,mask,check.pinch))
+            }.getOrDefault(false)
+            bitmap.recycle()
+            main.post {
+                if (!valid() || !HarvestAccess.foreground()) { end(lost); return@post }
+                if (check == null && clear) { next(130); return@post }
+                val now = SystemClock.elapsedRealtime()
+                if (!clear || check == null || now-taken > 300 || now-check.requested > 1100 ||
+                    check.owner !== shopVisit || check.plot !== visit || request.paused) {
+                    end(tr("ภาพเปลี่ยนหรือแนวซูมไม่ว่าง • หยุดแล้ว","View changed or zoom path obstructed. Stopped."))
+                    return@post
+                }
+                sendZoom(check,dw,dh)
+            }
+        }
+    }
+
+    private fun sendZoom(check: ZoomCheck, dw: Int, dh: Int) {
+        val (pinch,fw,fh) = check
         val gesture = Pinch(screenPath(pinch.first,fw,fh,dw,dh), screenPath(pinch.second,fw,fh,dw,dh),pinch.enlarge)
         if ((gesture.first+gesture.second).any { it.x !in 1 until dw || it.y !in 1 until dh }) return end(changed)
         if (waitForControls(listOf(gesture.first, gesture.second))) return
@@ -480,8 +541,10 @@ internal class HarvestRunner(
         main.postDelayed(timeout,4500)
         FloatingOverlayService.wheatProgress(request,if(pinch.enlarge)tr("ซูมเข้า","Zoom in") else tr("ซูมออก","Zoom out"))
         val timing=HarvestAccess.pinchTiming()
-        if(request.record)request.trace.event("zoom",request.plotNumber,
-            pathTrace(gesture.first,dw,dh).put("second",JSONArray(gesture.second.map{JSONArray(listOf(it.x,it.y))}))
+        val shop = check.shop
+        if(request.record)request.trace.event(if (shop == null) "zoom" else "shop_action",if(shop==null)request.plotNumber else null,
+            pathTrace(gesture.first,dw,dh).apply { if (shop != null) put("action",shop.kind.name) }
+                .put("lawn_verified",true).put("second",JSONArray(gesture.second.map{JSONArray(listOf(it.x,it.y))}))
                 .put("enlarge",pinch.enlarge).put("duration_ms",timing.durationMs).put("start_dwell_ms",0)
                 .put("android_sdk",timing.sdk).put("estimated_sample_ms",timing.sampleMs?:JSONObject.NULL)
                 .put("refresh_hz",timing.refreshHz?.toDouble()?:JSONObject.NULL))
@@ -489,12 +552,18 @@ internal class HarvestRunner(
         screenScanner.resetCamera()
         if (!valid() || !HarvestAccess.pinch(gesture,timing) { ok ->
             if (request.record) {
-                request.trace.event("gesture_result",request.plotNumber,JSONObject().put("action","zoom").put("ok",ok))
+                request.trace.event(if(shop==null)"gesture_result" else "shop_gesture_result",
+                    if(shop==null)request.plotNumber else null, JSONObject().put("action",shop?.kind?.name ?: "zoom").put("ok",ok))
             }
             FloatingOverlayService.restorePerformance(request)
             if (valid()) {
                 if (!ok) end(tr("การซูมถูกยกเลิก","Zoom cancelled"))
-                else next(300)
+                else {
+                    if (shop != null) check.owner?.completed(shop,System.currentTimeMillis())
+                    moveGuard.afterZoom()
+                    sampleAfterZoom = true
+                    next(150)
+                }
             }
         }) end(lost)
     }
@@ -642,7 +711,7 @@ internal class HarvestRunner(
     }
     private fun startShopVisit():Boolean {
         request.plotNumber=null;request.wakeAt=null;screenScanner.resetCamera()
-        shopVisit=ShopVisit(template,::adReadyAt){ frame,mask,delta->screenScanner.observe(frame,mask,expectedDrag=delta) }
+        shopVisit=ShopVisit(template,::adReadyAt,cameraCalibration){ frame,mask,delta->screenScanner.observe(frame,mask,expectedDrag=delta) }
         FloatingOverlayService.wheatProgress(request,tr("หาร้านริมทาง","Find roadside shop"))
         if(request.record)request.trace.event("shop_visit",null,JSONObject().put("reserve",ShopVision.RESERVE).put("price","regular"))
         return true
@@ -732,9 +801,8 @@ internal class HarvestRunner(
             val startedAnalysis=SystemClock.elapsedRealtime()
             val confirming=active.confirming
             val result = runCatching {
-                val pixels = IntArray(fw * fh)
-                bitmap.getPixels(pixels, 0, fw, 0, 0, fw, fh)
-                active.inspect(HarvestFrame(fw, fh, pixels), controls, System.currentTimeMillis(), taken, completed, controls)
+                val f = checkedFrame(bitmap,controls) ?: return@execute
+                active.inspect(f, controls, System.currentTimeMillis(), taken, completed, controls)
             }
             if(request.record)request.trace.event("vision_cycle",active.point.number,JSONObject()
                 .put("analysis_ms",SystemClock.elapsedRealtime()-startedAnalysis)
@@ -783,7 +851,7 @@ internal class HarvestRunner(
                         guide(describe(step.reading), fw, fh, dw, dh, step.reading, path)
                         if (!valid() || visit !== active) return@post
                         when (nav) {
-                            is WheatMapNavigator.Step.Zoom -> dispatchZoom(nav.pinch,fw,fh,dw,dh)
+                            is WheatMapNavigator.Step.Zoom -> dispatchZoom(nav.pinch,fw,fh)
                             is WheatMapNavigator.Step.Pan -> dispatchPan(path, fw, fh, dw, dh)
                             is WheatMapNavigator.Step.Dismiss -> dispatchPan(listOf(nav.point), fw, fh, dw, dh, true)
                             else -> next(if (active.confirming) 45 else navigationDelay(step.reading.status,200))
@@ -802,7 +870,7 @@ internal class HarvestRunner(
                         when(move.method){
                             ActiveVision.Method.PAN -> dispatchPan(move.path,fw,fh,dw,dh)
                             ActiveVision.Method.ZOOM_IN,ActiveVision.Method.ZOOM_OUT ->
-                                dispatchZoom(requireNotNull(move.pinch),fw,fh,dw,dh)
+                                dispatchZoom(requireNotNull(move.pinch),fw,fh)
                             ActiveVision.Method.WAIT -> next(300)
                             ActiveVision.Method.RELOCALIZE -> next(180)
                         }
@@ -844,8 +912,10 @@ internal class HarvestRunner(
         val fw=bitmap.width;val fh=bitmap.height;val mask=controlsInFrame(fw,fh,dw,dh)
         request.scanFrames++
         worker.execute{
-            val read=runCatching{val pixels=IntArray(fw*fh);bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
-                active.inspect(HarvestFrame(fw,fh,pixels),mask,System.currentTimeMillis())}
+            val read=runCatching{
+                val f=checkedFrame(bitmap,mask) ?: return@execute
+                active.inspect(f,mask,System.currentTimeMillis())
+            }
             bitmap.recycle()
             main.post{
                 if(!valid()||!HarvestAccess.foreground()){end(lost);return@post}
@@ -853,7 +923,7 @@ internal class HarvestRunner(
                 if(SystemClock.elapsedRealtime()-taken>1800L){next(200);return@post}
                 val step=read.getOrNull()?:run{end(tr("อ่านหน้าร้านไม่ได้ • หยุด","Shop image unreadable"));return@post}
                 when(step){
-                    is ShopVisit.Step.Again->{FloatingOverlayService.wheatProgress(request,step.status);next(230)}
+                    is ShopVisit.Step.Again->{FloatingOverlayService.wheatProgress(request,step.status);next(120)}
                     is ShopVisit.Step.End->{
                         active.nextAdAt?.let{if(!reserveAd(it)){end(tr("บันทึกเวลาโฆษณาไม่ได้","Could not save ad time"));return@post}}
                         if(request.record)request.trace.event("shop_result",null,JSONObject().put("status",step.message).put("recheck_ms",step.recheckMs).put("halt",step.halt))
@@ -863,9 +933,9 @@ internal class HarvestRunner(
                     }
                     is ShopVisit.Step.Act->{
                         if(SystemClock.elapsedRealtime()-taken>1100L){next(140);return@post}
+                        step.pinch?.let { dispatchZoom(it,fw,fh,step); return@post }
                         val path=screenPath(step.path,fw,fh,dw,dh)
-                        val pinch=step.pinch?.let{Pinch(screenPath(it.first,fw,fh,dw,dh),screenPath(it.second,fw,fh,dw,dh),it.enlarge)}
-                        val routes=if(pinch!=null)listOf(pinch.first,pinch.second) else listOf(path)
+                        val routes=listOf(path)
                         if(routes.flatten().any{it.x !in 1 until dw||it.y !in 1 until dh}){end(changed);return@post}
                         if(waitForControls(routes))return@post
                         if(step.markCooldown){
@@ -885,13 +955,9 @@ internal class HarvestRunner(
                             ShopVisit.Kind.RESET_LEFT,ShopVisit.Kind.NEXT_PAGE->tr("เลื่อนหน้าร้าน","Shop page")
                             else->tr("หาร้านริมทาง","Find roadside shop")
                         };FloatingOverlayService.wheatProgress(request,shopStatus)
-                        val timing=pinch?.let{HarvestAccess.pinchTiming()}
                         if(request.record)request.trace.event("shop_action",null,pathTrace(routes.flatten(),dw,dh).put("action",step.kind.name)
                             .apply{
-                                if(timing!=null)put("duration_ms",timing.durationMs).put("start_dwell_ms",0)
-                                    .put("android_sdk",timing.sdk).put("estimated_sample_ms",timing.sampleMs?:JSONObject.NULL)
-                                    .put("refresh_hz",timing.refreshHz?.toDouble()?:JSONObject.NULL)
-                                else if(step.kind==ShopVisit.Kind.FIND_PAN && path.size==2 && path[0]!=path[1])
+                                if(step.kind==ShopVisit.Kind.FIND_PAN && path.size==2 && path[0]!=path[1])
                                     put("duration_ms",CameraGestureTiming.panMs(path,dh)).put("start_dwell_ms",0)
                             })
                         FloatingOverlayService.suspendPerformanceGesture(request,routes.flatten())
@@ -900,11 +966,10 @@ internal class HarvestRunner(
                             if(valid()&&shopVisit===active){
                                 if(request.record)request.trace.event("shop_gesture_result",null,JSONObject().put("action",step.kind.name).put("ok",ok))
                                 if(!ok)end(tr("คำสั่งร้านถูกยกเลิก • ไม่กดซ้ำ","Shop gesture cancelled; no repeat"))
-                                else {active.completed(step,System.currentTimeMillis());if(pinch!=null||step.kind==ShopVisit.Kind.OPEN_SHOP)screenScanner.resetCamera();next(500)}
+                                else {active.completed(step,System.currentTimeMillis());if(step.kind==ShopVisit.Kind.OPEN_SHOP)screenScanner.resetCamera();next(500)}
                             }
                         }
                         val accepted=when{
-                            pinch!=null->HarvestAccess.pinch(pinch,requireNotNull(timing),done)
                             step.kind==ShopVisit.Kind.FIND_PAN->HarvestAccess.pan(path,dh,done)
                             else->HarvestAccess.perform(path,durationMs=650L,finished=done)
                         }
@@ -932,6 +997,7 @@ internal class HarvestRunner(
         width=displayWidth;height=displayHeight
         val taken=SystemClock.elapsedRealtime()
         if(request.mode==HarvestMode.SCAN)receiveScan(bitmap,displayWidth,displayHeight,taken)
+        else if(zoomCheck!=null || sampleAfterZoom)verifyCamera(bitmap,displayWidth,displayHeight,taken)
         else if(shopVisit!=null || request.mode==HarvestMode.SELLING)receiveShop(bitmap,displayWidth,displayHeight,taken)
         else if (request.mode == HarvestMode.PLANTING) receivePlanting(bitmap, displayWidth, displayHeight, taken)
         else receiveVisibleWheat(bitmap,displayWidth,displayHeight,taken)

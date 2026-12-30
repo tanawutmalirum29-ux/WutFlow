@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
  * for a unique shift of the remaining textured strip in BOTH directions.
  * This result is for navigation only. It must never move a tool/bed lock. */
 internal object CameraGlide {
-    const val MAX_GAIN = 3.2
+    const val MAX_GAIN = 3.6
 
     fun measure(old: HarvestFrame, now: HarvestFrame, mask: ScanBox?, drag: OverlayPoint): ScreenPan? {
         val w = old.w

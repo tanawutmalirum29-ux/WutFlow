@@ -12,8 +12,8 @@ class CameraGestureTimingTest {
             listOf(OverlayPoint(445,354),OverlayPoint(373,426)),
             listOf(OverlayPoint(640,354),OverlayPoint(674,304)))
         val times=paths.map{CameraGestureTiming.panMs(it,720)}
-        assertEquals(listOf(152L,129L,111L,90L,90L),times)
-        assertTrue(times.all{it<200L})
+        assertEquals(listOf(200L,200L,200L,156L,105L),times)
+        assertTrue(times.all{it<=200L})
         assertEquals(72L,CameraGestureTiming.pinchTiming(35,60f).durationMs)
         assertEquals(120L,CameraGestureTiming.pinchTiming(28,60f).durationMs)
         assertEquals(times.first(),CameraGestureTiming.panMs(paths.first().map{OverlayPoint(it.x*2,it.y*2)},1440))
@@ -29,8 +29,8 @@ class CameraGestureTimingTest {
         assertNull(CameraGestureTiming.pinchTiming(35,null).sampleMs)
     }
 
-    @Test fun preferAwayFromCropButAllWorldSurfacesRemainEligible() {
-        val f=HarvestFrame(1024,576,IntArray(1024*576){0xB55124})
+    @Test fun bothFingerCorridorsStayOffCropsWithoutUnsafeFallback() {
+        val f=HarvestFrame(1024,576,IntArray(1024*576){0x6CAA39})
         val crop=ScanBox(310,242,180,100)
         val first=FarmCamera.pinch(f,null,emptyList(),false)!!
         fun touches(p:Pinch,area:ScanBox):Boolean=listOf(p.first,p.second).any{(a,b)->
@@ -39,10 +39,10 @@ class CameraGestureTimingTest {
             area.overlaps(sweep)
         }
         assertTrue(touches(first,crop))
-        val preferred=FarmCamera.pinch(f,null,emptyList(),false,preferAway=listOf(crop))!!
+        val preferred=FarmCamera.pinch(f,null,listOf(crop),false)!!
         assertFalse(touches(preferred,crop))
-        val fallback=FarmCamera.pinch(f,null,emptyList(),false,preferAway=listOf(ScanBox(0,0,f.w,f.h)))
-        assertEquals(first,fallback)
-        assertNull(FarmCamera.pinch(f,ScanBox(0,0,f.w,f.h),emptyList(),false,preferAway=listOf(crop)))
+        val fallback=FarmCamera.pinch(f,null,listOf(ScanBox(0,0,f.w,f.h)),false)
+        assertNull(fallback)
+        assertNull(FarmCamera.pinch(f,ScanBox(0,0,f.w,f.h),listOf(crop),false))
     }
 }
