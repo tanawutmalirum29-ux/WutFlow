@@ -296,7 +296,7 @@ class ScreenCaptureService : Service() {
             // Hold one virtual display and reader. Reconnect the surface only
             // if the compositor stopped delivering frames on a still screen.
             if (reader==null) beginFrame() else {
-                main.postDelayed(poolRefresh,180)
+                main.postDelayed(poolRefresh,90)
                 reader?.let(::captureFrame)
             }
         }

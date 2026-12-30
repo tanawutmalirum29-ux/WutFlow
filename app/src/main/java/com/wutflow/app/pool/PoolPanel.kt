@@ -72,7 +72,9 @@ internal class PoolObserver(
                         misses>=25 -> -1L
                         moving || d?.ui?.meter!=null -> 35L
                         d?.ready!=true -> 175L
-                        else -> 350L
+                        // Allow for compositor refresh and detection inside the
+                        // 500 ms continuity window even on a still table.
+                        else -> 120L
                     })
                 }, {
                     failure="อ่านหรือบันทึกภาพไม่ได้ • ตรวจพื้นที่ว่างและตัวเข้ารหัส"
