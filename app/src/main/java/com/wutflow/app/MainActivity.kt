@@ -416,7 +416,7 @@ class MainActivity : Activity() {
             when {
                 !running -> startOverlay()
                 debug -> FloatingOverlayService.stop(this)
-                else -> enterGame()
+                else -> enterGame(Game.HAYDAY)
             }
         }, 10)
         if (!debug && running) launch.addBlock(button(tr("ปิดหน้าต่าง W", "Close W")) {
