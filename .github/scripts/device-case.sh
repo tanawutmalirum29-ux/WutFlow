@@ -35,7 +35,7 @@ fi
 timeout 150 adb shell am instrument -w -r -e class "$test_class" com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner |
   tee "$out/instrumentation.txt"
 if [[ "$name" == poolRemoteStore ]]; then
-  grep -Fq 'OK (3 tests)' "$out/instrumentation.txt"
+  grep -Fq 'OK (4 tests)' "$out/instrumentation.txt"
 else
   grep -Fq 'OK (1 test)' "$out/instrumentation.txt"
 fi
