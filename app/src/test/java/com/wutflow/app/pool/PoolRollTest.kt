@@ -59,4 +59,45 @@ class PoolRollTest {
         assertEquals("GAP",lost.result().getJSONObject(0).getString("status"))
         assertFalse(lost.result().getJSONObject(0).has("error"))
     }
+
+    @Test fun simultaneousOutlinesKeepTheirOwnPathsThroughReorderingAndLabelLoss() {
+        val rolls=PoolRoll()
+        val positions=timed(V(.45,.5),.23)
+        for ((i,p) in positions.withIndex()) {
+            val a=Reading(if (i<4) 3 else null,p.p,.025,if (i<4) .95 else .35)
+            val b=Reading(null,V(1.8-p.p.x,.8),.025,.35)
+            val pair=if (i%2==0) listOf(a,b) else listOf(b,a)
+            rolls.observe(p.ms,frame(0.0).copy(balls=pair),if (i%2==0) listOf(42,91) else listOf(91,42))
+        }
+        val guides=rolls.guides.associateBy { it.track }
+        assertEquals(setOf(42,91),guides.keys)
+        assertTrue(guides.values.all { it.ball==-1 })
+        assertTrue(guides.getValue(42).path.last().x>positions.last().p.x)
+        assertTrue(guides.getValue(91).path.last().x<1.8-positions.last().p.x)
+        val rows=rolls.result()
+        assertEquals(2,rows.length())
+        for (i in 1..6) {
+            // A later label is not a licence to relabel the original forecast.
+            rolls.observe(640+i*80,frame(positions.last().p.x+.01),listOf(42))
+        }
+        val checked=(0..1).map { rows.getJSONObject(it) }.associateBy { it.getInt("track") }
+        assertEquals(-1,checked.getValue(42).getInt("ball"))
+        assertEquals("MEASURED",checked.getValue(42).getString("status"))
+        assertEquals("GAP",checked.getValue(91).getString("status"))
+        assertFalse(checked.getValue(91).has("actual"))
+    }
+
+    @Test fun lateSampleNeedsACoherentPathAndCannotBridgeLongLoss() {
+        fun roll(extra:Int,jump:Double):PoolPhysics.Roll? {
+            val points=List(9) { i ->
+                val ms=i*100+if(i>3) extra else 0
+                val t=ms/1000.0
+                PoolPhysics.Position(ms,V(.45+.23*t-a*t*t*.5,if(i==4) .5+jump else .5))
+            }
+            return PoolPhysics.freeRoll(points,.025,400)
+        }
+        assertNotNull(roll(110,0.0))
+        assertNull(roll(110,.03))
+        assertNull(roll(150,0.0))
+    }
 }

@@ -83,8 +83,28 @@ function report(r) {
     num(c.old_error,0,10); num(c.new_error,0,10);
   }
 }
+// Frozen outline indices can refer to unlabelled disks. They must never
+// be interpreted as training identities or as observed final positions.
+function motion(m,frame) {
+  fields(m,'paths','target_index contact');
+  const size=frame?.balls.length ?? 16;
+  if ('target_index' in m) {
+    int(m.target_index,0,size-1);
+    if(frame) check(frame.balls[m.target_index][0]!==0);
+  }
+  if ('contact' in m) point(m.contact);
+  const seen=new Set();
+  array(m.paths,0,size).forEach(row=>{
+    array(row,5);
+    const [index,from,via,to,pot]=row;
+    int(index,0,size-1);check(!seen.has(index));seen.add(index);
+    point(from);point(via);point(to);check(typeof pot==='boolean');
+    if(frame) check(from[0]===frame.balls[index][1] && from[1]===frame.balls[index][2]);
+  });
+}
 function forecast(f,frame,stationary,uncertain) {
-  fields(f,'angle_deg speed samples end potted first_rail'+(stationary?'':' lead_ms'),'drag previous_pocket first_hit');
+  fields(f,'angle_deg speed samples end potted first_rail'+(stationary?'':' lead_ms'),'drag previous_pocket first_hit motion');
+  if ('motion' in f) { check(!stationary);motion(f.motion,frame); }
   if ('previous_pocket' in f) {
     check(frame.holes.length===5 && uncertain);
     point(f.previous_pocket);
@@ -165,11 +185,21 @@ function powerAction(a,shot) {
 }
 
 // Real-screen diagnostic predictions are not learning labels.
+function rollTrack(r,tracks) {
+  int(r.ball, 'track' in r ? -1 : 0, 15);
+  if ('track' in r) {
+    int(r.track,0,2147483647);
+    check(!tracks.has(r.track));
+    tracks.add(r.track);
+  }
+}
 function rollPredictions(rows) {
+  const tracks=new Set();
   const used=new Set();
   array(rows,1,16).forEach(r=>{
-    fields(r,'ball ms from end samples span_ms speed drag distance path rails cushion status','stop_ms actual error tangent rail_profile');
-    int(r.ball,0,15);check(!used.has(r.ball));used.add(r.ball);
+    fields(r,'ball ms from end samples span_ms speed drag distance path rails cushion status','stop_ms actual error tangent rail_profile track');
+    rollTrack(r,tracks);
+    if(r.ball>=0){check(!used.has(r.ball));used.add(r.ball);}
     int(r.ms,0,60000);point(r.from);point(r.end);int(r.samples,8,112);
     int(r.span_ms,560,1100);num(r.speed,.08,.46);num(r.drag,.01,1);num(r.distance,0,10);num(r.cushion,.25,1);
     optional(r,'tangent',.25,1);
@@ -242,7 +272,12 @@ function record(o) {
         if ('power_action' in d) powerAction(d.power_action,null);
         if ('roll_paths' in d) {
           check(d.state==='TRACK');
-          array(d.roll_paths,1,16).forEach(r=>{fields(r,'ball path');int(r.ball,0,15);array(r.path,2,5).forEach(point);});
+          const tracks=new Set();
+          array(d.roll_paths,1,16).forEach(r=>{
+            fields(r,'ball path','track');rollTrack(r,tracks);
+            if ('track' in r) check(d.tracks.includes(r.track));
+            array(r.path,2,5).forEach(point);
+          });
         }
         check(states.has(d.state));
         int(d.scan_us,0,Number.MAX_SAFE_INTEGER);
@@ -275,6 +310,7 @@ function record(o) {
         fields(shot,'t_ms id','time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
         int(shot.t_ms,0,o.frames.at(-1)?.[0]??0);
         check(typeof shot.id==='string' && uuid.test(shot.id));
+        if (shot.forecast && 'motion' in shot.forecast) motion(shot.forecast.motion);
         if('roll_predictions' in shot)rollPredictions(shot.roll_predictions);
         physicsExamples(shot);
       });

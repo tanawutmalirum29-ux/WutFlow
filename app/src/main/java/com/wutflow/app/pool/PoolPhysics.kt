@@ -56,9 +56,13 @@ internal object PoolPhysics {
     // Already rolling disks on the reviewed WP cloth only. This drag
     // does not describe an initial slide, collision or rebound.
     const val ROLL_DRAG=.086
-    // WP screen preview only. At measured speed 1.48 the fast slide
-    // settles in ~0.16s, followed by ~1.05 table heights/s of free roll.
-    private const val SLIDE_DRAG=2.6
+    // A 7 Hz capture can have a late frame. The displacement, cadence
+    // and full trajectory residual checks still apply independently.
+    const val ROLL_GAP_MS=240
+    // WP recessed cloth only. At speed 1.45 the 2/7 slip transition
+    // takes ~0.20 s. The old, shorter slide overestimated follow on
+    // close cuts. Keep the signed model and measured roll drag separate.
+    private const val SLIDE_DRAG=2.1
     // A cut on a rolling cue leaves a visible tangent segment before
     // follow resumes. The launch fit would erase most of this segment.
     private const val CONTACT_SLIDE_DRAG=1.1
@@ -92,7 +96,7 @@ internal object PoolPhysics {
         var variance=0.0
         var correction=0.0
         for (i in points.indices) {
-            if (i>0 && points[i].ms-points[i-1].ms !in 10..180) return null
+            if (i>0 && points[i].ms-points[i-1].ms !in 10..ROLL_GAP_MS) return null
             val dt=t[i]-mean
             sum+=points[i].p
             covariance+=points[i].p*dt
@@ -216,6 +220,9 @@ internal object PoolPhysics {
         var nextSample = 50
         var tick = 0
         var firstWhite=white
+        val guidedTarget=if (screenRoll && white!=null) bodies.singleOrNull {
+            it.start.id==white.target && it!==cue
+        } else null
         while (moving && tick < rate*15) {
             if (tick % 64 == 0 && Thread.currentThread().isInterrupted) throw InterruptedException()
             time = (++tick * 1000.0/rate).roundToInt()
@@ -335,6 +342,22 @@ internal object PoolPhysics {
                     val dist = d.length()
                     if (dist > limit || dist < 1e-10) continue
                     val target=if(a===cue)b else a
+                    // Two outlines can both graze a painted ring. Ignore
+                    // only a rim-sized uncertainty at that ring, with an
+                    // independent exit branch and a clear incoming ray.
+                    // A solid blocker, a moving disk or an earlier rail wins.
+                    if (observed!=null && guidedTarget!=null && target!==guidedTarget &&
+                        dist<=radii && target.v==V.ZERO && guidedTarget.v==V.ZERO &&
+                        guidedTarget.p==guidedTarget.start.p && cue.v!=V.ZERO) {
+                        val incoming=cue.v.unit()
+                        val offset=observed.ghost-cue.p
+                        val side=abs((target.p-cue.p) dot incoming.normal())
+                        if (side>=radii*.90 && (offset dot incoming) in -cue.start.radius*.2..cue.start.radius &&
+                            abs(offset dot incoming.normal())<=radii*.08 &&
+                            (target.p-observed.ghost).length()<=radii*1.15 &&
+                            observed.normal(guidedTarget.start,cue.start.radius+guidedTarget.start.radius,incoming)!=null)
+                            continue
+                    }
                     val direction=if (screenRoll && observed!=null && target.start.id==observed.target &&
                         target.v==V.ZERO && target.p==target.start.p &&
                         (cue.p-observed.ghost).length()<cue.start.radius*.85)

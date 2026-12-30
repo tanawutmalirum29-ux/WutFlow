@@ -48,7 +48,7 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
             val pull=d.ui.pull?.takeIf { it in .035..1.0 } ?: return null
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
             val holes=d.pockets+listOfNotNull(previousPocket)
-            if (d.missingBlockers || PoolMouths.read(holes)==null || d.balls.size !in 1..16) return null
+            if (d.packed || d.missingBlockers || PoolMouths.read(holes)==null || d.balls.size !in 1..16) return null
             val cue=d.balls.indexOfFirst { it.number==0 && it.confidence>=.74 }
             if (cue<0) return null
             var next=1

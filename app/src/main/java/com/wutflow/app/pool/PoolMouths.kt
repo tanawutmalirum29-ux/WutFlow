@@ -59,7 +59,11 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
         val left=p.x<1
         val dx=if (left) -dir.x else dir.x
         val x=if (left) p.x else 2-p.x
-        if (dx+dy<=0 || maxOf(x,y)>CORNER_WIDTH) return -1
+        // At an oblique entry the contact is on the bevel. Allow a
+        // fraction of the rim only when travelling into BOTH cushions.
+        // Parallel, shallow and outward grazes retain the strict lip.
+        val bevel=if (minOf(dx,dy)>.30) r*.15 else 0.0
+        if (dx+dy<=0 || maxOf(x,y)>CORNER_WIDTH+bevel) return -1
         // A ball running along the cushion can clip the bevel even when
         // drifting slightly away. Check clearance at the cloth edge too.
         // Allow at most a sixth of a radius of outward travel to that edge.

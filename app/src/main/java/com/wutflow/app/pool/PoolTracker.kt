@@ -194,15 +194,18 @@ internal class PoolTracker(private val app: String, private val model: Model,
             }
         }
         status=when {
-            moving && uncertain -> "กำลังติดตาม • ระบุได้ ${current.size}/${d.balls.size} ลูก • ${audit.issue.label}"
-            uncertain -> "${audit.issue.label} • ระบุได้ ${current.size}/${d.balls.size} ลูก"
+            moving && audit.issue==FrameIssue.IDENTITY -> "กำลังติดตามตำแหน่ง • ${d.balls.size} ลูก"
+            moving && uncertain -> "กำลังติดตาม • ${d.balls.size} ลูก • ${audit.issue.label}"
+            d.packed -> "เห็นครบ 16 ลูก • รอวัดการกระจายหลังเปิดโต๊ะ"
+            audit.issue==FrameIssue.IDENTITY -> "ติดตามจากตำแหน่ง • ${d.balls.size} ลูก"
+            uncertain -> "${audit.issue.label} • เห็น ${d.balls.size} ลูก"
             moving -> "กำลังติดตาม • ${d.balls.size} ลูก"
             stable>=2 -> "หยุดนิ่ง • ${d.balls.size} ลูก"
             else -> "กำลังตรวจซ้ำ"
         }
         if (!moving) {
             val pull=d.ui.pull
-            if (pull!=null && pull>=.035) status+=when {
+            if (!d.packed && pull!=null && pull>=.035) status+=when {
                 draft?.frame==d -> " • บันทึกคำทายก่อนแทง"
                 calibration()?.launch(pull)==null -> " • รอสอบเทียบ"
                 d.pockets.size<6 && previousPocket==null -> " • รอภาพหลุมเพิ่ม"
@@ -282,7 +285,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             .put("shot_id",(finished ?: record)?.getString("id"))
             .put("focus",focus?.json())
             .put("roll_paths",rollGuides.takeIf { it.isNotEmpty() }?.let { lines -> JSONArray(lines.map { line ->
-                JSONObject().put("ball",line.ball).put("path",JSONArray(line.path.map { it.xy() }))
+                JSONObject().put("ball",line.ball).put("track",line.track).put("path",JSONArray(line.path.map { it.xy() }))
             }) })
             .put("plan",plan?.json(0)?.apply { remove("lead_ms") })
     }

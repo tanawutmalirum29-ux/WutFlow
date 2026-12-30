@@ -32,6 +32,10 @@ internal data class Detection(
     // A dense rack can collapse into a few outlines. Do not calculate
     // through missing blockers when the independently visible tray disagrees.
     val missingBlockers get() = surround.tray?.let { it+balls.size<=14 }==true
+    // Small optical errors amplify across a touching pack. Show the
+    // incoming ray and wait for actual movement before drawing the spread.
+    val packed get() = balls.size==16 && balls.count { it.center.x in 1.44..1.78 &&
+        it.center.y in .34.. .66 }==15 && surround.tray==0
     val ready get() = !countConflict && pockets.size == 6 && confidence >= .74 && known.size == balls.size &&
         known.map { it.id }.distinct().size == balls.size
 }
@@ -454,6 +458,16 @@ internal object PoolVision {
         }
         val surround=if (blueTable) PoolSurround.read(f,box) else PoolSurround()
         val recessed=glossy && PoolMouths.read(holes)?.recessed==true
+        if (recessed && surround.tray==0 && balls.size in 3..15) {
+            val cue=balls.singleOrNull { it.number==0 && it.center.x<1 }
+            if (cue!=null && balls.all { it===cue || it.center.x in 1.44..1.78 && it.center.y in .34.. .66 }) {
+                openingDisks(f,box)?.let { pack ->
+                    balls.clear()
+                    balls.add(cue)
+                    balls.addAll(pack)
+                }
+            }
+        }
         val overlap=if (glossy && balls.none { it.number==0 }) coveredCue(f,box,balls) else null
         if (overlap!=null) {
             val i=overlap.index
@@ -485,6 +499,35 @@ internal object PoolVision {
             else -> ui.copy(guide=guide)
         }
         return Detection(box,holes,unique,measured,surround).also(audit::observed).also { scratch.mark(4) }
+    }
+
+    /** Touching disks have no cloth between them. Use the lattice only
+     * to locate search windows. Each disk needs its own boundary, shadow
+     * and filled face in this image. A broken pack fails as a whole. */
+    internal fun openingDisks(f:Pixels,b:Bounds):List<Reading>? {
+        val radius=.0295*b.h
+        val pitch=.0604*b.h
+        val pack=ArrayList<Reading>(15)
+        for (column in 0..4) for (row in 0..column) {
+            val x=(b.l+b.w*.75+column*pitch*sqrt(.75)).roundToInt()
+            val y=(b.t+b.h*.5+(row-.5*column)*pitch).roundToInt()
+            var edges=0
+            var shadow=0
+            var filled=0
+            for (dir in rimDirections) {
+                val u=dir.x*radius
+                val v=dir.y*radius
+                val inner=f[x+(.78*u).roundToInt(),y+(.78*v).roundToInt()]
+                val outer=f[x+(1.06*u).roundToInt(),y+(1.06*v).roundToInt()]
+                if (distance(inner,outer)>100) edges++
+                if (high(outer)<110) shadow++
+                if (!blueCloth(f[x+(.54*u).roundToInt(),y+(.54*v).roundToInt()])) filled++
+            }
+            if (edges<14 || shadow<7 || filled<19) return null
+            // No assumed colour order or numerical identity for a contact.
+            pack+=Reading(null,b.point(x.toDouble(),y.toDouble()),.0295,.35)
+        }
+        return pack
     }
 
     private val rimDirections=List(32) { V.direction(it*11.25) }

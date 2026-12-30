@@ -76,4 +76,28 @@ class PoolOcclusionTest {
         assertTrue((0 until down.length()).all { down.getInt(it)==0 })
         assertNull(d.balls.last().number)
     }
+
+    @Test fun touchingPackRequiresEveryFaceAndRimOnThisFrame() {
+        val disks=buildList {
+            for (column in 0..4) for (row in 0..column)
+                add((640+21*column) to (240+24*row-12*column))
+        }
+        assertNull(PoolVision.openingDisks(frame,table))
+        for ((index,xy) in disks.withIndex()) {
+            disk(xy.first,xy.second,13,0x161525)
+            disk(xy.first,xy.second,11,0xe4892a)
+            if (index<14) assertNull(PoolVision.openingDisks(frame,table))
+        }
+        val pack=requireNotNull(PoolVision.openingDisks(frame,table))
+        assertEquals(15,pack.size)
+        assertTrue(pack.all { it.number==null })
+        val d=Detection(table,PoolPhysics.pockets,pack+Reading(0,V(.5,.5),.0295,.95),
+            Indicators(aimAngle=0.0,pull=.5),PoolSurround(tray=0))
+        assertTrue(d.packed)
+        assertNull(BoardPlan.estimate(d,Model("1.0.2",Coefficients())))
+        assertNull(PoolForecast.make(d,Model("1.0.2",Coefficients()),MeasuredLaunch(1.2,5)))
+        assertEquals("BALL",PoolFocus.direction(d)?.end)
+        disk(682,240,10,0x228abe)
+        assertNull(PoolVision.openingDisks(frame,table))
+    }
 }

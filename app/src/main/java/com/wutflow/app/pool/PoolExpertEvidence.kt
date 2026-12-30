@@ -29,6 +29,7 @@ internal object PoolExpertEvidence {
             val row=rolls.getJSONObject(i)
             if(row.optString("status")!="MEASURED")continue
             val ball=row.getInt("ball")
+            if (ball !in 0..15) continue // anonymous motion is display-only
             val from=row.getInt("ms")
             val stop=row.getInt("stop_ms")
             val points=(0 until path.length()).map { path.getJSONArray(it) }
