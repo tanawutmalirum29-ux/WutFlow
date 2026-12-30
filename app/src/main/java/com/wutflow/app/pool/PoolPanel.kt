@@ -402,7 +402,7 @@ internal class PoolPanel(
             // invalidate a stationary preview. Use the existing strip.
             main.removeCallbacks(clearShotHint)
             // A live readiness hint must not hide a newly ready W for 1.5 s.
-            shotHint=reason?.takeUnless { it==owner.practice.hint() && !owner.practice.available() }
+            shotHint=reason?.takeUnless { it==owner.practice.hint() && !owner.practice.canTap() }
             monitor?.text=stripText()
             if (shotHint!=null) main.postDelayed(clearShotHint,1500L)
             shotWindow.refresh(false)
@@ -605,7 +605,7 @@ internal class PoolPanel(
             }
             val sample=observer?.images?.current
             mini?.update(sample)
-            shotWindow.refresh(practice.available())
+            shotWindow.refresh(practice.canTap())
             val line=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
             val plan=sample?.focus?.board?.takeIf { prefs.getBoolean("live-route",true) }
             val info=when {

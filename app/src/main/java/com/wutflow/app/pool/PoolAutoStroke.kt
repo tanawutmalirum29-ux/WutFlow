@@ -23,7 +23,7 @@ internal object PoolAutoStroke {
         s.valid && p.frame.ui.prohibited==null && p.capturedAt==at && p.screenW==s.sw && p.screenH==s.sh &&
             p.frameW==s.w && p.frameH==s.h && p.target==percent && settings.allowsPower(p.target) &&
             p.endY>p.y && p.endY-p.y<=p.spanPx*settings.cap/100 &&
-            abs(PoolAutoAim.error(angle,p.angle))<=PoolAutoAim.TOLERANCE
+            p.angle!=null && abs(PoolAutoAim.error(angle,p.angle))<=PoolAutoAim.TOLERANCE
 
     /** Recognise a large ivory selector only after opening a measured spin
      * icon. Require a dark surround and a compact red indicator inside.

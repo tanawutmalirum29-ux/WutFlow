@@ -39,7 +39,7 @@ internal class PoolGauge {
             abs(previous.r-b.r)>3 || abs(previous.b-b.b)>3) origin=null
         last=ms
         table=b
-        if (d==null || b==null || d.balls.count { it.number==0 && it.confidence>=.74 }!=1) return null
+        if (d==null || b==null) return null
 
         // A near-full shaft alone is not an idle bar. Check both rails,
         // top to bottom, and distinguish the dim rest state from a short pull.
@@ -77,6 +77,7 @@ internal class PoolGauge {
             origin=shaft
             return GaugeSample(shaft,shaft.t,true,null)
         }
+        if (d.balls.count { it.number==0 && it.confidence>=.74 }!=1) return null
         val m=origin ?: return null
         if (!rails(m,false)) return null
 

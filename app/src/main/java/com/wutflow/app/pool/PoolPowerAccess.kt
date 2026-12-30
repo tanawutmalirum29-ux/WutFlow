@@ -102,8 +102,9 @@ class PoolPowerAccess : AccessibilityService() {
     }
 
     private fun pull(owner:PoolObserver,session:PowerPractice,p:PowerPlan):Boolean {
-        if (inFlight!=null || !permitted(owner,p) ||
-            SystemClock.elapsedRealtime()-p.capturedAt !in 0..200) return false
+        val maxAge=if (owner.lab==null) PowerPractice.MANUAL_FRAME_MS else 200L
+        if (inFlight!=null || p.frame.ui.prohibited!=null || !permitted(owner,p) ||
+            SystemClock.elapsedRealtime()-p.capturedAt !in 0..maxAge) return false
         val path=Path().apply { moveTo(p.x.toFloat(),p.y.toFloat()); lineTo(p.x.toFloat(),p.endY.toFloat()) }
         val stroke=GestureDescription.StrokeDescription(path,0,p.dragMs,true)
         var cancelled=false
@@ -147,7 +148,7 @@ class PoolPowerAccess : AccessibilityService() {
             val session=owner.practice
             val current=service.get() ?: return "เปิดสิทธิ์ WutFlow • WP ฝึกแรง"
             if (current.inFlight!=null) return "รอช็อตนี้จบก่อน"
-            val plan=session.begin(SystemClock.elapsedRealtime()) ?: return session.hint()
+            val plan=session.tap(SystemClock.elapsedRealtime()) ?: return session.hint()
             val path=Rect(plan.x-1,plan.y,plan.x+2,plan.endY+1)
             val reason=when {
                 Rect.intersects(button,path) || Rect.intersects(strip,path) -> "ย้าย W และแถบ WP ให้พ้นแถบแรงซ้าย"
