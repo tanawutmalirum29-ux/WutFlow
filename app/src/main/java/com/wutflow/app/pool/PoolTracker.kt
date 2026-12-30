@@ -5,7 +5,12 @@ import org.json.JSONObject
 
 /** Read-only tracks use only measured positions and frame timestamps.
  * A disappearing ball is unresolved unless it was seen entering a pocket. */
-internal class PoolTracker(private val app: String, private val model: Model) {
+internal class PoolTracker(private val app: String, private val model: Model,
+                           private val calibration:()->PullHistory?={ null }) {
+    private var draft:PoolForecast?=null
+    private var forecast:PoolForecast?=null
+    private var drawnMs=0L
+    private var leadMs=0L
     private val meter=PullMeter()
     private var motion:CueMotion?=null
     var latest: Detection?=null
@@ -40,7 +45,10 @@ internal class PoolTracker(private val app: String, private val model: Model) {
             else PoolVision.detect(f).also { cached=it; lastPixels=f; evaluations++ }
         val dt=ms-lastMs
         val prior=last
-        if (prior==null || raw==null || dt !in 1..2000 || !sameTable(prior.table,raw.table)) meter.reset()
+        if (prior==null || raw==null || dt !in 1..2000 || !sameTable(prior.table,raw.table)) {
+            meter.reset()
+            draft=null
+        }
         val d=if (raw==null || moving) raw else meter.measure(raw,ms)
         latest=d
         if (d==null || d.pockets.size!=6 || d.known.isEmpty()) {
@@ -92,26 +100,50 @@ internal class PoolTracker(private val app: String, private val model: Model) {
             val draw=meter.release(ms,before[0]?.p,current[0]?.p)
             val start=draw ?: requireNotNull(previousStable)
             val pull=draw?.ui?.pull
-            if (pull!=null) motion=CueMotion(pull,requireNotNull(before[0]).p)
+            if (pull!=null) {
+                motion=CueMotion(pull,requireNotNull(before[0]).p)
+                leadMs=ms-drawnMs
+                forecast=draft?.takeIf { it.frame==draw && leadMs in 1..350 }
+            }
+            draft=null
             meter.reset()
             record=PoolData.base(app,model,"observation",f.w,f.h,wall-dt)
                 .put("observations",PoolData.detection(start,f.w,f.h))
             for (b in reliable(start).values) trace.put(Sample(0,b.id,b.p,V.ZERO).json())
             if (trace.length()==0) { moving=false; record=null; return null }
         }
-        if (!moving && stable>=2) previousStable=d
+        if (!moving && stable>=2) {
+            previousStable=d
+            // Freeze the prediction on a stationary frame, strictly before
+            // observing any moving positions or updating the calibration.
+            val pull=d.ui.pull
+            if (pull!=null && pull>=.035) {
+                drawnMs=ms
+                if (draft?.frame!=d) draft=calibration()?.launch(pull)?.let {
+                    PoolForecast.make(d,model,it)
+                }
+            }
+        }
         status=when {
             uncertain -> "ตรวจเพิ่ม • ระบุได้ ${current.size}/${d.balls.size} ลูก"
             moving -> "กำลังติดตาม • ${d.balls.size} ลูก"
             stable>=2 -> "หยุดนิ่ง • ${d.balls.size} ลูก"
             else -> "กำลังตรวจซ้ำ"
         }
-        if (!moving) return null
+        if (!moving) {
+            val pull=d.ui.pull
+            if (pull!=null && pull>=.035) status+=when {
+                draft?.frame==d -> " • บันทึกคำทายก่อนแทง"
+                calibration()?.launch(pull)==null -> " • รอสอบเทียบ"
+                else -> " • รอแนวเล็งชัด"
+            }
+            return null
+        }
         val cue=current[0]
         val clear=cue!=null && d.balls.none { it.number!=0 && (it.center-cue.p).length()<3*cue.radius } &&
             current.none { (id,b) -> id!=0 && before[id]?.let { (it.p-b.p).length()>movementThreshold }==true }
         motion?.point((ms-firstMs).toInt(),cue?.p,clear)
-        if (uncertain || current.keys.any { it !in before } || dt>500) lost=true
+        if (uncertain || forecast?.frame?.ready==false || current.keys.any { it !in before } || dt>500) lost=true
         for ((id,b) in before) if (id !in current) {
             if (!uncertain && d.pockets.any { (it-b.p).length()<=b.radius*2.6 }) misses[id]=1
             else lost=true
@@ -145,6 +177,13 @@ internal class PoolTracker(private val app: String, private val model: Model) {
         // An unresolved colour elsewhere on the table does not erase the
         // observed cue path. Keep the whole shot quarantined regardless.
         motion?.let { record?.put("stroke",it.result(!interrupted)) }
+        forecast?.let { prediction ->
+            record?.let { shot ->
+                shot.put("forecast",prediction.json(leadMs))
+                if (complete) last?.let { prediction.compare(shot,it,potted) }
+            }
+        }
+        forecast=null
         motion=null
         val out=record?.put("trajectories",trace)?.put("potted",JSONArray(if (complete) potted.toList() else emptyList<Int>()))
             ?.put("failed_cases",if (lost || interrupted) "uncertain" else "none")

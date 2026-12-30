@@ -225,6 +225,9 @@ def process(folder, output, old, version):
                                                            resolution=row['resolution'], usable=False))
             write(output/'model_versions'/(key+'.json'), row['model_versions'])
             continue
+        if 'forecast' in row:
+            write(output/'predictions'/(key+'.json'), dict(forecast=row['forecast'], usable=False,
+                  endpoint_errors=row.get('endpoint_errors'), pot_mismatch=row.get('pot_mismatch')))
         if 'stroke' in row:
             write(output/'strokes'/(key+'.json'), dict(stroke=row['stroke'], usable=False))
         write(output/'observations'/(key+'.json'), row['observations'])
@@ -248,6 +251,8 @@ def process(folder, output, old, version):
     report = dict(game_id='pool', total_records=len(rows), simulator_experiments=len(sim), observed_tracks=sum(r['source'] == 'observation' for r in rows.values()),
                   screen_segments=sum(r['source'] == 'screen' for r in rows.values()),
                   measured_pulls=sum('stroke' in r for r in rows.values()),
+                  screen_forecasts=sum('forecast' in r for r in rows.values()),
+                  compared_forecasts=sum('endpoint_errors' in r for r in rows.values()),
                   usable=sum(eligible(r) for r in sim), failed_cases=[r['id'] for r in rows.values() if r['failed_cases'] != 'none' and r['source'] != 'screen'],
                   comparison=comparison)
     expected = sum(r['expected'] for r in sim)

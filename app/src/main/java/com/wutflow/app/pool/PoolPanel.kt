@@ -51,7 +51,7 @@ internal class PoolObserver(
                 val h=frame.height
                 val pixels=IntArray(w*h)
                 frame.getPixels(pixels,0,w,0,0,w,h)
-                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model()).also { tracker=it }
+                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model()) { history }.also { tracker=it }
                 val image=Pixels(w,h,pixels)
                 val wall=System.currentTimeMillis()
                 val item=t.feed(image,stamp,wall)
@@ -228,6 +228,7 @@ internal class PoolPanel(
         background({
             val r=store.progress().report().put("meter",store.pulls().summary())
             store.comparison()?.let { r.put("comparison",it) }
+            store.screenResult()?.let { r.put("screen_result",it) }
             val counts=store.delivery()
             if (store.receipts().isNotEmpty()) PoolUploadJob.schedule(context,true)
             if (store.count("queued")>0) PoolUploadJob.schedule(context)
@@ -469,6 +470,7 @@ internal class PoolPanel(
                 val stage=report.optInt("stage",1)
                 note("สนามจำลอง • ขั้น $stage/10\n${PoolCourse.lessons[stage-1]}\n"+
                     "ทดลอง ${report.optInt("total",0)} • ผ่านเกณฑ์ใหม่ ${report.optInt("usable",0)} • ทบทวน ${report.optInt("failed",0)}")
+                note(report.optString("screen_result","คำทายจากจอจริง • รอสอบเทียบไม้ซ้ายและแนวเล็ง"))
                 note(report.optString("meter","กำลังอ่านสถิติไม้ซ้าย"))
                 fun metric(key: String)=report.opt(key)?.toString() ?: "ยังไม่มีข้อมูล"
                 note("ตรวจลูก ${metric("detection_accuracy")}\nคลาดเคลื่อนเฉลี่ย\n"+

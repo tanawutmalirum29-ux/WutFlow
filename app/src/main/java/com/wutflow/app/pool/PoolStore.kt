@@ -55,6 +55,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             arrayOf(item.getString("id"),summary,payload,if (share) "queued" else "local"))
     }
 
+    fun screenResult()=read("screen-result")?.getString("text")
     fun pulls()=PullHistory(read("pull-history") ?: JSONObject())
     fun saveObserved(record: JSONObject,share:Boolean=false) = transaction {
         val stroke=record.optJSONObject("stroke")
@@ -63,8 +64,10 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             history.accept(stroke)
             write("pull-history",history.data)
         }
+        if (record.has("forecast")) write("screen-result",JSONObject().put("text",PoolForecast.describe(record)))
         val detail=stroke?.let { "ดึง ${(100*it.getDouble("pull")).toInt()}% • วิ่ง ${it.opt("travel") ?: "–"} • " }.orEmpty()
-        add(record,detail+"ภาพจริง • ${record.getJSONArray("trajectories").length()} จุด • "+
+        val label=if (record.has("forecast")) "มีคำทาย" else "ภาพจริง"
+        add(record,detail+label+" • ${record.getJSONArray("trajectories").length()} จุด • "+
             if (record.getString("failed_cases")=="none") "หยุดแล้ว" else "ข้อมูลไม่ครบ",share)
     }
 

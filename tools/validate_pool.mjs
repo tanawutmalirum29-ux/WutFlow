@@ -97,16 +97,34 @@ function record(o) {
       if (d!==null) observed(d);
     }
   } else if (o.source==='observation') {
-    fields(o,base+' potted','actual_results stroke');
+    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch');
     if (Object.hasOwn(o,'stroke')) {
       const s=o.stroke;
-      fields(s,'pull samples','speed travel cue_continuous');
+      fields(s,'pull samples','speed travel cue_continuous drag');
       num(s.pull); int(s.samples,0,10000);
       check(s.pull===o.observations.pull);
       if ('cue_continuous' in s) check(s.cue_continuous===true);
       if ('travel' in s || 'speed' in s) check(s.cue_continuous===true && s.samples>=3);
-      optional(s,'speed',0,10);
+      if ('drag' in s) check('speed' in s);
+      optional(s,'speed drag',0,10);
       optional(s,'travel',0,1000);
+    }
+    if ('forecast' in o) {
+      check('stroke' in o && o.stroke.pull>=.035);
+      const f=o.forecast;
+      fields(f,'angle_deg speed samples lead_ms end potted first_rail','drag');
+      int(f.samples,3,2147483647); int(f.lead_ms,1,350);
+      num(f.angle_deg,0,360); num(f.speed,0,10); optional(f,'drag',0,10);
+      check(f.angle_deg===(o.observations.aim_deg ?? o.observations.cue_deg));
+      positions(f.end); potted(f.potted);
+      const known=new Set(o.observations.balls.filter(b=>b[0]>=0 && b[4]>=.74).map(b=>b[0]));
+      check(f.end.some(b=>b[0]===0) && f.end.every(b=>known.has(b[0])) && f.potted.every(n=>known.has(n)));
+      array(f.first_rail,0,16).forEach(r=>{array(r,2); check(known.has(r[0])); int(r[1],0,3);});
+    }
+    if ('endpoint_errors' in o || 'pot_mismatch' in o) {
+      check('forecast' in o && 'actual_results' in o && o.failed_cases==='none');
+      potted(o.pot_mismatch);
+      array(o.endpoint_errors,0,16).forEach(r=>{array(r,2); int(r[0],0,15); num(r[1],0,3);});
     }
     check(o.usable===false);
     observed(o.observations);

@@ -131,6 +131,23 @@ class PoolTrainingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(trace(row))
 
+    def test_pre_shot_prediction_is_separate_from_observations_and_learning(self):
+        row = observation()
+        row['observations'].update(pull=.5, aim_deg=18)
+        row.update(stroke=dict(pull=.5, samples=4, cue_continuous=True, speed=1.1, drag=.61, travel=.85),
+                   forecast=dict(angle_deg=18, speed=1.2, samples=4, lead_ms=70, end=[[0,.5,.4,.03]],
+                                 potted=[], first_rail=[[0,2]]), failed_cases='none',
+                   endpoint_errors=[[0,.4]], pot_mismatch=[])
+        (self.folder/'1.json').write_text(json.dumps(trace(row)))
+        report = pool.process(self.folder, self.out, pool.BASELINE, '1.2.0')
+        self.assertEqual((1,1,0), (report['screen_forecasts'],report['compared_forecasts'],report['usable']))
+        self.assertTrue((self.out/'predictions'/(row['id']+'.json')).exists())
+        for field, value in [('samples',2),('lead_ms',0),('angle_deg',90),('end',[[1,.5,.4,.03]])]:
+            with self.assertRaises(ValueError):
+                check(trace(dict(row,forecast=dict(row['forecast'], **{field:value}))))
+        with self.assertRaises(ValueError):
+            check(trace(dict(row,failed_cases='uncertain')))
+
     def test_conflicting_uuid_stops_before_export(self):
         row = observation()
         for i in range(2):

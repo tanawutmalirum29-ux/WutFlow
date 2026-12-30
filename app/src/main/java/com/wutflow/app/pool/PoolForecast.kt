@@ -1,0 +1,91 @@
+package com.wutflow.app.pool
+
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+/** A snapshot of a stationary table. Unknown outlines obstruct other balls
+ * in physics only. Their temporary IDs never enter the observed record. */
+internal class PoolForecast private constructor(
+    val frame:Detection, private val launch:MeasuredLaunch,
+    private val angle:Double, private val end:List<Ball>, private val down:Set<Int>,
+    private val rails:Map<Int,Int>
+) {
+    fun json(lead:Long)=JSONObject().put("angle_deg",angle).put("speed",launch.speed.rounded())
+        .put("samples",launch.samples).put("drag",launch.drag?.rounded()).put("lead_ms",lead)
+        .put("end",JSONArray(end.map { it.json() })).put("potted",JSONArray(down.toList()))
+        .put("first_rail",JSONArray(rails.map { JSONArray(listOf(it.key,it.value)) }))
+
+    fun compare(shot:JSONObject,after:Detection,potted:Set<Int>) {
+        if (!frame.ready || !after.ready) return
+        val measured=after.known.associateBy { it.id }
+        if (measured.keys+potted!=end.map { it.id }.toSet()) return
+        val errors=JSONArray()
+        for (b in end) {
+            if (b.id in potted || b.id in down) continue
+            val point=measured[b.id]?.p ?: continue
+            errors.put(JSONArray(listOf(b.id,(b.p-point).length().rounded())))
+        }
+        shot.put("endpoint_errors",errors)
+            .put("pot_mismatch",JSONArray(((down-potted)+(potted-down)).toList()))
+    }
+
+    companion object {
+        fun make(d:Detection,model:Model,launch:MeasuredLaunch):PoolForecast? {
+            val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
+            val pull=d.ui.pull ?: return null
+            if (d.pockets.size!=6 || d.balls.size !in 1..16 || pull<.035) return null
+            val known=d.balls.filter { it.number!=null && it.confidence>=.74 }
+            val ids=known.map { requireNotNull(it.number) }.toSet()
+            if (0 !in ids || ids.size!=known.size) return null
+            val spare=(1..15).filterNot { it in ids }.iterator()
+            val balls=d.balls.map { b ->
+                Ball(if (b in known) requireNotNull(b.number) else spare.next(),b.center,b.radius)
+            }
+            // Pull selects a bin of *earlier* observations. Speed never
+            // comes from multiplying the current pull by a simulator scale.
+            val path=PoolPhysics.play(balls,Shot(angle,pull,d.ui.spin ?: V.ZERO),model.k,
+                holes=d.pockets,launch=launch)
+            if (!path.stopped) return null
+            val rails=mutableMapOf<Int,Int>()
+            for (e in path.events) if (e.kind==Impact.CUSHION && e.id in ids) rails.putIfAbsent(e.id,e.other)
+            return PoolForecast(d,launch,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails)
+        }
+
+        /** Only display comparisons in WP, after the stroke. Distances use
+         * table heights, while displayed coordinates use width and height. */
+        fun describe(shot:JSONObject):String {
+            val f=shot.getJSONObject("forecast")
+            val obs=shot.getJSONObject("observations")
+            fun JSONArray.rows()=(0 until length()).map { getJSONArray(it) }.associateBy { it.getInt(0) }
+            fun JSONArray.ids()=(0 until length()).map { getInt(it) }.toSet()
+            fun JSONArray.xy()="${(getDouble(1)*100).roundToInt()}%, ${(getDouble(2)*100).roundToInt()}%"
+            val begin=obs.getJSONArray("balls").rows()
+            val end=f.getJSONArray("end").rows()
+            val errors=shot.optJSONArray("endpoint_errors")?.rows()
+            val actual=shot.optJSONObject("actual_results")?.getJSONArray("balls")?.rows().orEmpty()
+            val potted=shot.getJSONArray("potted").ids()
+            val down=f.getJSONArray("potted").ids()
+            val rails=f.getJSONArray("first_rail").rows()
+            val pull=(obs.getDouble("pull")*100).roundToInt()
+            val drag=if (f.has("drag")) "ความหน่วงจากจอ" else "ความหน่วงจำลอง"
+            val lines=mutableListOf("คำทายล่าสุดก่อนแทง • ดึง $pull% • อิงความเร็วจาก ${f.getInt("samples")} ครั้ง",
+                "$drag • ตำแหน่งวัดจากซ้ายและบน")
+            if (errors==null) lines+="ติดตามไม่ครบ • ยังไม่ให้คะแนน"
+            for ((id,b) in end) {
+                val predicted=if (id in down) "ลงหลุม" else b.xy()
+                val real=when {
+                    errors==null -> "–"
+                    id in potted -> "ลงหลุม"
+                    else -> actual[id]?.xy() ?: "–"
+                }
+                if (id!=0 && begin[id]?.xy()==predicted && (real=="–" || real==predicted) && id !in rails) continue
+                val rail=rails[id]?.let { " ชนขอบ"+listOf("ซ้าย","ขวา","บน","ล่าง")[it.getInt(1)] }.orEmpty()
+                val name=if (id==0) "ลูกขาว" else "ลูก $id"
+                val error=errors?.get(id)?.let { " • ห่าง %.3f เท่าความสูงโต๊ะ".format(it.getDouble(1)) }.orEmpty()
+                lines+="$name • คาด $predicted$rail • วัดได้ $real$error"
+            }
+            return lines.joinToString("\n")
+        }
+    }
+}

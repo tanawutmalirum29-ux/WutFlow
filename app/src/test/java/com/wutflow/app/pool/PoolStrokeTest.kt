@@ -110,6 +110,59 @@ class PoolStrokeTest {
         assertFalse(motion.result(false).has("travel"))
     }
 
+    @Test fun screenPredictionUsesOnlyEarlierShotsAndKeepsMeasuredResultsSeparate() {
+        val stats=PullHistory()
+        val previous=JSONObject().put("pull",.51).put("speed",.8).put("travel",.67).put("drag",.5)
+        val tracker=PoolTracker("0.14.0",PoolCourse.baseline) { stats }
+        var time=0L
+        fun feed(x:Double,pull:Double?=null):JSONObject? {
+            time+=80
+            val f=scene(x,pull)
+            if (pull!=null) {
+                val cx=200+(320*x).roundToInt()
+                for (i in cx+12..cx+90) f.rgb[184*f.w+i]=0xffffff
+            }
+            return tracker.feed(f,time,5000+time)
+        }
+        repeat(2) { stats.accept(previous) }
+        repeat(3) { feed(.4,0.0) }
+        feed(.4,.51)
+        assertTrue(tracker.status,tracker.status.contains("รอสอบเทียบ"))
+        stats.accept(previous)
+        feed(.4,.51)
+        assertTrue(tracker.status,tracker.status.contains("คำทาย"))
+        // Inject a conflicting speed *after* the stationary prediction.
+        stats.accept(JSONObject(previous.toString()).put("speed",4.0))
+        assertNull(stats.launch(.51))
+        feed(.44)
+        feed(.52)
+        feed(.58)
+        repeat(2) { feed(.58) }
+        val item=requireNotNull(feed(.58))
+        val forecast=item.getJSONObject("forecast")
+        assertEquals(80,forecast.getInt("lead_ms"))
+        assertEquals(3,forecast.getInt("samples"))
+        assertEquals(.8,forecast.getDouble("speed"),.0001)
+        assertEquals(.5,forecast.getDouble("drag"),.0001)
+        val cue=forecast.getJSONArray("end").let { rows ->
+            (0 until rows.length()).map { rows.getJSONArray(it) }.single { it.getInt(0)==0 }
+        }
+        assertEquals(1.04,cue.getDouble(1)*2,.02)
+        assertEquals(1.0,item.getJSONObject("stroke").getDouble("speed"),.07)
+        assertTrue(PoolForecast.describe(item).contains("ห่าง"))
+        assertFalse(item.getBoolean("usable"))
+    }
+
+    @Test fun changingDirectionAndEarlyContactCannotCalibrateLaunch() {
+        for (clear in listOf(true,false)) {
+            val motion=CueMotion(.51,V(.1,.3))
+            motion.point(80,V(.16,.3),true)
+            motion.point(160,if (clear) V(.16,.34) else V(.22,.3),clear)
+            motion.point(240,V(.25,.34),true)
+            assertFalse(motion.result(true).has("speed"))
+        }
+    }
+
     @Test fun onlyRepeatedConsistentSpeedsGetAnEstimate() {
         val history=PullHistory()
         fun sample(s:Double)=JSONObject().put("pull",.4).put("travel",.7).put("speed",s)

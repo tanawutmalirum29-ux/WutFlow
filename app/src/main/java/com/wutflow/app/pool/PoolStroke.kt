@@ -64,6 +64,9 @@ internal class CueMotion(private val pull:Double, start:V) {
     private var elapsed=0
     private var travel=0.0
     private var speed:Double?=null
+    private var drag:Double?=null
+    private var lastDirection:V?=null
+    private var firstMovingAt=0
     private var continuous=true
     private var samples=0
     private var unobstructed=true
@@ -73,7 +76,18 @@ internal class CueMotion(private val pull:Double, start:V) {
         val rate=1000*step/(ms-elapsed)
         if (rate>10) continuous=false
         unobstructed=unobstructed && clear
-        if (samples==1 && unobstructed && ms-elapsed<=200 && step>.005) speed=rate
+        val direction=(pos-last).unit()
+        if (samples==0) firstMovingAt=ms
+        if (lastDirection?.let { (direction dot it)<.985 }==true || ms-elapsed>200 || step<=.005)
+            unobstructed=false
+        if (samples==1 && unobstructed) speed=rate
+        // The velocities are centred on two adjacent sampling intervals.
+        // Only use slowing straight-line travel, before any contact or stop.
+        if (samples==2 && unobstructed) speed?.let {
+            val loss=(it-rate)*2000/(ms-firstMovingAt)
+            if (loss>.05 && loss<=10) drag=loss
+        }
+        lastDirection=direction
         if (step>.004) travel+=step
         samples++
         elapsed=ms
@@ -82,7 +96,7 @@ internal class CueMotion(private val pull:Double, start:V) {
     fun result(complete:Boolean):JSONObject {
         val out=JSONObject().put("pull",pull.rounded()).put("samples",samples)
         if (complete && continuous && samples>=3) {
-            out.put("cue_continuous",true).put("travel",travel.rounded()).put("speed",speed?.rounded())
+            out.put("cue_continuous",true).put("travel",travel.rounded()).put("speed",speed?.rounded()).put("drag",drag?.rounded())
         }
         return out
     }
@@ -103,8 +117,27 @@ internal class PullHistory(val data:JSONObject=JSONObject()) {
             val mean=old+delta/n
             row.put(k,mean).put(k+"Var",row.optDouble(k+"Var",0.0)+delta*(stroke.getDouble(k)-mean))
         }
+        if (stroke.has("drag")) {
+            val count=row.optInt("dragN",0)+1
+            val old=row.optDouble("drag",0.0)
+            val value=stroke.getDouble("drag")
+            val mean=old+(value-old)/count
+            row.put("dragN",count).put("drag",mean)
+                .put("dragVar",row.optDouble("dragVar",0.0)+(value-old)*(value-mean))
+        }
         data.put(bin,row.put("n",n))
     }
+    private fun reliable(row:JSONObject,k:String,n:Int)=n>=3 &&
+        row.getDouble(k+"Var")/(n-1)<=.09*row.getDouble(k)*row.getDouble(k)
+
+    fun launch(pull:Double):MeasuredLaunch? {
+        val row=data.optJSONObject(key(pull)) ?: return null
+        val n=row.getInt("n")
+        if (!reliable(row,"speed",n)) return null
+        val drag=if (reliable(row,"drag",row.optInt("dragN",0))) row.getDouble("drag") else null
+        return MeasuredLaunch(row.getDouble("speed"),n,drag)
+    }
+
     fun summary():String {
         val rows=(0..10).mapNotNull { i ->
             val bin=data.optJSONObject(i.toString()) ?: return@mapNotNull null
@@ -117,10 +150,8 @@ internal class PullHistory(val data:JSONObject=JSONObject()) {
     fun estimate(pull:Double):String? {
         val row=data.optJSONObject(key(pull)) ?: return null
         val n=row.getInt("n")
-        if (n<3) return null
-        fun reliable(k:String)=row.getDouble(k+"Var")/(n-1)<=.09*row.getDouble(k)*row.getDouble(k)
-        if (!reliable("speed")) return null
-        val distance=if (reliable("travel")) " • วิ่ง ≈ %.2f เท่าความสูงโต๊ะ".format(row.getDouble("travel")) else ""
+        if (launch(pull)==null) return null
+        val distance=if (reliable(row,"travel",n)) " • วิ่ง ≈ %.2f เท่าความสูงโต๊ะ".format(row.getDouble("travel")) else ""
         return "ดึงใกล้เคียง $n ครั้ง • ≈ %.2f ความสูงโต๊ะ/วิ".format(row.getDouble("speed"))+distance
     }
 }
