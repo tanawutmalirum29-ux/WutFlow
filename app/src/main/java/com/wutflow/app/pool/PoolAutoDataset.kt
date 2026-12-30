@@ -31,7 +31,7 @@ internal class LabTrial(val settings:LabSettings,val choice:LabChoice,val plan:P
             .put("exploring",choice.exploring).put("hypothesis",choice.key)
             .put("target",r.ball).put("pocket",r.pocket).put("bank",r.bank)
             .put("angle_target",r.angle).put("angle_aligned",plan.angle)
-            .put("power_target",choice.percent).put("power_limit",settings.cap)
+            .put("power_target",choice.percent).put("power_limit",settings.cap).put("fixed",settings.fixed)
             .put("spin_target",choice.spin.vector()).put("speed_calibrated",speed)
             .put("stable_pots_of_3",choice.stablePots).put("lookahead",choice.depth)
             .put("score",choice.score).put("controls",plan.json())

@@ -306,11 +306,11 @@ class MainActivity : Activity() {
     private fun poolHome(body: LinearLayout,ui: LauncherViews) {
         val running=FloatingOverlayService.isRunning()
         card(body,"WP • สนามฝึก 8 Ball Pool") {
-            addBlock(label("ติ๊กอัดหน้าจอถ้าต้องการคลิป กดเริ่ม WP เล็งเอง แล้วแตะ W เพื่อยิง • ลาก W เพื่อย้าย",14f,subtle))
+            addBlock(label("เปิดโต๊ะฝึกเดี่ยวออฟไลน์และแถบแรงซ้าย แตะ WP เลือกแรง แล้วกดเริ่มเล่นอัตโนมัติ",14f,subtle))
             addBlock(button(if (running) "ปิดหน้าต่าง WP" else "เปิดหน้าต่าง WP",true) {
                 if (running) FloatingOverlayService.stop(this@MainActivity) else startOverlay()
             }.apply { isEnabled=!startingOverlay && !importing })
-            addBlock(label("เปิดสิทธิ์ WutFlow • WP ฝึกแรง ครั้งแรกเท่านั้น แตะแถบข้อมูลเพื่อเปลี่ยนแรงหรือหยุด ใช้ในสนามฝึกที่อนุญาต",13f,subtle))
+            addBlock(label("เปิดสิทธิ์ WutFlow • WP ฝึกแรง ครั้งแรก เลือกแชร์ทั้งหน้าจอ แตะ ■ เพื่อหยุด ถ้าเล็งเอง ให้เลือก เริ่ม WP • เล็งเอง แล้วแตะ W ยิง",13f,subtle))
         }
         card(body,"อัปเดต AI • WP") {
             addBlock(label(wpUpdateStatus,13f,subtle))

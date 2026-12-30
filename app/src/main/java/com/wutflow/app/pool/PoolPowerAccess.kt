@@ -69,7 +69,7 @@ class PoolPowerAccess : AccessibilityService() {
         val drag=when (action) {
             is LabAction.Shoot -> {
                 val p=action.plan
-                if (p.target>lab.settings.cap || p.endY-p.y>p.spanPx*lab.settings.cap/100 ||
+                if (!lab.settings.allowsPower(p.target) || p.endY-p.y>p.spanPx*lab.settings.cap/100 ||
                     !clear(V(p.x.toDouble(),p.y.toDouble()),V(p.x.toDouble(),p.endY.toDouble())) ||
                     owner.practice.currentPlan()!==p || owner.practice.begin(SystemClock.elapsedRealtime())!==p) return false
                 if (pull(owner,owner.practice,p)) return true
@@ -152,7 +152,7 @@ class PoolPowerAccess : AccessibilityService() {
         }
         /** Null means the one authorised attempt was dispatched. */
         internal fun trigger(owner:PoolObserver,button:Rect,strip:Rect):String? {
-            if (owner.lab!=null) return "กำลังใช้แล็บ"
+            if (owner.lab!=null) return "กำลังเล่นอัตโนมัติ"
             val session=owner.practice
             val current=service.get() ?: return "เปิดสิทธิ์ WutFlow • WP ฝึกแรง"
             if (current.inFlight!=null) return "รอช็อตนี้จบก่อน"

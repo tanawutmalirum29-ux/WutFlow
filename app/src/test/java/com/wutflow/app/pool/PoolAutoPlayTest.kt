@@ -16,7 +16,7 @@ class PoolAutoPlayTest {
     private val routes=PoolShotPlanner.routes(frame.known,frame.pockets,LabGroup.OPEN)
     private val route=routes.first { !it.bank && it.pocket==1 }
     private val settings=LabSettings(limit=2)
-    private val practice=PowerPractice(50,settings.cap)
+    private val practice=PowerPractice(settings.cap,settings.cap)
     private val memory=PoolExperiment()
     private val saved=mutableListOf<LabTrial>()
     private val results=mutableListOf<LabResult>()
@@ -26,10 +26,10 @@ class PoolAutoPlayTest {
         override fun finish(trial:LabTrial,actual:JSONObject?,result:LabResult,memory:PoolExperiment) { results+=result }
     },practice)
     private var time=1000L
-    private fun step(d:Detection?=frame):LabAction? {
-        time+=80
-        practice.frame(d,gauge,true,false,time,time,1024,576,1024,576,PowerHistory(),null,null) { error("stale") }
-        return lab.frame(pixels,screen,time,d,true,true,false,PoolCourse.baseline,PullHistory(),PoolExpertModel())
+    private fun step(d:Detection?=frame,delay:Long=80,stable:Boolean=true,moving:Boolean=false):LabAction? {
+        time+=delay
+        practice.frame(d,gauge,stable,moving,time,time,1024,576,1024,576,PowerHistory(),null,null) { error("stale") }
+        return lab.frame(pixels,screen,time,d,true,stable,moving,PoolCourse.baseline,PullHistory(),PoolExpertModel())
     }
     private fun shoot():LabAction.Shoot {
         repeat(60) {
@@ -45,6 +45,135 @@ class PoolAutoPlayTest {
             .put("power_action",JSONObject().put("target_pct",t.choice.percent)
                 .put("status","MEASURED").put("measured_pct",t.choice.percent))
             .put("potted",JSONArray().put(1)).put("actual_results",PoolData.detection(after,1024,576))
+    }
+
+    @Test fun firstProjectionCanSettleBeforeStartingTheDefaultGame() {
+        assertEquals(LabMode.PLAY,settings.mode)
+        repeat(40) { assertNull(step(null)) } // more than the old 2.5 s allowance
+        assertNull(step(frame.copy(balls=emptyList())))
+        assertNull(step(frame.copy(ui=frame.ui.copy(placing=true))))
+        assertNull(step(moving=true))
+        assertNull(step(stable=false))
+        assertTrue(lab.running)
+        assertEquals("WAIT",lab.stageName)
+        assertTrue(saved.isEmpty())
+        val action=shoot()
+        assertTrue(lab.claim(action,time))
+        assertFalse(saved.single().choice.exploring)
+    }
+
+    @Test fun initialGapsAndPartialFramesResetTheFullConfirmationWindow() {
+        repeat(3) { assertNull(step()) }
+        assertNull(step(delay=620))
+        repeat(2) { assertNull(step()) }
+        assertEquals("WAIT",lab.stageName)
+        assertNull(step(null))
+        repeat(3) { assertNull(step()) }
+        assertEquals("WAIT",lab.stageName)
+        assertNull(step())
+        assertEquals("SEARCH",lab.stageName)
+        assertNull(step(delay=620))
+        assertFalse(lab.running)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun incompleteControlsExplainTheBlockAndTimeoutWithoutActing() {
+        assertNull(step(frame.copy(ui=frame.ui.copy(spin=null))))
+        assertTrue(lab.label.contains("สปิน"))
+        assertNull(step(frame.copy(pockets=frame.pockets.drop(1))))
+        assertTrue(lab.label.contains("หลุม"))
+        repeat(155) { assertNull(step(frame.copy(ui=frame.ui.copy(pull=null)))) }
+        assertTrue(lab.label.contains("แถบแรงซ้าย"))
+        assertFalse(lab.running)
+        assertNull(step())
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun slowFramesCannotExtendStartup() {
+        repeat(30) { assertNull(step(null,delay=600)) }
+        assertFalse(lab.running)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun duplicateFrameStopsEvenDuringStartup() {
+        assertNull(step())
+        assertNull(step(delay=0))
+        assertFalse(lab.running)
+    }
+
+    @Test fun fixedPowerCannotBeReplacedWithTheOptimizersPreferredPower() {
+        fun plan(config:LabSettings):LabChoice? {
+            val optimizer=PoolShotOptimizer(frame,config,PoolCourse.baseline,PullHistory(),PoolExpertModel(),memory)
+            repeat(60) { if (!optimizer.done) optimizer.step() }
+            assertTrue(optimizer.done)
+            return optimizer.winner
+        }
+        val adjustable=requireNotNull(plan(settings))
+        assertTrue(adjustable.percent in 1..settings.cap)
+        val fixed=settings.copy(fixed=true)
+        assertFalse(fixed.allowsPower(fixed.cap-1))
+        assertTrue(settings.allowsPower(fixed.cap-1))
+        assertFalse(settings.allowsPower(fixed.cap+1))
+        val chosen=requireNotNull(plan(fixed))
+        assertEquals(fixed.cap,chosen.percent)
+        val action=shoot()
+        val target=action.plan.target
+        val matching=fixed.copy(cap=target)
+        assertTrue(PoolAutoStroke.valid(action.plan,screen,target,saved.single().choice.route.angle,time,matching))
+        assertFalse(PoolAutoStroke.valid(action.plan,screen,target,saved.single().choice.route.angle,time,matching.copy(cap=target+1)))
+        // A one-percent stroke cannot reach this ball. Never silently
+        // raise a fixed target or exceed a small ceiling to find a route.
+        assertNull(plan(fixed.copy(cap=1)))
+        assertNull(plan(settings.copy(cap=1)))
+    }
+
+    private fun rack():Detection {
+        val disks=buildList {
+            add(Reading(0,V(.5,.5),.0295,.97))
+            for (col in 0..4) for (row in 0..col)
+                add(Reading(null,V(1.5+.0523*col,.5+(row-.5*col)*.0604),.0295,.35))
+        }
+        return frame.copy(balls=disks,surround=PoolSurround(tray=0),
+            ui=frame.ui.copy(aimAngle=0.0,cueAngle=0.0,contact=V(1.441,.5)))
+    }
+
+    @Test fun openingRequiresAFullRackAndEnoughPowerForAConfirmedFirstHit() {
+        val d=rack()
+        val opening=requireNotNull(PoolOpening.read(d))
+        assertEquals(1,opening.target)
+        assertFalse(opening.reaches(d,1,PoolCourse.baseline,PullHistory()))
+        assertNull(PoolOpening.read(d.copy(surround=PoolSurround())))
+        assertNull(PoolOpening.read(d.copy(balls=d.balls.dropLast(1))))
+        val partial=d.copy(balls=d.balls.dropLast(1)+d.balls[3])
+        assertTrue(partial.packed)
+        assertNull(PoolOpening.read(partial))
+        repeat(6) { assertNull(step(partial)) }
+        repeat(6) { assertNull(step(d.copy(ui=d.ui.copy(contact=null)))) }
+        assertTrue(saved.isEmpty())
+        val action=generateSequence { step(d) ?: Unit }.take(12).filterIsInstance<LabAction.Shoot>().first()
+        assertEquals(settings.cap,action.plan.target)
+        assertTrue(lab.claim(action,time))
+        assertFalse(lab.claim(action,time))
+        lab.delivered(true,time)
+        val record=JSONObject().put("power_action",JSONObject().put("target_pct",settings.cap)
+            .put("measured_pct",settings.cap).put("status","MEASURED"))
+            .put("actual_results",PoolData.detection(frame,1024,576))
+        assertFalse(lab.complete(record))
+        assertTrue(lab.running)
+        assertTrue(saved.isEmpty())
+        assertEquals(0,memory.trials)
+        repeat(8) { assertNull(step(d)) } // no second break, even on a repeated rack
+        assertEquals("WAIT",lab.stageName)
+        assertTrue(shoot().plan.target<=settings.cap)
+    }
+
+    @Test fun openingDoesNotDispatchWithAWrongContactOrMoveAfterLoss() {
+        val d=rack()
+        repeat(6) { assertNull(step(d)) }
+        assertNull(step(d.copy(ui=d.ui.copy(contact=V(1.29,.5)))))
+        assertFalse(lab.running)
+        assertNull(step(d))
+        assertTrue(saved.isEmpty())
     }
 
     @Test fun groupsBlockersAndEarlyEight() {
@@ -71,6 +200,7 @@ class PoolAutoPlayTest {
     }
 
     @Test fun hybridUsesOneTrialInFiveAndRejectedControlsCannotTrain() {
+        val settings=settings.copy(mode=LabMode.HYBRID)
         repeat(10) {
             assertEquals(it%5==4,memory.explore(settings))
             memory.record(settings,"a",LabResult("CONTROL",endpoint=.3))

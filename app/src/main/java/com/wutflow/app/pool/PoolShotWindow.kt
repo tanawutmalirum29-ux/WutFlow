@@ -65,7 +65,10 @@ internal class PoolShotWindow(private val context:Context) {
         detach()
         val bounds=OverlayBounds(width,height,size,size)
         val key="shot-"+bounds.orientationKey
-        val start=bounds.project(OverlayPosition(prefs.getFloat("$key-x",.24f),prefs.getFloat("$key-y",0f)))
+        // A manually moved W can cover the gauge or spin marker. The
+        // emergency button is fixed, so give it an independent position.
+        val start=bounds.project(if (emergency!=null) OverlayPosition(.24f,0f)
+            else OverlayPosition(prefs.getFloat("$key-x",.24f),prefs.getFloat("$key-y",0f)))
         val lp=WindowManager.LayoutParams(size,size,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT).apply {

@@ -702,7 +702,11 @@ class FloatingOverlayService : Service() {
         val bubble = if (!farm) 48 else if (harvest != null) listOf(72, 80, 88)[scale] else listOf(48, 56, 64)[scale]
         val watching=pool && wp?.observer!=null
         val strip=watching && !expanded
-        val width = if (strip) min(dp(252),screenWidth*38/100) else
+        // Auto Play must see the spin marker above the right rail. Keep
+        // its status between the middle pocket and the right player area.
+        val autoStrip=strip && wp?.observer?.lab!=null
+        val width = if (autoStrip) min(dp(212),screenWidth/4)
+            else if (strip) min(dp(252),screenWidth*38/100) else
             min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
         val homeHeight=if(videoOffer==null)wp?.homeHeightDp else null
         val height = min(screenHeight,dp(when {
@@ -716,7 +720,7 @@ class FloatingOverlayService : Service() {
         // Leave both top corners, the side pocket and the left cue free.
         // Moving the observer strip should not move the ordinary WP menu.
         val point = if (strip) monitorPosition?.let(bounds::project)
-            ?: bounds.clamp(screenWidth*3/4-width/2,0) else bounds.project(p)
+            ?: bounds.clamp(if (autoStrip) screenWidth*52/100 else screenWidth*3/4-width/2,0) else bounds.project(p)
         val layout = WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             (if (typing) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -741,7 +745,7 @@ class FloatingOverlayService : Service() {
             else -> ui.panel("WP • 8 Ball Pool",emptyList(),OverlayTopic.AI,
                 { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},
                 videoOffer?.let { clip -> column().also { videoPanel(it,clip) } } ?: panel.body(),
-                if (videoOffer!=null || homeHeight!=null) 0 else scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
+                if (videoOffer!=null || panel.resetScroll) 0 else scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
                     panelScroll=scroll
                     scrollPage=if(videoOffer!=null)"pool-video-offer" else panel.pageId
                 }
@@ -799,6 +803,11 @@ class FloatingOverlayService : Service() {
         }
         val bubble=button(if (pool) "WP" else if(gardens) "WG" else "W", ink) {
             expanded = true
+            if (wp?.observer?.lab!=null) {
+                wp?.endObservation("หยุด • เปิดเมนู WP")
+                ScreenCaptureService.stopSession(this)
+                return@button
+            }
             if(gardens)wg?.runtime?.pause("เปิดแผง WG • พักการทำงาน")
             menu.dismissEditor()
             showOverlay()

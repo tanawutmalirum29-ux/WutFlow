@@ -19,11 +19,11 @@ internal sealed class LabAction(val screen:LabScreen,val time:Long) {
 }
 
 internal object PoolAutoStroke {
-    fun valid(p:PowerPlan,s:LabScreen,c:LabChoice,at:Long,cap:Int):Boolean =
+    fun valid(p:PowerPlan,s:LabScreen,percent:Int,angle:Double,at:Long,settings:LabSettings):Boolean =
         s.valid && p.capturedAt==at && p.screenW==s.sw && p.screenH==s.sh &&
-            p.frameW==s.w && p.frameH==s.h && p.target==c.percent && p.target<=cap &&
-            p.endY>p.y && p.endY-p.y<=p.spanPx*cap/100 &&
-            abs(PoolAutoAim.error(c.route.angle,p.angle))<=PoolAutoAim.TOLERANCE
+            p.frameW==s.w && p.frameH==s.h && p.target==percent && settings.allowsPower(p.target) &&
+            p.endY>p.y && p.endY-p.y<=p.spanPx*settings.cap/100 &&
+            abs(PoolAutoAim.error(angle,p.angle))<=PoolAutoAim.TOLERANCE
 
     /** Recognise a large ivory selector only after opening a measured spin
      * icon. Require a dark surround and a compact red indicator inside.

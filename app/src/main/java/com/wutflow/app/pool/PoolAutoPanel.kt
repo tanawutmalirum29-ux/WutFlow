@@ -2,13 +2,16 @@ package com.wutflow.app.pool
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.view.Gravity
 import android.view.View
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.SeekBar
+import android.widget.TextView
 import androidx.core.content.edit
 import com.wutflow.app.OverlayPanelViews
 import org.json.JSONObject
@@ -16,14 +19,132 @@ import org.json.JSONObject
 /** A fresh consent is required even when returning to saved settings. */
 internal class PoolAutoPanel(private val context:Context,private val ui:OverlayPanelViews,
     private val prefs:SharedPreferences) {
-    fun view(state:JSONObject?,redraw:()->Unit,start:(LabSettings)->Unit):View {
+    // Permission to change spin lasts for one run, even across panel redraws.
+    private var spin=false
+
+    private fun settings()=LabSettings(
+        mode=LabMode.entries.getOrNull(prefs.getInt("lab-mode",0)) ?: LabMode.PLAY,
+        group=LabGroup.entries.getOrNull(prefs.getInt("lab-group",0)) ?: LabGroup.OPEN,
+        cap=prefs.getInt("lab-cap",75).coerceIn(1,100),
+        fixed=prefs.getBoolean("lab-fixed",false),
+        limit=prefs.getInt("lab-limit",10).coerceIn(1,100),
+        depth=prefs.getInt("lab-depth",2).coerceIn(1,5),
+        explore=prefs.getInt("lab-explore",20).coerceIn(0,100),
+        spin=spin
+    )
+
+    fun startProblem():String?=when {
+        !PoolPowerAccess.connected -> "เปิด WutFlow • WP ฝึกแรง แล้วกลับเข้าเกม"
+        !PoolPowerAccess.offline(context) -> "ปิด Wi-Fi และเน็ตมือถือก่อนเริ่ม"
+        context.resources.configuration.orientation!=Configuration.ORIENTATION_LANDSCAPE ->
+            "เปิด 8 Ball Pool เต็มจอแนวนอน"
+        else -> null
+    }
+
+    fun launch(access:()->Unit,start:(LabSettings)->Unit):View {
+        val config=settings()
+        val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+        val gap=(4*context.resources.displayMetrics.density).toInt()
+        fun row(view:View) {
+            body.addView(view,LinearLayout.LayoutParams(-1,-2).apply { topMargin=gap })
+        }
+
+        var fixed=config.fixed
+        val level=TextView(context).apply {
+            textSize=18f
+            gravity=Gravity.CENTER
+            setTextColor(OverlayPanelViews.ACCENT)
+        }
+        val slider=SeekBar(context).apply {
+            min=1
+            max=100
+            progress=config.cap
+            contentDescription="เลือกแรง 1 ถึง 100 เปอร์เซ็นต์"
+            progressTintList=android.content.res.ColorStateList.valueOf(OverlayPanelViews.ACCENT)
+            thumbTintList=progressTintList
+        }
+        fun updateLevel() {
+            level.text=context.getString(com.wutflow.app.R.string.pool_auto_pct,slider.progress)
+        }
+        updateLevel()
+        slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar:SeekBar,v:Int,user:Boolean) {
+                updateLevel()
+                if (user) prefs.edit { putInt("lab-cap",v) }
+            }
+            override fun onStartTrackingTouch(bar:SeekBar)=Unit
+            override fun onStopTrackingTouch(bar:SeekBar)=Unit
+        })
+        row(LinearLayout(context).apply {
+            gravity=Gravity.CENTER_VERTICAL
+            addView(slider,LinearLayout.LayoutParams(0,12*gap,1f))
+            addView(level,LinearLayout.LayoutParams(16*gap,-2))
+        })
+
+        val modes=LinearLayout(context)
+        fun select(exact:Boolean) {
+            if (exact!=fixed) prefs.edit { putBoolean("lab-fixed",exact) }
+            fixed=exact
+            for (i in 0..1) {
+                val button=modes.getChildAt(i) as android.widget.Button
+                val selected=exact==(i==1)
+                button.isSelected=selected
+                ui.recolor(button,if (selected) OverlayPanelViews.PRIMARY else OverlayPanelViews.SURFACE)
+            }
+        }
+        for ((index,title) in listOf("แรงไม่เกิน","ใช้แรงตามนี้").withIndex()) {
+            val button=ui.button(title,OverlayPanelViews.SURFACE) { select(index==1) }
+            modes.addView(button,LinearLayout.LayoutParams(0,-2,1f).apply { if (index==0) marginEnd=gap })
+        }
+        select(fixed)
+        row(modes)
+        row(ui.recordingCheckbox(prefs) {})
+
+        val hint=ui.note("",true)
+        val permission=ui.button("เปิดสิทธิ์ W",OverlayPanelViews.ACCENT,access)
+        val confirm=ui.button("เริ่มเล่นอัตโนมัติ",OverlayPanelViews.ACCENT) {
+            // The start button is the only consent for this run.
+            val chosen=config.copy(cap=slider.progress,fixed=fixed)
+            spin=false
+            start(chosen)
+        }
+        row(hint)
+        row(permission)
+        row(confirm)
+        val summary=if (config.group==LabGroup.OPEN && config.mode==LabMode.PLAY && !config.spin && config.limit==10) ""
+            else config.mode.title+" • "+config.group.title+" • "+config.limit+" ช็อต"+
+                (if (config.spin) " • ปรับสปิน" else "")+"\n"
+        // Android can change permission or network state while this panel
+        // stays open. Never rebuild the controls or launch from a timer.
+        val check=object:Runnable {
+            override fun run() {
+                val problem=startProblem()
+                val text=problem ?: summary+"กดเริ่มเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรี ออฟไลน์ ที่อนุญาตให้เล่นอัตโนมัติ"
+                if (hint.text!=text) hint.text=text
+                permission.visibility=if (PoolPowerAccess.connected) View.GONE else View.VISIBLE
+                confirm.visibility=if (PoolPowerAccess.connected) View.VISIBLE else View.GONE
+                if (confirm.isEnabled!=(problem==null)) {
+                    confirm.isEnabled=problem==null
+                    ui.recolor(confirm,if (problem==null) OverlayPanelViews.ACCENT else OverlayPanelViews.SURFACE)
+                }
+                if (body.isAttachedToWindow) body.postDelayed(this,1000)
+            }
+        }
+        body.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v:View)=check.run()
+            override fun onViewDetachedFromWindow(v:View) { v.removeCallbacks(check) }
+        })
+        return body
+    }
+
+    fun options(redraw:()->Unit):View {
         val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
         fun add(v:View,h:Int=-2) {
             body.addView(v,LinearLayout.LayoutParams(-1,h).apply { topMargin=8 })
         }
         fun note(s:String)=add(ui.note(s))
         fun check(label:String)=CheckBox(context).apply { text=label;setTextColor(Color.WHITE) }
-        fun slider(key:String,title:String,minValue:Int,maxValue:Int,default:Int,suffix:String=""):SeekBar {
+        fun slider(key:String,title:String,minValue:Int,maxValue:Int,default:Int,suffix:String="") {
             val label=ui.note(title,true)
             add(label)
             val bar=SeekBar(context).apply {
@@ -42,12 +163,43 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
                 })
             }
             add(bar)
-            return bar
         }
+        val config=settings()
+        val mode=config.mode
+        val group=config.group
+        for (m in LabMode.entries) add(ui.button(m.title,if (m==mode) OverlayPanelViews.ACCENT else OverlayPanelViews.SURFACE) {
+            prefs.edit { putInt("lab-mode",m.ordinal) }
+            redraw()
+        })
+        note(when(mode) {
+            LabMode.PLAY -> "เน้นลงหลุมและวางขาว"
+            LabMode.LAB -> "เน้นทดสอบช็อตที่ยังมีข้อมูลน้อยหรือทำนายพลาดบ่อย"
+            LabMode.HYBRID -> "เน้นลงหลุม สลับทดลองตามสัดส่วนที่กำหนด"
+        })
+        add(ui.button("เป้าหมาย • ${group.title}  ›",OverlayPanelViews.SURFACE) {
+            prefs.edit { putInt("lab-group",(group.ordinal+1)%LabGroup.entries.size) }
+            redraw()
+        })
+        slider("lab-limit","จำนวนช็อตสูงสุด",1,100,10)
+        if (mode==LabMode.HYBRID) slider("lab-explore","สัดส่วนทดลอง",0,100,20,"%")
+        slider("lab-depth","จำลองล่วงหน้า (ช็อต)",1,5,2)
+        add(check("ให้ปรับสปินอัตโนมัติรอบนี้").apply {
+            isChecked=spin
+            setOnCheckedChangeListener { _,value -> spin=value }
+        })
+        return body
+    }
+
+    fun stats(state:JSONObject?):View {
+        val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+        fun add(v:View,h:Int=-2) {
+            body.addView(v,LinearLayout.LayoutParams(-1,h).apply { topMargin=8 })
+        }
+        fun note(s:String)=add(ui.note(s))
         val memory=PoolExperiment(state ?: JSONObject())
         val rate=if (memory.scored==0) "–" else "%.1f%%".format(memory.potted*100.0/memory.scored)
         fun mean(k:String)=memory.mean(k)?.let { "%.3f".format(it) } ?: "–"
-        add(ui.note("WP Autonomous Lab • ฝึกออฟไลน์",true))
+        add(ui.note("ผลการเล่นอัตโนมัติ",true))
         note("ทดลอง ${memory.trials} • ลูกเป้าลง $rate (${memory.potted}/${memory.scored})\n"+
             "คลาดจุดหยุด ${mean("endpoint")} H • มุม ${mean("angle")}°\nแรงคลาด ${mean("power")} จุดเปอร์เซ็นต์")
         val a=memory.curve.anchors()
@@ -69,38 +221,6 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
                 }
             },(90*context.resources.displayMetrics.density).toInt())
         }
-        val mode=LabMode.entries[prefs.getInt("lab-mode",LabMode.HYBRID.ordinal)]
-        val group=LabGroup.entries[prefs.getInt("lab-group",0)]
-        for (m in LabMode.entries) add(ui.button(m.title,if (m==mode) OverlayPanelViews.ACCENT else OverlayPanelViews.SURFACE) {
-            prefs.edit { putInt("lab-mode",m.ordinal) }
-            redraw()
-        })
-        note(when(mode) {
-            LabMode.PLAY -> "เน้นลงหลุมและวางขาว"
-            LabMode.LAB -> "เน้นทดสอบช็อตที่ยังมีข้อมูลน้อยหรือทำนายพลาดบ่อย"
-            LabMode.HYBRID -> "เน้นลงหลุม สลับทดลองตามสัดส่วนที่กำหนด"
-        })
-        add(ui.button("เป้าหมาย • ${group.title}  ›",OverlayPanelViews.SURFACE) {
-            prefs.edit { putInt("lab-group",(group.ordinal+1)%LabGroup.entries.size) }
-            redraw()
-        })
-        val cap=slider("lab-cap","แรงสูงสุด",20,100,75,"%")
-        val explore=if (mode==LabMode.HYBRID) slider("lab-explore","สัดส่วนทดลอง",0,100,20,"%") else null
-        val limit=slider("lab-limit","จำนวนช็อตสูงสุด",1,100,10)
-        val depth=slider("lab-depth","จำลองล่วงหน้า (ช็อต)",1,5,2)
-        val spin=check("อนุญาตปรับสปินอัตโนมัติ")
-        add(spin)
-        note("เล็งและยิงอัตโนมัติ • แตะ ■ สีแดงเพื่อหยุด\nเก็บภาพตัดโต๊ะและวิถีล่าสุด 100 ครั้งในเครื่อง เลือกส่งคลิปหลังหยุดได้เมื่อเปิดอัดหน้าจอ")
-        add(ui.recordingCheckbox(prefs,redraw))
-        val consent=check("ยืนยันว่าอยู่สนามฝึกเดี่ยวฟรี ออฟไลน์ และอนุญาตระบบอัตโนมัติ")
-        add(consent)
-        val launch=ui.button("เริ่ม WP Autonomous Lab",OverlayPanelViews.ACCENT) {
-            if (consent.isChecked) start(LabSettings(mode,cap.progress,explore?.progress ?: 20,limit.progress,
-                group,spin.isChecked,depth.progress))
-        }
-        launch.isEnabled=false
-        consent.setOnCheckedChangeListener { _,on -> launch.isEnabled=on }
-        add(launch)
         return body
     }
 }

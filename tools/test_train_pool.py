@@ -225,6 +225,13 @@ class PoolTrainingTest(unittest.TestCase):
         lab['power_target']=80
         with self.assertRaises(ValueError): check(capture)
         lab['power_target']=45
+        settings['fixed']=True
+        with self.assertRaises(ValueError): check(capture)
+        settings['cap']=45
+        self.assertEqual([item],check(capture)['records'])
+        settings['fixed']='yes'
+        with self.assertRaises(ValueError): check(capture)
+        settings['fixed']=False
         lab['photo']='forbidden'
         with self.assertRaises(ValueError): check(capture)
 

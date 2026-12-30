@@ -25,19 +25,21 @@ internal class PoolAutoAim {
     private var moves=0
     private var prior:Double?=null
 
-    fun read(d:Detection,route:LabRoute):AimStep {
+    fun read(d:Detection,route:LabRoute)=read(d,route.angle,d.balls.indexOfFirst { it.number==route.ball })
+
+    fun read(d:Detection,angle:Double,target:Int):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.known.singleOrNull { it.id==0 } ?: return AimStep.Abort
         val change=prior?.let { abs(error(actual,it)) }
         prior=actual
         if (change==null || change>.12) { quiet=0;return AimStep.Wait }
-        val diff=error(route.angle,actual)
+        val diff=error(angle,actual)
         if (abs(diff)<=TOLERANCE) {
             val ghost=d.ui.contact ?: return AimStep.Wait
             if (!resolved((ghost-cue.p).length(),d.table.h) ||
                 abs(error((ghost-cue.p).degrees(),actual))>.25 ||
                 d.ui.cueAngle?.let { abs(error(it,actual))>2.0 }==true ||
-                PoolFocus.direction(d)?.target?.let { d.balls[it].number }!=route.ball) return AimStep.Abort
+                target<0 || PoolFocus.direction(d)?.target!=target) return AimStep.Abort
             return if (++quiet>=3) AimStep.Locked else AimStep.Wait
         }
         quiet=0
