@@ -72,7 +72,7 @@ internal class PowerHistory(val data:JSONObject=JSONObject()) {
     }
 }
 
-internal class PowerGate(private val target:Int) {
+internal class PowerGate(private val target:Int,private val cap:Int?=null) {
     init { require(target in 1..100) }
     private var previous:Detection?=null
     private var lastStamp=0L
@@ -119,7 +119,8 @@ internal class PowerGate(private val target:Int) {
         val scale=minOf(sx,sy)
         val x=((gauge.center-(w-sw*scale)/2)/scale).roundToInt()
         val y=((m.t-(h-sh*scale)/2)/scale).roundToInt()
-        val end=y+(gauge.span*fraction/scale).roundToInt()
+        val requested=(gauge.span*fraction/scale).roundToInt()
+        val end=y+if (cap==null) requested else minOf(requested,(gauge.span*cap/100/scale).toInt())
         if (m.l<=0 || m.r>=d.table.l || m.t<d.table.t || m.b>d.table.b ||
             x !in 1 until sw || y<=0 || end<=y || end>=sh || end>y+m.h/scale) return null
         return PowerPlan(target,sw,sh,w,h,x,y,end,maxOf(600L,bucket*5L),bucket*3L,
@@ -129,17 +130,17 @@ internal class PowerGate(private val target:Int) {
 
 /** User button and gesture callbacks run on the main thread. Camera frames
  * and the SQLite handoff run on the WP worker. No timer can start a shot. */
-internal class PowerPractice(target:Int) {
+internal class PowerPractice(target:Int,private val cap:Int?=null) {
     @Volatile var target=target
         private set
-    private var gate=PowerGate(target)
+    private var gate=PowerGate(target,cap)
     private var waitReason="รอโต๊ะ"
 
     /** Called on the WP worker after the expanded panel has flushed the shot. */
     @Synchronized fun select(percent:Int) {
         check(active==null)
         if (target==percent) return
-        gate=PowerGate(percent)
+        gate=PowerGate(percent,cap)
         target=percent
         ready=null
         lastResult=""
@@ -221,6 +222,7 @@ internal class PowerPractice(target:Int) {
         val read=if (a==null) lastResult else if (a.samples>=2) "%.1f%%".format(a.pct) else ""
         return "$state • เป้า $target% • วัด ${read.ifEmpty { "–" }}"
     }
+    @Synchronized fun currentPlan()=ready?.takeIf { active==null }
     @Synchronized fun available()=ready!=null && active==null
     @Synchronized fun hint()=when {
         active?.movement?.let { it!=0L }==true -> "กำลังตรวจว่าลูกหยุดครบ"

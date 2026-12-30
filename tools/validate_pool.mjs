@@ -19,6 +19,35 @@ function optional(o,names,min,max) {
   for (const key of names.split(' ')) if (Object.hasOwn(o,key)) num(o[key],min,max);
 }
 function point(p) { numbers(p,2,-.12,1.12); }
+function labSettings(s) {
+  fields(s,'mode cap explore limit group spin depth');
+  check(['PLAY','LAB','HYBRID'].includes(s.mode) && ['SOLID','STRIPE','OPEN'].includes(s.group));
+  int(s.cap,20,100); int(s.explore,0,100); int(s.limit,1,100); int(s.depth,1,5);
+  check(typeof s.spin==='boolean');
+}
+function labTrial(t,s) {
+  labSettings(s);
+  fields(t,'id mode model revision hypothesis exploring target pocket angle_target angle_aligned power_target spin_target predicted_pots evaluation');
+  check(typeof t.id==='string' && uuid.test(t.id) && t.mode===s.mode && typeof t.model==='string' && version.test(t.model));
+  check(typeof t.hypothesis==='string' && /^(bank|cut|direct)-(10|[0-9])-(centre|spin)$/.test(t.hypothesis));
+  int(t.revision,0,Number.MAX_SAFE_INTEGER);
+  check(typeof t.exploring==='boolean');
+  int(t.target,1,15); int(t.pocket,0,5); int(t.power_target,1,s.cap);
+  num(t.angle_target,0,360); num(t.angle_aligned,0,360);
+  numbers(t.spin_target,2,-1,1);
+  array(t.predicted_pots,0,16).forEach(n=>int(n,0,15));
+  const e=t.evaluation;
+  fields(e,'status ball_errors_h scratch learn','angle_error_deg power_measured power_error_pct spin_error stop_error_h target_potted speed pull');
+  check(['OK','VISION','CONTROL','INTERRUPTED','NO_ENDPOINT'].includes(e.status));
+  check(e.learn===(e.status==='OK') && typeof e.scratch==='boolean');
+  if (e.learn) num(e.stop_error_h,0,3);
+  if ('target_potted' in e) check(typeof e.target_potted==='boolean');
+  optional(e,'angle_error_deg',0,180); optional(e,'power_measured power_error_pct',0,100);
+  optional(e,'spin_error stop_error_h',0,3); optional(e,'speed',0,10); optional(e,'pull',0,1);
+  array(e.ball_errors_h,0,16).forEach(pair=>{
+    const [id,error]=array(pair,2); int(id,0,15); num(error,0,3);
+  });
+}
 function observed(o) {
   fields(o,'table holes balls confidence','cue_deg aim_deg contact power spin meter pull tray group_left group_right');
   numbers(o.table,4);
@@ -268,7 +297,9 @@ function record(o) {
                             'WAIT_PULL','CALIBRATE','CHECK_POCKETS','CHECK_AIM']);
       array(o.decisions,o.frames.length).forEach((d,i)=>{
         if (d===null) return;
-        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview');
+        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage');
+        if ('lab_stage' in d) check(o.capture_settings?.lab &&
+            ['WAIT','SEARCH','SPIN_OPEN','SPIN_VERIFY','AIM','TRACK','STOP'].includes(d.lab_stage));
         if ('power_action' in d) powerAction(d.power_action,null);
         if ('roll_paths' in d) {
           check(d.state==='TRACK');
@@ -330,7 +361,9 @@ function record(o) {
       int(o.shot_count,0,Number.MAX_SAFE_INTEGER);
       int(o.omitted_shot_details,0,o.shot_count);
       array(o.shot_records,o.shot_count-o.omitted_shot_details).forEach(shot=>{
-        fields(shot,'t_ms id','time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
+        fields(shot,'t_ms id','lab potted time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
+        if ('lab' in shot) labTrial(shot.lab,o.capture_settings?.lab);
+        if ('potted' in shot) array(shot.potted,0,16).forEach(n=>int(n,0,15));
         int(shot.t_ms,0,o.frames.at(-1)?.[0]??0);
         check(typeof shot.id==='string' && uuid.test(shot.id));
         if (shot.forecast && 'motion' in shot.forecast) motion(shot.forecast.motion);
@@ -347,7 +380,8 @@ function record(o) {
         if('point' in r) numbers(r.point,2);
       }
       check(typeof o.report_sampling==='string');
-      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route'].includes(k)));
+      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab'].includes(k)));
+      if ('lab' in o.capture_settings) labSettings(o.capture_settings.lab);
       optional(o.capture_settings,'target_pct',1,100);
       if('live_route' in o.capture_settings)check(typeof o.capture_settings.live_route==='boolean');
     }

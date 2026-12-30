@@ -16,7 +16,7 @@ internal data class Indicators(
     val cueAngle: Double? = null, val aimAngle: Double? = null, val contact: V? = null,
     val power: Double? = null, val spin: V? = null, val meter: Bounds? = null,
     val pull: Double? = null, val guide:WhiteContact? = null,
-    val verifiedPower:Double? = null, val placing:Boolean=false
+    val verifiedPower:Double? = null, val placing:Boolean=false, val spinButton:V?=null
 )
 /** Observed ghost ring and separate game-painted exit directions. Index
  * belongs to this exact frame and is never a ball-number prediction. */
@@ -1620,6 +1620,7 @@ internal object PoolVision {
         val aim=contact?.let { (it-cue.center).degrees().let { a->(a+360)%360 } } ?: coarse?.first
         // Red spin marker inside a measured white circle in the top right UI.
         var spin: V?=null
+        var spinButton:V?=null
         val points=mutableListOf<V>()
         fun pearl(c: Int)=low(c)>103 && high(c)-low(c)<49
         for (j in max(0,b.t-b.h/2) until b.t) for (i in b.r until min(f.w,b.r+b.h*2/5)) {
@@ -1646,9 +1647,11 @@ internal object PoolVision {
             val t=extent(V(0.0,-1.0)); val bottom=extent(V(0.0,1.0))
             val diameter=(l+right+t+bottom)/2.0
             val compact=points.all { (it-center).length()<diameter*.22 }
-            if (compact && minOf(l,right,t,bottom)>0 && diameter in r*2.2..r*9.0 && abs(l+right-t-bottom)<diameter*.25)
+            if (compact && minOf(l,right,t,bottom)>0 && diameter in r*2.2..r*9.0 && abs(l+right-t-bottom)<diameter*.25) {
                 spin=estimateSpin(::extent,diameter)
+                if (spin!=null) spinButton=center+V((right-l)*.5,(bottom-t)*.5)
+            }
         }
-        return controls.copy(cueAngle=cueAngle,aimAngle=aim,contact=contact,spin=spin)
+        return controls.copy(cueAngle=cueAngle,aimAngle=aim,contact=contact,spin=spin,spinButton=spinButton)
     }
 }

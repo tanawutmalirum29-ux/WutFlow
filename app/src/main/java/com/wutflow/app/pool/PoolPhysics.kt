@@ -248,7 +248,7 @@ internal object PoolPhysics {
      * Projection of overlaps prevents repeated impulses on separating pairs. */
     fun play(initial: List<Ball>, shot: Shot, model: Coefficients,
              hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null, white:FirstWhiteContact?=null,
-             previewSpeed:Double?=null, firstContactOnly:Boolean=false): Trace {
+             previewSpeed:Double?=null, firstContactOnly:Boolean=false, expert:PoolExpertModel?=null): Trace {
         require(previewSpeed==null || launch==null && previewSpeed>0 && previewSpeed<=10)
         require(initial.size in 1..16 && initial.map { it.id }.distinct().size == initial.size)
         require(initial.all { it.id in 0..15 && it.p.x in 0.0..2.0 && it.p.y in 0.0..1.0 && it.radius in .014..0.04 })
@@ -257,6 +257,9 @@ internal object PoolPhysics {
         val mouths=PoolMouths.read(holes)?.takeIf { it.recessed }
         val screenRoll=mouths!=null && launch?.drag==null
         val bodies = initial.map { Body(it) }
+        // Lab-only, held-out measurements. Match the expert's rolling
+        // regime, never substitute a rolling fit for launch or slide.
+        val dragFits=if (expert==null) emptySet() else bodies.filter { expert.has(ExpertKind.DRAG,it.start.id) }.toSet()
         val cue = bodies.single { it.start.id == 0 }
         val measured=launch?.speed ?: previewSpeed
         val speed=measured ?: (shot.power * model.speed)
@@ -319,7 +322,10 @@ internal object PoolPhysics {
                     val dv=slip.unit()*min(change,drag*dt)
                     val sliding=v-dv
                     val remaining=dt-slide
-                    val loss=ROLL_DRAG*(1-.16*b.spin.y)
+                    val dragFit=if (remaining>0 && b in dragFits)
+                        requireNotNull(expert).predict(ExpertKind.DRAG,b.start.id,sliding.length(),0.0,model.cushion)
+                        else ROLL_DRAG
+                    val loss=dragFit*(1-.16*b.spin.y)
                     val rollTime=min(remaining,sliding.length()/loss)
                     val next=sliding.unit()*max(0.0,sliding.length()-remaining*loss)
                     b.p+=(v+sliding)*(.5*slide)+(sliding+next)*(.5*rollTime)
@@ -396,7 +402,16 @@ internal object PoolPhysics {
                     }
                     val bank=if (jaw==null && screenRoll && b===cue && shot.spin==V.ZERO && !slowCue && events.size<=1)
                         cueBank(before,n,edge,events,speedAtRelease,(b.p-b.start.p).length(),r,rollingRail) else null
-                    val rebound=if (bank==null) base else base+(bank.velocity-base)*bank.weight
+                    var rebound=if (bank==null) base else base+(bank.velocity-base)*bank.weight
+                    if (expert!=null && jaw==null && rollingRail && shot.spin==V.ZERO &&
+                        (b.rolling-before).length()<1e-6) {
+                        val speed=before.length()
+                        fun component(kind:ExpertKind,axis:V):Double =
+                            if (expert.has(kind,b.start.id)) expert.predict(kind,b.start.id,speed,
+                                -vn/speed,model.cushion)*(if (kind==ExpertKind.NORMAL) -vn else before dot axis)
+                            else rebound dot axis
+                        rebound=n*component(ExpertKind.NORMAL,n)+tangent*component(ExpertKind.TANGENT,tangent)
+                    }
                     // The settled speed already accounts for the loss of
                     // rotational energy. A second cap at the translation
                     // speed would erase follow on an almost immediate bank.

@@ -36,6 +36,7 @@ internal class PoolShotWindow(private val context:Context) {
     fun refresh(ready:Boolean) {
         val b=button ?: return
         val tint=when {
+            b.text=="■" -> 0xFFFF736C.toInt()
             !PoolPowerAccess.connected -> OverlayPanelViews.ACCENT
             ready -> 0xFF70F2B1.toInt()
             else -> Color.WHITE
@@ -53,8 +54,14 @@ internal class PoolShotWindow(private val context:Context) {
         return Rect(p[0],p[1],p[0]+view.width,p[1]+view.height)
     }
 
+    fun obstacles(strip:View):Pair<Rect,Rect>? {
+        val b=button ?: return null
+        if (!b.isAttachedToWindow || !strip.isAttachedToWindow || !b.isLaidOut || !strip.isLaidOut) return null
+        return box(b) to box(strip)
+    }
+
     @SuppressLint("RtlHardcoded","ClickableViewAccessibility")
-    fun attach(width:Int,height:Int,strip:View,click:(Rect,Rect)->Unit) {
+    fun attach(width:Int,height:Int,strip:View,emergency:(()->Unit)?=null,click:(Rect,Rect)->Unit) {
         detach()
         val bounds=OverlayBounds(width,height,size,size)
         val key="shot-"+bounds.orientationKey
@@ -68,8 +75,8 @@ internal class PoolShotWindow(private val context:Context) {
             y=start.y
         }
         val b=Button(context).apply {
-            text="W"
-            contentDescription=context.getString(com.wutflow.app.R.string.pool_shot_button)
+            text=if (emergency==null) "W" else "■"
+            contentDescription=if (emergency!=null) "หยุดฉุกเฉิน WP" else context.getString(com.wutflow.app.R.string.pool_shot_button)
             isAllCaps=false
             setTypeface(Typeface.DEFAULT,Typeface.BOLD)
             textSize=23f
@@ -81,7 +88,8 @@ internal class PoolShotWindow(private val context:Context) {
             stateListAnimator=null
             background=circle
             setOnClickListener {
-                if (it===button && it.isAttachedToWindow && strip.isAttachedToWindow) click(box(it),box(strip))
+                if (emergency!=null) emergency()
+                else if (it===button && it.isAttachedToWindow && strip.isAttachedToWindow) click(box(it),box(strip))
             }
         }
         val touch=ShotTouch(ViewConfiguration.get(context).scaledTouchSlop)
@@ -103,6 +111,10 @@ internal class PoolShotWindow(private val context:Context) {
         }
         b.setOnTouchListener { view,event ->
             if (button!==view) return@setOnTouchListener true
+            if (emergency!=null) {
+                if (event.actionMasked==MotionEvent.ACTION_DOWN) emergency()
+                return@setOnTouchListener true
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     originX=lp.x
