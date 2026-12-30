@@ -1,5 +1,5 @@
 {
-  "action_scope": "Black bean recognized read-only; existing tomato ripe label; corrected T field7 geometry from two real screenshots; APK required for T four-cell support and direct bean screen proposals.",
+  "action_scope": "Black bean is recognized read-only (non-ripe action state); existing mature tomato ripe label only, no change to actions or app code. Geometry/coordinates preserved.",
   "added_review_vectors": {
     "crop.black_bean": 60,
     "crop.tomato": 32
@@ -7,6 +7,7 @@
   "all_candidate_negative_accepts": 0,
   "base_ai_version": "1.7.11",
   "candidate_ai_version": "1.7.12",
+  "compatibility": "AI-only update preserves existing signed layout geometry for APK0.13.0 and older supported apps; T geometry and faster full-screen bean proposal deferred with the APK. Direct crop recognition validated; bean generic full-screen proposals remain limited.",
   "heldout_metrics": {
     "crop.black_bean": {
       "after_pass": 97,
@@ -34,14 +35,6 @@
     "crop.tomato": [
       4396
     ]
-  },
-  "layout_field07": {
-    "h": 0.57,
-    "method": "full empty field widths & relative fixed sugar-mill; two views x/y agreement .02, width .03; uncertainty about .04 units",
-    "views": 2,
-    "w": 1.14,
-    "x": 4.3,
-    "y": 3.48
   },
   "limits": "Different real held-out screenshots from same farm, not independent farms; tested full/near-full crop classifier with native and app-like sizes, not screen proposals or live app gesture. The farthest bean view was needed in training, not independent farthest-zoom validation.",
   "negative_false_accepts_new": 0,
