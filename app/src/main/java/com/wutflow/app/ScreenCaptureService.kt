@@ -604,9 +604,17 @@ class ScreenCaptureService : Service() {
             main.removeCallbacks(wgTimeout)
             val owner=wgOwner
             if(owner==null || owner!==FloatingOverlayService.wgRuntime()){frame.recycle();fail("WG หยุดแล้ว")}
-            else if(owner.record && !resumeMovie())frame.recycle()
-            else owner.receive(frame,lastLiveStamp/1_000_000,sourceWidth,sourceHeight,wgCaptureEpoch) {
-                if(!cancelled && !destroyed && owner===wgOwner)main.postDelayed(wgFrame,300)
+            else {
+                // Starting the H.264 encoder may take longer than a captured frame's validity.
+                // Do not submit the pre-encoder frame; start the recorder once and acquire a fresh one.
+                val firstMovie=owner.record && recording==null
+                if(owner.record && !resumeMovie())frame.recycle()
+                else if(firstMovie){
+                    frame.recycle();owner.recordingWarmup()
+                    if(!cancelled && !destroyed && owner===wgOwner)main.postDelayed(wgFrame,300)
+                }else owner.receive(frame,lastLiveStamp/1_000_000,sourceWidth,sourceHeight,wgCaptureEpoch) {
+                    if(!cancelled && !destroyed && owner===wgOwner)main.postDelayed(wgFrame,300)
+                }
             }
             return
         }
