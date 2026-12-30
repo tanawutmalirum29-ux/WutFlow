@@ -6,6 +6,7 @@
     <string name="live_overlay_error">เปิด W ไม่สำเร็จ กรุณาตรวจสิทธิ์หน้าต่างลอย</string>
     <string name="live_overlay_instructions">เปิดหน้าที่ต้องการสอน แล้วกด สอน AI สด ในแผง W</string>
     <string name="pool_power_access">WutFlow • WP ฝึกแรง</string>
-    <string name="pool_power_access_description">ตรวจชื่อและขอบหน้าต่าง 8 Ball Pool เพื่อดึงแถบแรงแนวตั้งแล้วปล่อยครั้งเดียวเมื่อคุณกดดึงในโหมดฝึกแรง คุณเล็งและเลือกแรงเอง บริการนี้ไม่อ่านข้อความในเกม</string>
+    <string name="pool_power_access_description">ตรวจชื่อและขอบหน้าต่าง 8 Ball Pool เพื่อดึงแถบแรงแนวตั้งแล้วปล่อยครั้งเดียวเมื่อคุณแตะ W ระหว่างบันทึก คุณเล็งและเลือกแรงเอง บริการนี้ไม่อ่านข้อความในเกม</string>
+    <string name="pool_shot_button">W ยิงหนึ่งครั้ง • ลากเพื่อย้าย</string>
     <string name="pool_target_pct">แรงเป้าหมาย %1$d%%</string>
 </resources>

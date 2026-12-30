@@ -157,4 +157,39 @@ class PoolPowerTest {
         feed(240,.45,.64)
         assertEquals(1.0,first.getDouble("post_speed"),.00001)
     }
+
+    @Test fun tapFiresOnceWhileDragReturnCancellationAndStrayUpNeverFire() {
+        val touch=ShotTouch(8)
+        assertFalse(touch.up())
+        touch.down(90f,20f)
+        touch.move(93f,24f)
+        assertTrue(touch.up())
+        assertFalse(touch.up())
+        touch.down(90f,20f)
+        touch.move(96f,26f)
+        assertTrue(touch.dragging)
+        touch.move(90f,20f)
+        assertFalse(touch.up())
+        touch.down(90f,20f)
+        touch.cancel()
+        touch.move(90f,22f)
+        assertFalse(touch.up())
+    }
+
+    @Test fun changingPowerOnPauseKeepsSessionButNeedsFreshFrames() {
+        val s=arm()
+        s.interrupt(null,::base)
+        s.select(75)
+        assertFalse(s.available())
+        assertNull(s.begin(1250))
+        s.sample(1260,null)
+        assertTrue(s.hint().contains("แถบแรง"))
+        s.sample(1340,null,true)
+        assertTrue(s.hint().contains("ลูกหยุด"))
+        repeat(4) { s.sample(1420L+80*it) }
+        assertTrue(s.label().startsWith("พร้อม"))
+        assertTrue(s.label().contains("เป้า 75%"))
+        assertEquals(75,s.begin(1700)?.target)
+        assertNull(s.begin(1701))
+    }
 }
