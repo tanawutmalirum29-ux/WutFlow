@@ -1,6 +1,12 @@
 package com.wutflow.app.pool
 
 import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
+import android.os.SystemClock
+import android.provider.Settings
+import android.widget.SeekBar
+import android.widget.Toast
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -13,6 +19,8 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.ProgressBar
+import androidx.core.content.edit
+import com.wutflow.app.R
 import com.wutflow.app.BuildConfig
 import com.wutflow.app.GameSession
 import com.wutflow.app.OverlayPanelViews
@@ -24,6 +32,7 @@ internal class PoolObserver(
     private val context:Context,
     private val store: PoolStore,
     val share:Boolean,
+    val practice:PowerPractice?=null,
     private val update: (Detection?,String)->Unit
 ) {
     private val main=Handler(Looper.getMainLooper())
@@ -36,9 +45,18 @@ internal class PoolObserver(
     private var tracker: PoolTracker?=null
     private var clips=if (share) PoolScreenClip(context,store) else null
     private var history:PullHistory?=null
+    private var powerHistory:PowerHistory?=null
+    private fun untracked(plan:PowerPlan)=PoolData.base(BuildConfig.VERSION_NAME,store.model(),
+        "observation",plan.frameW,plan.frameH,System.currentTimeMillis())
+    private fun interrupt() {
+        val item=tracker?.finish(true)
+        practice?.interrupt(item,::untracked)?.let(::save)
+        item?.let(::save)
+    }
     private var lastStroke=""
     private fun save(record:JSONObject) {
         store.saveObserved(record,share)
+        if (record.has("power_action")) powerHistory=store.powerHistory()
         if (share) PoolUploadJob.schedule(context)
         record.optJSONObject("stroke")?.let {
             history=store.pulls()
@@ -57,10 +75,15 @@ internal class PoolObserver(
     private var unreadable=0L
     private var partial=0L
 
-    fun receive(frame: Bitmap,stamp: Long,blank:Boolean=false,next: (Long)->Unit) {
+    fun receive(frame: Bitmap,stamp: Long,blank:Boolean=false,screenW:Int=frame.width,screenH:Int=frame.height,next: (Long)->Unit) {
         // Already handed-off samples must drain before the close task.
         if (closed) { frame.recycle(); return }
         val capturedAt=System.currentTimeMillis()
+        // ImageReader timestamps can use monotonic or elapsed time. Never
+        // disguise a queued old frame as a freshly observed control.
+        val elapsed=SystemClock.elapsedRealtime()
+        val age=minOf(kotlin.math.abs(elapsed-stamp),kotlin.math.abs(System.nanoTime()/1_000_000-stamp))
+        val capturedTick=elapsed-age
         val epoch=generation
         val visible=guide.recent
         GameSession.poolWorker.execute {
@@ -90,7 +113,13 @@ internal class PoolObserver(
                 val drawing=routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving)
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
-                clips?.append(image,stamp,wall,d,evidence,tracker?.decision(us,item,focus))
+                val decision=if (clips!=null) tracker?.decision(us,item,focus) else null
+                practice?.let { session ->
+                    val stats=powerHistory ?: store.powerHistory().also { powerHistory=it }
+                    session.frame(d,t.gauge.takeIf { d!=null },t.confirmed!=null,t.moving,stamp,capturedTick,
+                        w,h,screenW,screenH,stats,decision,item,::untracked)?.let(::save)
+                }
+                clips?.append(image,stamp,wall,d,evidence,decision)
                 val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,drawing) }
                 captured++
                 if (evidence.issue==FrameIssue.OVERLAY) overlayFrames++
@@ -147,7 +176,7 @@ internal class PoolObserver(
         images.pause()
         GameSession.poolWorker.execute {
             routes.reset()
-            runCatching { tracker?.finish(true)?.let(::save) }
+            runCatching { interrupt() }
             tracker=null
             runCatching { clips?.close() }.onFailure {
                 runCatching { store.transfer("ปิดคลิปไม่สำเร็จ • ตรวจพื้นที่ว่างและตัวเข้ารหัส",-1) }
@@ -162,7 +191,7 @@ internal class PoolObserver(
         images.reset()
         GameSession.poolWorker.execute {
             routes.reset()
-            runCatching { tracker?.finish(true)?.let(::save) }
+            runCatching { interrupt() }
             runCatching { clips?.close() }.onFailure {
                 runCatching { store.transfer("บันทึกคลิปไม่สำเร็จ • ตรวจพื้นที่ว่างและตัวเข้ารหัส",-1) }
             }
@@ -230,13 +259,15 @@ internal class PoolPanel(
     private val context: Context,private val ui: OverlayPanelViews,
     private val redraw: ()->Unit,private val requestCapture: ()->Unit
 ) {
-    private enum class Page { HOME, CONSENT, PRACTICE, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, SEND, MODEL }
+    private enum class Page { HOME, CONSENT, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, SEND, MODEL }
     private val main=Handler(Looper.getMainLooper())
     private val prefs=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
     private val store=PoolStore(context)
     private val power=context.getSystemService(PowerManager::class.java)
     private var page=Page.HOME
     private var sharePractice=false
+    private var targetPct=prefs.getInt("target-pct",50).coerceIn(1,100)
+    private var fire:TextView?=null
     private var monitor:TextView?=null
     private var mini:FocusMini?=null
     private var reviewing:FocusFrame?=null
@@ -282,6 +313,7 @@ internal class PoolPanel(
     }
     private fun stripText():String {
         val tag=shortUpload ?: return compact
+        if (observer?.practice!=null) return "$compact • $tag"
         // Preserve the shot information on the single-line monitor.
         return (if (observer?.share==true) "● " else "")+tag+" • "+compact.substringAfter(" • ",compact)
     }
@@ -308,6 +340,28 @@ internal class PoolPanel(
         monitor=label
         watchUpload()
         label.text=stripText()
+        val owner=observer
+        if (owner?.practice!=null) {
+            val panel=LinearLayout(context)
+            panel.addView(label,LinearLayout.LayoutParams(0,-1,1f))
+            val trigger=ui.button("ดึง 1 ครั้ง",OverlayPanelViews.ACCENT) {
+                val pos=IntArray(2)
+                panel.getLocationOnScreen(pos)
+                val box=Rect(pos[0],pos[1],pos[0]+panel.width,pos[1]+panel.height)
+                if (!PoolPowerAccess.trigger(owner,box)) {
+                    Toast.makeText(context,"รอภาพแถบแรงใหม่ • เปิดเกมเต็มจอและตรวจสิทธิ์ WP",Toast.LENGTH_SHORT).show()
+                }
+                fire?.isEnabled=false
+            }.apply {
+                contentDescription="ดึงและปล่อยครั้งเดียว ${owner.practice.target}%"
+                isEnabled=false
+                isSingleLine=true
+                textSize=12f
+            }
+            fire=trigger
+            panel.addView(trigger,LinearLayout.LayoutParams((76*context.resources.displayMetrics.density).toInt(),-1))
+            return panel
+        }
         if (!prefs.getBoolean("focus-mini",true)) return label
         // Keep the existing input and drag target across the whole strip.
         val dp=context.resources.displayMetrics.density
@@ -324,7 +378,7 @@ internal class PoolPanel(
     }
     private var training=false
     private var iteration=0
-    private var status="พร้อมฝึก • ไม่แตะเกม"
+    private var status="พร้อม • เลือกโหมด WP"
     private var statusLabel: TextView?=null
     private var closed=false
     private var detection: Detection?=null
@@ -367,6 +421,7 @@ internal class PoolPanel(
         confirmReady=false
         background({
             val r=store.progress().report().put("meter",store.pulls().summary())
+            r.put("power_stats",store.powerHistory().summary()).put("last_power",store.lastPower())
             store.comparison()?.let { r.put("comparison",it) }
             store.screenResult()?.let { r.put("screen_result",it) }
             val counts=store.delivery()
@@ -472,7 +527,7 @@ internal class PoolPanel(
             main.postDelayed(runNext,if (warm) 4800L else 950L)
         }
     }
-    private fun observe(share:Boolean=false) {
+    private fun observe(share:Boolean=false,practice:PowerPractice?=null) {
         if (observer!=null) {
             endObservation("หยุดสังเกตแล้ว")
             ScreenCaptureService.stopSession(context)
@@ -485,7 +540,7 @@ internal class PoolPanel(
         lastIssue=""
         val mode=if (share) "● ส่งทั้งจอ" else "ในเครื่อง"
         compact="$mode • รอโต๊ะ"
-        observer=PoolObserver(context.applicationContext,store,share) { d,text ->
+        observer=PoolObserver(context.applicationContext,store,share,practice) { d,text ->
             if (d!=null) {
                 detection=d
                 origin="ภาพหน้าจอล่าสุด"
@@ -500,7 +555,9 @@ internal class PoolPanel(
             val sample=observer?.images?.current
             mini?.update(sample)
             val route=sample?.guide?.takeIf { prefs.getBoolean("live-route",true) }
+            fire?.isEnabled=practice?.available()==true && PoolPowerAccess.connected
             val line=when {
+                practice!=null -> (if (share) "● " else "")+practice.label()
                 text.startsWith("แสดงวิถีบนจอไม่ได้") -> "WP • แสดงวิถีไม่ได้"
                 route==null -> "$mode • $counts$pull"
                 route.hasMotion -> "$mode • เขียวคือที่วัดได้"
@@ -524,6 +581,7 @@ internal class PoolPanel(
     fun detach() {
         statusLabel=null
         monitor=null
+        fire=null
         mini?.update(null)
         mini=null
         transferLabel=null
@@ -617,8 +675,56 @@ internal class PoolPanel(
                     action("ฝึกและส่งทุกครั้ง") { start(true) }
                     note("ส่งทุกครั้ง • ส่งผลจำลองทุกบท รวมรอบผิด ไป Cloudflare R2 ส่วนตัวจนหยุดฝึก")
                 }
+                action("ฝึกแรงบนจอ • เล็งเอง",!training) { show(Page.POWER) }
                 action("วิเคราะห์ฟิสิกส์") { show(Page.PHYSICS) }
                 action("เส้นทางจำลอง") { show(Page.PATHS) }
+            }
+            Page.POWER -> {
+                val target=ui.note(context.getString(R.string.pool_target_pct,targetPct),true)
+                add(target)
+                val slider=SeekBar(context).apply {
+                    min=1
+                    max=100
+                    progress=targetPct
+                    contentDescription="เลือกแรง 1 ถึง 100 เปอร์เซ็นต์"
+                    setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(bar:SeekBar,value:Int,user:Boolean) {
+                            targetPct=value
+                            target.text=context.getString(R.string.pool_target_pct,value)
+                        }
+                        override fun onStartTrackingTouch(bar:SeekBar) = Unit
+                        override fun onStopTrackingTouch(bar:SeekBar) = Unit
+                    })
+                }
+                add(LinearLayout(context).apply {
+                    for (pct in listOf(25,50,75,100)) addView(ui.button("$pct%",OverlayPanelViews.SURFACE) {
+                        slider.progress=pct
+                    },LinearLayout.LayoutParams(0,-2,1f))
+                })
+                add(LinearLayout(context).apply {
+                    addView(ui.button("−1",OverlayPanelViews.SURFACE) { slider.progress-- },LinearLayout.LayoutParams(0,-2,1f))
+                    addView(slider,LinearLayout.LayoutParams(0,-1,3f))
+                    addView(ui.button("+1",OverlayPanelViews.SURFACE) { slider.progress++ },LinearLayout.LayoutParams(0,-2,1f))
+                })
+                note("ใช้ในสนามฝึกที่อนุญาตเท่านั้น • ย่อแผง เล็งเอง รอคำว่าพร้อม แล้วแตะ ดึง 1 ครั้ง เพื่อให้ WP ลากแถบซ้ายลงและปล่อย รอลูกหยุดก่อนเปิดแผง")
+                fun begin(share:Boolean) {
+                    if (!PoolPowerAccess.connected) {
+                        message("เปิดบริการ WutFlow • WP ฝึกแรง แล้วกลับเข้าเกม")
+                        return
+                    }
+                    prefs.edit { putInt("target-pct",targetPct) }
+                    observe(share,PowerPractice(targetPct))
+                }
+                if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ • WP ฝึกแรง") {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure {
+                        message("เปิดการช่วยเหลือพิเศษในตั้งค่า Android แล้วเลือก WP ฝึกแรง")
+                    }
+                }
+                action("ฝึกแรงในเครื่อง",accent=true) { begin(false) }
+                note("ตัวเลือกส่งจะบันทึกทั้งจอ รวมการแจ้งเตือน พร้อมคลิปและตัวเลขทุกช่วง ส่งไป Cloudflare R2 ส่วนตัวของผู้พัฒนาจนหยุด • ไม่มีเสียง")
+                action("ฝึกแรงและส่งทั้งหมด") { begin(true) }
+                note("แรงที่วัดมาจากแถบสี • – คือยังอ่านไม่ได้ ทำซ้ำแรงเดิมอย่างน้อย 5 ครั้งก่อนและ 5 ครั้งหลังปรับ ดูผลในสถิติการเรียนรู้")
             }
             Page.RESULTS -> {
                 action("ผลตรวจจับล่าสุด") { show(Page.DETECTION) }
@@ -643,7 +749,7 @@ internal class PoolPanel(
                     val u=d.ui
                     note("คะแนนต่ำสุด ${(d.confidence*100).toInt()}% • ? ยังระบุไม่ได้\n"+
                         d.balls.joinToString("  ") { "${it.number ?: "?"} ${(it.confidence*100).toInt()}%" })
-                    note("ดึงไม้ซ้าย ${u.pull?.let { "${(it*100).toInt()}%" } ?: "รอจุดพักและปลายไม้"} • แรงจากมาตรวัด ${u.power?.rounded() ?: "–"}\n"+
+                    note("ดึงไม้ซ้าย ${u.pull?.let { "${(it*100).toInt()}%" } ?: "รอจุดพักและปลายไม้"} • แรงจากมาตรวัด ${u.power?.let { "%.1f%%".format(it*100) } ?: "–"}\n"+
                         "คิว ${u.cueAngle ?: "–"}° • เล็ง ${u.aimAngle ?: "–"}°\nวงสัมผัส ${u.contact?.xy() ?: "–"} • สปิน ${u.spin?.vector() ?: "–"}")
                     note("ระยะดึงเทียบช่วงไม้ที่เห็น ผลการวิ่งเป็นเท่าความสูงโต๊ะ ความเร็วเป็นความสูงโต๊ะต่อวินาที")
                 }
@@ -668,6 +774,8 @@ internal class PoolPanel(
                     "ทดลอง ${report.optInt("total",0)} • ผ่านเกณฑ์ใหม่ ${report.optInt("usable",0)} • ทบทวน ${report.optInt("failed",0)}")
                 note(report.optString("screen_result","คำทายจากจอจริง • รอสอบเทียบไม้ซ้ายและแนวเล็ง"))
                 note(report.optString("meter","กำลังอ่านสถิติไม้ซ้าย"))
+                note("ฝึกแรงบนจอ • หน่วยระยะเป็นความสูงโต๊ะ ความเร็วต่อวินาที\n"+
+                    report.optString("last_power","ยังไม่มีช็อต")+"\n"+report.optString("power_stats",""))
                 fun metric(key: String)=report.opt(key)?.toString() ?: "ยังไม่มีข้อมูล"
                 note("ตรวจลูก ${metric("detection_accuracy")}\nคลาดเคลื่อนเฉลี่ย\n"+
                     "มุม ${metric("angle_deg")}° • แรง ${metric("power")}\nสะท้อน ${metric("rail_deg")}° • ตำแหน่ง ${metric("final")}")

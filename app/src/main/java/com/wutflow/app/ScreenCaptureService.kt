@@ -585,7 +585,7 @@ class ScreenCaptureService : Service() {
                     poolDue=android.os.SystemClock.uptimeMillis()+if (warm) 150L else 64L
                     if (poolPending<3) main.postAtTime(poolFrame,poolDue)
                 }
-                observer.receive(frame,stamp,blank) { delay ->
+                observer.receive(frame,stamp,blank,sourceWidth,sourceHeight) { delay ->
                     if (!cancelled && !destroyed && observer===poolObserver) {
                         if (delay<0) fail(observer.failure ?: "บันทึกภาพ WP ไม่สำเร็จ")
                         else if (observer.share) {

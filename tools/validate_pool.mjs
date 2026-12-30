@@ -124,6 +124,46 @@ function focus(f,frame,decision) {
   if ('touch' in f) point(f.touch);
 }
 
+// The gesture is a command. Only a separately observed plateau can
+// carry a bar measurement. Neither type can promote a replay to training.
+function powerAction(a,shot) {
+  fields(a,'id target_pct screen start_px end_px drag_px span_px drag_ms hold_ms frame_ms bucket_ms adjusted aim_deg'+
+    (shot?' samples status':''),'expected_ball expected_touch'+
+    (shot?' elapsed_ms tip_px measured_pct error_pct touch_error':''));
+  check(typeof a.id==='string' && uuid.test(a.id));
+  int(a.target_pct,1,100);
+  array(a.screen,2).forEach(n=>int(n,1,32768));
+  check(a.screen[0]>a.screen[1]);
+  for (const p of [a.start_px,a.end_px]) array(p,2).forEach((v,i)=>int(v,1,a.screen[i]-1));
+  int(a.drag_px,1,a.screen[1]);
+  check(a.start_px[0]===a.end_px[0] && a.end_px[1]-a.start_px[1]===a.drag_px);
+  num(a.span_px,1,a.screen[1]);
+  int(a.frame_ms,10,200);
+  check(a.bucket_ms===[60,100,150,200].find(x=>a.frame_ms<=x));
+  check(a.drag_ms===Math.max(600,a.bucket_ms*5) && a.hold_ms===a.bucket_ms*3);
+  num(a.aim_deg,0,360);
+  check(typeof a.adjusted==='boolean');
+  if ('expected_touch' in a) point(a.expected_touch);
+  if ('expected_ball' in a) { int(a.expected_ball,1,15); check('expected_touch' in a); }
+  if (!shot) return;
+  int(a.samples,0,10000);
+  check(['MEASURED','CANCELLED','MISSED','INTERRUPTED','UNREADABLE'].includes(a.status));
+  if ('elapsed_ms' in a) int(a.elapsed_ms,1,Number.MAX_SAFE_INTEGER);
+  optional(a,'tip_px',0,a.screen[1]);
+  if ('touch_error' in a) {
+    check(shot.failed_cases==='none' && shot.impact && shot.impact.ball===a.expected_ball);
+    num(a.touch_error,0,3);
+  }
+  const measured=a.status==='MEASURED';
+  check(measured===('measured_pct' in a) && measured===('error_pct' in a));
+  if (measured) {
+    check(a.samples>=2 && 'tip_px' in a && 'elapsed_ms' in a && shot.actual_results && shot.stroke);
+    num(a.measured_pct,0,100);
+    num(a.error_pct,-100,100);
+    check(Math.abs(a.measured_pct-a.target_pct-a.error_pct)<.00002);
+  }
+}
+
 function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
@@ -165,7 +205,8 @@ function record(o) {
                             'WAIT_PULL','CALIBRATE','CHECK_POCKETS','CHECK_AIM']);
       array(o.decisions,o.frames.length).forEach((d,i)=>{
         if (d===null) return;
-        fields(d,'state scan_us stable tracks','shot_id plan focus');
+        fields(d,'state scan_us stable tracks','shot_id plan focus power_action');
+        if ('power_action' in d) powerAction(d.power_action,null);
         check(states.has(d.state));
         int(d.scan_us,0,Number.MAX_SAFE_INTEGER);
         int(d.stable,0,2147483647);
@@ -189,7 +230,21 @@ function record(o) {
       if (d!==null) observed(d);
     }
   } else if (o.source==='observation') {
-    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts');
+    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts power_action impact');
+    if ('power_action' in o) powerAction(o.power_action,o);
+    if ('impact' in o) {
+      const h=o.impact;
+      fields(h,'ms ball point','post_ms post_speed');
+      int(h.ms,0,60000); int(h.ball,1,15); point(h.point);
+      check(o.observed_contacts?.some(e=>e[0]===h.ms && e[1]===0 && e[2]===0 && e[3]===h.ball));
+      check(('post_ms' in h)===('post_speed' in h));
+      if ('post_ms' in h) {
+        const [a,b]=array(h.post_ms,2);
+        int(a,h.ms+1,h.ms+200); int(b,a+1,a+200);
+        num(h.post_speed,0,10);
+        check([a,b].every(ms=>o.trajectories.some(p=>p[0]===ms && p[1]===h.ball)));
+      }
+    }
     if (Object.hasOwn(o,'stroke')) {
       const s=o.stroke;
       fields(s,'pull samples','speed travel cue_continuous drag');
