@@ -24,6 +24,8 @@ fun main(args:Array<String>) {
         val frames=clip.getJSONArray("frames")
         val history=PullHistory()
         val tracker=PoolTracker(clip.getString("app_version"),parseModel(clip.getJSONObject("model_versions"))) { history }
+        val stages=LongArray(5)
+        tracker.profileStages(stages)
         val rows=JSONArray()
         val shots=JSONArray()
         for (i in 0 until frames.length()) {
@@ -34,11 +36,19 @@ fun main(args:Array<String>) {
             val f=Pixels(w,h,pixels)
             val ms=frames.getJSONArray(i).getLong(0)
             val wall=clip.getLong("time_ms")+ms
+            stages.fill(0)
             val begin=System.nanoTime()
             val shot=tracker.feed(f,ms,wall)
             val elapsed=System.nanoTime()-begin
+            val profile=JSONArray()
+            var prior=begin
+            for (stamp in stages) {
+                profile.put(if (stamp==0L) JSONObject.NULL else stamp-prior)
+                if (stamp!=0L) prior=stamp
+            }
+            profile.put(if (stages.last()==0L) JSONObject.NULL else begin+elapsed-prior)
             rows.put(JSONArray().put(ms).put(tracker.latest?.let { PoolData.detection(it,w,h) } ?: JSONObject.NULL)
-                .put(tracker.audit.issue.name).put(elapsed).put(tracker.moving))
+                .put(tracker.audit.issue.name).put(elapsed).put(tracker.moving).put(profile))
             if (shot!=null) {
                 shots.put(shot)
                 shot.optJSONObject("stroke")?.takeIf { it.optBoolean("cue_continuous") }?.let(history::accept)

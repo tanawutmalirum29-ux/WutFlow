@@ -191,9 +191,42 @@ internal object PoolVision {
         return point
     }
 
+    // The end-of-round dialog animates from a tiny panel over live felt.
+    // Look for paired warm/green controls beneath the same broad dark field,
+    // at multiple sizes. A single green object or a dark pocket is insufficient.
+    private fun resultPanel(f:Pixels):Boolean {
+        val mid=f.w/2
+        var span=max(8,f.h/70)
+        while (span<min(mid/2,f.h/2)) {
+            val step=max(1,span/7)
+            for (y in max(f.h/3,span*5/4)..f.h*5/6 step step) {
+                if (!dark(f[mid,y-span/2])) continue
+                var buttons=0
+                var background=0
+                for (k in 0 until 12) {
+                    val dx=span*(k+3)/9
+                    val a=f[mid-dx,y]
+                    val b=f[mid+dx,y]
+                    if (red(a)>150 && red(a)>blue(a)+85 && green(a)>blue(a)+25 &&
+                        green(b)>105 && green(b)>max(red(b),blue(b))+50) buttons++
+                    for (j in 2..4) {
+                        val top=y-span*j/4
+                        if (dark(f[mid-dx,top]) && dark(f[mid+dx,top])) background++
+                    }
+                }
+                if (buttons>=6 && background>=24) return true
+            }
+            span+=max(1,span/4)
+        }
+        return false
+    }
+
     fun detect(f:Pixels):Detection?=detect(f,FrameAudit())
     // One workspace per capture session. No shared pixels or cross-game state.
     class Scratch {
+        // Offline replay opts in. Android pays no timer cost by default.
+        var profile:LongArray?=null
+        fun mark(stage:Int) { profile?.let { it[stage]=System.nanoTime() } }
         private var distances=IntArray(0)
         var foreground=IntArray(0)
             private set
@@ -207,6 +240,7 @@ internal object PoolVision {
     }
     fun detect(f: Pixels,audit:FrameAudit,scratch:Scratch=Scratch()): Detection? {
         if (f.w<200 || f.h<100 || f.w>4096 || f.h>4096) return audit.reject(FrameIssue.SIZE)
+        if (resultPanel(f)) return audit.reject(FrameIssue.OVERLAY)
         val hist = IntArray(4096)
         var most = 0
         var cloth = 0
@@ -266,6 +300,7 @@ internal object PoolVision {
         val h = box.h
         audit.box=box
         if (h<95 || box.w.toDouble()/h !in 1.76..2.24 || box.w < f.w*.44) return audit.reject(FrameIssue.SHAPE)
+        scratch.mark(0)
         val holes=mutableListOf<V>()
         for ((row,y) in listOf(box.t,box.b).withIndex()) {
             for ((column,x) in listOf(box.l,(box.l+box.r)/2,box.r).withIndex()) {
@@ -278,6 +313,7 @@ internal object PoolVision {
             }
         }
         if (holes.size<4) return audit.reject(FrameIssue.POCKETS)
+        scratch.mark(1)
         // Chamfer distance peaks retain individual centres when balls touch.
         val w = box.w
         val dist = scratch.clear(w*h)
@@ -327,6 +363,7 @@ internal object PoolVision {
             }
         }
         audit.candidates=candidates.size
+        scratch.mark(2)
         val balls = mutableListOf<Reading>()
         val glossy=blueTable && h>=190 && seam!=outer
         val disk=if (glossy) DiskEdge(f.w,h) else null
@@ -359,11 +396,17 @@ internal object PoolVision {
             // Sample inside the ball, excluding the dark shadow on glossy cloth.
             val sampleRadius=when {
                 h<190 -> min(radius,h*.023)
+                // Compression splits the blue stripe into several small
+                // distance peaks. Only restore the measured radius when the
+                // physical rim has independent blue and white disk support.
+                glossy && radius<h*.023 && rim>=14 && x>=h*.03 && y>=h*.03 && x<f.w-h*.03 && y<f.h-h*.03 &&
+                    blueStripe(f,x,y,h) -> h*.0295
                 glossy -> min(radius,h*.0295)
                 blueTable -> min(radius,h*.031)
                 else -> radius
             }
             val colour=classify(f,x,y,sampleRadius,p,h,rim,glossy) ?: continue
+            if (glossy && (colour.number==null || colour.number==0) && caption(f,x,y,h)) continue
             val reading=if (h<190) colour.copy(radius=(radius/h).coerceIn(.014,.04)) else colour
             if (reading.number==0 && radius/h<.0215) balls+=reading.copy(number=null,confidence=.35)
             else balls+=reading
@@ -386,8 +429,9 @@ internal object PoolVision {
                 b.copy(number=null,confidence=.35) else b
         }
         val cue=unique.singleOrNull { it.number==0 }
+        scratch.mark(3)
         val surround=if (blueTable) PoolSurround.read(f,box) else PoolSurround()
-        return Detection(box,holes,unique,indicators(f,box,cue),surround).also(audit::observed)
+        return Detection(box,holes,unique,indicators(f,box,cue),surround).also(audit::observed).also { scratch.mark(4) }
     }
 
     private val rimDirections=List(32) { V.direction(it*11.25) }
@@ -465,10 +509,53 @@ internal object PoolVision {
         return disks
     }
 
+    private fun blueStripe(f:Pixels,x:Int,y:Int,h:Int):Boolean {
+        var blueVotes=0
+        var light=0
+        for (v in rimDirections) {
+            val i=x+(v.x*h*.023).roundToInt()
+            val j=y+(v.y*h*.023).roundToInt()
+            if (i !in 0 until f.w || j !in 0 until f.h) return false
+            val c=f[i,j]
+            if (white(c)) light++
+            if (!blueCloth(c) && blue(c)>red(c)+65 && blue(c)>green(c)+38) blueVotes++
+        }
+        return blueVotes>=12 && light>=4 && blueVotes+light>=24
+    }
+
+    // Text over the cloth can contain several white disk-like peaks.
+    // Check for broad neutral strokes beyond the disk on the same line.
+    private fun caption(f:Pixels,x:Int,y:Int,h:Int):Boolean {
+        val step=max(1,h/190)
+        fun ink(dx:Int,dy:Int):Boolean {
+            val u=x+step*dx
+            val v=y+step*dy
+            if (u !in 0 until f.w || v !in 0 until f.h) return false
+            val c=f[u,v]
+            return low(c)>118 && high(c)-low(c)<46
+        }
+        var centre=0
+        for (i in -6..6) for (j in -5..5) if (ink(i,j)) centre++
+        if (centre<42) return false
+        // Descenders may place the seed below the baseline of the text.
+        for (offset in -5..5 step 5) {
+            var left=0
+            var right=0
+            for (i in 8..32) for (j in -5..5) {
+                if (ink(-i,j+offset)) left++
+                if (ink(i,j+offset)) right++
+            }
+            if (left+right>=202 && max(left,right)>=129) return true
+        }
+        return false
+    }
+
     private fun classify(f: Pixels,x: Int,y: Int,r: Double,p: V,h: Int,rim: Int,glossy:Boolean): Reading? {
         var count=0
         var whites=0
         var blacks=0
+        var coreDark=0
+        var core=0
         var n=0
         var outerWhite=0
         var ivory=0
@@ -481,6 +568,10 @@ internal object PoolVision {
             if (i*i+j*j > r*r*.89) continue
             val c=f[x+i,y+j]
             count++
+            if (glossy && i*i+j*j<=r*r*.40) {
+                core++
+                if (dark(c)) coreDark++
+            }
             if (glossy && blueCloth(c)) clothPixels++
             if (glossy && red(c)>100 && red(c)>green(c)+50 && red(c)>blue(c)+45) redPixels++
             if (low(c)>152 && red(c)>=blue(c)+8 && red(c)-blue(c)<65) ivory++
@@ -501,7 +592,12 @@ internal object PoolVision {
         val number=when {
             (fraction>.68 || fraction>.53 && ivory>count*.35) && n<count*.10 && blacks<count*.22 -> 0
             blacks>count*.52 && n<count*.1 -> 8
-            n<count*.14 || (fraction in .14..0.21 && edge>.025 && !stripe) -> null
+            // A centre biased toward the blue shadow can include felt.
+            // Require a separate dark core and limit non-felt chroma.
+            glossy && blacks>count*.65 && coreDark>core*.80 && n-count*.10<clothPixels && n<count*.18 -> 8
+            n<count*.14 -> null
+            fraction in .14..0.21 && edge>.025 && !stripe ->
+                if (glossy && n>count*.55) PoolColour.solid(sr/n,sg/n,sb/n,edge) else null
             else -> {
                 val rgb=(sr/n shl 16) or (sg/n shl 8) or (sb/n)
                 val scores=(1..7).map {

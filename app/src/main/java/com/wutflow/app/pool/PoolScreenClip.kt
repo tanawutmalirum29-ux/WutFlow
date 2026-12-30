@@ -54,7 +54,8 @@ internal class PoolScreenClip(
         val cost=reading.toString().toByteArray().size+diagnostic.toString().toByteArray().size+decision.toString().toByteArray().size+40
         // Empty readings are tiny. Flush on elapsed time as well so an
         // all-miss session goes out while the user is still observing.
-        if (encoder!=null && (size+cost>190_000 || ms<=last || ms-start>=12_000)) {
+        if (encoder!=null && (size+cost>190_000 || ms<=last || ms-start>=12_000 ||
+            f.w!=item.getJSONArray("resolution").getInt(0) || f.h!=item.getJSONArray("resolution").getInt(1))) {
             finish(if (ms>last) ms else last+100)
         }
         val begin=SystemClock.elapsedRealtime()

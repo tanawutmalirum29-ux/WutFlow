@@ -33,3 +33,23 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(0, result['center_mean_px'])
         with self.assertRaisesRegex(ValueError, 'timestamp'):
             score(rows, {'9': []})
+
+    def test_cue_type_abstention_and_menu(self):
+        frame = dict(table=[0, 0, 200, 100], balls=[[0, .5, .5], [-1, .75, .5]])
+        labels = {'0': [[0, 100, 50], [2, 150, 50]], '10': []}
+        metrics = score([[0, frame], [10, frame]], labels)
+        self.assertEqual(.5, metrics['precision'])
+        self.assertEqual(1, metrics['recall'])
+        self.assertAlmostEqual(2/3, metrics['f1'])
+        self.assertEqual(.5, metrics['id_accuracy'])
+        self.assertEqual(1, metrics['cue_recall'])
+        self.assertEqual(0, metrics['complete'])
+        self.assertEqual(1, metrics['negative_false_positive'])
+
+    def test_three_way_split_rejects_overlap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            a, b = 'a'*32, 'b'*32
+            (folder/'split.json').write_text(json.dumps(dict(train=[a], validation=[b], test=[b])))
+            with self.assertRaisesRegex(ValueError, 'overlap'):
+                select(folder, 'train')

@@ -42,10 +42,10 @@ class Reader:
                 m=re.fullmatch(r'(\d{1,16}):([a-f0-9]{32})',cursor)
                 if not m:raise ValueError('cursor')
                 time=int(m[1]);ident=m[2]
-            rows=self.select(f"SELECT id,sha256,bytes,duration_ms,chunk_count,trace_sha256,trace_bytes,state,arrived,json_extract(trace,'$.events[0].data.source') AS source FROM large_videos WHERE state='queued' AND ({filt}) AND (arrived<{time} OR (arrived={time} AND id<'{ident}')) ORDER BY arrived DESC,id DESC LIMIT 101")
+            rows=self.select(f"SELECT id,sha256,bytes,duration_ms,chunk_count,trace_sha256,trace_bytes,state,arrived,json_array_length(trace,'$.events') AS records, CASE WHEN (SELECT COUNT(DISTINCT coalesce(json_extract(value,'$.data.source'),'')) FROM json_each(trace,'$.events'))>1 THEN 'mixed' ELSE json_extract(trace,'$.events[0].data.source') END AS source FROM large_videos WHERE state='queued' AND ({filt}) AND (arrived<{time} OR (arrived={time} AND id<'{ident}')) ORDER BY arrived DESC,id DESC LIMIT 101")
             items=[]
             for row in rows[:100]:
-                row['game_id']=game;row['source']=row['source'] if game=='pool' and row['source'] in ('screen','simulator') else ('screen' if game=='hayday' else 'unknown');items.append(row)
+                row['game_id']=game;row['source']=row['source'] if game=='pool' and row['source'] in ('screen','observation','simulator','mixed') else ('screen' if game=='hayday' else 'unknown');items.append(row)
             last=items[-1] if items else None
             return json.dumps({'items':items,'next_cursor':f"{last['arrived']}:{last['id']}" if len(rows)>100 else None}).encode(),{}
         m=re.fullmatch(r'([a-f0-9]{32})/(trace|chunk/(\d{1,10}))',route)

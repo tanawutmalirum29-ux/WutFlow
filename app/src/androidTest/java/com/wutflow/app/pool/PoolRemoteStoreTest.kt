@@ -15,6 +15,58 @@ import org.json.JSONObject
 
 @RunWith(AndroidJUnit4::class)
 class PoolRemoteStoreTest {
+    @Test fun migrateAndReconcilePendingReceiptsWithoutReset() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val name="pool-migration-${java.util.UUID.randomUUID()}.db"
+        val key="a".repeat(64)
+        val lost="b".repeat(64)
+        val another="c".repeat(64)
+        fun ticket(hash:String)=JSONObject().put("key",hash).put("at",1L)
+            .put("sha256","d".repeat(64)).put("bytes",100L)
+        try {
+            context.openOrCreateDatabase(name,0,null).use { db ->
+                db.execSQL("CREATE TABLE state (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE records (seq INTEGER PRIMARY KEY,id TEXT UNIQUE,summary TEXT,payload TEXT,sharing TEXT,batch TEXT)")
+                db.execSQL("CREATE TABLE outbox (digest TEXT PRIMARY KEY,bytes BLOB)")
+                db.version=1
+                for ((n,batch) in listOf(lost,key,key,another).withIndex()) {
+                    val item=JSONObject().put("source",if (n==0) "screen" else "observation")
+                    db.execSQL("INSERT INTO records(id,summary,payload,sharing,batch) VALUES(?,'old',?,'received',?)",
+                        arrayOf(n.toString(),item.toString(),batch))
+                }
+                for (hash in listOf(lost,key)) db.execSQL("INSERT INTO state VALUES(?,?)",
+                    arrayOf("receipt-$hash",ticket(hash).toString()))
+                db.execSQL("INSERT INTO state VALUES('progress',?)",arrayOf(JSONObject().put("total",123).toString()))
+            }
+            PoolStore(context,name).use { db ->
+                assertEquals(123,db.progress().total)
+                assertTrue(db.delivery().contains("รอซิงก์ 3"))
+                assertTrue(db.delivery().contains("ไม่มีใบรับหรือรหัสเดิม 1 รายการ"))
+                db.checked(ticket(lost),null,missingSession=true)
+                assertEquals(key,db.receipts().first().getString("key"))
+                db.checked(ticket(key),"queued")
+                assertTrue(db.delivery().contains("รอตรวจ 1 ชุด • 2 รายการ"))
+                assertTrue(db.delivery().contains("สังเกต 2"))
+            }
+            PoolStore(context,name).use { db ->
+                assertEquals(4,db.count("received"))
+                db.checked(ticket(key),"cleanup")
+                assertTrue(db.delivery().contains("กำลังปิด 2 • รอซิงก์ 0"))
+                assertTrue(db.delivery().contains("ไม่มีใบรับหรือรหัสเดิม 2 รายการ"))
+                db.stored(ticket(key))
+                db.stored(ticket(key))
+                db.received(key,ticket(key)) // late worker, already closed
+                db.checked(ticket(key),"queued")
+                assertEquals(2,db.count("received"))
+                assertEquals(2,db.count("stored"))
+                assertEquals(lost,db.receipts().single().getString("key"))
+                assertEquals(123,db.progress().total)
+                assertEquals(4,db.history().size)
+                assertNull(db.nextBatch())
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
     private fun verified(model:Model):PoolRelease.Verified {
         val key=KeyPairGenerator.getInstance("EC").apply{initialize(ECGenParameterSpec("secp256r1"))}.generateKeyPair()
         val data=model.json().toString().toByteArray()

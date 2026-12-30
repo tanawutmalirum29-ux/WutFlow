@@ -39,21 +39,30 @@ class PoolUploadJob : JobService() {
                     val inbox=VideoInbox(applicationContext)
                     try {
                         if (params.jobId==POLL) {
-                            var failure:Exception?=null
+                            var retryNetwork=false
                             for (receipt in db.receipts()) {
                                 if (task.cancel.get()) break
                                 val key=receipt.getString("key")
                                 try {
-                                    if (inbox.checkReplay(key,receipt.getString("sha256"),receipt.getLong("bytes"))) {
+                                    val remote=inbox.checkReplay(key,receipt.getString("sha256"),receipt.getLong("bytes"))
+                                    if (remote=="stored") {
                                         db.stored(receipt)
                                         inbox.forgetReplay(key)
-                                    } else checkAgain=true
+                                    } else {
+                                        db.checked(receipt,remote)
+                                        checkAgain=true
+                                    }
                                 } catch (e:Exception) {
                                     // One missing receipt must not hide later verified deliveries.
-                                    failure=e
+                                    db.checked(receipt,null,e is VideoInbox.MissingSession)
+                                    if (e is java.io.IOException && e !is VideoInbox.MissingSession &&
+                                        (e !is VideoInbox.Rejected || e.code in setOf(408,429))) {
+                                        retryNetwork=true
+                                        break
+                                    }
                                 }
                             }
-                            failure?.let { throw it }
+                            if (retryNetwork) throw java.io.IOException("receipt lookup failed")
                         } else {
                             while (!task.cancel.get()) {
                                 seen=requests.get()
@@ -62,14 +71,13 @@ class PoolUploadJob : JobService() {
                             }
                         }
                     } catch (e:Exception) {
-                        if (!task.cancel.get()) {
+                        if (!task.cancel.get() && params.jobId!=POLL) {
                             val reason=when(e) {
                                 is VideoInbox.Rejected -> "HTTP ${e.code}"
                                 is java.io.IOException -> e.cause?.javaClass?.simpleName ?: "เครือข่ายหรือไฟล์ไม่พร้อม"
                                 else -> "ไฟล์หรือใบรับไม่ผ่านการตรวจ"
                             }
-                            val step=if (params.jobId==POLL) "ตรวจใบรับ" else "ส่ง"
-                            db.transfer("${step}ไม่สำเร็จ • $reason • จะลองใหม่",-1)
+                            db.transfer("ส่งไม่สำเร็จ • $reason • จะลองใหม่",-1)
                         }
                         throw e
                     }
@@ -103,6 +111,7 @@ class PoolUploadJob : JobService() {
         val ticket=inbox.submitReplay(movie,duration,text,cancel) { db.transfer("กำลังส่ง",it) }
         val receipt=JSONObject().put("key",key).put("sha256",ticket.getString("sha256"))
             .put("bytes",ticket.getLong("bytes")).put("at",System.currentTimeMillis())
+            .put("remote",ticket.getString("state")).put("checked_at",System.currentTimeMillis())
             .put("encode_ms",first.optLong("encode_ms",upload-start))
             .put("send_ms",SystemClock.elapsedRealtime()-upload)
         db.received(key,receipt)
@@ -139,7 +148,7 @@ class PoolUploadJob : JobService() {
             val info=JobInfo.Builder(id,ComponentName(context,PoolUploadJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setBackoffCriteria(30_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-                .apply { if (poll) setMinimumLatency(45_000L) }
+                .apply { if (poll && replace) setMinimumLatency(45_000L) }
                 .setPersisted(true).build()
             check(scheduler.schedule(info)==JobScheduler.RESULT_SUCCESS)
         }

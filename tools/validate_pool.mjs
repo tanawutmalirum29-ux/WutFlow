@@ -136,7 +136,7 @@ function record(o) {
     if ('diagnostics' in o || 'part' in o || 'session_id' in o) {
       check(typeof o.session_id==='string' && uuid.test(o.session_id));
       int(o.part,0,2147483647);
-      const issues=new Set(['OK','BLANK','SIZE','CLOTH','BOUNDS','SHAPE','POCKETS','CLUTTER',
+      const issues=new Set(['OK','OVERLAY','BLANK','SIZE','CLOTH','BOUNDS','SHAPE','POCKETS','CLUTTER',
                             'NO_BALLS','IDENTITY','CUE','COUNT','DETECTOR']);
       array(o.diagnostics,o.frames.length).forEach((row,i)=>{
         const [reason,mask,candidates,box]=array(row,4);

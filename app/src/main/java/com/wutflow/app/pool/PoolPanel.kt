@@ -47,6 +47,7 @@ internal class PoolObserver(
     var failure:String?=null
         private set
     private var captured=0L
+    private var overlayFrames=0L
     private var unreadable=0L
     private var partial=0L
 
@@ -81,12 +82,14 @@ internal class PoolObserver(
                 clips?.append(image,stamp,wall,d,evidence,tracker?.decision(us,item,focus))
                 val sample=d?.let { FocusFrame(image,it,focus,captured,stamp) }
                 captured++
-                if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
+                if (evidence.issue==FrameIssue.OVERLAY) overlayFrames++
+                else if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
                 item?.let(::save)
                 val stats=history ?: store.pulls().also { history=it }
                 val estimate=d?.ui?.pull?.let { stats.estimate(it) }
-                val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable" else null
-                val detail=if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
+                val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable • หน้าผลเกม $overlayFrames" else null
+                val detail=if (evidence.issue==FrameIssue.OVERLAY) "หน้าผลเกม • รอโต๊ะ"
+                    else if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
                 Triple(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),t.moving)
             }
             frame.recycle()

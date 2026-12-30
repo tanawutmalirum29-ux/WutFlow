@@ -42,7 +42,9 @@ internal object PoolReplay {
             for (i in 0 until frames.count) {
                 val f=frames.frame(i)
                 // Keep precise timestamps and the last sample on a still table.
-                if (i==frames.count-1 || last?.rgb?.contentEquals(f.rgb)!=true) {
+                // MediaMuxer can infer the last duration from the previous
+                // PTS gap. Keep the final two ticks even on a static replay.
+                if (i>=frames.count-2 || last?.rgb?.contentEquals(f.rgb)!=true) {
                     encoder.write(f,i*1_000_000L/FPS)
                     last=f
                 }

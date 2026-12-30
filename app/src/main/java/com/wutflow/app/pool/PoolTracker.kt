@@ -12,6 +12,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private var drawnMs=0L
     private var leadMs=0L
     private val workspace=PoolVision.Scratch()
+    fun profileStages(timestamps:LongArray) { workspace.profile=timestamps }
     private val tracks=PoolTracks()
     private var contacts=PoolContacts()
     private val meter=PullMeter()
@@ -65,7 +66,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
     internal fun observe(raw:Detection?,ms:Long,wall:Long,width:Int,height:Int):JSONObject? {
         val dt=ms-lastMs
         val prior=last
-        val same=prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
+        val same=audit.issue!=FrameIssue.OVERLAY && prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
         if (!same) tracks.reset()
         // A visible table with no readable disks is also a gap. Keep
         // the previous matches privately, never draw them on this frame.

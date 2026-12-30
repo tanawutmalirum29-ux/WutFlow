@@ -77,6 +77,8 @@ def score(rows, labels, radius=7):
         counts['labelled_frames'] += 1
         counts['visible'] += len(truth)
         counts['labelled_ids'] += len(ids)
+        if 0 in ids:
+            counts['cue_visible'] += 1
         found = []
         if detection:
             l, t, r, b = detection['table']
@@ -97,6 +99,12 @@ def score(rows, labels, radius=7):
                 correct.add(n)
             elif n is not None and found[j][0] >= 0:
                 counts['wrong_ids'] += 1
+        counts['cue_correct'] += int(0 in correct)
+        counts['cue_detected'] += sum(n == 0 for n, _, _ in found)
+        counts['complete'] += int(bool(truth) and len(used) == len(truth) == len(found)
+                                  and len(correct) == len(truth))
+        counts['negative_frames'] += int(not truth)
+        counts['negative_false_positive'] += int(not truth and bool(found))
         counts['matched'] += len(used)
         counts['correct_ids'] += len(correct)
         counts['links'] += len(previous & ids)
@@ -104,7 +112,15 @@ def score(rows, labels, radius=7):
         previous, recognized = ids, correct
     if missing:
         raise ValueError('labels without a matching timestamp')
-    return dict(counts, center_sum_px=sum(distances),
+    def ratio(n, d):
+        return n / d if d else None
+
+    return dict(counts, precision=ratio(counts['matched'], counts['detected']),
+                recall=ratio(counts['matched'], counts['visible']),
+                f1=ratio(2 * counts['matched'], counts['detected'] + counts['visible']),
+                cue_recall=ratio(counts['cue_correct'], counts['cue_visible']),
+                id_accuracy=ratio(counts['correct_ids'], counts['labelled_ids']),
+                center_sum_px=sum(distances),
                 center_mean_px=statistics.mean(distances) if distances else None)
 
 
@@ -119,7 +135,10 @@ def pixels(rows, size):
 
 def select(folder, group):
     split = json.loads((folder/'split.json').read_text())
-    ids = split['development'] + split['test']
+    groups = {'train', 'validation', 'test'} if 'train' in split else {'development', 'test'}
+    if set(split) != groups or group not in groups or any(not isinstance(v, list) for v in split.values()):
+        raise ValueError('use development/test or train/validation/test')
+    ids = [key for keys in split.values() for key in keys]
     if len(ids) != len(set(ids)) or not all(len(k) == 32 and set(k) <= set('0123456789abcdef') for k in ids):
         raise ValueError('clip overlap or malformed ID')
     # A re-upload may have a new ID. Compare receipts across both groups
@@ -140,7 +159,7 @@ def main():
     parser.add_argument('folder', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--classpath', required=True)
-    parser.add_argument('--split', choices=('development', 'test'), required=True)
+    parser.add_argument('--split', choices=('development', 'train', 'validation', 'test'), required=True)
     args = parser.parse_args()
     paths = select(args.folder, args.split)
     records = [load(p) for p in paths]
@@ -150,6 +169,14 @@ def main():
         rows = result['rows']
         result['counts'] = Counter(row[2] for row in rows)
         result['mean_ms'] = statistics.mean(row[3] for row in rows)/1e6
+        if rows and len(rows[0]) >= 6:
+            stages = ('table', 'pockets', 'segmentation', 'balls', 'controls', 'tracking')
+            result['stage_ms'] = {}
+            for k, stage in enumerate(stages):
+                values = sorted(row[5][k]/1e6 for row in rows if row[5][k] is not None)
+                if values:
+                    result['stage_ms'][stage] = dict(n=len(values), p50=statistics.median(values),
+                                                     p95=values[math.ceil(.95*len(values))-1])
         labels = p.with_suffix('.labels')
         if labels.exists():
             result['metrics'] = score(pixels(rows, rec['resolution']), json.loads(labels.read_text()))
