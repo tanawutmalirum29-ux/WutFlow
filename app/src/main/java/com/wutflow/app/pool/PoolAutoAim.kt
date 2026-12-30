@@ -18,11 +18,15 @@ internal class PoolAutoAim {
         fun error(target:Double,actual:Double)=Math.IEEEremainder(target-actual,360.0)
         fun resolved(range:Double,height:Int)=height>=260 && range*height*tan(Math.toRadians(TOLERANCE))>=.5
     }
-    private var gain=1.0
+    private var gain:Double?=null
     private var pending:Pair<Double,Double>?=null
     private var quiet=0
     private var stalled=0
-    private var moves=0
+    var moves=0
+        private set
+    val command get()=pending?.second
+    var unresponsive=false
+        private set
     private var prior:Double?=null
 
     fun read(d:Detection,route:LabRoute)=read(d,route.angle,d.balls.indexOfFirst { it.number==route.ball })
@@ -35,7 +39,8 @@ internal class PoolAutoAim {
         if (change==null || change>.12) { quiet=0;return AimStep.Wait }
         val diff=error(angle,actual)
         if (abs(diff)<=TOLERANCE) {
-            val ghost=d.ui.contact ?: return AimStep.Wait
+            pending=null
+            val ghost=d.ui.contact ?: run { quiet=0;return AimStep.Wait }
             if (!resolved((ghost-cue.p).length(),d.table.h) ||
                 abs(error((ghost-cue.p).degrees(),actual))>.25 ||
                 d.ui.cueAngle?.let { abs(error(it,actual))>2.0 }==true ||
@@ -45,17 +50,30 @@ internal class PoolAutoAim {
         quiet=0
         pending?.let { (before,command) ->
             val response=error(actual,before)
-            if (abs(response)<.06) {
-                if (++stalled>=2) return AimStep.Abort
+            pending=null
+            val ratio=response/command
+            // A low-sensitivity table may turn less than 5% of the swipe.
+            // Trust a settled change above the optical noise floor, not
+            // a tiny ratio caused by jitter on a long drag.
+            if (abs(response)<.06 || abs(ratio)<.05 && abs(response)<=TOLERANCE) {
+                if (++stalled>=2) {
+                    unresponsive=true
+                    return AimStep.Abort
+                }
             } else {
-                val ratio=response/command
-                if (abs(ratio) !in .05..8.0) return AimStep.Abort
-                gain=if (gain*ratio<=0) ratio else .35*gain+.65*ratio
+                if (abs(ratio) !in .01..8.0) return AimStep.Abort
+                val old=gain
+                gain=if (old==null || old*ratio<=0) ratio else .35*old+.65*ratio
                 stalled=0
             }
         }
         if (++moves>20) return AimStep.Abort
-        val turn=(diff*.85/gain).coerceIn(-24.0,24.0)
+        val sensitivity=gain ?: 1.0
+        val limit=if (abs(sensitivity)<.2) 42.0 else 24.0
+        val request=(diff*.85/sensitivity).coerceIn(-limit,limit)
+        // A fine first correction can be shorter than the input dead zone.
+        // Probe once with a visible stroke, then require an actual response.
+        val turn=if (stalled==1 && abs(request)<6) 6.0.withSign(request) else request
         val b=d.table
         fun valid(p:V)=minOf(p.x,2-p.x,p.y,1-p.y)>.09 &&
             d.balls.none { (it.center-p).length()<it.radius*2 }
@@ -63,7 +81,10 @@ internal class PoolAutoAim {
         for (radius in listOf(.72,.51,.35,.23)) for (shift in listOf(180,0,90,-90,135,-135,45,-45)) {
             val from=cue.p+V.direction(actual+shift)*radius
             val to=cue.p+V.direction(actual+shift+turn)*radius
-            if ((to-from).length()*b.h<.5 || (0..8).any { !valid(from+(to-from)*(it/8.0)) }) continue
+            // Keep the projected stroke under the accessibility service's
+            // 40% screen-height bound, even for a long, slow correction.
+            val length=(to-from).length()*b.h
+            if (length !in .5..b.b*.38 || (0..8).any { !valid(from+(to-from)*(it/8.0)) }) continue
             pending=actual to turn
             prior=null
             return AimStep.Turn(LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to)))

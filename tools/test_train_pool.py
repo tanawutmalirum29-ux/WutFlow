@@ -222,6 +222,17 @@ class PoolTrainingTest(unittest.TestCase):
         capture=trace(item)
         capture['events'][0]['type']='pool_screen'
         self.assertEqual([item],check(capture)['records'])
+        decision=dict(state='RETRY',scan_us=10,stable=0,tracks=[],lab_stage='AIM',
+                      lab_goal_deg=270,lab_turn_deg=-40,lab_turns=2)
+        item.update(lab_stop='NO_RESPONSE',decisions=[decision])
+        self.assertEqual([item],check(capture)['records'])
+        for key,value in [('lab_turns',21),('lab_turn_deg',43),('lab_goal_deg',361),('lab_stage','WAIT')]:
+            item['decisions']=[dict(decision,**{key:value})]
+            with self.assertRaises(ValueError): check(capture)
+        item['decisions']=[decision]
+        item['lab_stop']='arbitrary text'
+        with self.assertRaises(ValueError): check(capture)
+        item.pop('lab_stop')
         lab['power_target']=80
         with self.assertRaises(ValueError): check(capture)
         lab['power_target']=45

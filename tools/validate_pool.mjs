@@ -260,12 +260,16 @@ function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
     fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
-           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock');
+           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock lab_stop');
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
     let t=-1;
     check(Array.isArray(o.frames) && (o.frames.length>0 || o.video_clock==='surface_elapsed'));
     if('video_clock' in o)check(o.video_clock==='surface_elapsed');
+    if ('lab_stop' in o) {
+      check(o.video_clock==='surface_elapsed' && o.capture_settings?.lab && 'frame_indices' in o);
+      check(['ENDED','USER','CONTROL','VISION','MOVED','AIM','NO_RESPONSE','TIMEOUT','CHECK','LIMIT'].includes(o.lab_stop));
+    }
     if ('diagnostics' in o || 'part' in o || 'session_id' in o) {
       check(typeof o.session_id==='string' && uuid.test(o.session_id));
       int(o.part,0,2147483647);
@@ -298,9 +302,16 @@ function record(o) {
                             'WAIT_PULL','CALIBRATE','CHECK_POCKETS','CHECK_AIM']);
       array(o.decisions,o.frames.length).forEach((d,i)=>{
         if (d===null) return;
-        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage');
+        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage lab_goal_deg lab_turn_deg lab_turns');
         if ('lab_stage' in d) check(o.capture_settings?.lab &&
             ['WAIT','SEARCH','SPIN_OPEN','SPIN_VERIFY','AIM','TRACK','STOP'].includes(d.lab_stage));
+        if ('lab_goal_deg' in d || 'lab_turn_deg' in d || 'lab_turns' in d) {
+          check(d.lab_stage==='AIM');
+          int(d.lab_turns,0,20);
+          optional(d,'lab_goal_deg',0,360);
+          optional(d,'lab_turn_deg',-42,42);
+          if ('lab_turn_deg' in d) check(d.lab_turns>0 && d.lab_turn_deg!==0);
+        }
         if ('power_action' in d) powerAction(d.power_action,null);
         if ('roll_paths' in d) {
           check(d.state==='TRACK');

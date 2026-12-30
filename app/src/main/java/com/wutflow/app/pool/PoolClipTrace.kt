@@ -61,8 +61,8 @@ internal class PoolClipTrace {
         reviewCount++
         if (reviews.size<100) reviews.add(mark)
     }
-    fun finish(item:JSONObject):JSONObject {
-        return item.put("frames",JSONArray(samples.map { it.frame }))
+    fun finish(item:JSONObject,stop:LabStop?=null):JSONObject {
+        return item.put("lab_stop",stop?.name).put("frames",JSONArray(samples.map { it.frame }))
             .put("diagnostics",JSONArray(samples.map { it.diagnostic }))
             .put("decisions",JSONArray(samples.map { it.decision }))
             .put("frame_indices",JSONArray(samples.map { it.index }))

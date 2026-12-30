@@ -10,12 +10,29 @@ internal data class LabChoice(val route:LabRoute,val percent:Int,val spin:V,val 
 /** Match the disks one-to-one by position, even when scan order changes.
  * The cue cannot trade places with an object. No predicted positions enter
  * the match. The reference is discarded as soon as the shot is released. */
-internal fun matchingDisk(frame:Detection,base:Reading):Int? =
-    frame.balls.indices.singleOrNull { i ->
+internal fun matchingDisk(frame:Detection,base:Reading,turningFrom:Detection?=null):Int? {
+    // The shaft can cover a disk just behind the white. Its fitted centre
+    // can shift a few pixels as the shaft turns. Only tolerate this during
+    // rotation. Both the target check and the final forecast stay strict.
+    fun underStick(d:Detection):Boolean {
+        val stick=d.ui.cueAngle ?: return false
+        val aim=d.ui.aimAngle ?: return false
+        if (abs(PoolAutoAim.error(stick,aim))>2.0) return false
+        val cue=d.balls.singleOrNull { it.number==0 } ?: return false
+        val offset=base.center-cue.center
+        val axis=V.direction(stick)
+        return -(offset dot axis) in 2*base.radius..6*base.radius &&
+            abs(offset dot axis.normal())<base.radius
+    }
+    val covered=turningFrom!=null && frame.positionsOnly && base.number==null &&
+        (underStick(turningFrom) || underStick(frame))
+    val tolerance=base.radius*(if (covered) .55 else .34)
+    return frame.balls.indices.singleOrNull { i ->
         val seen=frame.balls[i]
         (seen.number==0)==(base.number==0) && abs(seen.radius-base.radius)<base.radius*.25 &&
-            (seen.center-base.center).length()<base.radius*.34
+            (seen.center-base.center).length()<tolerance
     }
+}
 
 /** One bounded search per stationary table. Expand in small batches so
  * fresh frames can veto the entire search before any device action. */
@@ -55,7 +72,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     fun speed(pct:Int)=memory.curve.at(pct.toDouble())?.speed ?: history.previewSpeed(pct,model.k.speed)
 
     init {
-        require(!d.packed && !d.countConflict && bodies.size in 2..16 && bodies.count { it.id==0 }==1)
+        require(!d.packed && bodies.size in 2..16 && bodies.count { it.id==0 }==1)
         val routes=PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles)
             .filter { PoolAutoAim.resolved(it.approach,d.table.h) }
         // Cover distinct targets before taking alternate routes.

@@ -268,12 +268,13 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
         val a=active
         if (a==null) {
             ready=gate.check(d?.takeIf { stable && !moving && shot==null },gauge,stamp,now,w,h,sw,sh,history)
+            val bar=d?.let { powerBarHint(it.ui,gauge?.idle==true) }
             waitReason=when {
                 moving || shot!=null -> "รอลูกหยุด"
                 sw<=sh || sh<=0 || w<=h || h<=0 || abs(w.toDouble()*sh/(sw.toDouble()*h)-1)>.05 -> "แชร์เต็มจอแนวนอน"
                 d==null || d.pockets.size<4 -> "รอโต๊ะ"
                 d.balls.count { it.number==0 && it.confidence>=.74 }!=1 -> "รอลูกขาว"
-                gauge?.idle!=true || (d.ui.pull ?: 1.0)>.015 -> "เปิดแถบแรงซ้าย"
+                bar!=null -> bar
                 d.ui.aimAngle==null && d.ui.cueAngle==null -> "รอแนวเล็ง"
                 else -> "เล็งให้นิ่ง"
             }

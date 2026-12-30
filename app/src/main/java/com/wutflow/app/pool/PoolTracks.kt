@@ -118,7 +118,7 @@ internal class PoolRestWindow {
 
     fun stopped(d:Detection,keys:List<Int>,gauge:GaugeSample?,ms:Long):Boolean {
         if (gauge?.idle!=true || gauge.rest!=d.ui.meter || (d.ui.pull ?: 0.0)>.015 ||
-            d.ui.aimAngle==null || d.ui.placing || d.countConflict || d.pockets.size<4 ||
+            d.ui.aimAngle==null || d.ui.placing || (!d.positionsOnly && d.countConflict) || d.pockets.size<4 ||
             (d.balls.singleOrNull { it.number==0 }?.confidence ?: 0.0)<.74 ||
             keys.size!=d.balls.size || keys.toSet().size!=keys.size) {
             reset()

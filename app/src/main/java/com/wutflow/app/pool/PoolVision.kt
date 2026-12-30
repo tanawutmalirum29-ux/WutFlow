@@ -32,11 +32,11 @@ internal data class Detection(
     val countConflict get() = surround.tray?.let { it+balls.size!=16 }==true
     // A dense rack can collapse into a few outlines. Do not calculate
     // through missing blockers when the independently visible tray disagrees.
-    val missingBlockers get() = surround.tray?.let { it+balls.size<=14 }==true
+    val missingBlockers get() = !positionsOnly && surround.tray?.let { it+balls.size<=14 }==true
     // Small optical errors amplify across a touching pack. Show the
     // incoming ray and wait for actual movement before drawing the spread.
     val packed get() = balls.size==16 && balls.count { it.center.x in 1.44..1.78 &&
-        it.center.y in .34.. .66 }==15 && surround.tray==0
+        it.center.y in .34.. .66 }==15 && (positionsOnly || surround.tray==0)
     val ready get() = !countConflict && pockets.size == 6 && confidence >= .74 && known.size == balls.size &&
         known.map { it.id }.distinct().size == balls.size
 }
@@ -514,7 +514,7 @@ internal object PoolVision {
         }
         val surround=if (!pale) PoolSurround.read(f,box) else PoolSurround()
         val recessed=glossy && recessedWells
-        if (recessed && surround.tray==0 && balls.size in 3..16 &&
+        if (recessed && (positionsOnly || surround.tray==0) && balls.size in 3..16 &&
             (balls.size<16 || balls.none { it.number==0 })) {
             val cue=balls.singleOrNull { it.center.x<1 && (it.number==0 ||
                 it.number==null && handOnCue(f,box,it)) }
