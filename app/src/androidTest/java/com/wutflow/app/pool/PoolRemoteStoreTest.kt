@@ -83,7 +83,7 @@ class PoolRemoteStoreTest {
                 assertTrue(db.delivery().contains("ไม่มีใบรับหรือรหัสเดิม 2 รายการ"))
                 db.stored(ticket(key))
                 db.stored(ticket(key))
-                db.received(key,ticket(key)) // late worker, already closed
+                check(!db.received(key,ticket(key))) // late worker, already closed
                 db.checked(ticket(key),"queued")
                 assertEquals(2,db.count("received"))
                 assertEquals(2,db.count("stored"))
@@ -182,7 +182,7 @@ class PoolRemoteStoreTest {
                             "First part, 10 frames, 576x320, MediaCodec + mux ${data.getLong("encode_ms")} ms, full run $elapsed ms, ${movie.length()} B")
                     } finally { movie.delete() }
                     val key=bytes.sha256()
-                    store.received(key,JSONObject().put("key",key))
+                    check(store.received(key,JSONObject().put("key",key)))
                     val secondBatch=requireNotNull(store.nextBatch())
                     val next=JSONObject(secondBatch.decodeToString())
                         .getJSONArray("events").getJSONObject(0).getJSONObject("data")
