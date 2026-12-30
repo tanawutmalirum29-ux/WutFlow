@@ -174,6 +174,61 @@ class PoolAutoPlayTest {
         assertTrue(shoot().plan.target<=settings.cap)
     }
 
+    @Test fun completedBreakWithUnidentifiedCueKeepsSessionAndWaitsForFreshTable() {
+        val d=rack()
+        val action=generateSequence { step(d) ?: Unit }.take(20).filterIsInstance<LabAction.Shoot>().first()
+        assertTrue(lab.claim(action,time))
+        lab.delivered(true,time)
+        // Real clip 0.15.23: measured pull, 15 anonymous disks, no verified white.
+        val missing=frame.copy(balls=frame.balls.map { it.copy(number=null,confidence=.35) },
+            positionsOnly=true,ui=frame.ui.copy(aimAngle=null,contact=null))
+        val record=JSONObject().put("failed_cases","uncertain")
+            .put("power_action",JSONObject().put("target_pct",settings.cap)
+                .put("measured_pct",settings.cap-.59945).put("status","MEASURED"))
+            .put("actual_results",PoolData.detection(missing,1024,576))
+        assertFalse(lab.complete(record))
+        assertEquals("CUE_REACQUIRE",record.getJSONObject("lab_recovery").getString("reason"))
+        assertFalse(lab.complete(record)) // no duplicate completion
+        assertTrue(lab.running)
+        repeat(160) { assertNull(step(missing)) } // exceeds ordinary WAIT deadline
+        assertNull(step(frame.copy(ui=frame.ui.copy(placing=true))))
+        assertNull(step(moving=true))
+        assertTrue(lab.running)
+        assertEquals("WAIT",lab.stageName)
+        assertEquals(0,memory.trials)
+        repeat(3) { assertNull(step()) }
+        assertEquals("WAIT",lab.stageName)
+        assertTrue(shoot().plan.target<=settings.cap)
+        val trace=PoolClipTrace().apply { shot(record,7451) }.finish(JSONObject())
+        assertEquals("CUE_REACQUIRE",trace.getJSONArray("shot_records").getJSONObject(0)
+            .getJSONObject("lab_recovery").getString("reason"))
+    }
+
+    @Test fun measuredPowerErrorIsRecordedAndNextShotIsAllowed() {
+        val a=shoot()
+        assertTrue(lab.claim(a,time))
+        lab.delivered(true,time)
+        val record=result(saved.single())
+        record.getJSONObject("power_action").put("measured_pct",a.plan.target+3.0)
+        assertFalse(lab.complete(record))
+        assertTrue(lab.running)
+        assertEquals("CONTROL",results.single().reason)
+        assertFalse(record.getJSONObject("lab_recovery").getBoolean("learn"))
+        assertNull(memory.mean("endpoint"))
+        assertTrue(shoot().plan.target<=settings.cap)
+    }
+
+    @Test fun missingMotionEvidenceDoesNotAuthorizeRepeatingStroke() {
+        val a=shoot()
+        assertTrue(lab.claim(a,time))
+        lab.delivered(true,time)
+        val record=result(saved.single())
+        record.remove("actual_results")
+        assertFalse(lab.complete(record))
+        assertEquals(LabStop.CHECK,lab.stopCode)
+        repeat(20) { assertNull(step()) }
+    }
+
     @Test fun openingDoesNotDispatchWithAWrongContactOrMoveAfterLoss() {
         val d=rack()
         repeat(6) { assertNull(step(d)) }
