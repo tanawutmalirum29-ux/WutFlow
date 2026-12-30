@@ -130,6 +130,56 @@ def route_errors(rows, labels, radius=7):
                 mean_angle_deg=statistics.mean(deviations) if deviations else None)
 
 
+def preview_stability(rows, holds):
+    """Compare consecutive visible previews inside manually reviewed still-aim windows.
+
+    Input rows use screen pixels for the table rectangle. Physical tracks, not
+    list indices or ball numbers, identify endpoints. Never bridge missing frames.
+    """
+    result = []
+    previous_end = -1
+    rows = list(rows)
+    for start, end in holds:
+        if not previous_end < start < end:
+            raise ValueError('expected ordered, non-overlapping hold intervals in ms')
+        previous_end = end
+        previous = None
+        frames = visible = changed = 0
+        shifts = []
+        for row in rows:
+            ms, detection = row[:2]
+            if not start <= ms <= end:
+                continue
+            frames += 1
+            board = row[10] if len(row) > 10 else None
+            if not detection or not board or board['moving'] or not board.get('preview_pct') or board['contact_only']:
+                previous = None
+                continue
+            left, top, right, bottom = detection['table']
+            tracks = row[8]
+            points = {}
+            for line in board['lines']:
+                x, y = line['points'][-1]
+                points[tracks[line['index']]] = (left+x*(right-left), top+y*(bottom-top))
+            if not points or len(points) != len(board['lines']):
+                raise ValueError('missing or ambiguous preview tracks')
+            visible += 1
+            if previous is not None:
+                at, pct, prior = previous
+                if pct == board['preview_pct'] and 0 < ms-at <= 350:
+                    changed += prior.keys() != points.keys()
+                    common = prior.keys() & points.keys()
+                    if common:
+                        shifts.append(max(math.dist(prior[k], points[k]) for k in common))
+            previous = ms, board['preview_pct'], points
+        if not frames:
+            raise ValueError('hold interval outside replay')
+        result.append(dict(start_ms=start, end_ms=end, frames=frames, visible=visible,
+                           compared=len(shifts), jumps_5px=sum(s >= 5 for s in shifts),
+                           max_shift_px=max(shifts, default=None), line_set_changes=changed))
+    return result
+
+
 def score(rows, labels, radius=7):
     """Labels keyed by ms. Each frame is exhaustive, in original pixels.
     A labelled number is optional. Only consecutive labels can form a link.
@@ -254,6 +304,9 @@ def main():
         directions = p.with_suffix('.routes')
         if directions.exists():
             result['routes'] = route_errors(pixels(rows, rec['resolution']), json.loads(directions.read_text()))
+        holds = p.with_suffix('.holds')
+        if holds.exists():
+            result['preview_stability'] = preview_stability(pixels(rows, rec['resolution']), json.loads(holds.read_text()))
         labels = p.with_suffix('.labels')
         if labels.exists():
             result['metrics'] = score(pixels(rows, rec['resolution']), json.loads(labels.read_text()))

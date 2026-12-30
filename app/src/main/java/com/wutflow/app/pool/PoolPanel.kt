@@ -303,9 +303,14 @@ internal class PoolPanel(
     }
     private var compact="กำลังรอโต๊ะ"
     private var detail=""
+    private var shotHint:String?=null
+    private val clearShotHint=Runnable {
+        shotHint=null
+        monitor?.text=stripText()
+    }
     private fun stripText():String {
         val line=if(observer?.share==true) "● กำลังบันทึก" else "ในเครื่อง"
-        return "$compact\n$line • $detail"
+        return "${shotHint ?: compact}\n$line • $detail"
     }
 
     private fun access() {
@@ -332,7 +337,12 @@ internal class PoolPanel(
                 return@attach
             }
             val reason=PoolPowerAccess.trigger(owner,button,bar)
-            if (reason!=null) Toast.makeText(context,reason,Toast.LENGTH_SHORT).show()
+            // A bottom toast covers the middle pocket long enough to
+            // invalidate a stationary preview. Use the existing strip.
+            main.removeCallbacks(clearShotHint)
+            shotHint=reason
+            monitor?.text=stripText()
+            if (reason!=null) main.postDelayed(clearShotHint,1500L)
             shotWindow.refresh(false)
         }
     }
@@ -571,6 +581,8 @@ internal class PoolPanel(
     }
     fun uploadStatus(value:String) { message(value) }
     fun detach() {
+        main.removeCallbacks(clearShotHint)
+        shotHint=null
         statusLabel=null
         monitor=null
         shotWindow.detach()
