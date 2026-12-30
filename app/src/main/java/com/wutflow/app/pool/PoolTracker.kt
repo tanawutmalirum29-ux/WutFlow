@@ -12,7 +12,9 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private var drawnMs=0L
     private var leadMs=0L
     private val workspace=PoolVision.Scratch()
+    fun profileStages(timestamps:LongArray) { workspace.profile=timestamps }
     private val tracks=PoolTracks()
+    val trackKeys get()=tracks.keys
     private var contacts=PoolContacts()
     private val meter=PullMeter()
     private val pockets=PocketHistory()
@@ -65,7 +67,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
     internal fun observe(raw:Detection?,ms:Long,wall:Long,width:Int,height:Int):JSONObject? {
         val dt=ms-lastMs
         val prior=last
-        val same=prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
+        val same=audit.issue!=FrameIssue.OVERLAY && prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
         if (!same) tracks.reset()
         // A visible table with no readable disks is also a gap. Keep
         // the previous matches privately, never draw them on this frame.
@@ -116,7 +118,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         val current=reliable(measured)
         val uncertain=!prior.ready || !measured.ready
         val movementThreshold=maxOf(.006,2.7/measured.table.h)
-        val changed=tracks.moved || (!uncertain && current.keys!=before.keys)
+        val changed=tracks.moved || (!uncertain && current.size!=before.size)
         // Never let the first moving frame replace the pre-release draw.
         val d=if (moving || changed) measured else meter.measure(measured,ms)
         latest=d
@@ -213,7 +215,11 @@ internal class PoolTracker(private val app: String, private val model: Model,
     fun focus(finished:JSONObject?=null):PoolFocus? {
         val frame=latest ?: return null
         if (finished!=null || moving || stable<2) return null
-        return draft?.takeIf { it.frame==frame }?.focus ?: PoolFocus.direction(frame)
+        draft?.takeIf { it.frame==frame }?.let { return it.focus }
+        val direction=PoolFocus.direction(frame,lastPixels) ?: return null
+        if (direction.end=="UNCERTAIN" || direction.end=="BALL" && direction.route==null) return direction
+        val board=BoardPlan.estimate(frame,model) ?: return direction
+        return direction.copy(board=board)
     }
 
     /** Snapshot at capture time. Plans belong to stationary frames only.

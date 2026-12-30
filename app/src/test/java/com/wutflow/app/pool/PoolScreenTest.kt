@@ -13,6 +13,33 @@ import kotlin.math.abs
 /** Analytic fixture, with no game assets or user screenshots. These tests
  * exercise the detector on gradients, low contrast, margins and compression. */
 class PoolScreenTest {
+    @Test fun ambiguousRimDoesNotAssignByColourAlone() {
+        assertEquals(6,PoolColour.solid(42,142,60,.08))
+        assertNull(PoolColour.solid(42,142,60,.12))
+        assertNull(PoolColour.solid(115,115,115,.04))
+    }
+
+    @Test fun animatedDialogIsNotAGreenBall() {
+        val w=800
+        val h=450
+        for (span in listOf(10,40,100)) {
+            val image=Pixels(w,h,IntArray(w*h) { 0x409ac9 })
+            val y=h/2
+            fun fill(l:Int,t:Int,r:Int,b:Int,c:Int) {
+                for (j in t..b) image.rgb.fill(c,j*w+l,j*w+r)
+            }
+            fill(400-2*span,y-span*3/2,400+2*span,y+span/2,0x152731)
+            fill(400+span/4,y-span/4,400+span*7/4,y+span/4,0x10e008)
+            val one=FrameAudit()
+            PoolVision.detect(image,one)
+            assertFalse(one.issue==FrameIssue.OVERLAY)
+            fill(400-span*7/4,y-span/4,400-span/4,y+span/4,0xe27610)
+            val both=FrameAudit()
+            assertNull(PoolVision.detect(image,both))
+            assertEquals(FrameIssue.OVERLAY,both.issue)
+        }
+    }
+
     private fun scene(jpeg: Boolean): Pixels {
         val image=BufferedImage(960,640,BufferedImage.TYPE_INT_RGB)
         val g=image.createGraphics()

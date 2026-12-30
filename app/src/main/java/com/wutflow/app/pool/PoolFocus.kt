@@ -8,7 +8,8 @@ import kotlin.math.sqrt
 /** A diagnostic of the current heading. No alternative angles, target selection
  * or inputs. All indices address that exact frame, including anonymous balls. */
 internal data class PoolFocus(
-    val basis:String, val end:String, val path:List<V>, val target:Int?=null, val touch:V?=null
+    val basis:String, val end:String, val path:List<V>, val target:Int?=null, val touch:V?=null,
+    val route:PoolRoute?=null,val board:BoardPlan?=null
 ) {
     fun json():JSONObject=JSONObject().put("basis",basis).put("end",end)
         .put("path",JSONArray(path.map { it.xy() })).put("target_index",target)
@@ -27,12 +28,14 @@ internal data class PoolFocus(
                 val other=if (event.id==0) event.other else event.id
                 balls.indexOfFirst { it.id==other }.takeIf { it>=0 }
             } else null
-            return PoolFocus("PLAN",event?.kind?.name ?: "STOP",line,index,event?.contact)
+            return PoolFocus("PLAN",event?.kind?.name ?: "STOP",line,index,event?.contact,
+                index?.let { PoolRoute.plan(balls[it],trace,requireNotNull(event).ms) },
+                BoardPlan.fromTrace(balls,trace,true))
         }
 
         /** Straight projection of the measured direction, without any
          * assumption about speed or whether the cue reaches the endpoint. */
-        fun direction(d:Detection):PoolFocus? {
+        fun direction(d:Detection,image:Pixels?=null):PoolFocus? {
             val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return null
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
             val v=V.direction(angle)
@@ -69,7 +72,11 @@ internal data class PoolFocus(
             val centre=p+v*nearest
             val target=index?.let { d.balls[it] }
             val touch=target?.let { centre+(it.center-centre).unit()*r }
-            return PoolFocus(basis,if (target==null) "LIMIT" else "BALL",listOf(p,centre),index,touch)
+            return PoolFocus(basis,if (target==null) "LIMIT" else "BALL",listOf(p,centre),index,touch,
+                index?.let {
+                    val axis=image?.let { pixels -> PoolVision.outgoing(pixels,d.table,d.balls[it],centre) }
+                    PoolRoute.ray(d,it,centre,axis)
+                })
         }
     }
 }
@@ -77,7 +84,7 @@ internal data class PoolFocus(
 /** Immutable samples retained only within the active session. The UI never
  * draws into the capture. A short-lived candidate bridges meter release. */
 internal data class FocusFrame(val pixels:Pixels,val detection:Detection,val focus:PoolFocus?,
-                               val index:Long,val ms:Long)
+                               val index:Long,val ms:Long,val guide:RouteDrawing?=null)
 
 internal class FocusHistory {
     var current:FocusFrame?=null
@@ -93,6 +100,14 @@ internal class FocusHistory {
             before=candidate?.takeIf { frame!=null && frame.ms-it.ms in 1..350 &&
                 frame.pixels.w==it.pixels.w && frame.pixels.h==it.pixels.h &&
                 sameTable(frame.detection.table,it.detection.table) }
+        }
+        val observed=frame?.guide
+        val frozen=before
+        if (moving && frozen!=null && observed!=null && observed.hasMotion &&
+            observed.route===frozen.guide?.route) {
+            // Keep the same pre-shot pixels. New measured points must come
+            // from the exact prediction frozen at release.
+            before=frozen.copy(guide=observed)
         }
         running=moving
         if (frame==null || moving || frame.focus!=null) candidate=frame?.takeIf { !moving && it.focus!=null }

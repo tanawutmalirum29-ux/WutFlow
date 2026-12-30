@@ -10,18 +10,28 @@ import org.json.JSONObject
 /** Only a completed simulation advances the seed. Process death during a
  * calculation leaves the previous checkpoint ready to replay. */
 internal class PoolStore(context: Context,dbName:String="pool.db") :
-    SQLiteOpenHelper(context.applicationContext,dbName,null,1) {
+    SQLiteOpenHelper(context.applicationContext,dbName,null,2) {
     private val folder=context.applicationContext.filesDir
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE state (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE records (
             seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, summary TEXT NOT NULL,
-            payload TEXT NOT NULL, sharing TEXT NOT NULL DEFAULT 'local', batch TEXT)""")
+            payload TEXT NOT NULL, sharing TEXT NOT NULL DEFAULT 'local', batch TEXT, source TEXT NOT NULL)""")
         db.execSQL("CREATE INDEX waiting ON records(sharing,seq)")
         db.execSQL("CREATE TABLE outbox (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
     }
-    override fun onUpgrade(db: SQLiteDatabase,oldVersion: Int,newVersion: Int) =
-        error("Unsupported WP storage version")
+    override fun onUpgrade(db: SQLiteDatabase,oldVersion: Int,newVersion: Int) {
+        check(oldVersion==1 && newVersion==2)
+        // Do not depend on SQLite JSON1 (older Android). Keep every payload,
+        // batch digest, pending upload and receipt byte-for-byte.
+        db.execSQL("ALTER TABLE records ADD COLUMN source TEXT NOT NULL DEFAULT 'unknown'")
+        db.rawQuery("SELECT seq,payload FROM records ORDER BY seq",null).use { rows ->
+            while (rows.moveToNext()) {
+                val source=runCatching { JSONObject(rows.getString(1)).getString("source") }.getOrNull() ?: continue
+                db.execSQL("UPDATE records SET source=? WHERE seq=?",arrayOf<Any>(source,rows.getLong(0)))
+            }
+        }
+    }
 
     private fun <T> transaction(work: (SQLiteDatabase)->T): T {
         val db=writableDatabase
@@ -51,8 +61,8 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
     private fun add(item: JSONObject,summary: String,share:Boolean=false) {
         val payload=item.toString()
         check(payload.toByteArray().size<=198_000)
-        writableDatabase.execSQL("INSERT INTO records(id,summary,payload,sharing) VALUES(?,?,?,?)",
-            arrayOf(item.getString("id"),summary,payload,if (share) "queued" else "local"))
+        writableDatabase.execSQL("INSERT INTO records(id,summary,payload,sharing,source) VALUES(?,?,?,?,?)",
+            arrayOf(item.getString("id"),summary,payload,if (share) "queued" else "local",item.getString("source")))
     }
 
     fun screenResult()=read("screen-result")?.getString("text")
@@ -74,11 +84,12 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
     fun saveScreen(record:JSONObject) {
         val frames=record.getJSONArray("frames")
         val diagnostics=record.optJSONArray("diagnostics")
+        val overlays=(0 until frames.length()).count { diagnostics?.getJSONArray(it)?.getString(0)=="OVERLAY" }
         val missing=(0 until frames.length()).count { frames.getJSONArray(it).isNull(1) }
         val partial=if (diagnostics==null) 0 else (0 until diagnostics.length()).count {
             !frames.getJSONArray(it).isNull(1) && diagnostics.getJSONArray(it).getString(0)!="OK"
         }
-        val summary="เต็มจอ WP • ${frames.length()} เฟรม • อ่านบางส่วน $partial • อ่านไม่ได้ $missing"
+        val summary="เต็มจอ WP • ${frames.length()} เฟรม • ครบ ${frames.length()-partial-missing} • อ่านบางส่วน $partial • อ่านไม่ได้ ${missing-overlays} • หน้าผลเกม $overlays"
         transaction {
             add(record,summary,true)
             write("last-screen",JSONObject().put("summary",summary))
@@ -208,38 +219,99 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         write("transfer",JSONObject().put("message",message).put("percent",percent))
     }
 
-    fun delivery():String {
+    fun delivery():String = transaction { db ->
         val state=read("transfer")
         val receipt=read("last-delivery")
+        val now=System.currentTimeMillis()
         val pending=count("received")
+        val closed=count("stored")
+        val verified=mutableSetOf<String>()
+        val batches=mutableSetOf<String>()
+        val sources=mutableMapOf<String,Int>()
+        var queued=0
+        var cleaning=0
+        var unlinked=0
+        val byKey=receipts().associateBy { it.getString("key") }
+        db.rawQuery("SELECT batch,source,COUNT(*) FROM records WHERE sharing='received' GROUP BY batch,source",null).use {
+            while (it.moveToNext()) {
+                val n=it.getInt(2)
+                val key=it.getString(0)
+                if (key!=null) batches.add(key)
+                val ticket=byKey[key]
+                if (ticket==null || ticket.optBoolean("missing_session")) {
+                    unlinked+=n
+                    continue
+                }
+                if (now-ticket.optLong("checked_at") !in 0L..900_000L || ticket.optBoolean("failed")) continue
+                when (ticket.optString("remote")) {
+                    "queued" -> {
+                        verified.add(key)
+                        queued+=n
+                        val source=it.getString(1)
+                        sources[source]=(sources[source] ?: 0)+n
+                    }
+                    "cleanup" -> cleaning+=n
+                    else -> continue
+                }
+            }
+        }
         val waiting=count("queued")
         val current=if (state!=null && (waiting>0 || pending>0 || state.optInt("percent")<0))
             "\n${state.getString("message")}"+if (state.optInt("percent")>=0) " ${state.getInt("percent")}%" else "" else ""
-        val times=receipt?.let {
+        val times=receipt?.takeIf { it.has("at") && it.has("encode_ms") && it.has("send_ms") }?.let {
             val elapsed=it.optLong("wait_ms",(System.currentTimeMillis()-it.getLong("at")).coerceAtLeast(0))
-            "\nชุดล่าสุด • สร้าง MP4 ${it.getLong("encode_ms")} ms • ส่ง ${it.getLong("send_ms")} ms • รอใบรับ ${elapsed/1000} วิ"
+            "\nชุดล่าสุด • สร้าง MP4 ${it.getLong("encode_ms")} ms • ส่ง ${it.getLong("send_ms")} ms • ${if (it.has("wait_ms")) "ปิดคิวใน" else "หลังส่ง"} ${elapsed/1000} วิ"
         }.orEmpty()
         val capture=read("last-screen")?.let { "\nคลิปล่าสุด • "+it.getString("summary") }.orEmpty()
-        return "ในเครื่อง ${count("local")} • รอส่ง $waiting\nส่งถึง Cloudflare แล้ว ${pending+count("stored")}\nรอตรวจ $pending • ปิดคิว ${count("stored")}"+current+times+capture
+        val screen=sources["screen"] ?: 0
+        val observed=sources["observation"] ?: 0
+        val sim=sources["simulator"] ?: 0
+        val other=queued-screen-observed-sim
+        "ในเครื่อง ${count("local")} • รอส่ง $waiting\nส่งถึง Cloudflare สะสม ${pending+closed} รายการ • ปิดคิว $closed"+
+            "\nใบรับค้าง ${byKey.size}/${batches.size} ชุด • $pending รายการ"+
+            "\nยืนยันใน 15 นาทีล่าสุดจากเครื่องนี้\nรอตรวจ ${verified.size} ชุด • $queued รายการ"+
+            "\nคลิปจอ $screen • สังเกต $observed • จำลอง $sim"+(if (other>0) " • อื่น ๆ $other" else "")+
+            "\nกำลังปิด $cleaning • รอซิงก์ ${pending-queued-cleaning-unlinked}"+
+            (if (unlinked>0) "\nไม่มีใบรับหรือรหัสเดิม $unlinked รายการ • ไม่ส่งซ้ำ" else "")+current+times+capture
     }
 
-    fun receipts()=readableDatabase.rawQuery("SELECT value FROM state WHERE name LIKE 'receipt-%' ORDER BY rowid",null).use {
-        buildList { while(it.moveToNext()) add(JSONObject(it.getString(0))) }
+    fun receipts()=readableDatabase.rawQuery("""SELECT name,value FROM state WHERE name IN
+        (SELECT 'receipt-' || batch FROM records WHERE sharing='received') ORDER BY rowid""",null).use {
+        buildList {
+            while(it.moveToNext()) {
+                val row=runCatching { JSONObject(it.getString(1)) }.getOrNull() ?: continue
+                if ("receipt-"+row.optString("key")==it.getString(0)) add(row)
+            }
+        }
+    }
+
+    // Move every attempted receipt to the back, even on network failure.
+    // Cancellation or a broken legacy session must not starve the tail.
+    fun checked(receipt:JSONObject,remote:String?,missingSession:Boolean=false)=transaction {
+        val key=receipt.getString("key")
+        val current=read("receipt-$key") ?: return@transaction
+        current.put("failed",remote==null).put("missing_session",missingSession)
+        if (remote!=null) current.put("checked_at",System.currentTimeMillis()).put("remote",remote)
+        write("receipt-$key",current)
     }
 
     fun received(hash: String,receipt:JSONObject)=transaction { db ->
         require(receipt.getString("key")==hash)
+        db.rawQuery("SELECT 1 FROM outbox WHERE digest=?",arrayOf(hash)).use {
+            if (!it.moveToFirst()) return@transaction
+        }
         write("receipt-$hash",receipt)
         write("last-delivery",receipt)
-        db.execSQL("UPDATE records SET sharing='received' WHERE batch=?",arrayOf(hash))
+        db.execSQL("UPDATE records SET sharing='received' WHERE batch=? AND sharing='queued'",arrayOf(hash))
         db.execSQL("DELETE FROM outbox WHERE digest=?",arrayOf(hash))
     }
 
     fun stored(receipt:JSONObject)=transaction { db ->
         val key=receipt.getString("key")
+        if (read("receipt-$key")==null) return@transaction
         db.execSQL("UPDATE records SET sharing='stored' WHERE batch=? AND sharing='received'",arrayOf(key))
         db.execSQL("DELETE FROM state WHERE name=?",arrayOf("receipt-$key"))
-        if (read("last-delivery")?.getString("key")==key) {
+        if (receipt.has("at") && read("last-delivery")?.optString("key")==key) {
             write("last-delivery",receipt.put("wait_ms",(System.currentTimeMillis()-receipt.getLong("at")).coerceAtLeast(0)))
         }
     }

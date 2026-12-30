@@ -10,7 +10,13 @@ import java.nio.ByteBuffer
  * revision. Input timestamps, never labels or recorded detections, drive WP. */
 fun main(args:Array<String>) {
     val input=DataInputStream(System.`in`.buffered())
-    for (path in args) {
+    val continuous=java.lang.Boolean.getBoolean("wp.replay.session")
+    var previous:JSONObject?=null
+    var priorEnd=-1L
+    var history=PullHistory()
+    var routes=RouteHistory()
+    var engine:PoolTracker?=null
+    for ((part,path) in args.withIndex()) {
         val trace=JSONObject(File(path).readText())
         val event=trace.getJSONArray("events").getJSONObject(0)
         val clip=event.getJSONObject("data")
@@ -22,8 +28,24 @@ fun main(args:Array<String>) {
         val bytes=ByteArray(w*h*4)
         val rgb=ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer()
         val frames=clip.getJSONArray("frames")
-        val history=PullHistory()
-        val tracker=PoolTracker(clip.getString("app_version"),parseModel(clip.getJSONObject("model_versions"))) { history }
+        val offset=if (continuous) clip.getLong("session_ms") else 0L
+        if (continuous) previous?.let { prior ->
+            require(clip.getString("session_id")==prior.getString("session_id") &&
+                clip.getInt("part")==prior.getInt("part")+1 &&
+                clip.getLong("first_frame")==prior.getLong("first_frame")+prior.getJSONArray("frames").length() &&
+                offset>priorEnd && prior.getJSONArray("resolution").similar(resolution) &&
+                prior.getJSONObject("model_versions").similar(clip.getJSONObject("model_versions")) &&
+                prior.getString("app_version")==clip.getString("app_version")) { "discontinuous replay" }
+        }
+        if (!continuous || engine==null) {
+            history=PullHistory()
+            routes=RouteHistory()
+            engine=PoolTracker(clip.getString("app_version"),parseModel(clip.getJSONObject("model_versions"))) { history }
+        }
+        val tracker=requireNotNull(engine)
+        previous=clip
+        val stages=LongArray(5)
+        tracker.profileStages(stages)
         val rows=JSONArray()
         val shots=JSONArray()
         for (i in 0 until frames.length()) {
@@ -34,17 +56,44 @@ fun main(args:Array<String>) {
             val f=Pixels(w,h,pixels)
             val ms=frames.getJSONArray(i).getLong(0)
             val wall=clip.getLong("time_ms")+ms
+            stages.fill(0)
             val begin=System.nanoTime()
-            val shot=tracker.feed(f,ms,wall)
+            priorEnd=offset+ms
+            val shot=tracker.feed(f,priorEnd,wall)
+            val focus=tracker.focus(shot)
+            val drawing=routes.update(tracker.latest,w,h,priorEnd,focus,tracker.trackKeys,tracker.moving)
             val elapsed=System.nanoTime()-begin
+            val profile=JSONArray()
+            var prior=begin
+            for (stamp in stages) {
+                profile.put(if (stamp==0L) JSONObject.NULL else stamp-prior)
+                if (stamp!=0L) prior=stamp
+            }
+            profile.put(if (stages.last()==0L) JSONObject.NULL else begin+elapsed-prior)
             rows.put(JSONArray().put(ms).put(tracker.latest?.let { PoolData.detection(it,w,h) } ?: JSONObject.NULL)
-                .put(tracker.audit.issue.name).put(elapsed).put(tracker.moving))
+                .put(tracker.audit.issue.name).put(elapsed).put(tracker.moving).put(profile)
+                .put(focus?.json() ?: JSONObject.NULL)
+                .put(focus?.route?.let { route ->
+                    JSONObject().put("path",JSONArray(route.points.map { it.xy() }))
+                        .put("end",route.end).put("calibrated",route.calibrated)
+                } ?: JSONObject.NULL).put(JSONArray(tracker.trackKeys))
+                .put(drawing?.measured?.size ?: 0)
+                .put(drawing?.board?.let { board ->
+                    JSONObject().put("calibrated",board.calibrated).put("target_index",board.target)
+                        .put("contacts",JSONArray(board.contacts.map { event ->
+                            JSONArray().put(event.ms).put(event.surface.xy())
+                        }))
+                        .put("moving",tracker.moving).put("lines",JSONArray(board.lines.map { line ->
+                            JSONObject().put("index",line.index).put("cue",line.cue).put("potted",line.potted)
+                                .put("points",JSONArray(line.points.map { it.xy() }))
+                        }))
+                } ?: JSONObject.NULL))
             if (shot!=null) {
                 shots.put(shot)
                 shot.optJSONObject("stroke")?.takeIf { it.optBoolean("cue_continuous") }?.let(history::accept)
             }
         }
-        tracker.finish(true)?.let { shots.put(it) }
+        if (!continuous || part==args.lastIndex) tracker.finish(true)?.let { shots.put(it) }
         println(JSONObject().put("id",File(path).nameWithoutExtension).put("rows",rows).put("shots",shots))
     }
     check(input.read()==-1)

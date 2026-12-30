@@ -127,8 +127,12 @@ test('large upload crosses old 64MiB ceiling, authenticated chunks and resumable
  bucket.failDelete=true;
  assert.equal((await worker.fetch(req('/admin/v2/video/'+id+'/ack','POST',receipt),v)).status,503);
  assert.equal((await (await worker.fetch(req('/admin/v2/video/next','GET',auth),v)).json()).state,'cleanup');
+ const poll=async()=> (await worker.fetch(req('/v2/video/'+id+'/finish','POST',videoAuth),v)).json();
+ assert.equal((await poll()).state,'cleanup');
  bucket.failDelete=false;
  assert.equal((await worker.fetch(req('/admin/v2/video/'+id+'/ack','POST',receipt),v)).status,200);
+ assert.equal((await poll()).state,'stored');
+ assert.equal((await poll()).state,'stored');
  assert.equal(bucket.objects.size,0);
  assert.equal((await worker.fetch(req('/admin/v2/video/next','GET',auth),v)).status,204);
 });
@@ -221,4 +225,12 @@ test('V2 accepts parallel out-of-order parts and an idempotent retry before fini
   const part=await worker.fetch(req('/admin/v2/video/'+id+'/chunk/'+i,'GET',auth),v);
   assert.equal(await sha256(Buffer.from(await part.arrayBuffer())),await sha256(bytes));
  }
+});
+
+test('only a matching abandoned session can rotate the upload id',async()=>{
+ const v={...env(),VIDEO_BUCKET:fakeBucket()},id='e'.repeat(32),digest='a'.repeat(64);
+ assert.equal((await beginLarge(v,id,64,digest)).status,201);
+ await v.DB.prepare("UPDATE large_videos SET expires=0 WHERE id=?").bind(id).run();
+ assert.equal((await beginLarge(v,id,64,'b'.repeat(64))).status,409);
+ assert.equal((await beginLarge(v,id,64,digest)).status,410);
 });

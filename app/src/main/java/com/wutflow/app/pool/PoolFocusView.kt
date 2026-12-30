@@ -67,6 +67,10 @@ internal class FocusMini(context:Context):View(context) {
             pen.color=predicted
             canvas.drawCircle(x(target.center),y(target.center),unit*.09f,pen)
         }
+        focus.route?.points?.zipWithNext { a,b ->
+            pen.color=GuideInk.PREDICTED
+            canvas.drawLine(x(a),y(a),x(b),y(b),pen)
+        }
         val start=focus.path.first()
         pen.style=Paint.Style.FILL
         pen.color=Color.WHITE
@@ -154,6 +158,19 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
                     pen.pathEffect=null
                     ring(focus.path.last(),cue.radius,color)
                     focus.target?.let { d.balls[it] }?.let { ring(it.center,it.radius*1.3,predicted) }
+                    val guide=sample.guide
+                    if (guide!=null) {
+                        val dash=if (guide.board==null) DashPathEffect(floatArrayOf(6*u,5*u),0f) else null
+                        GuideInk.segments(guide) { a,b,ink ->
+                            pen.pathEffect=if (ink==GuideInk.OBSERVED) null else dash
+                            pen.color=ink
+                            pen.strokeWidth=1.8f*u
+                            val p=table.point(a.x,a.y)
+                            val q=table.point(b.x,b.y)
+                            canvas.drawLine(x(p),y(p),x(q),y(q),pen)
+                        }
+                        pen.pathEffect=null
+                    }
                     focus.touch?.let { cross(it,predicted) }
                     d.ui.contact?.let { cross(it,measured) }
                 }
@@ -165,13 +182,13 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
 
 private fun FocusFrame.description():String {
     val f=focus ?: return "ภาพพัก #$index • ยังยืนยันลูกขาวหรือแนวไม่ได้"
-    val source=when(f.basis) {
+    val source=if (guide?.board?.calibrated==false) "ประมาณจากแรงดึง" else when(f.basis) {
         "PLAN" -> "ทอง • คำทายฟิสิกส์"
         "CUE" -> "ฟ้า • แนวไม้เท่านั้น"
         else -> "ฟ้า • แนวเล็งเท่านั้น"
     }
     val result=when(f.end) {
-        "BALL" -> "ลูก "+(f.target?.let { detection.balls[it].number } ?: "?")
+        "BALL" -> "ลูกเป้าที่กำลังเล็ง"
         "LIMIT" -> "ถึงขอบถ้าแรงพอ"
         "POCKET" -> "เข้าหลุม"
         "CUSHION" -> "กระทบขอบ"
@@ -199,7 +216,7 @@ internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,s
         gravity=Gravity.CENTER
         textSize=12f
         setTextColor(OverlayPanelViews.GOLD)
-        text="ฟ้า = ลูกขาวและวงที่อ่านได้   ทอง = เป้าและจุดสัมผัสที่คาด"
+        text="ฟ้า = ขาว   ชมพู = เป้า   ทอง = ลูกอื่น   เขียว = ที่วัดได้"
     }
     val toolbar=LinearLayout(context).apply { orientation=LinearLayout.HORIZONTAL }
     content.addView(status)

@@ -87,6 +87,7 @@ internal class VideoInbox(private val context:Context) {
         }
         throw IOException("upload unavailable",last)
     }
+    internal class MissingSession:IOException("missing receipt")
     internal class Rejected(val code:Int):IOException("upload rejected")
     fun submit(clip:RecordedClip,cancel:AtomicBoolean,progress:(Int)->Unit) {
         upload(clip.bytes,clip.duration,clip.trace,cancel,progress,null) {
@@ -105,12 +106,13 @@ internal class VideoInbox(private val context:Context) {
 
     /** The existing V2 finish operation is an idempotent, authenticated receipt
      * lookup. Never re-upload data to poll an accepted session. */
-    fun checkReplay(key:String,movieHash:String,size:Long):Boolean {
+    fun checkReplay(key:String,movieHash:String,size:Long):String {
         val session=context.getSharedPreferences("pool-upload",Context.MODE_PRIVATE)
-            .getString(key,null) ?: throw IOException("missing receipt")
+            .getString(key,null) ?: throw MissingSession()
         val id=session.take(32)
         val reply=api("/$id/finish","POST",session.drop(32))
-        return replayStored(reply,id,movieHash,size,key)
+        replayStored(reply,id,movieHash,size,key)
+        return reply.getString("state")
     }
 
     fun forgetReplay(key:String) {
@@ -147,7 +149,9 @@ internal class VideoInbox(private val context:Context) {
             started=true
             val ticket=try { api("/start","POST",token,start) } catch (e:Rejected) {
                 // V2 keeps an expired, never-queued upload as an aborted receipt.
-                if (sessionKey!=null && e.code==409) forgetReplay(sessionKey)
+                // A generic 409 can also mean a metadata conflict with an
+                // accepted upload. Only rotate after an authenticated expiry.
+                if (sessionKey!=null && e.code==410) forgetReplay(sessionKey)
                 throw e
             }
             check(ticket.getBoolean("accepted")&&ticket.getString("id")==id&&ticket.getString("sha256")==sha&&
@@ -185,7 +189,7 @@ internal class VideoInbox(private val context:Context) {
             checkCancelled(cancel)
             val done=api("/$id/finish","POST",token)
             check(done.getBoolean("accepted")&&done.getString("id")==id&&done.getString("sha256")==sha&&
-                done.getLong("bytes")==size&&done.getString("trace_sha256")==traceSha&&done.getString("state") in setOf("queued","stored"))
+                done.getLong("bytes")==size&&done.getString("trace_sha256")==traceSha&&done.getString("state") in setOf("queued","cleanup","stored"))
             accepted=true
             progress(100)
             return done

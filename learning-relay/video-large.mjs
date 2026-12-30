@@ -62,6 +62,11 @@ export async function largeVideoRoute(req,env,helpers){
       }catch{return response(400,{error:'invalid_video_metadata'});}
       const old=await db.prepare('SELECT * FROM large_videos WHERE id=?').bind(m.id).first();
       if(old){
+        // Only a matching *never accepted* session may be replaced. A
+        // metadata conflict must keep the original idempotency key.
+        if((['aborted','aborting'].includes(old.state)||(old.state==='uploading'&&old.expires<now))&&
+           old.sha256===m.sha256&&old.bytes===m.bytes&&old.trace_sha256===m.trace_sha256&&
+           await equal(old.token_hash,await sha256(text.encode(auth.slice(7)))))return response(410,{error:'upload_expired'});
         const prior=await session(m.id);
         if(!prior||prior.sha256!==m.sha256||prior.bytes!==m.bytes||prior.duration_ms!==m.duration_ms||prior.trace_sha256!==m.trace_sha256||['aborted','aborting'].includes(prior.state))return response(409,{error:'session_conflict'});
         return response(200,{accepted:true,...info(prior)});
@@ -138,7 +143,7 @@ export async function largeVideoRoute(req,env,helpers){
       }
       const ready=await db.prepare('SELECT * FROM large_videos WHERE id=?').bind(row.id).first();
       if(!ready||!['queued','cleanup','stored'].includes(ready.state))return response(409,{error:'incomplete_video'});
-      return response(200,{accepted:true,...info(ready),state:ready.state==='cleanup'?'stored':ready.state});
+      return response(200,{accepted:true,...info(ready)});
     }
     const abort=path.match(/^\/v2\/video\/([a-f0-9]{32})\/abort$/);
     if(abort&&req.method==='POST'){
@@ -172,10 +177,12 @@ export async function largeVideoRoute(req,env,helpers){
           arrived=Number(m[1]);id=m[2];
         }
         const rows=(await db.prepare(`SELECT id,sha256,bytes,duration_ms,chunk_count,trace_sha256,trace_bytes,state,arrived,
-          json_extract(trace,'$.events[0].data.source') AS source FROM large_videos
+          json_array_length(trace,'$.events') AS records,
+          CASE WHEN (SELECT COUNT(DISTINCT coalesce(json_extract(value,'$.data.source'),'')) FROM json_each(trace,'$.events'))>1
+          THEN 'mixed' ELSE json_extract(trace,'$.events[0].data.source') END AS source FROM large_videos
           WHERE state='queued' AND (${filter}) AND (arrived<? OR (arrived=? AND id<?))
           ORDER BY arrived DESC,id DESC LIMIT 101`).bind(arrived,arrived,id).all()).results;
-        const items=rows.slice(0,100).map(r=>({...info(r),arrived:r.arrived,game_id:game,source:game==='pool'?(r.source==='screen'?'screen':r.source==='simulator'?'simulator':'unknown'):'screen'}));
+        const items=rows.slice(0,100).map(r=>({...info(r),records:r.records,arrived:r.arrived,game_id:game,source:game==='pool'?(['screen','observation','simulator','mixed'].includes(r.source)?r.source:'unknown'):'screen'}));
         const last=items.at(-1);
         return response(200,{items,next_cursor:rows.length>100?`${last.arrived}:${last.id}`:null});
       }

@@ -34,7 +34,11 @@ else
 fi
 timeout 150 adb shell am instrument -w -r -e class "$test_class" com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner |
   tee "$out/instrumentation.txt"
-grep -Eq 'OK \(1 test\)' "$out/instrumentation.txt"
+if [[ "$name" == poolRemoteStore ]]; then
+  grep -Fq 'OK (3 tests)' "$out/instrumentation.txt"
+else
+  grep -Fq 'OK (1 test)' "$out/instrumentation.txt"
+fi
 
 # Verify the saved plot before the next pm clear. The database stays on the runner.
 if [[ "$name" == poolSwitchAndRecovery ]]; then

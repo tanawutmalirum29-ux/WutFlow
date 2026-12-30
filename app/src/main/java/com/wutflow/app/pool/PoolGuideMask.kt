@@ -1,0 +1,126 @@
+package com.wutflow.app.pool
+
+import kotlin.math.*
+
+/** Share one mapping between the on-screen guide and the detector. The
+ * detector may see the preceding overlay via a full display projection. */
+internal object GuideInk {
+    const val PREDICTED=0xfffe20df.toInt()
+    const val CUE=0xff13eeff.toInt()
+    const val SECONDARY=0xffffb724.toInt()
+    const val OBSERVED=0xff28ff54.toInt()
+    fun width(table:Bounds)=max(1.5,table.h*.006)
+    fun pixel(table:Bounds,p:V)=V(table.l+p.x*table.w/2,table.t+p.y*table.h)
+
+    inline fun segments(d:RouteDrawing,draw:(V,V,Int)->Unit) {
+        val t=d.table
+        val plan=d.board
+        if (plan==null) {
+            polyline(d.aim,t,CUE,draw)
+            polyline(d.route.points,t,PREDICTED,draw)
+        } else for (line in plan.lines) {
+            val color=when { line.cue -> CUE; line.index==plan.target -> PREDICTED; else -> SECONDARY }
+            polyline(line.points,t,color,draw)
+            val end=pixel(t,line.points.last())
+            val r=t.h*line.radius
+            if (line.potted) {
+                val diagonal=V(r*.65,r*.65)
+                draw(end-diagonal,end+diagonal,color)
+                draw(end-diagonal.normal(),end+diagonal.normal(),color)
+            } else {
+                for (i in 1 until ring.size) draw(end+ring[i-1]*r,end+ring[i]*r,color)
+            }
+        }
+        // A small diamond marks a contact, distinct from a full-sized
+        // destination circle or the cross marking a pocket.
+        if (plan!=null) for (event in plan.contacts) {
+            val p=pixel(t,event.surface)
+            val r=max(2.5,t.h*.01)
+            val dx=V(r,0.0)
+            val dy=V(0.0,r)
+            draw(p-dy,p+dx,SECONDARY)
+            draw(p+dx,p+dy,SECONDARY)
+            draw(p+dy,p-dx,SECONDARY)
+            draw(p-dx,p-dy,SECONDARY)
+        }
+        polyline(d.measured,t,OBSERVED,draw)
+        for (path in d.others) polyline(path,t,OBSERVED,draw)
+    }
+    val ring=(0..20).map { V.direction(it*18.0) }
+    inline fun polyline(points:List<V>,table:Bounds,color:Int,draw:(V,V,Int)->Unit) {
+        for (i in 1 until points.size) {
+            val a=pixel(table,points[i-1])
+            val b=pixel(table,points[i])
+            val axis=(b-a).unit()
+            // Leave the ball and the game's short contact guide uncovered.
+            val start=if (i==1 && color!=OBSERVED) a+axis*min(table.h*.038,(b-a).length()*.5) else a
+            draw(start,b,color)
+        }
+    }
+}
+
+/** Only repair a known stroke if BOTH neighbours have similar background
+ * and its colour is consistent with alpha compositing the exact ink. Retain
+ * sparse originals until MP4 capture. Never paint over a ball boundary. */
+internal class GuideMask {
+    private val indices=IntArray(16384)
+    private val colors=IntArray(indices.size)
+    private var size=0
+
+    fun clean(image:Pixels,previous:List<RouteDrawing>) {
+        size=0
+        for (d in previous) {
+            if (d.width!=image.w || d.height!=image.h) continue
+            val half=ceil(GuideInk.width(d.table)*.5+1.0).toInt()
+            GuideInk.segments(d) { a,b,color ->
+                val delta=b-a
+                val count=ceil(delta.length()).toInt()
+                val v=delta.unit()
+                val n=v.normal()
+                val dx=(n.x*(half+2)).roundToInt()
+                val dy=(n.y*(half+2)).roundToInt()
+                val skip=dy*image.w+dx
+                for (i in 0..count) {
+                    val x=(a.x+v.x*i).roundToInt()
+                    val y=(a.y+v.y*i).roundToInt()
+                    if (x !in abs(dx) until image.w-abs(dx) || y !in abs(dy) until image.h-abs(dy)) continue
+                    val pos=y*image.w+x
+                    val left=image.rgb[pos-skip]
+                    val right=image.rgb[pos+skip]
+                    if (diff(left,right)>54) continue
+                    val bg=((left and 0xfefefe) ushr 1)+((right and 0xfefefe) ushr 1)
+                    for (j in -half..half) {
+                        val u=x+(j*n.x).roundToInt()
+                        val w=y+(j*n.y).roundToInt()
+                        if (u !in 0 until image.w || w !in 0 until image.h) continue
+                        val k=w*image.w+u
+                        val input=image.rgb[k]
+                        if (size<indices.size && blended(input,bg,color)) {
+                            indices[size]=k
+                            colors[size++]=input
+                            image.rgb[k]=bg or (input and -0x1000000)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private fun diff(a:Int,b:Int)=abs((a and 255)-(b and 255))+
+        abs((a shr 8 and 255)-(b shr 8 and 255))+abs((a shr 16 and 255)-(b shr 16 and 255))
+
+    private fun blended(c:Int,bg:Int,ink:Int):Boolean {
+        val change=diff(c,bg)
+        val extent=diff(bg,ink)
+        if (change<40 || change*5>extent*4 || extent<128) return false
+        for (shift in 0..16 step 8) {
+            val base=bg shr shift and 255
+            val delta=(c shr shift and 255)-base
+            val guide=(ink shr shift and 255)-base
+            if (abs(delta*extent-change*guide)>extent*16) return false
+        }
+        return true
+    }
+    fun restore(image:Pixels) {
+        while (size>0) { size--; image.rgb[indices[size]]=colors[size] }
+    }
+}

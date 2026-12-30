@@ -35,12 +35,17 @@ internal class PoolTracks {
                 val b=input[j]
                 val distance=(track.reading.center-b.center).length()
                 val residual=(predicted-b.center).length()
-                val same=track.reading.number!=null && track.reading.number==b.number
+                // Numbers and stripe/solid labels cannot pull the selected
+                // object onto a different disk. Match outlines by geometry.
+                val wasCue=track.reading.number==0
+                val isCue=b.number==0
+                val radiusError=kotlin.math.abs(track.reading.radius-b.radius)
                 when {
-                    distance>10*dt+noise -> Double.POSITIVE_INFINITY
-                    same -> minOf(distance,residual)*.5
-                    minOf(distance,residual)>.12 -> Double.POSITIVE_INFINITY
-                    else -> minOf(distance,residual)+noise
+                    distance>10*dt+noise || wasCue!=isCue -> Double.POSITIVE_INFINITY
+                    isCue -> minOf(distance,residual)
+                    radiusError>maxOf(noise,track.reading.radius*.45) -> Double.POSITIVE_INFINITY
+                    minOf(distance,residual)>(if (moving) .24 else .12) -> Double.POSITIVE_INFINITY
+                    else -> minOf(distance,residual)+radiusError
                 }
             }
         }

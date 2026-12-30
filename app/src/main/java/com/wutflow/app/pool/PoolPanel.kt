@@ -27,6 +27,11 @@ internal class PoolObserver(
 ) {
     private val main=Handler(Looper.getMainLooper())
     val images=FocusHistory()
+    private val guide=PoolGuideWindow(context)
+    private val routes=RouteHistory()
+    private val ink=GuideMask()
+    private val preferences=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
+    private var generation=0
     private var tracker: PoolTracker?=null
     private var clips=if (share) PoolScreenClip(context,store) else null
     private var history:PullHistory?=null
@@ -47,6 +52,7 @@ internal class PoolObserver(
     var failure:String?=null
         private set
     private var captured=0L
+    private var overlayFrames=0L
     private var unreadable=0L
     private var partial=0L
 
@@ -54,6 +60,8 @@ internal class PoolObserver(
         // Already handed-off samples must drain before the close task.
         if (closed) { frame.recycle(); return }
         val capturedAt=System.currentTimeMillis()
+        val epoch=generation
+        val visible=guide.recent
         GameSession.poolWorker.execute {
             val result=runCatching {
                 val w=frame.width
@@ -65,6 +73,7 @@ internal class PoolObserver(
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model()) { history }.also { tracker=it }
                 var item:JSONObject?=null
                 val begin=System.nanoTime()
+                ink.clean(image,visible)
                 val audit=try {
                     item=t.feed(image,stamp,wall,blank)
                     t.audit
@@ -76,27 +85,38 @@ internal class PoolObserver(
                 }
                 val d=if (blank || tracker==null) null else t.latest
                 val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
-                val us=(System.nanoTime()-begin)/1000L
                 val focus=tracker?.focus(item)
+                val drawing=routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving)
+                ink.restore(image)
+                val us=(System.nanoTime()-begin)/1000L
                 clips?.append(image,stamp,wall,d,evidence,tracker?.decision(us,item,focus))
-                val sample=d?.let { FocusFrame(image,it,focus,captured,stamp) }
+                val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,drawing) }
                 captured++
-                if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
+                if (evidence.issue==FrameIssue.OVERLAY) overlayFrames++
+                else if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
                 item?.let(::save)
                 val stats=history ?: store.pulls().also { history=it }
                 val estimate=d?.ui?.pull?.let { stats.estimate(it) }
-                val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable" else null
-                val detail=if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
+                val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable • หน้าผลเกม $overlayFrames" else null
+                val detail=if (evidence.issue==FrameIssue.OVERLAY) "หน้าผลเกม • รอโต๊ะ"
+                    else if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
                 Triple(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),t.moving)
             }
             frame.recycle()
             main.post {
                 if (closed) return@post
                 result.fold({ (sample,status,moving) ->
+                    if (epoch!=generation || com.wutflow.app.FloatingOverlayService.poolPaused()) {
+                        guide.hide()
+                        next(200L)
+                        return@post
+                    }
                     images.update(sample,moving)
+                    val show=preferences.getBoolean("live-route",true)
+                    val drawn=guide.update(sample?.guide?.takeIf { show })
                     val d=sample?.detection
-                    observationStatus=status
-                    update(d,status)
+                    observationStatus=if (drawn) status else "แสดงวิถีบนจอไม่ได้ • ตรวจขนาดภาพและสิทธิ์หน้าต่างลอย"
+                    update(d,observationStatus)
                     next(when {
                         moving -> 35L
                         d==null -> 200L
@@ -121,8 +141,11 @@ internal class PoolObserver(
 
     fun flush() {
         if (closed) return
+        generation++
+        guide.hide()
         images.pause()
         GameSession.poolWorker.execute {
+            routes.reset()
             runCatching { tracker?.finish(true)?.let(::save) }
             tracker=null
             runCatching { clips?.close() }.onFailure {
@@ -134,8 +157,10 @@ internal class PoolObserver(
     fun close() {
         if (closed) return
         closed=true
+        guide.hide()
         images.reset()
         GameSession.poolWorker.execute {
+            routes.reset()
             runCatching { tracker?.finish(true)?.let(::save) }
             runCatching { clips?.close() }.onFailure {
                 runCatching { store.transfer("บันทึกคลิปไม่สำเร็จ • ตรวจพื้นที่ว่างและตัวเข้ารหัส",-1) }
@@ -146,7 +171,7 @@ internal class PoolObserver(
     }
 }
 
-/** Read-only drawing inside the WP panel. No guide is projected over a live game. */
+/** Offline drawing for the WP lab. */
 private class Diagram(context: Context,private val balls: List<Ball>,private val holes: List<V>,
                       private val run: Run?=null) : View(context) {
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
@@ -436,7 +461,15 @@ internal class PoolPanel(
             val counts=if (d==null) "กำลังหาโต๊ะ" else "บนโต๊ะ ${d.balls.size}$tray • หลุม ${d.pockets.size}/6"
             val sample=observer?.images?.current
             mini?.update(sample)
-            val line="$mode • $counts$pull"
+            val route=sample?.guide?.takeIf { prefs.getBoolean("live-route",true) }
+            val line=when {
+                text.startsWith("แสดงวิถีบนจอไม่ได้") -> "WP • แสดงวิถีไม่ได้"
+                route==null -> "$mode • $counts$pull"
+                route.hasMotion -> "$mode • เขียวคือที่วัดได้"
+                route.board?.calibrated==true -> "$mode • สอบเทียบ$pull"
+                route.board!=null -> "$mode • ประมาณ$pull"
+                else -> "$mode • เส้นประบอกทิศ$pull"
+            }
             if (compact!=line) { compact=line; monitor?.text=line }
             message(line+"\n"+text)
         }
@@ -515,7 +548,7 @@ internal class PoolPanel(
                 action("เริ่มและส่งทั้งหมด",accent=true) { observe(true) }
                 action("สังเกตในเครื่อง") { observe(false) }
                 note("ในเครื่องจะไม่ส่งคลิป • ย่อแผงเพื่ออ่าน ขยายเพื่อพัก หยุดก่อนออกจากเกม")
-                note("แนวในแถบ WP • ฟ้าอ่านมุม ทองคาดจากแรง • แตะแถบเพื่อตรวจเส้นบนภาพพัก")
+                note("ฟ้า = ลูกขาว • ชมพู = เป้า • ทอง = ลูกอื่น • เขียว = วิถีที่วัดได้ • เล็งและแทงเอง")
             }
             Page.PRACTICE -> {
                 fun start(share:Boolean) {
@@ -608,6 +641,12 @@ internal class PoolPanel(
             }
             Page.MODEL -> {
                 note("WP $version • CPU • รุ่นทางการ $official • ตั้งค่าแยกจาก WF")
+                val live=prefs.getBoolean("live-route",true)
+                action(if (live) "ซ่อนวิถีลูกเป้าบนโต๊ะ" else "แสดงวิถีลูกเป้าบนโต๊ะ") {
+                    prefs.edit().putBoolean("live-route",!live).apply()
+                    redraw()
+                }
+                note("ประ = ทิศ • ข้าวหลามตัด = จุดชน • วง = จุดหยุดตามแรง • กากบาท = คาดว่าลงหลุม • ประมาณ = ยังไม่สอบเทียบความเร็ว")
                 val showMini=prefs.getBoolean("focus-mini",true)
                 action(if (showMini) "ซ่อนแนวในแถบ WP" else "แสดงแนวในแถบ WP") {
                     prefs.edit().putBoolean("focus-mini",!showMini).apply()

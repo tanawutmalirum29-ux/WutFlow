@@ -4,10 +4,21 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from review_pool import pixels, score, select
+from review_pool import pixels, score, select, route_errors
 
 
 class ReviewTest(unittest.TestCase):
+    def test_target_leg_uses_screen_aspect_and_counts_abstentions(self):
+        rows = [[0, dict(table=[0,0,1,1]), None,None,None,None,None,
+                 dict(path=[[.5,.5],[.75,1]])], [80,None]]
+        labels = {'0':[400,200,450,250], '80':[400,200,450,250]}
+        result = route_errors(pixels(rows,(800,400)), labels)
+        self.assertEqual(result['abstained'], 1)
+        self.assertEqual(result['compared'], 1)
+        self.assertAlmostEqual(result['mean_angle_deg'], 0)
+        labels['0'] = [410,200,450,250]
+        self.assertEqual(route_errors(pixels(rows,(800,400)), labels)['wrong_target'], 1)
+
     def test_duplicate_footage_cannot_cross_the_split(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -33,3 +44,23 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(0, result['center_mean_px'])
         with self.assertRaisesRegex(ValueError, 'timestamp'):
             score(rows, {'9': []})
+
+    def test_cue_type_abstention_and_menu(self):
+        frame = dict(table=[0, 0, 200, 100], balls=[[0, .5, .5], [-1, .75, .5]])
+        labels = {'0': [[0, 100, 50], [2, 150, 50]], '10': []}
+        metrics = score([[0, frame], [10, frame]], labels)
+        self.assertEqual(.5, metrics['precision'])
+        self.assertEqual(1, metrics['recall'])
+        self.assertAlmostEqual(2/3, metrics['f1'])
+        self.assertEqual(.5, metrics['id_accuracy'])
+        self.assertEqual(1, metrics['cue_recall'])
+        self.assertEqual(0, metrics['complete'])
+        self.assertEqual(1, metrics['negative_false_positive'])
+
+    def test_three_way_split_rejects_overlap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            a, b = 'a'*32, 'b'*32
+            (folder/'split.json').write_text(json.dumps(dict(train=[a], validation=[b], test=[b])))
+            with self.assertRaisesRegex(ValueError, 'overlap'):
+                select(folder, 'train')

@@ -112,7 +112,7 @@ internal data class PoolSurround(
 
 /** Values are also the closed vocabulary of the WP screen sidecar. */
 internal enum class FrameIssue(val label:String) {
-    OK("อ่านได้"), BLANK("เฟรมว่าง"), SIZE("ขนาดภาพไม่รองรับ"),
+    OK("อ่านได้"), OVERLAY("หน้าผลเกม"), BLANK("เฟรมว่าง"), SIZE("ขนาดภาพไม่รองรับ"),
     CLOTH("แยกสีผ้าไม่ได้"), BOUNDS("หาขอบโต๊ะไม่ได้"), SHAPE("ขนาดหรือสัดส่วนโต๊ะไม่ชัด"),
     POCKETS("ปากหลุมไม่ครบ"), CLUTTER("พบวัตถุคล้ายลูกมากเกินไป"),
     NO_BALLS("ยังหาแนวลูกไม่ได้"), IDENTITY("ระบุลูกได้บางส่วน"), CUE("ยังไม่เห็นลูกขาวชัด"),
