@@ -23,7 +23,7 @@ class PoolPowerAccess : AccessibilityService() {
     override fun onServiceConnected() { service=WeakReference(this) }
     override fun onAccessibilityEvent(event:AccessibilityEvent?) = Unit
     override fun onInterrupt() {
-        FloatingOverlayService.poolObserver()?.lab?.stop("สิทธิ์ควบคุมหยุดทำงาน")
+        FloatingOverlayService.poolObserver()?.lab?.stop("สิทธิ์ควบคุมหยุดทำงาน",LabStop.CONTROL)
         inFlight?.invoke()
     }
     override fun onDestroy() {
@@ -87,7 +87,7 @@ class PoolPowerAccess : AccessibilityService() {
         }
         val stroke=GestureDescription.StrokeDescription(path,0,if (a==b) 65L else 160L)
         val gesture=GestureDescription.Builder().addStroke(stroke).build()
-        inFlight={ lab.stop("คำสั่งถูกยกเลิก") }
+        inFlight={ lab.stop("คำสั่งถูกยกเลิก",LabStop.CONTROL) }
         val sent=runCatching { dispatchGesture(gesture,object:GestureResultCallback() {
             private fun finish(ok:Boolean) {
                 inFlight=null
@@ -139,7 +139,7 @@ class PoolPowerAccess : AccessibilityService() {
         internal val connected get()=service.get()!=null
         internal fun perform(owner:PoolObserver,action:LabAction,button:Rect,strip:Rect) {
             if (!runCatching { service.get()?.act(owner,action,button,strip)==true }.getOrDefault(false))
-                owner.lab?.stop("ตรวจจอ สิทธิ์ หรือมีแถบบัง")
+                owner.lab?.stop("ตรวจจอ สิทธิ์ หรือมีแถบบัง",LabStop.CONTROL)
         }
         /** Null means the one authorised attempt was dispatched. */
         internal fun trigger(owner:PoolObserver,button:Rect,strip:Rect):String? {

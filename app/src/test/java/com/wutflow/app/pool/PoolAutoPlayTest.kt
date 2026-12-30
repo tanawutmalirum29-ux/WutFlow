@@ -282,6 +282,82 @@ class PoolAutoPlayTest {
         assertNull(PoolAutoStroke.selector(pixels,V.ZERO))
     }
 
+    @Test fun slowAimLearnsTheResponseAndStillRequiresOpticalLock() {
+        var angle=250.0
+        var turns=0
+        val anonymous=frame.balls.map { if (it.number==0) it else it.copy(number=null,confidence=.35) }
+        repeat(90) {
+            val d=frame.copy(balls=anonymous,positionsOnly=true,ui=frame.ui.copy(aimAngle=angle,cueAngle=angle))
+            when (val action=step(d,delay=145)) {
+                is LabAction.Rotate -> {
+                    assertTrue(lab.claim(action,time))
+                    val report=JSONObject().also(lab::report)
+                    val command=report.getDouble("lab_turn_deg")
+                    assertEquals("AIM",report.getString("lab_stage"))
+                    assertEquals(270.0,report.getDouble("lab_goal_deg"),.001)
+                    assertEquals(++turns,report.getInt("lab_turns"))
+                    assertTrue((action.path.to-action.path.from).length()<screen.sh*.4)
+                    assertTrue(command in .0..42.0)
+                    angle+=command*.045
+                    lab.delivered(true,time+195)
+                }
+                is LabAction.Shoot -> {
+                    assertTrue(turns in 2..19)
+                    assertEquals(270.0,angle,PoolAutoAim.TOLERANCE)
+                    assertTrue(lab.running)
+                    assertTrue(saved.isEmpty())
+                    return
+                }
+                is LabAction.Spin -> fail("unexpected spin")
+                null -> Unit
+            }
+        }
+        fail(lab.label)
+    }
+
+    @Test fun twoUnansweredSwipesStopWithoutShootingAndPreserveTheReason() {
+        val d=frame.copy(ui=frame.ui.copy(aimAngle=269.0,cueAngle=269.0))
+        var moves=0
+        repeat(45) {
+            val action=step(d) ?: return@repeat
+            assertTrue(action is LabAction.Rotate)
+            assertTrue(lab.claim(action,time))
+            moves++
+            lab.delivered(true,time)
+        }
+        assertEquals(2,moves)
+        assertFalse(lab.running)
+        lab.stop("closed")
+        assertEquals(LabStop.NO_RESPONSE,lab.stopCode)
+        val report=PoolClipTrace().finish(JSONObject(),lab.stopCode)
+        assertEquals("NO_RESPONSE",report.getString("lab_stop"))
+        assertFalse(PoolClipTrace().finish(JSONObject()).has("lab_stop"))
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun onlyAShaftCoveredObjectGetsExtraRoomWhileTurning() {
+        val disk=Reading(null,V(1.0,.93),.03,.35)
+        val before=frame.copy(positionsOnly=true,balls=frame.balls+disk)
+        val shifted=disk.copy(center=disk.center+V(.015,0.0))
+        val now=before.copy(balls=frame.balls+shifted)
+        assertEquals(2,matchingDisk(now,disk,before))
+        assertNull(matchingDisk(now,disk)) // strict target and final forecast
+        assertNull(matchingDisk(now.copy(balls=now.balls+shifted),disk,before))
+        assertNull(matchingDisk(now.copy(balls=frame.balls+disk.copy(center=V(1.02,.93))),disk,before))
+        val uncovered=disk.copy(center=V(1.25,.93))
+        assertNull(matchingDisk(now.copy(balls=frame.balls+uncovered.copy(center=V(1.265,.93))),uncovered,before))
+        val white=frame.balls.first()
+        assertNull(matchingDisk(now.copy(balls=listOf(white.copy(center=V(1.015,.84)))),white,before))
+    }
+
+    @Test fun anInterruptedContactCannotCompleteTheQuietWindow() {
+        val aim=PoolAutoAim()
+        repeat(3) { assertEquals(AimStep.Wait,aim.read(frame,route)) }
+        assertEquals(AimStep.Wait,aim.read(frame.copy(ui=frame.ui.copy(contact=null)),route))
+        repeat(2) { assertEquals(AimStep.Wait,aim.read(frame,route)) }
+        assertEquals(AimStep.Locked,aim.read(frame,route))
+    }
+
     @Test fun staleOrStoppedOrLostFramesCannotDispatch() {
         val a=shoot()
         assertFalse(lab.claim(a,time+201))

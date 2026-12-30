@@ -43,9 +43,9 @@ internal class PoolObserver(
             if (closed || lab==null) return
             when {
                 !lab.running -> Unit
-                !PoolPowerAccess.connected -> lab.stop("เปิดสิทธิ์ WutFlow • WP ฝึกแรง อีกครั้ง")
-                com.wutflow.app.FloatingOverlayService.poolPaused() -> lab.stop("แตะแถบ WP")
-                SystemClock.elapsedRealtime()-lastFrame>1800 -> lab.stop("ภาพขาดช่วง • แชร์ทั้งหน้าจออีกครั้ง")
+                !PoolPowerAccess.connected -> lab.stop("เปิดสิทธิ์ WutFlow • WP ฝึกแรง อีกครั้ง",LabStop.CONTROL)
+                com.wutflow.app.FloatingOverlayService.poolPaused() -> lab.stop("แตะแถบ WP",LabStop.USER)
+                SystemClock.elapsedRealtime()-lastFrame>1800 -> lab.stop("ภาพขาดช่วง • แชร์ทั้งหน้าจออีกครั้ง",LabStop.VISION)
             }
             if (lab.running) main.postDelayed(this,350) else update(null,lab.label)
         }
@@ -145,7 +145,7 @@ internal class PoolObserver(
                 }
                 val d=if (blank || tracker==null) null else t.latest
                 val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
-                if (tracker==null || evidence.issue==FrameIssue.OVERLAY) lab?.stop(evidence.issue.label)
+                if (tracker==null || evidence.issue==FrameIssue.OVERLAY) lab?.stop(evidence.issue.label,LabStop.VISION)
                 lab?.sample(capturedTick,d,t.trackKeys)
                 val focus=if (lab==null) tracker?.preview(target,item) else null
                 val observed=if (clips!=null) tracker?.focus(item,estimate=false) else null
@@ -158,7 +158,7 @@ internal class PoolObserver(
                     session.frame(d,t.gauge.takeIf { d!=null },t.confirmed!=null,t.moving,stamp,capturedTick,
                         w,h,screenW,screenH,stats,decision,item,::untracked)?.let(::save)
                 }
-                lab?.let { decision?.put("lab_stage",it.stageName) }
+                if (decision!=null) lab?.report(decision)
                 clips?.append(image,capturedTick,d,evidence,decision)
                 val display=drawing?.copy(byBall=preferences.getBoolean("route-by-ball",false),
                     disks=d?.balls.orEmpty())
@@ -188,7 +188,7 @@ internal class PoolObserver(
                         next(200L)
                         return@post
                     }
-                    if (action!=null) onLabAction?.invoke(action) ?: lab?.stop("ไม่พบปุ่มหยุด")
+                    if (action!=null) onLabAction?.invoke(action) ?: lab?.stop("ไม่พบปุ่มหยุด",LabStop.CONTROL)
                     frameIssue=issue
                     cadence.complete(SystemClock.elapsedRealtime()-elapsed,
                         moving || sample?.focus!=null || sample?.detection?.ui?.meter!=null)
@@ -223,7 +223,7 @@ internal class PoolObserver(
 
     fun flush() {
         if (closed) return
-        lab?.stop("เปิดเมนู")
+        lab?.stop("เปิดเมนู",LabStop.USER)
         generation++
         guide.hide()
         images.pause()
@@ -253,7 +253,7 @@ internal class PoolObserver(
         GameSession.poolWorker.execute {
             routes.reset()
             runCatching { interrupt() }
-            val finished=runCatching { clips?.finish() }.getOrNull()
+            val finished=runCatching { clips?.finish(lab?.stopCode) }.getOrNull()
             clips=null
             tracker=null
             main.post {
@@ -378,11 +378,11 @@ internal class PoolPanel(
         val emergency=owner.lab?.let { lab ->
             owner.onLabAction={ action ->
                 val boxes=shotWindow.obstacles(strip)
-                if (observer!==owner || closed || boxes==null) lab.stop("ไม่พบปุ่มหยุด")
+                if (observer!==owner || closed || boxes==null) lab.stop("ไม่พบปุ่มหยุด",LabStop.CONTROL)
                 else PoolPowerAccess.perform(owner,action,boxes.first,boxes.second)
             }
             val stop:()->Unit={
-                lab.stop("ผู้ใช้หยุด")
+                lab.stop("ผู้ใช้หยุด",LabStop.USER)
                 if (observer===owner && !closed) observe()
             }
             stop
