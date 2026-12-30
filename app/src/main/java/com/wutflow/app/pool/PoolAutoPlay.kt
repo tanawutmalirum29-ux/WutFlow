@@ -39,6 +39,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     // Failed completed shots are observational evidence, not a reason to
     // terminate a session or reuse coordinates from the previous shot.
     private var recovering=false
+    private var cueReacquire=false
     // A red mark bars this first target for the current turn only. The
     // disk remains in the simulation, including later incidental contacts.
     private val prohibited=mutableListOf<Reading>()
@@ -46,6 +47,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     fun report(decision:JSONObject) {
         val current=stageName
         decision.put("lab_stage",current)
+        if (cueReacquire && current=="WAIT") decision.put("lab_wait","CUE_REACQUIRE")
         // Like the measured frame, this describes the state BEFORE the next
         // action. End-of-session diagnostics carry the terminal decision.
         if (current=="AIM") {
@@ -100,6 +102,9 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             val powerFailed=action.optString("status")!="MEASURED" ||
                 action.optInt("target_pct")!=target || !measured.isFinite() ||
                 abs(measured-target)>2 || measured>settings.cap
+            reference?.let { before -> shot.optJSONObject("actual_results")?.let { result ->
+                shot.put("positional_outcome",PoolPositionalOutcome.read(before,result))
+            } }
             val cueMissing=after==null ||
                 (0 until after.length()).none { after.getJSONArray(it).getInt(0)==0 }
             // No post-shot result means dispatch/motion itself was not
@@ -142,6 +147,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
 
     private fun nextShot(recover:Boolean=false) {
         recovering=recover
+        cueReacquire=false
         prohibited.clear()
         count++
         if (count>=settings.limit) stop("ครบ $count ช็อต",LabStop.LIMIT)
@@ -154,15 +160,24 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         status="เล่นแล้ว $count • รอโต๊ะ"
     }
 
-    private fun recheck():LabAction? {
+    private fun recheck(cueLost:Boolean=false):LabAction? {
+        if (cueLost) { recovering=true; cueReacquire=true }
         stage=Stage.WAIT
         reference=null
         stable=0
         search=null
         aim=PoolAutoAim()
         first=last
-        status="ตรวจแนวแทงใหม่"
+        status=if (cueLost) "รอลูกขาว • ตรวจโต๊ะใหม่เมื่อข้อความหาย" else "ตรวจแนวแทงใหม่"
         return null
+    }
+
+    private fun sameTable(before:Detection,d:Detection):Boolean {
+        if (PoolMouths.read(d.pockets)==null || before.pockets.size!=d.pockets.size ||
+            before.pockets.any { p -> d.pockets.none { (it-p).length()<.018 } }) return false
+        val a=before.table
+        val b=d.table
+        return maxOf(abs(a.t-b.t),abs(a.l-b.l),abs(a.r-b.r),abs(a.b-b.b))<=3
     }
 
     private fun same(before:Detection,d:Detection,turning:Boolean=stage==Stage.AIM,
@@ -244,6 +259,15 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         }
         val previous=reference
         val positional=settings.mode==LabMode.PLAY && d.positionsOnly
+        // After a completed stroke, transient game captions may hide the
+        // cue while the next aim is already in progress. Only a still
+        // recognisable table qualifies. Drop every old target/lock and
+        // wait for four fresh confirmed frames; never aim through a caption.
+        if (count>0 && positional && (stage==Stage.SEARCH || stage==Stage.AIM) &&
+            previous!=null && sameTable(previous,d) &&
+            d.balls.none { it.number==0 && it.confidence>=.74 }) {
+            return recheck(cueLost=true)
+        }
         // A verified idle control overrides motion inferred from outlines.
         // It cannot validate a path. Discard the search and all aim evidence
         // before collecting four fresh frames on the same screen.
@@ -315,6 +339,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             status="ตรวจโต๊ะ $stable/4"
             if (stable<4) return null
             recovering=false
+            cueReacquire=false
             first=at
             if (opening!=null) {
                 if (!opening.reaches(d,settings.cap,model,history)) return abort("แรงไม่ถึงลูกหน้า • ลองเพิ่มแรง")
