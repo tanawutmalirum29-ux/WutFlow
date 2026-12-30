@@ -22,6 +22,8 @@ internal class PoolTracker(private val app: String, private val model: Model,
         private set
     private val pockets=PocketHistory()
     private var motion:CueMotion?=null
+    private var rolling:PoolRoll?=null
+    val rollStops get()=rolling?.stops.orEmpty()
     var latest: Detection?=null
         private set
     private var last: Detection?=null
@@ -97,6 +99,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             if (moving) {
                 lost=true
                 contacts.gap()
+                rolling?.gap()
                 motion?.point((ms-firstMs).toInt(),null,false)
             }
             if (!same || retries>=3) {
@@ -146,6 +149,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             val pull=draw?.ui?.pull
             if (pull!=null) {
                 motion=CueMotion(pull,requireNotNull(before[0]).p)
+                if (draw.ui.power!=null && draw.ui.meter!=null) rolling=PoolRoll()
                 leadMs=ms-drawnMs
                 forecast=draft?.takeIf { it.frame==draw && leadMs in 1..350 }
             }
@@ -199,6 +203,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         val clear=cue!=null && !gap && d.balls.none { it.number!=0 && (it.center-cue.p).length()<3*cue.radius } &&
             current.none { (id,b) -> id!=0 && before[id]?.let { (it.p-b.p).length()>movementThreshold }==true }
         motion?.point((ms-firstMs).toInt(),cue?.p,clear)
+        if (gap) rolling?.gap() else rolling?.observe((ms-firstMs).toInt(),d,trackKeys)
         if (gap || tracks.incomplete || uncertain || forecast?.frame?.ready==false || current.keys.any { it !in before }) lost=true
         for ((id,b) in before) if (id !in current) {
             if (!uncertain && d.pockets.any { (it-b.p).length()<=b.radius*2.6 }) misses[id]=1
@@ -214,10 +219,11 @@ internal class PoolTracker(private val app: String, private val model: Model,
             val velocity=(b.p-a.p)*(1000.0/dt)
             trace.put(Sample((ms-firstMs).toInt(),id,b.p,velocity).json())
         }
-        if (stable>=3 || ms-firstMs>25000 || trace.length()>2000) {
+        val settled=stable>=3 && rolling?.waiting!=true
+        if (settled || ms-firstMs>25000 || trace.length()>2000) {
             record?.put("actual_results",PoolData.detection(d,width,height))
-            previousStable=if (stable>=3) d else null
-            return finish(stable<3)
+            previousStable=if (settled) d else null
+            return finish(!settled)
         }
         return null
     }
@@ -267,6 +273,8 @@ internal class PoolTracker(private val app: String, private val model: Model,
         // An unresolved colour elsewhere on the table does not erase the
         // observed cue path. Keep the whole shot quarantined regardless.
         motion?.let { record?.put("stroke",it.result(!interrupted)) }
+        rolling?.result()?.takeIf { it.length()>0 }?.let { record?.put("roll_predictions",it) }
+        rolling=null
         forecast?.let { prediction ->
             record?.let { shot ->
                 shot.put("forecast",prediction.json(leadMs))

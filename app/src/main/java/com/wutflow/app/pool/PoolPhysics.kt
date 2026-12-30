@@ -50,6 +50,45 @@ internal data class Trace(
 )
 
 internal object PoolPhysics {
+    // Already rolling disks on the reviewed WP cloth only. This drag
+    // does not describe an initial slide, collision or rebound.
+    const val ROLL_DRAG=.086
+    data class Position(val ms:Int,val p:V)
+    data class Roll(val velocity:V) {
+        val speed=velocity.length()
+        val distance=speed*speed/(2*ROLL_DRAG)
+        val displacement=velocity.unit()*distance
+    }
+
+    /** Fit p(t) = p(0) + axis * (v*t - a*t²/2) over real frame times,
+     * with t=0 at the newest position. Neither aim nor future endpoint
+     * participates in the estimate. */
+    fun freeRoll(points:List<Position>,radius:Double,height:Int):Roll? {
+        if (points.size<8 || points.last().ms-points.first().ms !in 560..1100) return null
+        if ((points.last().p-points.first().p).length()<2*radius) return null
+        val t=DoubleArray(points.size) { (points[it].ms-points.last().ms)/1000.0 }
+        val mean=t.average()
+        var sum=V.ZERO
+        var covariance=V.ZERO
+        var variance=0.0
+        var correction=0.0
+        for (i in points.indices) {
+            if (i>0 && points[i].ms-points[i-1].ms !in 10..180) return null
+            val dt=t[i]-mean
+            sum+=points[i].p
+            covariance+=points[i].p*dt
+            variance+=dt*dt
+            correction+=dt*t[i]*t[i]*ROLL_DRAG*.5
+        }
+        val axis=covariance.unit()
+        val speed=(covariance.length()+correction)/variance
+        if (speed<.08 || speed-t.first()*ROLL_DRAG>.46 || axis==V.ZERO) return null
+        fun shift(i:Int)=t[i]*(speed-.5*ROLL_DRAG*t[i])
+        val origin=(sum-axis*t.indices.sumOf(::shift))*(1.0/points.size)
+        if (points.indices.any { (points[it].p-origin-axis*shift(it)).length()>max(.006,3.5/height) }) return null
+        return Roll(axis*speed)
+    }
+
     val pockets = listOf(V(0.0,0.0), V(1.0,0.0), V(2.0,0.0), V(0.0,1.0), V(1.0,1.0), V(2.0,1.0))
 
     fun ghost(cue: Ball, target: Ball, destination: V): V {
