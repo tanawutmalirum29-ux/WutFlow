@@ -62,7 +62,7 @@ class WheatMapNavigatorTest {
         assertNull(WheatMapNavigator.recenterUnreadable(f,null,p,centered,emptyList(),emptyList(),emptyList(),emptyList()))
     }
 
-    @Test fun offscreenPlotMovesCameraTowardTargetButNeverFromUnknownGround(){
+    @Test fun offscreenPlotMovesCameraTowardTargetOnAnySurface(){
         val fit=LayoutFit(60.0,220.0,150.0,3,.0,true)
         val p=t.points.single{it.slot=="field-02"}
         val nav=WheatMapNavigator.decide(f,null,p,fit,emptyList(),emptyList()) as WheatMapNavigator.Step.Pan
@@ -70,7 +70,7 @@ class WheatMapNavigatorTest {
         assertTrue(nav.points.last().x>nav.points.first().x)
         assertTrue(nav.points.last().x-nav.points.first().x<=f.w*.28+1)
         val road=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){0xB55124})
-        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(road,null,p,fit,emptyList(),emptyList()))
+        assertTrue(WheatMapNavigator.decide(road,null,p,fit,emptyList(),emptyList()) is WheatMapNavigator.Step.Pan)
     }
 
     @Test fun twoCoopsAndARealMixedBedDisambiguateTheMapWithoutMakingItHarvestable(){
@@ -109,17 +109,20 @@ class WheatMapNavigatorTest {
         assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.explore(f,null,t,p,matches,emptyList(),4))
     }
 
-    @Test fun denseSearchReachesSmallLawnBetweenOldFixedSamples(){
+    @Test fun cameraSearchDoesNotNeedSmallLawnAndAvoidsControls(){
         val frame=HarvestFrame(f.w,f.h,IntArray(f.w*f.h){i->
             if(i%f.w in 285..330 && i/f.w in 260..312)0x6CAA39 else 0xB55124
         })
         val p=t.points.single{it.number==6}
         val fit=LayoutFit(610.0,192.0,145.0,3,0.0,true)
         val pan=WheatMapNavigator.decide(frame,null,p,fit,emptyList(),emptyList()) as WheatMapNavigator.Step.Pan
-        assertTrue(pan.points.first().x in 285..330)
         assertTrue(pan.points.last().x<pan.points.first().x && pan.points.last().y<pan.points.first().y)
         val blocked=ScanBox(264,255,80,80)
-        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(frame,blocked,p,fit,emptyList(),emptyList()))
+        val safe=WheatMapNavigator.decide(frame,blocked,p,fit,emptyList(),emptyList()) as WheatMapNavigator.Step.Pan
+        val (a,b)=safe.points
+        val sweep=ScanBox(minOf(a.x,b.x)-5,minOf(a.y,b.y)-5,kotlin.math.abs(a.x-b.x)+11,kotlin.math.abs(a.y-b.y)+11)
+        assertFalse(blocked.overlaps(sweep))
+        assertEquals(WheatMapNavigator.Step.Inspect,WheatMapNavigator.decide(frame,ScanBox(0,0,f.w,f.h),p,fit,emptyList(),emptyList()))
     }
 
     // Coherent background texture and a lawn, with the camera physically translated
