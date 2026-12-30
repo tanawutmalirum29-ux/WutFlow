@@ -8,7 +8,7 @@ internal data class RollGuide(val ball:Int,val radius:Double,val path:List<V>)
 /** First clean prediction per ball, compared only with independently observed
  * stationary positions. Keep interrupted/uncertain predictions in the report
  * but never use them as measured stops or training labels. */
-internal class PoolRoll(private val cushion:Double=.78) {
+internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolExpertModel=PoolExpertModel()) {
     private class Track(val key:Int) {
         val positions=ArrayDeque<PoolPhysics.Position>()
         var prediction:JSONObject?=null
@@ -70,17 +70,27 @@ internal class PoolRoll(private val cushion:Double=.78) {
                 continue
             }
             if (id in issued || !samples.all { inside(it.p) }) continue
-            val roll=PoolPhysics.freeRoll(samples,b.radius,height) ?: continue
-            val normal=if(id==0) PoolPhysics.CUE_ROLL_RAIL_NORMAL else cushion
-            val tangent=if(id==0) PoolPhysics.CUE_ROLL_RAIL_TANGENT else 1.0
+            if(samples.size<8)continue
+            val span=(samples.last().ms-samples.first().ms)/1000.0
+            if(span<=0)continue
+            val roughSpeed=(samples.last().p-samples.first().p).length()/span
+            val drag=expert.predict(ExpertKind.DRAG,id,roughSpeed,0.0,cushion)
+            val roll=PoolPhysics.freeRoll(samples,b.radius,height,drag) ?: continue
+            // The first rail's incidence controls the compact regressor.
+            val axis=roll.velocity.unit()
+            val dx=if(axis.x>1e-8)(2-b.radius-p.x)/axis.x else if(axis.x< -1e-8)(b.radius-p.x)/axis.x else Double.POSITIVE_INFINITY
+            val dy=if(axis.y>1e-8)(1-b.radius-p.y)/axis.y else if(axis.y< -1e-8)(b.radius-p.y)/axis.y else Double.POSITIVE_INFINITY
+            val incidence=if(dx<dy) kotlin.math.abs(axis.x) else kotlin.math.abs(axis.y)
+            val normal=expert.predict(ExpertKind.NORMAL,id,roll.speed,incidence,cushion)
+            val tangent=expert.predict(ExpertKind.TANGENT,id,roll.speed,incidence,cushion)
             val path=PoolPhysics.rollPath(p,b.radius,roll,normal,frame.pockets,others,margin,tangent) ?: continue
             if(path.points.size<2) continue
             val row=JSONObject().put("ball",id).put("ms",ms).put("from",p.xy()).put("end",path.points.last().xy())
                 .put("samples",samples.size).put("span_ms",ms-samples.first().ms)
-                .put("speed",roll.speed.rounded()).put("drag",PoolPhysics.ROLL_DRAG)
+                .put("speed",roll.speed.rounded()).put("drag",roll.drag.rounded())
                 .put("distance",path.distance.rounded()).put("path",JSONArray(path.points.map { it.xy() }))
                 .put("rails",JSONArray(path.rails)).put("cushion",normal).put("tangent",tangent)
-                .put("rail_profile",if(id==0) "cue-screen-fit" else "signed-model-estimate").put("status","PENDING")
+                .put("rail_profile",if(expert.has(ExpertKind.NORMAL,id)||expert.has(ExpertKind.TANGENT,id)) "learned-real" else if(id==0) "cue-screen-fit" else "signed-model-estimate").put("status","PENDING")
             issued[id]=row
             track.prediction=row
             track.guide=RollGuide(id,b.radius,path.points)

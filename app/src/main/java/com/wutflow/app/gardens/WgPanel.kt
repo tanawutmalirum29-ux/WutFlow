@@ -1,7 +1,6 @@
 package com.wutflow.app.gardens
 
 import android.content.Context
-import android.content.Intent
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.wutflow.app.HarvestAccess
@@ -12,17 +11,34 @@ internal class WgPanel(private val context:Context,private val ui:OverlayPanelVi
     private val refresh:()->Unit,private val collapse:()->Unit,private val consent:()->Unit){
     var runtime:WgRuntime?=null
         private set
-    private var journal=WgActionJournal(context.applicationContext)
+    private val prefs=context.getSharedPreferences("wg-settings",Context.MODE_PRIVATE)
+    private var journal=WgActionJournal()
     private var summary="ยังไม่เริ่ม"
+    private var pendingMovie:WgRuntime?=null
+    private var finishing=false
     private var current:WgDecision?=null
     private var observed:WgObservation?=null
     private var elapsedMs=0L
     private var status:TextView?=null
     fun detach(){status=null}
     fun close(){runtime?.close();runtime=null;detach()}
-    fun end(message:String){
-        runtime?.close();runtime=null;summary=message;refresh()
+    fun end(message:String,fromCapture:Boolean=false){
+        val owner=runtime ?: return
+        runtime=null
+        val willFinish=owner.record && (fromCapture || ScreenCaptureService.active)
+        pendingMovie=owner.takeIf { willFinish }
+        finishing=willFinish
+        owner.close()
+        summary=if(willFinish)"กำลังบันทึกวิดีโอและรายงาน…" else message
+        refresh()
     }
+    fun movieFinished(owner:WgRuntime,clip:com.wutflow.app.RecordedClip?):Boolean {
+        if(pendingMovie!==owner)return false
+        pendingMovie=null;finishing=false
+        summary=if(clip==null)"ไม่มีวิดีโอที่บันทึกสำเร็จ • ไม่ส่งข้อมูล" else "บันทึกวิดีโอสำเร็จแล้ว"
+        return true
+    }
+    fun uploadStatus(text:String) { summary=text;status?.text=details() }
     private fun update(message:String,decision:WgDecision?,observation:WgObservation?,elapsed:Long){
         summary=message;current=decision;observed=observation;elapsedMs=elapsed;status?.text=details()
     }
@@ -49,12 +65,12 @@ internal class WgPanel(private val context:Context,private val ui:OverlayPanelVi
 
     }
     private fun start(observeOnly:Boolean) {
+        if(finishing)return
         if(!HarvestAccess.wgForeground()){summary="เปิด Gardenscapes และสิทธิ์การช่วยเหลือก่อน";refresh();return}
         if(ScreenCaptureService.captureInProgress||ScreenCaptureService.active){summary="ปิดเซสชันอ่านภาพเดิมก่อน";refresh();return}
-        val images=journal.includeImages
-        journal=WgActionJournal(context.applicationContext).apply { includeImages=images }
+        journal=WgActionJournal()
         current=null;observed=null;elapsedMs=0
-        runtime=WgRuntime(context.applicationContext,journal,observeOnly,::update)
+        runtime=WgRuntime(context.applicationContext,journal,observeOnly,prefs.getBoolean("record_game",false),::update)
         summary="รออนุญาตจับภาพ";consent()
     }
     fun body()=LinearLayout(context).apply{
@@ -63,8 +79,9 @@ internal class WgPanel(private val context:Context,private val ui:OverlayPanelVi
         addView(ui.note(details()).also{status=it})
         val owner=runtime
         if(owner==null){
-            addView(ui.button("เริ่มอ่านภาพ WG (ไม่แตะเกม)",OverlayPanelViews.ACCENT){start(true)})
-            addView(ui.button("เริ่ม WG • อนุญาตใช้เหรียญเกม",OverlayPanelViews.SURFACE){start(false)})
+            addView(ui.button("เริ่มอ่านภาพ WG (ไม่แตะเกม)",OverlayPanelViews.ACCENT){start(true)}.apply{isEnabled=!finishing})
+            addView(ui.button("เริ่ม WG • อนุญาตใช้เหรียญเกม",OverlayPanelViews.SURFACE){start(false)}.apply{isEnabled=!finishing})
+            if(!finishing)addView(ui.recordingCheckbox(prefs,refresh))
         }else{
             addView(ui.button("เริ่มต่อ",OverlayPanelViews.ACCENT){
                 owner.resume()
@@ -73,17 +90,7 @@ internal class WgPanel(private val context:Context,private val ui:OverlayPanelVi
             addView(ui.button("พัก WG",OverlayPanelViews.SURFACE){owner.pause("พักโดยผู้ใช้");refresh()})
             addView(ui.button("หยุด WG",OverlayPanelViews.SURFACE){end("หยุดโดยผู้ใช้");ScreenCaptureService.stopSession(context)})
         }
-        addView(ui.button(if(journal.includeImages) "ปิดภาพหลักฐาน (เปิดอยู่)" else "เปิดภาพก่อน/หลังเพื่อสอน AI (ทางเลือก)",OverlayPanelViews.SURFACE){
-            journal.includeImages=!journal.includeImages;refresh()
-        })
-        addView(ui.button("ส่งออกรายงาน WG (เลือกแชร์เอง)",OverlayPanelViews.SURFACE){
-            val report=journal.shareIntent()
-            if(report==null){summary="ยังไม่มีรายงาน";refresh()}
-            else runCatching{
-                context.startActivity(report.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }.onFailure{summary="เปิดส่งออกรายงานไม่ได้";refresh()}
-        })
-        addView(ui.note("ภาพหลักฐานเป็นทางเลือก • อาจมีข้อมูลบนหน้าจอ • ปิดจะไม่รวมภาพเดิมในรายงานใหม่ • ส่งออกรายงานก่อนเริ่มเซสชันใหม่"))
+        addView(ui.note("ติ๊กอัดหน้าจอเมื่อเริ่มฟังก์ชัน หากต้องการคลิปพร้อมรายงาน • เลือกส่งหลังหยุดเหมือน WF"))
         addView(ui.note("ลาก WG ให้พ้นช่องควบคุมเกม • หากพบภาพไม่แน่ชัด ให้ตรวจเองก่อนเริ่มใหม่"))
     }
 }

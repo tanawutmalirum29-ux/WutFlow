@@ -59,16 +59,17 @@ internal object PoolPhysics {
     const val CUE_ROLL_RAIL_NORMAL=.49
     const val CUE_ROLL_RAIL_TANGENT=.76
     data class Position(val ms:Int,val p:V)
-    data class Roll(val velocity:V) {
+    data class Roll(val velocity:V,val drag:Double=ROLL_DRAG) {
         val speed=velocity.length()
-        val distance=speed*speed/(2*ROLL_DRAG)
+        val distance=speed*speed/(2*drag)
         val displacement=velocity.unit()*distance
     }
 
     /** Fit p(t) = p(0) + axis * (v*t - a*t²/2) over real frame times,
      * with t=0 at the newest position. Neither aim nor future endpoint
      * participates in the estimate. */
-    fun freeRoll(points:List<Position>,radius:Double,height:Int):Roll? {
+    fun freeRoll(points:List<Position>,radius:Double,height:Int,drag:Double=ROLL_DRAG):Roll? {
+        if(drag !in ExpertKind.DRAG.low..ExpertKind.DRAG.high)return null
         if (points.size<8 || points.last().ms-points.first().ms !in 560..1100) return null
         if ((points.last().p-points.first().p).length()<2*radius) return null
         val t=DoubleArray(points.size) { (points[it].ms-points.last().ms)/1000.0 }
@@ -83,15 +84,15 @@ internal object PoolPhysics {
             sum+=points[i].p
             covariance+=points[i].p*dt
             variance+=dt*dt
-            correction+=dt*t[i]*t[i]*ROLL_DRAG*.5
+            correction+=dt*t[i]*t[i]*drag*.5
         }
         val axis=covariance.unit()
         val speed=(covariance.length()+correction)/variance
-        if (speed<.08 || speed-t.first()*ROLL_DRAG>.46 || axis==V.ZERO) return null
-        fun shift(i:Int)=t[i]*(speed-.5*ROLL_DRAG*t[i])
+        if (speed<.08 || speed-t.first()*drag>.46 || axis==V.ZERO) return null
+        fun shift(i:Int)=t[i]*(speed-.5*drag*t[i])
         val origin=(sum-axis*t.indices.sumOf(::shift))*(1.0/points.size)
         if (points.indices.any { (points[it].p-origin-axis*shift(it)).length()>max(.006,3.5/height) }) return null
-        return Roll(axis*speed)
+        return Roll(axis*speed,drag)
     }
 
     /** Continue an already observed rolling ball. The signed model supplies
@@ -118,7 +119,7 @@ internal object PoolPhysics {
             val speed=v.length()
             val dir=v.unit()
             if (speed<1e-8) return RollPath(points,rails,total)
-            val remaining=speed*speed/(2*ROLL_DRAG)
+            val remaining=speed*speed/(2*roll.drag)
             val candidates=listOf(
                 if(dir.x< -1e-8) (radius-p.x)/dir.x else Double.POSITIVE_INFINITY,
                 if(dir.x>1e-8) (2-radius-p.x)/dir.x else Double.POSITIVE_INFINITY,
@@ -134,7 +135,7 @@ internal object PoolPhysics {
             total+=dist
             if (remaining<=hit) return RollPath(points,rails,total)
             if (rails.size>=3 || candidates.indices.any { it!=edge && abs(candidates[it]-hit)<margin }) return null
-            val speedAtRail=sqrt(max(0.0,speed*speed-2*ROLL_DRAG*hit))
+            val speedAtRail=sqrt(max(0.0,speed*speed-2*roll.drag*hit))
             val incoming=dir*speedAtRail
             v=if(edge<2) V(-incoming.x*cushion,incoming.y*tangent) else V(incoming.x*tangent,-incoming.y*cushion)
             rails+=edge

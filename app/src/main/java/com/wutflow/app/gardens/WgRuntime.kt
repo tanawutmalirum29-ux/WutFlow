@@ -16,7 +16,7 @@ import kotlin.math.abs
 
 /** A fresh runtime is constructed only on explicit Start, not Pause/Resume.
  * One work item/frame and at most one in-flight gesture. */
-internal class WgRuntime(private val context:Context,private val journal:WgActionJournal,val observeOnly:Boolean=false,private val update:(String,WgDecision?,WgObservation?,Long)->Unit) {
+internal class WgRuntime(private val context:Context,private val journal:WgActionJournal,val observeOnly:Boolean=false,val record:Boolean=false,private val update:(String,WgDecision?,WgObservation?,Long)->Unit) {
     private val main=Handler(Looper.getMainLooper())
     private val worker=Executors.newSingleThreadExecutor()
     private val vision=WgVision()
@@ -38,6 +38,9 @@ internal class WgRuntime(private val context:Context,private val journal:WgActio
     private var decision:WgDecision?=null
     private var observation:WgObservation?=null
     private val startedAt=SystemClock.elapsedRealtime()
+    init { journal.configureRecording(observeOnly) }
+    fun recordingStarted()=journal.recordingStarted()
+    fun recordingFinished():String { close();return journal.recordingFinished() }
     var status="รอสิทธิ์อ่านภาพ"
         private set
     val isPaused get()=paused
@@ -82,13 +85,12 @@ internal class WgRuntime(private val context:Context,private val journal:WgActio
         }
         lastStamp=stamp
         processing=true;val token=epoch
-        val keepImages=journal.includeImages
         worker.execute{
             val result=runCatching{
                 if(visionEpoch!=token || visionWindowEpoch!=windowEpoch){vision.reset();visionEpoch=token;visionWindowEpoch=windowEpoch}
                 val w=bitmap.width;val h=bitmap.height
                 val data=IntArray(w*h);bitmap.getPixels(data,0,w,0,0,w,h)
-                Triple(vision.observe(WgFrame(w,h,data,WgEngine.PACKAGE,stamp)),w to h,data.takeIf{keepImages})
+                Pair(vision.observe(WgFrame(w,h,data,WgEngine.PACKAGE,stamp)),w to h)
             }
             bitmap.recycle()
             main.post{
@@ -96,8 +98,8 @@ internal class WgRuntime(private val context:Context,private val journal:WgActio
                 if(closed||epoch!=token||!captureReady()){next();return@post}
                 val sample=result.getOrElse{pause("อ่านภาพ WG ไม่สำเร็จ");next();return@post}
                 if(!fresh(stamp)||!dimensions(sw,sh)||HarvestAccess.wgGeneration()!=windowEpoch){pause("ภาพหมดอายุ • พัก WG");next();return@post}
-                val (o,frameSize,pixels)=sample
-                if(runCatching{journal.recordObservation(o,frameSize.first,frameSize.second,pixels)}.isFailure){pause("บันทึกหลักฐานไม่สำเร็จ • พัก WG");next();return@post}
+                val (o,frameSize)=sample
+                if(runCatching{journal.recordObservation(o,frameSize.first,frameSize.second)}.isFailure){pause("บันทึกหลักฐานไม่สำเร็จ • พัก WG");next();return@post}
                 observation=o
                 if(observeOnly) {
                     report("เก็บหลักฐานจากภาพ • ไม่ส่งคำสั่งแตะ")
@@ -106,7 +108,7 @@ internal class WgRuntime(private val context:Context,private val journal:WgActio
                 val d=engine.step(o)
                 val snapshot=knowledge.serialize()
                 if(snapshot!=savedKnowledge){savedKnowledge=snapshot;preferences.edit().putString("adaptive",snapshot).apply()}
-                decision=d;report("${d.state} • ${d.reason}")
+                decision=d;journal.recordDecision(d);report("${d.state} • ${d.reason}")
                 if(d.state==WgState.BLOCKED){blocked=true;paused=true;next();return@post}
                 val action=d.action
                 if(action==null){

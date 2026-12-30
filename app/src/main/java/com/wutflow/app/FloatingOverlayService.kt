@@ -180,6 +180,7 @@ class FloatingOverlayService : Service() {
                 if(transfer.isSuccess){videoOffer=null;result=tr("ส่งคลิปเข้าคิวคลังส่วนตัวแล้ว","Video queued for private review")}
                 else if(cancel.get()){videoOffer=null;result=tr("หยุดส่ง • คลิปยังอยู่ใน WutFlow","Upload stopped • clip retained")}
                 else {videoError=true;videoQuotaFull=(transfer.exceptionOrNull() as? VideoInbox.Rejected)?.code==429}
+                if(videoOffer==null) result?.let { if(pool)wp?.uploadStatus(it) else if(gardens)wg?.uploadStatus(it) }
                 showOverlay()
             }
         }
@@ -701,7 +702,7 @@ class FloatingOverlayService : Service() {
         val strip=watching && !expanded
         val width = if (strip) min(dp(252),screenWidth*38/100) else
             min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
-        val homeHeight=wp?.homeHeightDp
+        val homeHeight=if(videoOffer==null)wp?.homeHeightDp else null
         val height = min(screenHeight,dp(when {
             expanded -> homeHeight ?: listOf(382,416,456)[scale]
             strip -> 34
@@ -732,14 +733,15 @@ class FloatingOverlayService : Service() {
         val view = when {
             !expanded -> buildBubble()
             gardens -> ui.panel("WG • Gardenscapes",emptyList(),OverlayTopic.AI,
-                { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},requireNotNull(wg).body(),0,
+                { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},videoOffer?.let { clip -> column().also { videoPanel(it,clip) } } ?: requireNotNull(wg).body(),0,
                 closeText="ปิด WG") { }
             panel==null -> buildPanel(pendingTitle)
             else -> ui.panel("WP • 8 Ball Pool",emptyList(),OverlayTopic.AI,
-                { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},panel.body(),
-                if (homeHeight!=null) 0 else scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
+                { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},
+                videoOffer?.let { clip -> column().also { videoPanel(it,clip) } } ?: panel.body(),
+                if (videoOffer!=null || homeHeight!=null) 0 else scrollMemory[panel.pageId] ?: 0,closeText="ปิด WP") { scroll ->
                     panelScroll=scroll
-                    scrollPage=panel.pageId
+                    scrollPage=if(videoOffer!=null)"pool-video-offer" else panel.pageId
                 }
         }
         mountWindow(view, layout, bounds)
@@ -910,34 +912,9 @@ class FloatingOverlayService : Service() {
 
     private fun recordingControls(content: LinearLayout) {
         if (debugMode || harvest != null) return
-        val checked = preferences.getBoolean("record_game", false)
-        val toggle = android.widget.CheckBox(overlayContext).apply {
-            text = tr("อัดหน้าจอเมื่อเริ่มฟังก์ชัน", "Record screen on start")
-            textSize = 14f
-            minHeight = dp(48)
-            setTextColor(cream)
-            buttonTintList = android.content.res.ColorStateList.valueOf(OverlayPanelViews.ACCENT)
-            isChecked = checked
-            setOnCheckedChangeListener { _, value ->
-                preferences.edit().putBoolean("record_game", value).apply()
-                showOverlay()
-            }
-        }
-        content.line(toggle)
-        if (checked) content.note(tr("ทั้งจอพร้อมกรอบสแกน • ไม่มีเสียง • หยุดเมื่อออกจากเกม\nบันทึกในคลัง WutFlow",
+        content.line(ui.recordingCheckbox(preferences,::showOverlay))
+        if(preferences.getBoolean("record_game",false))content.note(tr("ทั้งจอพร้อมกรอบสแกน • ไม่มีเสียง • หยุดเมื่อออกจากเกม\nบันทึกในคลัง WutFlow",
             "Full screen with guides • silent • stops on leaving the game\nSaved privately in WutFlow"))
-        GameRecording.last(this)?.let { uri ->
-            content.line(button(tr("แชร์วิดีโอล่าสุด","Share last video"), muted) {
-                try {
-                    contentResolver.openFileDescriptor(uri,"r")?.close() ?: error("Video missing")
-                    expanded = false
-                    showOverlay()
-                    startActivity(GameRecording.chooser(uri, tr("แชร์วิดีโอ WutFlow","Share WutFlow video")))
-                } catch (_: Exception) {
-                    Toast.makeText(this,tr("ไม่พบวิดีโอหรือแอปแชร์","Video or sharing app unavailable"),Toast.LENGTH_LONG).show()
-                }
-            })
-        }
     }
 
     private fun buildScanPage(content: LinearLayout) {
@@ -1434,7 +1411,15 @@ class FloatingOverlayService : Service() {
         internal fun wgRuntime():com.wutflow.app.gardens.WgRuntime? = active?.takeUnless { it.stopping }?.wg?.runtime
         internal fun wgEnded(owner:com.wutflow.app.gardens.WgRuntime,reason:String?){
             val service=active?:return
-            if(!service.stopping&&service.wg?.runtime===owner){service.expanded=true;service.wg?.end(reason?:"หยุด WG แล้ว");service.showOverlay()}
+            if(!service.stopping&&service.wg?.runtime===owner){service.expanded=true;service.wg?.end(reason?:"หยุด WG แล้ว",fromCapture=true);service.showOverlay()}
+        }
+        internal fun wgMovieFinished(owner:com.wutflow.app.gardens.WgRuntime,clip:RecordedClip?) {
+            val service=active?.takeUnless{it.stopping} ?: return
+            if(service.wg?.runtime===owner)service.wg?.end("หยุดบันทึกแล้ว",fromCapture=true)
+            if(service.wg?.movieFinished(owner,clip)!=true)return
+            service.offerVideo(clip)
+            service.expanded=true
+            service.showOverlay()
         }
         internal fun wgPaused()=active?.let { it.expanded || it.captureHidden || it.controlWindow?.busy!=false }?:true
         internal fun poolObserver(): PoolObserver? = active?.takeUnless { it.stopping }?.wp?.observer
@@ -1442,8 +1427,17 @@ class FloatingOverlayService : Service() {
             val service=active ?: return
             if (!service.stopping && service.wp?.observer===owner) {
                 service.expanded=true
-                service.wp?.endObservation(reason ?: "หยุดสังเกตแล้ว")
+                service.wp?.endObservation(reason ?: "หยุดสังเกตแล้ว",fromCapture=true)
             }
+        }
+        internal fun poolMovieFinished(owner:PoolObserver,clip:RecordedClip?) {
+            val service=active?.takeUnless{it.stopping} ?: return
+            if(service.wp?.observer===owner)
+                service.wp?.endObservation("หยุดบันทึกแล้ว",fromCapture=true)
+            if(service.wp?.movieFinished(owner,clip)!=true)return
+            service.offerVideo(clip)
+            service.expanded=true
+            service.showOverlay()
         }
         internal fun poolPaused() = active?.let { it.expanded || it.controlWindow?.busy!=false } ?: true
         internal fun liveTeacher(): LiveTeacher? = active?.takeUnless { it.stopping }?.teacher

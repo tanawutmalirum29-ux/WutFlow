@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import statistics
 import subprocess
+import tempfile
 
 from train_pool import verify
 
@@ -31,11 +32,19 @@ def load(receipt):
         raise ValueError('resolution mismatch')
     pts = [round(float(frame['best_effort_timestamp_time'])*1000) for frame in info['frames']]
     match_pts(record, pts)
+    if record.get('video_clock') == 'surface_elapsed':
+        # Recorder frames and AI samples are separate clocks on a single
+        # alternating VirtualDisplay. Replay actual MP4 pixels/timestamps.
+        record['_video_pts']=[t-pts[0] for t in pts]
     return record
 
 
 def match_pts(record, pts):
     times = [ms for ms, _ in record['frames']]
+    if record.get('video_clock')=='surface_elapsed':
+        if not pts or any(b<=a for a,b in zip(pts,pts[1:])) or (times and times[-1]>pts[-1]-pts[0]+1000):
+            raise ValueError('invalid surface recording timing')
+        return
     count = record.get('captured_frames', len(times))
     # PoolScreenClip appends an encoder hold for a single captured frame.
     if count == 1 and pts == [0, 100]:
@@ -47,25 +56,40 @@ def match_pts(record, pts):
 
 
 def replay(paths, records, classpath, continuous=False):
-    command = ['java', *(['-Dwp.replay.session=true'] if continuous else []), '-cp', classpath, 'com.wutflow.app.pool.PoolReplayReviewKt',
-               *(str(p.with_suffix('.json')) for p in paths)]
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as runner:
-        for p, record in zip(paths, records):
-            indices = record.get('frame_indices')
-            select_filter = []
-            if indices is not None and len(indices) != record['captured_frames']:
-                select_filter = ['-vf', 'select=' + '+'.join(f'eq(n\\,{i})' for i in indices)]
-            subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-protocol_whitelist', 'file,pipe',
-                            '-i', p.with_suffix('.mp4'), '-map', '0:v:0', *select_filter, '-fps_mode', 'passthrough', '-enc_time_base', '1:1000',
-                            '-frames:v', str(len(record['frames'])), '-pix_fmt', 'bgra', '-f', 'rawvideo', '-'],
-                           stdout=runner.stdin, check=True)
-            result = json.loads(runner.stdout.readline())
-            if result['id'] != p.stem or [r[0] for r in result['rows']] != [f[0] for f in record['frames']]:
-                raise ValueError('incorrect replay order')
-            yield result
-        runner.stdin.close()
-        if runner.wait():
-            raise RuntimeError('JVM failed')
+    with tempfile.TemporaryDirectory() as temp:
+        inputs=[]
+        for p,record in zip(paths,records):
+            source=p.with_suffix('.json')
+            if '_video_pts' not in record:
+                inputs.append(source)
+                continue
+            # The original JSON remains hash-verified and unchanged. This
+            # temporary replay input carries real video timestamps only.
+            trace=json.loads(source.read_text())
+            trace['events'][0]['data']['frames']=[[t,None] for t in record['_video_pts']]
+            target=Path(temp)/source.name
+            target.write_text(json.dumps(trace))
+            inputs.append(target)
+        command=['java', *(['-Dwp.replay.session=true'] if continuous else []),'-cp',classpath,
+                 'com.wutflow.app.pool.PoolReplayReviewKt',*(str(p) for p in inputs)]
+        with subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as runner:
+            for p,record in zip(paths,records):
+                pts=record.get('_video_pts')
+                times=pts if pts is not None else [f[0] for f in record['frames']]
+                indices=record.get('frame_indices') if pts is None else None
+                select_filter=[]
+                if indices is not None and len(indices)!=record['captured_frames']:
+                    select_filter=['-vf','select='+'+'.join(f'eq(n\\,{i})' for i in indices)]
+                subprocess.run(['ffmpeg','-nostdin','-v','error','-xerror','-protocol_whitelist','file,pipe',
+                                '-i',p.with_suffix('.mp4'),'-map','0:v:0',*select_filter,'-fps_mode','passthrough','-enc_time_base','1:1000',
+                                '-frames:v',str(len(times)),'-pix_fmt','bgra','-f','rawvideo','-'],
+                               stdout=runner.stdin,check=True)
+                result=json.loads(runner.stdout.readline())
+                if result['id']!=p.stem or [r[0] for r in result['rows']]!=times:
+                    raise ValueError('incorrect replay order')
+                yield result
+            runner.stdin.close()
+            if runner.wait():raise RuntimeError('JVM failed')
 
 
 def route_errors(rows, labels, radius=7):

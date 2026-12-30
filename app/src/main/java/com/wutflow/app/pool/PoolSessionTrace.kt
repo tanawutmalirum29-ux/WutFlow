@@ -1,0 +1,47 @@
+package com.wutflow.app.pool
+
+import com.wutflow.app.BuildConfig
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** GameRecording owns the MP4, exactly as WF. This object owns diagnostics
+ * only. Sample times are elapsed offsets into the recording, not encoded
+ * frame numbers, since one virtual display alternates its output surface. */
+internal class PoolSessionTrace(private val store:PoolStore,private val settings:JSONObject) {
+    private val trace=PoolClipTrace()
+    private var item:JSONObject?=null
+    private var start:Long?=null
+    private var index=0L
+    private var last=0L
+    fun started(tick:Long,wall:Long,w:Int,h:Int) {
+        if(item!=null)return
+        start=tick
+        item=PoolData.base(BuildConfig.VERSION_NAME,store.model(),"screen",w,h,wall)
+            .put("usable",false).put("failed_cases","uncertain")
+            .put("session_id",java.util.UUID.randomUUID().toString()).put("part",0)
+            .put("session_ms",0).put("first_frame",0).put("capture_settings",settings)
+            .put("video_clock","surface_elapsed")
+    }
+    fun append(f:Pixels,tick:Long,d:Detection?,audit:FrameAudit,decision:JSONObject?) {
+        val start=start ?: return
+        val relative=if(index==0L) 0L else maxOf(last+1,tick-start)
+        val reading=d?.let { PoolData.detection(it,f.w,f.h) } ?: JSONObject.NULL
+        val box=audit.box
+        val diagnostic=JSONArray().put(audit.issue.name).put(audit.mask).put(audit.candidates)
+            .put(if(box==null) JSONObject.NULL else JSONArray(listOf(box.l,box.t,box.r,box.b)))
+        trace.frame(index++,relative,reading,diagnostic,decision)
+        last=relative
+    }
+    fun shot(record:JSONObject) { if(item!=null)trace.shot(record,last) }
+    fun mark(frame:Long,kind:String,point:V?) {
+        if(frame !in 0L until index || kind !in listOf("MATCH","CUE","TARGET","POINT") ||
+            (point==null)!=(kind=="MATCH"))return
+        if(point!=null && (point.x !in 0.0..2.0 || point.y !in 0.0..1.0))return
+        trace.review(JSONObject().put("frame",frame).put("kind",kind).put("point",point?.xy()))
+    }
+    fun finish():String?=item?.let {
+        val data=trace.finish(it).put("encode_ms",0)
+            .put("report_sampling","shared surface recording; diagnostics sampled on elapsed clock")
+        PoolData.replayTrace(listOf(data)).decodeToString()
+    }
+}

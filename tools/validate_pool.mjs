@@ -173,7 +173,7 @@ function rollPredictions(rows) {
     int(r.ms,0,60000);point(r.from);point(r.end);int(r.samples,8,112);
     int(r.span_ms,560,1100);num(r.speed,.08,.46);num(r.drag,.01,1);num(r.distance,0,10);num(r.cushion,.25,1);
     optional(r,'tangent',.25,1);
-    if('rail_profile' in r)check(['cue-screen-fit','signed-model-estimate'].includes(r.rail_profile));
+    if('rail_profile' in r)check(['cue-screen-fit','signed-model-estimate','learned-real'].includes(r.rail_profile));
     array(r.path,2,5).forEach(point);array(r.rails,0,3).forEach(e=>int(e,0,3));
     check(r.path.length===r.rails.length+2 && JSON.stringify(r.path[0])===JSON.stringify(r.from) &&
           JSON.stringify(r.path.at(-1))===JSON.stringify(r.end));
@@ -182,15 +182,30 @@ function rollPredictions(rows) {
     if(r.status==='MEASURED'){int(r.stop_ms,r.ms+1,60000);point(r.actual);num(r.error,0,3);}
   });
 }
+function physicsExamples(o) {
+  const has='physics_examples' in o;
+  check(('physics_session' in o)===has && ('physics_expert_outputs' in o)===has);
+  if(!has)return;
+  check(typeof o.physics_session==='string' && uuid.test(o.physics_session));
+  int(o.physics_expert_outputs,0,6);
+  array(o.physics_examples,1,192).forEach(e=>{
+    fields(e,'kind ball speed incidence measured');
+    check(['DRAG','NORMAL','TANGENT'].includes(e.kind));
+    int(e.ball,0,15);num(e.speed,.03,1.5);num(e.incidence);
+    check(o.roll_predictions?.some(r=>r.ball===e.ball && r.status==='MEASURED'));
+    num(e.measured,e.kind==='DRAG'?.025:.25,e.kind==='DRAG'?.25:1);
+  });
+}
 function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
     fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
-           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings');
+           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock');
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
     let t=-1;
-    check(Array.isArray(o.frames) && o.frames.length>0);
+    check(Array.isArray(o.frames) && (o.frames.length>0 || o.video_clock==='surface_elapsed'));
+    if('video_clock' in o)check(o.video_clock==='surface_elapsed');
     if ('diagnostics' in o || 'part' in o || 'session_id' in o) {
       check(typeof o.session_id==='string' && uuid.test(o.session_id));
       int(o.part,0,2147483647);
@@ -250,17 +265,18 @@ function record(o) {
       int(o.sample_stride,1,Number.MAX_SAFE_INTEGER);
       let previous=-1;
       array(o.frame_indices,o.frames.length).forEach(n=>{int(n,previous+1,o.captured_frames-1);previous=n;});
-      check(o.frame_indices[0]===0 && previous===o.captured_frames-1);
+      check(o.captured_frames===0 ? previous===-1 : o.frame_indices[0]===0 && previous===o.captured_frames-1);
       check(Object.values(o.frame_issues).every(n=>Number.isSafeInteger(n)&&n>=0));
       check(Object.values(o.frame_issues).reduce((a,b)=>a+b,0)===o.captured_frames);
       int(o.unreadable_frames,0,o.captured_frames);
       int(o.shot_count,0,Number.MAX_SAFE_INTEGER);
       int(o.omitted_shot_details,0,o.shot_count);
       array(o.shot_records,o.shot_count-o.omitted_shot_details).forEach(shot=>{
-        fields(shot,'t_ms id','time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions');
-        int(shot.t_ms,0,o.frames.at(-1)[0]);
+        fields(shot,'t_ms id','time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
+        int(shot.t_ms,0,o.frames.at(-1)?.[0]??0);
         check(typeof shot.id==='string' && uuid.test(shot.id));
         if('roll_predictions' in shot)rollPredictions(shot.roll_predictions);
+        physicsExamples(shot);
       });
       int(o.review_count,0,Number.MAX_SAFE_INTEGER);
       check(Array.isArray(o.focus_reviews)&&o.focus_reviews.length<=o.review_count);
@@ -284,9 +300,10 @@ function record(o) {
       if (d!==null) observed(d);
     }
   } else if (o.source==='observation') {
-    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts power_action impact roll_predictions');
+    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts power_action impact roll_predictions physics_session physics_examples physics_expert_outputs');
     if ('power_action' in o) powerAction(o.power_action,o);
     if ('roll_predictions' in o) rollPredictions(o.roll_predictions);
+    physicsExamples(o);
     if ('impact' in o) {
       const h=o.impact;
       fields(h,'ms ball point','post_ms post_speed');

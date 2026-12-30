@@ -151,6 +151,13 @@ class PoolUploadJob : JobService() {
         private val receiptRequests=AtomicLong()
         private const val JOB=8118
         private const val POLL=8119
+        /** Legacy queue is no longer an upload entry point. Preserve old
+         * local records/receipts without silently resending them. */
+        fun suspendLegacy(context:Context) {
+            val scheduler=context.getSystemService(JobScheduler::class.java) ?: return
+            scheduler.cancel(JOB)
+            scheduler.cancel(POLL)
+        }
         fun schedule(context:Context,poll:Boolean=false,replace:Boolean=false) {
             val scheduler=requireNotNull(context.getSystemService(JobScheduler::class.java))
             val id=if (poll) POLL else JOB

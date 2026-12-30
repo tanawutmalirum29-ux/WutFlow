@@ -83,7 +83,7 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started floating workflow control panel" />
         </service>
-        <service android:name=".pool.PoolUploadJob" android:exported="true"
+        <service android:name=".pool.PoolUploadJob" android:enabled="false" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".ScreenCaptureService"
             android:exported="false" android:foregroundServiceType="mediaProjection" />

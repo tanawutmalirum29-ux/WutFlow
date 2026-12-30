@@ -284,7 +284,7 @@ class PrototypeDeviceTest {
         // wait for the actual record button, not merely a visible header.
         if (!eventually(20_000) {
             if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
-            device.hasObject(By.text("บันทึกคลิป"))
+            device.hasObject(By.text("เริ่ม WP"))
         }) {
             shot("wp-home-missing-before-teardown")
             device.dumpWindowHierarchy(File(evidence,"wp-home-missing.xml"))
@@ -311,7 +311,11 @@ class PrototypeDeviceTest {
             click("เปิดหน้าต่าง WP")
             wpOpenHome()
             click("เพิ่มเติม")
-            click("บันทึกในเครื่อง")
+            assertFalse(device.hasObject(By.text("คิวส่ง • Cloudflare")))
+            assertFalse(device.hasObject(By.text("ยืนยันส่งชุดนี้")))
+            click("‹ เมนู WP")
+            findText("อัดหน้าจอเมื่อเริ่มฟังก์ชัน").let { if(!it.isChecked) it.click() }
+            click("เริ่ม WP")
             consent()
             assertTrue("Android projection starts",eventually { ScreenCaptureService.active })
             val owner=java.lang.ref.WeakReference(requireNotNull(FloatingOverlayService.poolObserver()))
@@ -356,6 +360,17 @@ class PrototypeDeviceTest {
             assertTrue("Projection stops",eventually { !ScreenCaptureService.active })
             assertNull(FloatingOverlayService.poolObserver())
             assertNull(VisionBrain.state)
+            assertTrue("Same WF send offer after verified recording",eventually(20_000) {
+                if(android.os.Build.VERSION.SDK_INT>=34)instrumentation.uiAutomation.clearCache()
+                device.hasObject(By.text("บันทึกวิดีโอสำเร็จแล้ว")) &&
+                    device.hasObject(By.text("ส่งคลิปนี้")) && device.hasObject(By.text("ไม่ส่ง"))
+            })
+            val uri=requireNotNull(GameRecording.last(context))
+            assertEquals(context.packageName+".recordings",uri.authority)
+            assertNotNull(RecordedClip.inspect(context,uri))
+            shot("wp-shared-video-offer")
+            click("ไม่ส่ง")
+            PoolStore(context).use { assertEquals(0,it.count("queued"));assertNull(it.nextBatch()) }
             assertTrue("WP observation session released",eventually {
                 Runtime.getRuntime().gc();owner.get()==null
             })
@@ -380,7 +395,11 @@ class PrototypeDeviceTest {
             click("เปิดหน้าต่าง WP")
             wpOpenHome()
             click("เพิ่มเติม")
-            click("บันทึกในเครื่อง")
+            assertFalse(device.hasObject(By.text("คิวส่ง • Cloudflare")))
+            assertFalse(device.hasObject(By.text("ยืนยันส่งชุดนี้")))
+            click("‹ เมนู WP")
+            findText("อัดหน้าจอเมื่อเริ่มฟังก์ชัน").let { if(!it.isChecked) it.click() }
+            click("เริ่ม WP")
             consent()
             assertTrue(eventually { ScreenCaptureService.active })
             lateinit var image: android.widget.ImageView
@@ -666,13 +685,12 @@ class PrototypeDeviceTest {
             assertNull(FloatingOverlayService.harvestRequest());assertFalse(ScreenCaptureService.active)
             requireNotNull(device.wait(Until.findObject(By.desc("เปิดฟังก์ชันการปลูก")),5000)).click()
             assertTrue(eventually { device.findObject(By.text("เริ่มทำงานเกม"))?.isEnabled == false })
-            val record = "อัดหน้าจอเมื่อเริ่มฟังก์ชัน"
-            assertTrue(device.wait(Until.hasObject(textSelector(record).checked(false)),5000))
-            click(record)
-            assertTrue(device.wait(Until.hasObject(textSelector(record).checked(true)),5000))
-            shot("00-record-option")
-            click(record)
-            assertTrue(device.wait(Until.hasObject(textSelector(record).checked(false)),5000))
+            val recordingToggle=findText("อัดหน้าจอเมื่อเริ่มฟังก์ชัน")
+            assertFalse(recordingToggle.isChecked)
+            recordingToggle.click()
+            assertTrue(findText("อัดหน้าจอเมื่อเริ่มฟังก์ชัน").isChecked)
+            findText("อัดหน้าจอเมื่อเริ่มฟังก์ชัน").click()
+            shot("00-record-optional")
             shot("00-planting-home")
             click("การปลูก")
             fun plotSwitch() = requireNotNull(device.wait(Until.findObject(By.desc("เปิดใช้งาน แปลง 1")), 5000))
@@ -1088,7 +1106,10 @@ class PrototypeDeviceTest {
         assertTrue(device.hasObject(canvas))
         assertFalse(findText("ปรับกรอบ").isEnabled)
         click("สลับขอบ")
-        assertTrue(findText("ให้ AI ทาย").visibleBounds.centerY() < h/2)
+        assertTrue("Teaching control remains in upper half",eventually {
+            val fresh=device.findObject(By.text("ให้ AI ทาย")) ?: return@eventually false
+            fresh.visibleBounds.centerY() < h/2
+        })
         closeTeaching(window)
         findText("สแกนทั้งจอ • อ่านภาพ")
         assertEquals(before, store.captureFiles(includeDebug = true).toSet())

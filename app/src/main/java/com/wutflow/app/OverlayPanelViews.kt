@@ -54,6 +54,21 @@ internal class OverlayPanelViews(private val context: Context, private val isTha
         setOnClickListener { action() }
     }
 
+    /** Shared optional recorder control for every game. Snapshot on Start. */
+    fun recordingCheckbox(prefs:android.content.SharedPreferences, changed:()->Unit) =
+        android.widget.CheckBox(context).apply {
+            text = tr("อัดหน้าจอเมื่อเริ่มฟังก์ชัน", "Record screen on start")
+            textSize = 14f
+            minHeight = dp(48)
+            setTextColor(Color.WHITE)
+            buttonTintList = ColorStateList.valueOf(ACCENT)
+            isChecked = prefs.getBoolean("record_game",false)
+            setOnCheckedChangeListener { _, value ->
+                prefs.edit().putBoolean("record_game",value).apply()
+                changed()
+            }
+        }
+
     fun recolor(button:Button,fill:Int) {
         button.background=touch(fill,11,if(fill==SURFACE)LINE else Color.TRANSPARENT)
     }

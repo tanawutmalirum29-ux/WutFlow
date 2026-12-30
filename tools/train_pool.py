@@ -237,6 +237,8 @@ def process(folder, output, old, version):
                   sample_stride=row.get('sample_stride'), capture_settings=row.get('capture_settings')))
             write(output/'model_versions'/(key+'.json'), row['model_versions'])
             continue
+        if 'physics_examples' in row:
+            write(output/'physics_examples'/(key+'.json'),dict(session=row['physics_session'],examples=row['physics_examples'],usable=False))
         if 'roll_predictions' in row:
             write(output/'roll_predictions'/(key+'.json'),dict(usable=False,roll_predictions=row['roll_predictions']))
         if 'forecast' in row:
