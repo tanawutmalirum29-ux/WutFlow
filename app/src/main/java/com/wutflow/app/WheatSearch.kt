@@ -33,9 +33,38 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
     private data class RecoveryZoom(val before:HarvestFrame,val pinch:Pinch,var frames:Int=0,var votes:Int=0,var unchanged:HarvestFrame?=null)
     private var recoveryZoom:RecoveryZoom?=null
     private var recoveryZooms=0
+    private var rejectedZoomView:HarvestFrame?=null
+    private val rejectedZoomCorridors=mutableListOf<ScanBox>()
+    private var rejectedZoomPlans=0
+
+    /** A preflight veto occurs before input. Roll back only the anticipated
+     * zoom, never record it as a camera motion or an ineffective pinch. A
+     * different corridor must be selected on the next fresh, stationary view. */
+    fun preflightRejected(pinch:Pinch,reason:String):Boolean {
+        val recovery=recoveryZoom
+        val before=if(recovery?.pinch==pinch) recovery.before else
+            zoomBefore?.takeIf{plannedMapZoom==pinch} ?:return false
+        if(reason !in setOf("CORRIDOR_BLOCKED","FRESH_CAPTURE_EXPIRED","PLAN_EXPIRED"))return false
+        if(recovery?.pinch==pinch){recoveryZoom=null;recoveryZooms=(recoveryZooms-1).coerceAtLeast(0)}
+        else {zooms=(zooms-1).coerceAtLeast(0);zoomBefore=null;zoomFrom=null;plannedMapZoom=null}
+        zoomFrames=0;zoomVotes=0;zoomDirection=null;lastZoomScale=0.0
+        rejectedZoomPlans++
+        if(reason=="CORRIDOR_BLOCKED"){
+            rejectedZoomView=before
+            for(path in listOf(pinch.first,pinch.second)){
+                val (a,b)=path
+                val r=maxOf(6,before.h/35)
+                rejectedZoomCorridors+=ScanBox(minOf(a.x,b.x)-r,minOf(a.y,b.y)-r,
+                    abs(a.x-b.x)+2*r+1,abs(a.y-b.y)+2*r+1)
+            }
+        }
+        interruptView()
+        return true
+    }
     private var unlocatedFrame:HarvestFrame?=null
     private var unlocatedVotes=0
     private var zoomBefore: HarvestFrame? = null
+    private var plannedMapZoom:Pinch?=null
     private var zoomFrom: Double? = null
     private var previousScale: Double? = null
     private var zoomIn = false
@@ -134,8 +163,17 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             dismissals=0;menuWait=0;menuClearFrames=0;missed=0;dismissAvoid.clear()
         }
         checkRecovery(f,controls)?.let { return it }
+        // A new actual camera view invalidates old screen-space vetoes, not
+        // the independent bounded preflight budget for this visit.
+        rejectedZoomView?.let { prior ->
+            if(prior.w!=f.w || prior.h!=f.h || !ScreenCameraMotion.stationary(prior,f,controls)){
+                rejectedZoomView=null;rejectedZoomCorridors.clear()
+            }
+        }
+        if(rejectedZoomPlans>=3)return Reading(WheatMapNavigator.Step.Inspect,Status.LIMIT,
+            recoveryReason="ZOOM_PREFLIGHT_LIMIT")
         fun zoomOnGrass(zoomIn: Boolean, fit: LayoutFit?, beds: List<WheatObservation>, at: OverlayPoint? = null): Pinch? {
-            val blocked = matches.map { it.box } + beds.map { it.box } + avoid +
+            val blocked = matches.map { it.box } + beds.map { it.box } + avoid + rejectedZoomCorridors +
                 CameraPanSafety.mappedObstacles(template,fit,f)
             return FarmCamera.pinch(f,controls,blocked,zoomIn,at,fit,calibration.lawn)
         }
@@ -275,6 +313,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             lastZoomScale = scale
             if (zoomVotes < 2) return inspect(Status.RELOCALIZE)
             zoomBefore=null
+            plannedMapZoom=null
             zoomFrom=null
             zoomVotes=0
             zoomDirection=null
@@ -360,6 +399,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                     zooms++
                     zoomIn=zoom
                     zoomBefore=f
+                    plannedMapZoom=pinch
                     zoomFrom=scale
                     zoomVotes=0
                     zoomFrames=0
