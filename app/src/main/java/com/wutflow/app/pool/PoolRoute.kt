@@ -30,7 +30,8 @@ internal data class PoolRoute(val points:List<V>,val end:String,val calibrated:B
                 dx< -1e-8 -> (r-x)/dx
                 else -> Double.POSITIVE_INFINITY
             }
-            var travel=minOf(edge(p.x,v.x,2.0),edge(p.y,v.y,1.0))
+            val rail=minOf(edge(p.x,v.x,2.0),edge(p.y,v.y,1.0))
+            var travel=PoolMouths.read(d.pockets)?.limit(p,v,r,rail) ?: rail
             var end="LIMIT"
             for ((i,b) in d.balls.withIndex()) {
                 if(i in skip) continue
@@ -71,7 +72,8 @@ internal data class PoolRoute(val points:List<V>,val end:String,val calibrated:B
 internal data class RouteDrawing(val table:Bounds,val width:Int,val height:Int,
     val route:PoolRoute,val measured:List<V> = emptyList(),val board:BoardPlan?=null,
     val aim:List<V> = emptyList(),val others:List<List<V>> = emptyList(),
-    val rolls:List<RollGuide> = emptyList(),val cueTail:List<V> = emptyList(),val guideCentre:V?=null) {
+    val rolls:List<RollGuide> = emptyList(),val cueTail:List<V> = emptyList(),val guideCentre:V?=null,
+    val pockets:List<V> = emptyList()) {
     val hasMotion get()=measured.size>1 || others.isNotEmpty()
 }
 
@@ -110,7 +112,7 @@ internal class RouteHistory {
                 armed.aim.isNotEmpty() && (armed.aim.first()-focus.path.first()).length()<.01 &&
                 (armed.aim.last()-focus.path.last()).length()<.018) return armed
             last=ms
-            pending=RouteDrawing(d.table,w,h,route,board=board,aim=focus.path,cueTail=focus.cueTail,guideCentre=d.ui.guide?.centre)
+            pending=RouteDrawing(d.table,w,h,route,board=board,aim=focus.path,cueTail=focus.cueTail,guideCentre=d.ui.guide?.centre,pockets=d.pockets)
             val follow=listOf(i)+(board?.lines?.map { it.index } ?: emptyList())
             trails=follow.distinct().map { k -> Trail(keys[k],d.balls[k].number==0,d.balls[k].center) }
             return pending

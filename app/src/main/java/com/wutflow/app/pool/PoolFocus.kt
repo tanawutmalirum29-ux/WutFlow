@@ -46,7 +46,8 @@ internal data class PoolFocus(
                 dx< -1e-8 -> (r-x)/dx
                 else -> Double.POSITIVE_INFINITY
             }
-            val boundary=minOf(edge(p.x,v.x,2.0),edge(p.y,v.y,1.0))
+            val rail=minOf(edge(p.x,v.x,2.0),edge(p.y,v.y,1.0))
+            val boundary=PoolMouths.read(d.pockets)?.limit(p,v,r,rail) ?: rail
             if (!boundary.isFinite() || boundary<=0) return null
             val tolerance=maxOf(.004,2.0/d.table.h)
             var nearest=boundary

@@ -56,6 +56,9 @@ internal object PoolPhysics {
     // Already rolling disks on the reviewed WP cloth only. This drag
     // does not describe an initial slide, collision or rebound.
     const val ROLL_DRAG=.086
+    // WP screen preview only. At measured speed 1.48 the fast slide
+    // settles in ~0.16s, followed by ~1.05 table heights/s of free roll.
+    private const val SLIDE_DRAG=2.6
     // Three resolved cue-ball rail rebounds in the real 0.14.13 development
     // recording: normal ratios .539/.482/.483; tangential .861/.654.
     // Keep these separate from signed launch physics and other ball classes.
@@ -158,6 +161,9 @@ internal object PoolPhysics {
         var p = start.p
         var v = V.ZERO
         var spin = V.ZERO
+        // Velocity corresponding to the ball's rotation at pure roll.
+        // A collision changes translation immediately, rotation survives.
+        var rolling = V.ZERO
         var down = false
     }
 
@@ -169,6 +175,8 @@ internal object PoolPhysics {
         require(initial.all { it.id in 0..15 && it.p.x in 0.0..2.0 && it.p.y in 0.0..1.0 && it.radius in .014..0.04 })
         require(shot.angle.isFinite() && shot.power in 0.0..1.0 && shot.spin.length() <= 1.00001)
         require(hz in 240..1200 && holes.size == 6)
+        val mouths=PoolMouths.read(holes)?.takeIf { it.recessed }
+        val screenRoll=mouths!=null && launch?.drag==null
         val bodies = initial.map { Body(it) }
         val cue = bodies.single { it.start.id == 0 }
         val speedAtRelease=launch?.speed ?: (shot.power * model.speed)
@@ -193,17 +201,47 @@ internal object PoolPhysics {
                 val v = b.v
                 val speed = v.length()
                 if (speed < 1e-9) { b.v = V.ZERO; sample(b); continue }
-                val loss = (launch?.drag ?: model.drag) * (1 - .16*b.spin.y) * dt
-                val next = max(0.0,speed-loss)
-                b.p += v * (dt * (speed+next)/(2*speed))
-                b.v = if (next == 0.0) V.ZERO else
-                    (v + v.normal() * (model.spin*b.spin.x*dt)).unit() * next
-                b.spin *= exp(-1.25*dt)
                 val r = b.start.radius
-                val hole = holes.indexOfFirst {
+                val start=b.p
+                if (screenRoll) {
+                    // A solid sphere has I=2mr²/5. Friction removes 2/7 of
+                    // relative slip before pure rolling, including follow
+                    // after impact. Bound the change at the rolling point.
+                    val slip=v-b.rolling
+                    val change=slip.length()*2/7
+                    val slide=min(dt,change/SLIDE_DRAG)
+                    val dv=slip.unit()*min(change,SLIDE_DRAG*dt)
+                    val sliding=v-dv
+                    val remaining=dt-slide
+                    val loss=ROLL_DRAG*(1-.16*b.spin.y)
+                    val rollTime=min(remaining,sliding.length()/loss)
+                    val next=sliding.unit()*max(0.0,sliding.length()-remaining*loss)
+                    b.p+=(v+sliding)*(.5*slide)+(sliding+next)*(.5*rollTime)
+                    b.v=(next+next.normal()*(model.spin*b.spin.x*dt)).unit()*next.length()
+                    b.rolling=if (remaining>0) b.v else b.rolling+dv*2.5
+                } else {
+                    val loss = (launch?.drag ?: model.drag) * (1 - .16*b.spin.y) * dt
+                    val next = max(0.0,speed-loss)
+                    b.p += v * (dt * (speed+next)/(2*speed))
+                    b.v = if (next == 0.0) V.ZERO else
+                        (v + v.normal() * (model.spin*b.spin.x*dt)).unit() * next
+                }
+                b.spin *= exp(-1.25*dt)
+                val hole = if (mouths==null) holes.indexOfFirst {
                     val d = b.p-it
                     (d dot d) <= (r*1.92).pow(2)
-                }
+                } else if (b.p.x<=r || b.p.x>=2-r || b.p.y<=r || b.p.y>=1-r) {
+                    // Use the crossing, not the overshoot of this time step.
+                    val step=b.p-start
+                    fun fraction(x:Double,dx:Double,limit:Double)=when {
+                        dx>1e-12 -> (limit-r-x)/dx
+                        dx< -1e-12 -> (r-x)/dx
+                        else -> Double.POSITIVE_INFINITY
+                    }
+                    val t=min(fraction(start.x,step.x,2.0),fraction(start.y,step.y,1.0)).coerceIn(0.0,1.0)
+                    val point=start+step*t
+                    mouths.entry(point,step.unit(),r).also { if(it>=0)b.p=point }
+                } else -1
                 if (hole >= 0) {
                     b.down = true
                     b.v = V.ZERO
@@ -218,9 +256,18 @@ internal object PoolPhysics {
                     val vn = before dot n
                     if (vn >= 0) return
                     val tangent = n.normal()
-                    val reflected = before - n*((1+model.cushion)*vn) +
+                    val slowCue=screenRoll && b===cue && before.length()<=.46
+                    val reflected = if (slowCue) n*(-vn*CUE_ROLL_RAIL_NORMAL) +
+                        tangent*((before dot tangent)*CUE_ROLL_RAIL_TANGENT) else before - n*((1+model.cushion)*vn) +
                         tangent*(b.spin.x * model.spin * abs(vn))
-                    b.v = reflected.unit() * min(reflected.length(),before.length())
+                    val rebound=if (screenRoll && !slowCue)
+                        reflected-tangent*((before dot tangent)*(1-model.cushion)) else reflected
+                    b.v = rebound.unit() * min(rebound.length(),before.length())
+                    if (screenRoll) {
+                        // The cushion interrupts rolling in its normal
+                        // direction. Keep the component along the rail.
+                        b.rolling=if (slowCue) b.v else tangent*(b.rolling dot tangent)
+                    }
                     b.spin *= .65
                     if(b===cue)firstWhite=null
                     events += Event(time,Impact.CUSHION,b.start.id,edge,b.p-n*r,before,b.v)
@@ -243,8 +290,15 @@ internal object PoolPhysics {
                     val d = b.p-a.p
                     val dist = d.length()
                     if (dist > radii || dist < 1e-10) continue
-                    val n = d * (1/dist)
-                    val separate = n*((radii-dist)*.5)
+                    val relative=a.v-b.v
+                    val axis=relative.unit()
+                    val side=d dot axis.normal()
+                    // At a cut, a full tick of penetration rotates the normal.
+                    // Back up only within this tick, never through a prior hit.
+                    val rewind=sqrt(max(0.0,radii*radii-side*side))-(d dot axis)
+                    val n=if (mouths!=null && rewind>0 && rewind<=relative.length()*dt+1e-6)
+                        (d+axis*rewind).unit() else d*(1/dist)
+                    val separate = (n*radii-d)*.5
                     a.p -= separate
                     b.p += separate
                     val closing = (a.v-b.v) dot n

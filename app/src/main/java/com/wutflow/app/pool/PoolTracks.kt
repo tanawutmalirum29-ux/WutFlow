@@ -3,7 +3,8 @@ package com.wutflow.app.pool
 /** Short-lived outline IDs are independent of ball numbers. A prediction
  * may associate two observations, never create pixels or supply a number. */
 internal class PoolTracks {
-    private data class Track(val key:Int,val reading:Reading,val at:Long,val velocity:V)
+    private data class Track(val key:Int,val reading:Reading,val at:Long,val velocity:V,
+                             val anchor:V=reading.center)
     private var tracks=emptyList<Track>()
     private var next=0
     var keys=emptyList<Int>()
@@ -78,17 +79,26 @@ internal class PoolTracks {
                 // A short, noisy displacement is stronger evidence during a run.
                 val threshold=when {
                     moving -> noise*1.25
+                    b.number==0 && frame.ui.aimAngle!=null -> maxOf(noise,b.radius*.48)
                     b.number==0 -> maxOf(noise,b.radius*.34)
+                    frame.missingBlockers || frame.ui.aimAngle!=null &&
+                        (input.size!=old.size || b.number==null && prior.reading.number!=null) ->
+                        maxOf(noise,b.radius*1.75)
                     frame.ui.meter!=null || frame.ui.aimAngle!=null || frame.ui.cueAngle!=null ->
                         maxOf(noise,b.radius*.95)
                     else -> maxOf(noise,b.radius*.45)
                 }
-                if (distance>threshold) moved=true
+                // At high frame rates a rolling ball can advance less than
+                // one pixel per image. Keep the last significant position.
+                val accumulate=moving || b.number==0 && frame.ui.aimAngle==null && frame.ui.cueAngle==null
+                val advanced=distance>threshold || accumulate && (b.center-prior.anchor).length()>threshold
+                if (advanced) moved=true
                 val conflict=distance<=noise*2 && b.number!=null && prior.reading.number!=null &&
                     b.number!=prior.reading.number
                 if (conflict && (b.number==0 || prior.reading.number==0)) incomplete=true
                 Track(prior.key,if (conflict) b.copy(number=null,confidence=.35) else b,ms,
-                    if (distance>noise) shift*(1000.0/(ms-prior.at)) else V.ZERO)
+                    if (distance>noise) shift*(1000.0/(ms-prior.at)) else V.ZERO,
+                    if (advanced || !accumulate) b.center else prior.anchor)
             }
         }
         keys=current.map { it.key }

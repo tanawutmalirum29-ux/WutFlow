@@ -1,0 +1,69 @@
+package com.wutflow.app.pool
+
+import kotlin.math.abs
+
+/** The camera measures dark centres behind the cushions. Map the six
+ * supported openings to their actual indices (a recovered one can be last).
+ * All distances, including the ball radius, are in table heights. */
+internal class PoolMouths private constructor(private val holes:List<V>,private val slots:IntArray) {
+    companion object {
+        private const val CORNER_WIDTH=.074
+        fun read(holes:List<V>):PoolMouths? {
+            if (holes.size!=6) return null
+            val slots=IntArray(6){ -1 }
+            for ((i,p) in holes.withIndex()) {
+                val slot=PoolPhysics.pockets.indexOfFirst { abs(it.x-p.x)<.085 && abs(it.y-p.y)<.085 }
+                if (slot<0 || slots[slot]>=0) return null
+                slots[slot]=i
+            }
+            return PoolMouths(holes,slots)
+        }
+    }
+
+    // Only the measured WP layout with recessed centres uses screen
+    // dynamics. Practice tables and older flush pockets keep their model.
+    val recessed = slots.indices.all { i ->
+        val delta=holes[slots[i]]-PoolPhysics.pockets[i]
+        val depth=if (i<3) -delta.y else delta.y
+        if (i%3==1) depth in .018.. .065 && abs(delta.x)<.03
+        else depth in .003.. .055 && (if (i%3==0) -delta.x else delta.x) in .003.. .055
+    }
+
+    /** Projection has no speed evidence. Continue to the lip of a
+     * supported opening, retaining LIMIT and never claiming a pot. */
+    fun limit(p:V,v:V,r:Double,rail:Double):Double {
+        if (!recessed || !rail.isFinite() || rail<=0 || entry(p+v*rail,v,r)<0) return rail
+        fun edge(x:Double,dx:Double,limit:Double)=when {
+            dx>1e-8 -> (limit-x)/dx
+            dx< -1e-8 -> -x/dx
+            else -> Double.POSITIVE_INFINITY
+        }
+        return minOf(edge(p.x,v.x,2.0),edge(p.y,v.y,1.0))
+    }
+
+    /** Test at first contact of the ball centre with a cushion (one radius
+     * inside the cloth). A side shot must clear both lips from there to
+     * the rail. A corner has a diagonal opening joining adjacent rails. */
+    fun entry(p:V,dir:V,r:Double):Int {
+        val top=p.y<.5
+        val row=if (top) 0 else 3
+        val dy=if (top) -dir.y else dir.y
+        val y=if (top) p.y else 1-p.y
+        if (y<=r+1e-8 && dy>1e-8) {
+            val i=slots[row+1]
+            val offset=p.x-holes[i].x
+            // Measured half width ~.058. Keep a ball-radius clearance
+            // at the inner lip, accounting for the bevel towards the well.
+            if (abs(offset)<.058-.8*r && abs(offset+dir.x*y/dy)<.055-.35*r) return i
+        }
+        val left=p.x<1
+        val dx=if (left) -dir.x else dir.x
+        val x=if (left) p.x else 2-p.x
+        if (minOf(dx,dy)<-.05 || dx+dy<=0 || maxOf(x,y)>CORNER_WIDTH) return -1
+        if ((x<=r+1e-8 && dx>0) || (y<=r+1e-8 && dy>0)) {
+            val travel=maxOf(0.0,x+y-CORNER_WIDTH)/(dx+dy)
+            if (minOf(x-dx*travel,y-dy*travel)>.25*r) return slots[row+if(left) 0 else 2]
+        }
+        return -1
+    }
+}

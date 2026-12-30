@@ -40,10 +40,11 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
 
         /** A pulled but not yet locally calibrated cue can still be previewed
          * using the installed model. This never creates a calibrated forecast. */
-        fun estimate(d:Detection,model:Model):BoardPlan? {
+        fun estimate(d:Detection,model:Model,previousPocket:V?=null):BoardPlan? {
             val pull=d.ui.pull?.takeIf { it in .035..1.0 } ?: return null
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
-            if (d.pockets.size!=6 || d.balls.size !in 1..16) return null
+            val holes=d.pockets+listOfNotNull(previousPocket)
+            if (d.missingBlockers || PoolMouths.read(holes)==null || d.balls.size !in 1..16) return null
             val cue=d.balls.indexOfFirst { it.number==0 && it.confidence>=.74 }
             if (cue<0) return null
             var next=1
@@ -51,7 +52,10 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
                 Ball(if (index==cue) 0 else next++,b.center,b.radius)
             }
             val white=d.ui.guide?.let { g->balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) } }
-            val trace=PoolPhysics.play(balls,Shot(angle,pull,d.ui.spin ?: V.ZERO),model.k,holes=d.pockets,white=white)
+            // Only simultaneous optical tip + colour evidence can override
+            // raw shaft travel. A button request or pointer is never force.
+            val force=d.ui.verifiedPower ?: pull
+            val trace=PoolPhysics.play(balls,Shot(angle,force,d.ui.spin ?: V.ZERO),model.k,holes=holes,white=white)
             return if (trace.stopped) fromTrace(balls,trace,false) else null
         }
     }
