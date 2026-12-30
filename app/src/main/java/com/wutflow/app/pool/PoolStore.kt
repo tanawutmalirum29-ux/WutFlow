@@ -82,6 +82,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
                 append("เป้า ${power.getInt("target_pct")}% • วัด ")
                 append(if (measured) "%.1f%% • Δ %+.1f จุด".format(power.getDouble("measured_pct"),power.getDouble("error_pct")) else "ไม่ได้")
                 append("\nเล็ง %.1f° • ลาก %d px • %d ms".format(power.getDouble("aim_deg"),power.getInt("drag_px"),power.getInt("drag_ms")))
+                if (power.has("tip_px")) append(" • ปลายไม้ขยับ %.1f px".format(power.getDouble("tip_px")))
                 append("\nลูกขาววิ่ง ${stroke?.opt("travel") ?: "–"} • ความเร็วลูกเป้าหลังชน ${hit?.opt("post_speed") ?: "–"}")
                 append("\nจุดชน ${hit?.opt("point") ?: "–"} • คลาดเคลื่อน ${power.opt("touch_error") ?: "–"}")
             }
@@ -93,7 +94,22 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             history.accept(stroke)
             write("pull-history",history.data)
         }
-        if (record.has("forecast")) write("screen-result",JSONObject().put("text",PoolForecast.describe(record)))
+        if (record.has("forecast") || record.has("roll_predictions")) {
+            val rolls=record.optJSONArray("roll_predictions")
+            val measured=if(rolls==null) emptyList() else (0 until rolls.length()).map { rolls.getJSONObject(it) }
+                .filter { it.optString("status")=="MEASURED" }
+            val text=buildString {
+                if(record.has("forecast")) append(PoolForecast.describe(record))
+                if(rolls!=null) {
+                    if(isNotEmpty()) append("\n")
+                    append("จุดหยุดหลังกลิ้ง • ยืนยัน ${measured.size}/${rolls.length()} ลูก")
+                    measured.forEach { r ->
+                        append("\nลูก ${r.getInt("ball")} • ขอบ ${r.getJSONArray("rails").length()} • คลาด ${"%.2f".format(r.getDouble("error")*100)}% ของความสูงโต๊ะ")
+                    }
+                }
+            }
+            write("screen-result",JSONObject().put("text",text))
+        }
         val detail=stroke?.let { "ดึง ${(100*it.getDouble("pull")).toInt()}% • วิ่ง ${it.opt("travel") ?: "–"} • " }.orEmpty()
         val label=if (record.has("forecast")) "มีคำทาย" else "ภาพจริง"
         val bar=power?.let { "เป้า ${it.getInt("target_pct")}% • วัด ${it.opt("measured_pct") ?: "–"}% • " }.orEmpty()

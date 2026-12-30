@@ -164,6 +164,24 @@ function powerAction(a,shot) {
   }
 }
 
+// Real-screen diagnostic predictions are not learning labels.
+function rollPredictions(rows) {
+  const used=new Set();
+  array(rows,1,16).forEach(r=>{
+    fields(r,'ball ms from end samples span_ms speed drag distance path rails cushion status','stop_ms actual error tangent rail_profile');
+    int(r.ball,0,15);check(!used.has(r.ball));used.add(r.ball);
+    int(r.ms,0,60000);point(r.from);point(r.end);int(r.samples,8,112);
+    int(r.span_ms,560,1100);num(r.speed,.08,.46);num(r.drag,.01,1);num(r.distance,0,10);num(r.cushion,.25,1);
+    optional(r,'tangent',.25,1);
+    if('rail_profile' in r)check(['cue-screen-fit','signed-model-estimate'].includes(r.rail_profile));
+    array(r.path,2,5).forEach(point);array(r.rails,0,3).forEach(e=>int(e,0,3));
+    check(r.path.length===r.rails.length+2 && JSON.stringify(r.path[0])===JSON.stringify(r.from) &&
+          JSON.stringify(r.path.at(-1))===JSON.stringify(r.end));
+    check(['PENDING','GAP','CONTACT_OR_POCKET','UNCONFIRMED','MEASURED'].includes(r.status));
+    for(const key of ['stop_ms','actual','error'])check((key in r)===(r.status==='MEASURED'));
+    if(r.status==='MEASURED'){int(r.stop_ms,r.ms+1,60000);point(r.actual);num(r.error,0,3);}
+  });
+}
 function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
@@ -205,8 +223,12 @@ function record(o) {
                             'WAIT_PULL','CALIBRATE','CHECK_POCKETS','CHECK_AIM']);
       array(o.decisions,o.frames.length).forEach((d,i)=>{
         if (d===null) return;
-        fields(d,'state scan_us stable tracks','shot_id plan focus power_action');
+        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths');
         if ('power_action' in d) powerAction(d.power_action,null);
+        if ('roll_paths' in d) {
+          check(d.state==='TRACK');
+          array(d.roll_paths,1,16).forEach(r=>{fields(r,'ball path');int(r.ball,0,15);array(r.path,2,5).forEach(point);});
+        }
         check(states.has(d.state));
         int(d.scan_us,0,Number.MAX_SAFE_INTEGER);
         int(d.stable,0,2147483647);
@@ -235,9 +257,10 @@ function record(o) {
       int(o.shot_count,0,Number.MAX_SAFE_INTEGER);
       int(o.omitted_shot_details,0,o.shot_count);
       array(o.shot_records,o.shot_count-o.omitted_shot_details).forEach(shot=>{
-        fields(shot,'t_ms id','time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results');
+        fields(shot,'t_ms id','time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions');
         int(shot.t_ms,0,o.frames.at(-1)[0]);
         check(typeof shot.id==='string' && uuid.test(shot.id));
+        if('roll_predictions' in shot)rollPredictions(shot.roll_predictions);
       });
       int(o.review_count,0,Number.MAX_SAFE_INTEGER);
       check(Array.isArray(o.focus_reviews)&&o.focus_reviews.length<=o.review_count);
@@ -261,8 +284,9 @@ function record(o) {
       if (d!==null) observed(d);
     }
   } else if (o.source==='observation') {
-    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts power_action impact');
+    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts power_action impact roll_predictions');
     if ('power_action' in o) powerAction(o.power_action,o);
+    if ('roll_predictions' in o) rollPredictions(o.roll_predictions);
     if ('impact' in o) {
       const h=o.impact;
       fields(h,'ms ball point','post_ms post_speed');

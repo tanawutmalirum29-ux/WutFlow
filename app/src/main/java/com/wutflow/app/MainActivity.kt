@@ -285,7 +285,7 @@ class MainActivity : Activity() {
     private fun poolHome(body: LinearLayout,ui: LauncherViews) {
         val running=FloatingOverlayService.isRunning()
         card(body,"WP • สนามฝึก 8 Ball Pool") {
-            addBlock(label("กดบันทึกและส่ง เล็งเอง แล้วแตะ W เพื่อยิง • ลาก W เพื่อย้าย",14f,subtle))
+            addBlock(label("กดบันทึกคลิป เล็งเอง แล้วแตะ W เพื่อยิง • ลาก W เพื่อย้าย",14f,subtle))
             addBlock(button(if (running) "ปิดหน้าต่าง WP" else "เปิดหน้าต่าง WP",true) {
                 if (running) FloatingOverlayService.stop(this@MainActivity) else startOverlay()
             }.apply { isEnabled=!startingOverlay && !importing })

@@ -15,7 +15,17 @@ internal object GuideInk {
     inline fun segments(d:RouteDrawing,draw:(V,V,Int)->Unit) {
         val t=d.table
         val plan=d.board
-        if (plan==null) {
+        if (d.rolls.isNotEmpty()) {
+            // A live measured continuation supersedes the earlier aim model.
+            // Always render it as a provisional route, not an observed trail.
+            for (line in d.rolls) {
+                val color=if(line.ball==0) CUE else PREDICTED
+                polyline(line.path,t,color,draw)
+                val end=pixel(t,line.path.last())
+                val r=t.h*line.radius
+                for(i in 1 until ring.size) draw(end+ring[i-1]*r,end+ring[i]*r,color)
+            }
+        } else if (plan==null) {
             polyline(d.aim,t,CUE,draw)
             polyline(d.route.points,t,PREDICTED,draw)
         } else for (line in plan.lines) {
@@ -33,7 +43,7 @@ internal object GuideInk {
         }
         // A small diamond marks a contact, distinct from a full-sized
         // destination circle or the cross marking a pocket.
-        if (plan!=null) for (event in plan.contacts) {
+        if (plan!=null && d.rolls.isEmpty()) for (event in plan.contacts) {
             val p=pixel(t,event.surface)
             val r=max(2.5,t.h*.01)
             val dx=V(r,0.0)

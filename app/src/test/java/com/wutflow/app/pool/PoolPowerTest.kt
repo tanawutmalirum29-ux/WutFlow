@@ -126,6 +126,66 @@ class PoolPowerTest {
         assertEquals(0,history.data.length())
     }
 
+    @Test fun lineAcrossTheCueNeedsNeutralSupportOnBothSides() {
+        val ivory=0xfff5dd
+        val halo=0xaad7df
+        val line=0x7df2f6
+        fun checkRow(vararg values:Int)=PoolVision.overWhite(Pixels(5,1,values),2,1)
+        assertTrue(checkRow(0,ivory,line,ivory,0))
+        assertTrue(checkRow(ivory,line,line,ivory,0))
+        assertFalse(checkRow(0,ivory,line,line,0))
+        assertFalse(checkRow(halo,halo,line,halo,halo))
+        assertFalse(checkRow(line,line,line,line,line))
+    }
+
+    @Test fun dimStartOfThePullCannotMoveTheIdleOrigin() {
+        // Isolated rail probes for the two dim states. No game image.
+        val rgb=IntArray(1024*576)
+        val pixels=Pixels(1024,576,rgb)
+        val gauge=PoolGauge()
+        fun probe(m:Bounds,ms:Long):GaugeSample? {
+            rgb.fill(0)
+            for (x in listOf(34,48)) for (i in 1..9)
+                rgb[1024*(m.t+m.h*i/10)+x]=if (i<=4) 0x453900 else 0x450800
+            return gauge.read(pixels,frame.copy(ui=frame.ui.copy(meter=m)),ms)
+        }
+        assertEquals(idle,probe(rest,100))
+        val shifted=rest.copy(t=207)
+        assertNull(probe(shifted,180))
+        assertNull(probe(shifted,260))
+        assertEquals(idle,probe(rest,340))
+        // A genuine discontinuity still requires fresh calibration.
+        assertEquals(shifted,probe(shifted,800)?.rest)
+    }
+
+    @Test fun requireSettledTipAndReportItsDistanceFromThePlannedOrigin() {
+        fun action(vararg held:GaugeSample):JSONObject {
+            val session=arm()
+            val plan=requireNotNull(session.begin(1250))
+            session.held(plan,1850)
+            held.forEachIndexed { i,g -> session.sample(1900L+i*75,g) }
+            session.released(plan,2150,true)
+            session.sample(2200,null,true)
+            val shot=base(plan).put("actual_results",JSONObject())
+                .put("stroke",JSONObject().put("pull",132.0/279))
+            session.sample(2500,shot=shot)
+            return shot.getJSONObject("power_action")
+        }
+        val end=GaugeSample(rest,327,false,.516)
+        val early=end.copy(tip=325,power=.509)
+        val drift=end.copy(rest=rest.copy(t=207))
+        for (r in listOf(action(early,end),action(end,drift,drift),action(early,end.copy(tip=326),end),
+            action(end.copy(power=.49),end.copy(power=.506),end))) {
+            assertEquals("UNREADABLE",r.getString("status"))
+            assertFalse(r.has("measured_pct"))
+        }
+        val result=action(early,end,end.copy(rest=rest.copy(t=196)))
+        assertEquals(2,result.getInt("samples"))
+        assertEquals(132.0,result.getDouble("tip_px"),.001)
+        assertEquals(51.6,result.getDouble("measured_pct"),.001)
+        assertEquals(50,result.getInt("target_pct"))
+    }
+
     @Test fun fiveIndependentReadingsFreezeCorrectionAndSeparateVarianceByDisplayAndRate() {
         for (pct in listOf(.44,.46,.45,.47,.48)) history.accept(trial(pct,pct))
         val adjusted=plan(50)

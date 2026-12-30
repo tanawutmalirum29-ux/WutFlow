@@ -61,7 +61,7 @@ fun main(args:Array<String>) {
             priorEnd=offset+ms
             val shot=tracker.feed(f,priorEnd,wall)
             val focus=tracker.focus(shot)
-            val drawing=routes.update(tracker.latest,w,h,priorEnd,focus,tracker.trackKeys,tracker.moving)
+            val drawing=routes.update(tracker.latest,w,h,priorEnd,focus,tracker.trackKeys,tracker.moving,tracker.rollGuides)
             val elapsed=System.nanoTime()-begin
             val profile=JSONArray()
             var prior=begin

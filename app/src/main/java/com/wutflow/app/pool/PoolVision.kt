@@ -54,6 +54,19 @@ internal object PoolVision {
         return b>=94 && b-r>=48 && g<=b+6 && g*100>=b*57+r*43
     }
 
+    // A projected cyan line can cross a moving ivory disk. Compressed
+    // edges of that line resemble the cloth. Bridge only a narrow gap
+    // supported by white pixels on opposite sides in the current frame.
+    private fun cyan(c:Int)=green(c)>=210 && abs(green(c)-blue(c))<=18 &&
+        blue(c)-red(c)>45 && red(c)>=85
+
+    // The translucent ball-in-hand halo is itself pale blue. It must
+    // never provide both the gap and the evidence that closes it.
+    private fun neutral(c:Int)=white(c) && blue(c)-red(c)<=32
+    internal fun overWhite(f:Pixels,j:Int,step:Int)=
+        (neutral(f.rgb[j-step]) || neutral(f.rgb[j-2*step])) &&
+        (neutral(f.rgb[j+step]) || neutral(f.rgb[j+2*step]))
+
     // If a cushion has the same hue as the cloth, find its inner seam. Only
     // adjust opposite edges with consistent measured dark transitions.
     private fun inside(f: Pixels, outer: Bounds): Bounds {
@@ -320,6 +333,8 @@ internal object PoolVision {
         // Close narrow JPEG colour gaps through blue balls without joining
         // adjacent balls across a real cloth channel.
         val gap=max(1,h/110)
+        val bridge=max(1,(h*.005).roundToInt())
+        val glossy=blueTable && h>=190 && seam!=outer
         // Iterate only non-cloth pixels in the reverse and peak passes.
         // A dense overlay falls back to the full scan, with bounded memory.
         val foreground=scratch.foreground
@@ -332,7 +347,10 @@ internal object PoolVision {
                     val j=row+x
                     if (blueCloth(f.rgb[j]) && (x<=gap || x+gap>=w || y<=gap || y+gap>=h ||
                         dist[i-gap]==0 || blueCloth(f.rgb[j+gap]) ||
-                        blueCloth(f.rgb[j-gap*f.w]) || blueCloth(f.rgb[j+gap*f.w]))) continue
+                        blueCloth(f.rgb[j-gap*f.w]) || blueCloth(f.rgb[j+gap*f.w]))) {
+                        if (!glossy || !cyan(f.rgb[j]) || x<2*bridge || x+2*bridge>=w || y<2*bridge || y+2*bridge>=h ||
+                            !(overWhite(f,j,bridge) || overWhite(f,j,bridge*f.w))) continue
+                    }
                 } else if (felt(x+box.l,y+box.t)) continue
                 if (count<foreground.size) foreground[count]=i
                 count++
@@ -365,7 +383,6 @@ internal object PoolVision {
         audit.candidates=candidates.size
         scratch.mark(2)
         val balls = mutableListOf<Reading>()
-        val glossy=blueTable && h>=190 && seam!=outer
         val disk=if (glossy) DiskEdge(f.w,h) else null
         for (i in candidates.sortedByDescending { dist[it] }) {
             val seedX=box.l+i%w
@@ -389,7 +406,10 @@ internal object PoolVision {
             if (glossy) {
                 // Reject hollow aim circles and junctions of two guides.
                 val support=directions.count { (dx,dy) ->
-                    !felt(x+(dx*h*.018).roundToInt(),y+(dy*h*.018).roundToInt())
+                    val u=x+(dx*h*.018).roundToInt()
+                    val v=y+(dy*h*.018).roundToInt()
+                    !felt(u,v) || (u in box.l until box.r && v in box.t until box.b &&
+                        cyan(f[u,v]) && dist[(v-box.t)*w+u-box.l]>0)
                 }
                 if (support<12) continue
             }
@@ -559,6 +579,7 @@ internal object PoolVision {
         var n=0
         var outerWhite=0
         var ivory=0
+        var cyanPixels=0
         var clothPixels=0
         var redPixels=0
         var sr=0
@@ -578,7 +599,10 @@ internal object PoolVision {
             when {
                 white(c) -> { whites++; if (i*i+j*j>r*r*.46) outerWhite++ }
                 dark(c) -> blacks++
-                high(c)-low(c)>45 -> { n++; sr+=red(c); sg+=green(c); sb+=blue(c) }
+                high(c)-low(c)>45 -> {
+                    if (glossy && cyan(c)) cyanPixels++
+                    n++; sr+=red(c); sg+=green(c); sb+=blue(c)
+                }
             }
         }
         // The red prohibition ring contains blue cloth inside the outline.
@@ -591,6 +615,8 @@ internal object PoolVision {
             (glossy && fraction>.17 && edge>.13)
         val number=when {
             (fraction>.68 || fraction>.53 && ivory>count*.35) && n<count*.10 && blacks<count*.22 -> 0
+            glossy && fraction>.55 && ivory>count*.45 && edge>.17 && blacks<count*.22 &&
+                cyanPixels in 1..(count*.23).toInt() && n-cyanPixels<count*.08 -> 0
             blacks>count*.52 && n<count*.1 -> 8
             // A centre biased toward the blue shadow can include felt.
             // Require a separate dark core and limit non-felt chroma.
