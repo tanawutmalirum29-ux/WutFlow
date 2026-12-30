@@ -47,6 +47,13 @@ class PoolAutoPlayTest {
             .put("potted",JSONArray().put(1)).put("actual_results",PoolData.detection(after,1024,576))
     }
 
+    @Test fun launchOnlyNeedsWpAccessAndLandscapeBeforeProjection() {
+        assertNull(poolAutoStartProblem(hasAccess=true,landscape=true))
+        assertTrue(poolAutoStartProblem(hasAccess=false,landscape=true)!!.contains("WP ฝึกแรง"))
+        assertTrue(poolAutoStartProblem(hasAccess=true,landscape=false)!!.contains("แนวนอน"))
+        assertTrue(poolAutoStartProblem(hasAccess=false,landscape=false)!!.contains("WP ฝึกแรง"))
+    }
+
     @Test fun firstProjectionCanSettleBeforeStartingTheDefaultGame() {
         assertEquals(LabMode.PLAY,settings.mode)
         repeat(40) { assertNull(step(null)) } // more than the old 2.5 s allowance

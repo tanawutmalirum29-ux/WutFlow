@@ -16,6 +16,14 @@ import androidx.core.content.edit
 import com.wutflow.app.OverlayPanelViews
 import org.json.JSONObject
 
+// A cloud phone needs its connection to stay usable. The user confirms
+// the practice table. Network status cannot identify a game mode.
+internal fun poolAutoStartProblem(hasAccess:Boolean,landscape:Boolean):String?=when {
+    !hasAccess -> "เปิด WutFlow • WP ฝึกแรง แล้วกลับเข้าเกม"
+    !landscape -> "เปิด 8 Ball Pool เต็มจอแนวนอน"
+    else -> null
+}
+
 /** A fresh consent is required even when returning to saved settings. */
 internal class PoolAutoPanel(private val context:Context,private val ui:OverlayPanelViews,
     private val prefs:SharedPreferences) {
@@ -33,13 +41,8 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
         spin=spin
     )
 
-    fun startProblem():String?=when {
-        !PoolPowerAccess.connected -> "เปิด WutFlow • WP ฝึกแรง แล้วกลับเข้าเกม"
-        !PoolPowerAccess.offline(context) -> "ปิด Wi-Fi และเน็ตมือถือก่อนเริ่ม"
-        context.resources.configuration.orientation!=Configuration.ORIENTATION_LANDSCAPE ->
-            "เปิด 8 Ball Pool เต็มจอแนวนอน"
-        else -> null
-    }
+    fun startProblem()=poolAutoStartProblem(PoolPowerAccess.connected,
+        context.resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE)
 
     fun launch(access:()->Unit,start:(LabSettings)->Unit):View {
         val config=settings()
@@ -114,12 +117,12 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
         val summary=if (config.group==LabGroup.OPEN && config.mode==LabMode.PLAY && !config.spin && config.limit==10) ""
             else config.mode.title+" • "+config.group.title+" • "+config.limit+" ช็อต"+
                 (if (config.spin) " • ปรับสปิน" else "")+"\n"
-        // Android can change permission or network state while this panel
+        // Android can change permissions or orientation while this panel
         // stays open. Never rebuild the controls or launch from a timer.
         val check=object:Runnable {
             override fun run() {
                 val problem=startProblem()
-                val text=problem ?: summary+"กดเริ่มเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรี ออฟไลน์ ที่อนุญาตให้เล่นอัตโนมัติ"
+                val text=problem ?: summary+"กดเริ่มเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรีที่อนุญาตให้เล่นอัตโนมัติ"
                 if (hint.text!=text) hint.text=text
                 permission.visibility=if (PoolPowerAccess.connected) View.GONE else View.VISIBLE
                 confirm.visibility=if (PoolPowerAccess.connected) View.VISIBLE else View.GONE
