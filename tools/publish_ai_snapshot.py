@@ -21,20 +21,23 @@ def verify(path, public):
 def request(root):
     data=json.loads((root/"tools/ai-release-request.json").read_text())
     required={"version","base_version","min_app_version_code","database_version","reviewed"}
-    check(required<=set(data)<=required|{"remove_reviewed_ids"},"invalid release request")
+    check(required<=set(data)<=required|{"remove_reviewed_ids","layout_only"},"invalid release request")
     target=version(data["version"]); base=version(data["base_version"])
     version(data["database_version"])
     check(tuple(map(int,target.split(".")))>tuple(map(int,base.split("."))), "release must advance")
     check(isinstance(data["min_app_version_code"],int) and data["min_app_version_code"]>=31,
           "invalid minimum app code")
     names=data["reviewed"]
+    layout_only=data.get("layout_only",False)
+    check(isinstance(layout_only,bool),"invalid layout-only flag")
     removed=data.get("remove_reviewed_ids",[])
     check(isinstance(removed,list) and len(removed)==len(set(removed)) and
           all(isinstance(n,str) and re.fullmatch(r"crop\.[a-z0-9_-]{1,48}",n) for n in removed),
           "invalid reviewed removal list")
     check(isinstance(names,list) and len(names)==len(set(names)) and 0<=len(names)<=30
           and all(isinstance(n,str) and re.fullmatch(r"[a-z0-9_-]+\.wfai",n) for n in names)
-          and (names or removed),"invalid reviewed pack list")
+          and (names or removed or layout_only),"invalid reviewed pack list")
+    check(not layout_only or (not names and not removed),"layout-only cannot modify reviewed data")
     return data
 
 def prepare(root, key=None):
@@ -65,7 +68,13 @@ def prepare(root, key=None):
     layout=(candidate/"layout.json").read_bytes();l=json.loads(layout)
     validate_layout(l);check(l["version"]==target,"layout version mismatch")
     proposals=(old/"proposals.json").read_bytes();validate_proposals(json.loads(proposals))
-    rs,rl,records,rv=merge([old/"reviewed.wfai",*reviewed])
+    layout_only=req.get("layout_only",False)
+    if layout_only:
+        prior_layout=json.loads((old/"layout.json").read_text())
+        check(l["points"]!=prior_layout["points"],"layout-only release must change geometry")
+        rs,rl,records,rv=load(old/"reviewed.wfai")
+    else:
+        rs,rl,records,rv=merge([old/"reviewed.wfai",*reviewed])
     removed=set(req.get("remove_reviewed_ids",[]))
     if removed:
         # Corrections must remove exactly named read-only recognized entries,
@@ -92,7 +101,9 @@ def prepare(root, key=None):
     if key is None:return False
     with tempfile.TemporaryDirectory(dir=vision/"releases") as tmp:
         stage=Path(tmp)/"snapshot";stage.mkdir()
-        review=Path(tmp)/"reviewed.wfai";write_zip(review,pack(spec,rl,records,rv))
+        review=Path(tmp)/"reviewed.wfai"
+        if layout_only: review.write_bytes((old/"reviewed.wfai").read_bytes())
+        else: write_zip(review,pack(spec,rl,records,rv))
         extras={name:(old/name).read_bytes() for name in
                 ["model.tflite","preprocessing.json","thresholds.json","LICENSE","proposals.json"]}
         extras.update({"reviewed.wfai":review.read_bytes(),"layout.json":layout})
