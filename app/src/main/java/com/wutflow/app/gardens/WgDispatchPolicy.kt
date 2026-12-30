@@ -17,20 +17,27 @@ internal object WgDispatchPolicy {
             WgScene.BOARD -> setOf(WgControl.DART)
             WgScene.OUT_OF_MOVES -> setOf(WgControl.BUY_MOVES)
             WgScene.OUT_OF_DARTS -> setOf(WgControl.BUY_DARTS)
-            WgScene.COIN_CONFIRM -> setOf(WgControl.CONFIRM_COINS)
+            WgScene.COIN_CONFIRM,WgScene.BOOSTER_OFFER -> setOf(WgControl.CONFIRM_COINS)
             WgScene.VICTORY -> setOf(WgControl.CONTINUE)
             WgScene.REWARD -> setOf(WgControl.CLAIM,WgControl.NEXT,WgControl.CONTINUE)
             else -> emptySet()
         }
         if(control!=null && control !in controls)return null
+        if(o.scene==WgScene.BOOSTER_OFFER && (o.offerBooster==null || o.offerBooster !in 1..3))return null
+        if(control==WgControl.PLAY && o.selectedBoosters!=setOf(1,2,3))return null
         if(control in setOf(WgControl.BUY_MOVES,WgControl.BUY_DARTS,WgControl.CONFIRM_COINS)){
             if(o.currency!=WgCurrency.COINS||o.price==null||o.price<=0||o.coins==null||o.coins<o.price)return null
         }
         val booster=listOf(WgControl.BOOSTER_1,WgControl.BOOSTER_2,WgControl.BOOSTER_3).indexOf(control)+1
         if(booster>0){
-            val quoted=o.boosterPrices[booster]?:return null
-            if(quoted<0 || quoted==0 && (o.price?:0)>0)return null
-            if(quoted>0 && (o.currency!=WgCurrency.COINS||o.coins==null||o.coins<quoted))return null
+            if(booster in o.selectedBoosters)return null
+            val quoted=o.boosterPrices[booster]
+            if(quoted==null){
+                if(o.scene!=WgScene.LEVEL_PREP || booster !in o.boosterNeedsOffer)return null
+            }else{
+                if(booster in o.boosterNeedsOffer || quoted<0 || quoted==0 && (o.price?:0)>0)return null
+                if(quoted>0 && (o.currency!=WgCurrency.COINS||o.coins==null||o.coins<quoted))return null
+            }
         }
         val raw=when(a){is WgAction.Tap->listOf(a.point);is WgAction.Swipe->listOf(a.from,a.to)}
         if(raw.any{!it.valid()}||w<=0||h<=0)return null

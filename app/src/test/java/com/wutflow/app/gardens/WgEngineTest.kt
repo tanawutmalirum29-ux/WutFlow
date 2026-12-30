@@ -108,6 +108,52 @@ class WgEngineTest {
         val receipt=e.step(board(4,moves=5).copy(coins=4100,targets=emptyMap()))
         assertEquals(900L,receipt.stats.coinsSpent); assertEquals(1,receipt.stats.coinPurchases)
     }
+    @Test fun plusOpensOfferThenBuysWithCoinsThenSelectsAndPlays() {
+        val e=WgEngine()
+        val prep=obs(1,WgScene.LEVEL_PREP,WgControl.BOOSTER_1,WgControl.BOOSTER_2,WgControl.BOOSTER_3,WgControl.PLAY)
+            .copy(boosterNeedsOffer=setOf(1,3),boosterPrices=mapOf(2 to 0))
+        control(e.step(prep),WgControl.BOOSTER_1)
+        val offer=obs(2,WgScene.BOOSTER_OFFER,WgControl.CONFIRM_COINS)
+            .copy(offerBooster=1,price=1300,currency=WgCurrency.COINS)
+        assertNull(e.step(offer).action) // balance was covered
+        val buy=e.step(offer.copy(frameId=3,coins=5000))
+        control(buy,WgControl.CONFIRM_COINS)
+        assertNull(e.step(offer.copy(frameId=4,coins=5000)).action)
+        val stocked=prep.copy(frameId=5,boosterNeedsOffer=setOf(3),boosterPrices=mapOf(1 to 0,2 to 0))
+        val select=e.step(stocked)
+        assertEquals(1300L,select.stats.coinsSpent)
+        control(select,WgControl.BOOSTER_1)
+        control(e.step(stocked.copy(frameId=6,selectedBoosters=setOf(1))),WgControl.BOOSTER_2)
+        control(e.step(stocked.copy(frameId=7,selectedBoosters=setOf(1,2))),WgControl.BOOSTER_3)
+        val dynamite=offer.copy(frameId=8,offerBooster=3,price=1900,coins=3700)
+        control(e.step(dynamite),WgControl.CONFIRM_COINS)
+        val all=stocked.copy(frameId=9,selectedBoosters=setOf(1,2,3),boosterNeedsOffer=emptySet(),boosterPrices=emptyMap())
+        val play=e.step(all)
+        assertEquals(3200L,play.stats.coinsSpent)
+        assertEquals(2,play.stats.coinPurchases)
+        control(play,WgControl.PLAY)
+    }
+
+    @Test fun offerRequiresMatchingItemBalanceAndCoinCurrency() {
+        val prep=obs(1,WgScene.LEVEL_PREP,WgControl.BOOSTER_1,WgControl.PLAY).copy(boosterNeedsOffer=setOf(1))
+        val offer=obs(2,WgScene.BOOSTER_OFFER,WgControl.CONFIRM_COINS)
+            .copy(offerBooster=1,price=1300,coins=5000,currency=WgCurrency.COINS)
+        fun attempt(o:WgObservation):WgDecision {
+            val e=WgEngine();control(e.step(prep),WgControl.BOOSTER_1);return e.step(o)
+        }
+        for (bad in listOf(offer.copy(offerBooster=3),offer.copy(currency=WgCurrency.REAL_MONEY),offer.copy(coins=100))){
+            val result=attempt(bad); assertNull(result.action);assertEquals(WgState.BLOCKED,result.state)
+        }
+        assertNull(WgEngine().step(offer).action) // unsolicited
+        assertNull(attempt(offer.copy(coins=null)).action)
+        val clear=WgRect(0,0,50,50)
+        assertNotNull(WgDispatchPolicy.points(prep,WgAction.Tap(point,WgControl.BOOSTER_1),1280,720,clear))
+        assertNull(WgDispatchPolicy.points(prep.copy(boosterNeedsOffer=emptySet()),WgAction.Tap(point,WgControl.BOOSTER_1),1280,720,clear))
+        assertNull(WgDispatchPolicy.points(prep,WgAction.Tap(point,WgControl.PLAY),1280,720,clear))
+        assertNull(WgDispatchPolicy.points(offer.copy(coins=null),WgAction.Tap(point,WgControl.CONFIRM_COINS),1280,720,clear))
+        assertNotNull(WgDispatchPolicy.points(offer,WgAction.Tap(point,WgControl.CONFIRM_COINS),1280,720,clear))
+    }
+
     @Test fun paidBoosterMustHaveVerifiedPriceAndSelectionReceipt() {
         val e=WgEngine()
         val p=obs(1,WgScene.LEVEL_PREP,WgControl.BOOSTER_1,WgControl.BOOSTER_2)

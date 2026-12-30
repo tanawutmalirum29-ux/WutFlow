@@ -120,6 +120,12 @@ internal class WgRuntime(private val context:Context,private val journal:WgActio
                     report("เก็บหลักฐานจากภาพ • ไม่ส่งคำสั่งแตะ")
                     next();return@post
                 }
+                if(o.offerBooster!=null && o.scene in setOf(WgScene.BOOSTER_OFFER,WgScene.COIN_CONFIRM) &&
+                    FloatingOverlayService.wgRevealCoinHud(this)){
+                    journal.recordRuntime("coin_hud","WG bubble moved away from the purchase balance; reacquire frame")
+                    report("หลบปุ่ม WG เพื่ออ่านยอดเหรียญ")
+                    epoch++;next();return@post
+                }
                 val d=engine.step(o)
                 val snapshot=knowledge.serialize()
                 if(snapshot!=savedKnowledge){savedKnowledge=snapshot;preferences.edit().putString("adaptive",snapshot).apply()}
