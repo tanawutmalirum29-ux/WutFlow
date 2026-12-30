@@ -171,6 +171,12 @@ internal object PlantingQueue {
     data class Choice(val point: LayoutPoint, val costMs: Long, val waitedMs: Long, val urgent: Boolean)
     data class Decision(val choice: Choice?, val wakeAt: Long?)
 
+    /** A backed-off sow/harvest verification is NOT a growing crop. The
+     * shop may use spare time only once all enabled planned fields have
+     * confirmed growth or finished their rotation. */
+    fun shopAllowed(plans:Collection<PlotPlan>):Boolean =
+        plans.filter{it.enabled && it.configured}.all{it.phase==PlotPhase.GROWING || it.phase==PlotPhase.FINISHED}
+
     fun choose(now: Long, plans: Collection<PlotPlan>, points: Map<String, LayoutPoint>,
                location: LayoutPoint?, unseen: Set<String> = emptySet(), startedAt: Long = now): Decision {
         val jobs = plans.mapNotNull { plan ->

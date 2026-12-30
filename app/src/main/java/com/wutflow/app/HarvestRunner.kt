@@ -699,8 +699,11 @@ internal class HarvestRunner(
             // close the verified modal and board, then return to the plot queue.
             if(request.mode==HarvestMode.PLANTING){
                 val book=requireNotNull(request.planting)
-                if(book.ready&&!book.failed&&PlantingQueue.choose(now,slots.values.map(book::plan),slots,location,unseen,beganAt).choice!=null)
-                    active.requestYield()
+                if(book.ready&&!book.failed){
+                    val plans=slots.values.map(book::plan)
+                    if(!PlantingQueue.shopAllowed(plans) || PlantingQueue.choose(now,plans,slots,location,unseen,beganAt).choice!=null)
+                        active.requestYield()
+                }
             }
             return true
         }
@@ -755,11 +758,13 @@ internal class HarvestRunner(
             return false
         }
         val now = System.currentTimeMillis()
-        val decision = PlantingQueue.choose(now, slots.values.map(book::plan), slots, location, unseen, beganAt)
+        val plans=slots.values.map(book::plan)
+        val decision = PlantingQueue.choose(now, plans, slots, location, unseen, beganAt)
         val choice = decision.choice
         if (choice == null) {
-            if(shopEnabled&&now>=shopDue)return startShopVisit()
-            val until = listOfNotNull(decision.wakeAt,shopDue.takeIf{shopEnabled}).minOrNull()
+            val allowShop=shopEnabled && PlantingQueue.shopAllowed(plans)
+            if(allowShop&&now>=shopDue)return startShopVisit()
+            val until = listOfNotNull(decision.wakeAt,shopDue.takeIf{allowShop}).minOrNull()
             FloatingOverlayService.hideScanAnnotations(request)
             if (until == null) {
                 end(tr("ไม่มีงานที่พร้อม • ดูสถานะแต่ละแปลง", "No eligible work. Check plot status."))
