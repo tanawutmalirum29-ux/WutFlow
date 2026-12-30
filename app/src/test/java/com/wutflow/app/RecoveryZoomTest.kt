@@ -43,6 +43,28 @@ class RecoveryZoomTest {
         assertEquals(WheatSearch.Status.RELOCALIZE,read(wider).status)
         assertEquals(WheatMapNavigator.Step.Inspect,read(wider).step)
     }
+    @Test fun vetoedUnsentZoomReplansDifferentCorridorWithoutFakingMotion() {
+        val search=WheatSearch(t,p)
+        val f=scene()
+        fun read()=search.observe(f,null,emptyList(),emptyList(),null){emptyList()}
+        repeat(2){read()}
+        val first=(read().step as WheatMapNavigator.Step.Zoom).pinch
+        assertTrue(search.preflightRejected(first,"CORRIDOR_BLOCKED"))
+        assertNull(search.checkRecovery(f,null))
+        assertFalse(search.preflightRejected(first,"CORRIDOR_BLOCKED"))
+        repeat(2){assertEquals(WheatMapNavigator.Step.Inspect,read().step)}
+        val second=(read().step as WheatMapNavigator.Step.Zoom).pinch
+        assertNotEquals(first,second)
+        assertTrue(search.preflightRejected(second,"PLAN_EXPIRED"))
+        assertNull(search.checkRecovery(f,null))
+        repeat(2){read()}
+        val third=(read().step as WheatMapNavigator.Step.Zoom).pinch
+        assertTrue(search.preflightRejected(third,"FRESH_CAPTURE_EXPIRED"))
+        val bounded=read()
+        assertEquals(WheatSearch.Status.LIMIT,bounded.status)
+        assertEquals("ZOOM_PREFLIGHT_LIMIT",bounded.recoveryReason)
+        assertEquals(WheatMapNavigator.Step.Inspect,bounded.step)
+    }
     @Test fun unchangedCameraAfterRecoveryPinchStopsWithoutRepeatedPinch() {
         val search=WheatSearch(t,p)
         val f=scene()

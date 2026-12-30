@@ -566,13 +566,26 @@ internal class HarvestRunner(
                 if (blockedReason != null) {
                     if(request.record)request.trace.event("zoom_preflight_rejected",request.plotNumber,JSONObject()
                         .put("reason",blockedReason).put("fresh_age_ms",now-taken)
-                        .put("plan_age_ms",check?.let{now-it.requested}?:JSONObject.NULL))
+                        .put("plan_age_ms",check?.let{now-it.requested}?:JSONObject.NULL)
+                        .put("first",check?.pinch?.first?.let{JSONArray(it.map{p->JSONArray(listOf(p.x,p.y))})}?:JSONObject.NULL)
+                        .put("second",check?.pinch?.second?.let{JSONArray(it.map{p->JSONArray(listOf(p.x,p.y))})}?:JSONObject.NULL))
                     // Audit has no game actions to repeat. A failed *preflight*
                     // is not a completed gesture or evidence that the scene is
                     // unsafe forever. Replan on a fresh frame, with a bounded
                     // budget and a different corridor after a visual veto.
                     if(check?.auditStep!=null && blockedReason!="OWNER_CHANGED_OR_PAUSED"){
                         audit?.preflightRejected(check.auditStep,blockedReason)
+                        next(120);return@post
+                    }
+                    // No gesture was dispatched: reset the navigator's
+                    // anticipated motion and reacquire on the next capture.
+                    // A bounded search failure returns the plot to its queue.
+                    val replan=check!=null && check.shop==null && blockedReason!="OWNER_CHANGED_OR_PAUSED" &&
+                        (check.plot?.zoomPreflightRejected(check.pinch,blockedReason)==true ||
+                            (request.mode==HarvestMode.WHEAT_LOOP && search?.preflightRejected(check.pinch,blockedReason)==true))
+                    if(replan){
+                        screenScanner.resetCamera()
+                        FloatingOverlayService.wheatProgress(request,tr("หาแนวซูมใหม่","Find another zoom path"))
                         next(120);return@post
                     }
                     end(tr("ภาพเปลี่ยนหรือแนวซูมไม่ว่าง • หยุดแล้ว","View changed or zoom path obstructed. Stopped."))

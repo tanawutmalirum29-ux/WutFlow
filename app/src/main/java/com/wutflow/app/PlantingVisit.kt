@@ -28,6 +28,9 @@ internal class PlantingVisit(
 
     private val template=template
     private var search = WheatSearch(template, point,cameraCalibration)
+    // Only an unsent, owned navigation zoom may be replanned. The
+    // production action checkpoint, rotation and sow/harvest status stay intact.
+    fun zoomPreflightRejected(pinch:Pinch,reason:String):Boolean=search.preflightRejected(pinch,reason)
     private var plan = initial
     private var navigationFrames = 0
     private var previous: VisibleWheatField? = null
