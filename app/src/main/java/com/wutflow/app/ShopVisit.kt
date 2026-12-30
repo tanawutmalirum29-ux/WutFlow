@@ -8,6 +8,7 @@ import kotlin.math.hypot
 internal class ShopVisit(
     private val template:FarmLayoutTemplate,
     private val adReadyAt:()->Long,
+    private val calibration:CameraPanCalibration=CameraPanCalibration(),
     private val scan:(HarvestFrame,ScanBox?,OverlayPoint?)->List<ScanMatch>
 ) {
     enum class Kind { FIND_PAN, FIND_ZOOM, DISMISS_PICKER, OPEN_SHOP, RESET_LEFT, NEXT_PAGE, COLLECT,
@@ -53,6 +54,9 @@ internal class ShopVisit(
     fun requestYield(){yieldRequested=true}
     private fun finish(message:String=returnMessage?:summary,halt:Boolean=false)=Step.End(message,if(yielded&&!halt)0L else 60_000L,halt)
     private var candidateTarget:ScanMatch?=null
+    private var candidateTray: OverlayPoint? = null
+    private val lawn = calibration.lawn
+    private var beforeZoom:HarvestFrame?=null
     private var matched=0
     private val target=template.points.singleOrNull{it.id=="building.shop"&&!it.field}
     var nextAdAt:Long?=null
@@ -93,7 +97,7 @@ internal class ShopVisit(
     fun completed(act:Step.Act,now:Long) {
         lastAction=act;resetStability()
         when(act.kind){
-            Kind.FIND_PAN,Kind.FIND_ZOOM,Kind.DISMISS_PICKER->{navigated++;scanCount=0;expectedDrag=if(act.kind==Kind.FIND_PAN)OverlayPoint(act.path.last().x-act.path.first().x,act.path.last().y-act.path.first().y) else null;candidateTarget=null;matched=0}
+            Kind.FIND_PAN,Kind.FIND_ZOOM,Kind.DISMISS_PICKER->{navigated++;scanCount=0;expectedDrag=if(act.kind==Kind.FIND_PAN)OverlayPoint(act.path.last().x-act.path.first().x,act.path.last().y-act.path.first().y) else null;candidateTarget=null;candidateTray=null;matched=0}
             else->{val before=lastReading?:ShopVision.Reading(ShopVision.Screen.UNKNOWN);pending=Pending(act.kind,before,now,act.path.firstOrNull());if(act.kind==Kind.OPEN_EMPTY||act.kind==Kind.COLLECT)selectedSlot=act.path.firstOrNull()}
         }
     }
@@ -147,7 +151,10 @@ internal class ShopVisit(
         val v=ShopVision.Frame(f,mask)
         lastReading=r
         if(!v.supported)return Step.End("ขนาดภาพร้านไม่รองรับ",120_000L,true)
-        if(!stable(r))return retry("ยืนยันหน้าจอ")
+        if(!stable(r)) {
+            candidateTarget=null;candidateTray=null;matched=0
+            return retry("ยืนยันหน้าจอ")
+        }
         pending?.let{ if(it.kind==Kind.CLOSE_BOARD&&r.screen==ShopVision.Screen.UNKNOWN&&PlantingVision.covered(f)) {if(now-it.at>3500)return Step.End("หน้าต่างยังบังเกม • หยุด",120_000L,true);return retry("รอปิดหน้าร้าน")};return resolve(r,it,now)?:retry("ตรวจผล")}
         if(yieldRequested&&phase !in setOf(Phase.CLOSING,Phase.ABORT)){
             yielded=true;phase=Phase.CLOSING;returnMessage="ถึงเวลาตรวจแปลง • พักงานร้าน"
@@ -230,42 +237,68 @@ internal class ShopVisit(
         if(PlantingVision.covered(f))return if(now-begun>5000)Step.End("มีหน้าต่างบัง • ไม่แตะ",120_000L,true)else retry("รอภาพเกม")
         val picker=CameraPanSafety.picker(f,mask)?:SowResultEvidence.growthPanel(f)
         if(picker!=null){val p=CameraPanSafety.dismissPoint(f,mask,emptyList(),picker);return if(p!=null)Step.Act(Kind.DISMISS_PICKER,listOf(p))else retry("รอปิดเมนู")}
+        if (SeedMenuPager.panelVisible(f)) return Step.End("ยังมีเมนูเมล็ดบังฟาร์ม",60_000L)
         var zoomAt:OverlayPoint?=null
         if(expectedDrag!=null&&oldFarm!=null){
             val motion=ScreenCameraMotion.estimate(requireNotNull(oldFarm),f,mask,expectedDrag)
             if(motion==null){
                 noMotion++
                 if(ScreenCameraMotion.stationary(requireNotNull(oldFarm),f,mask))zoomAt=lastPanStart
-            }else noMotion=0
+            }else {
+                calibration.observe(requireNotNull(expectedDrag),motion)
+                noMotion=0
+            }
             expectedDrag=null
             if(noMotion>=3)return Step.End("เลื่อนหาร้านไม่สำเร็จ • กลับเข้าคิว",60_000L)
         }
-        val hits=scan(f,mask,null)
-        if(zoomAt!=null && navigated<8){
-            FarmCamera.pinch(f,mask,CameraPanSafety.interactive(hits),false,center=zoomAt,preferAway=CameraPanSafety.cropAreas(hits))?.let{
-                oldFarm=null;return Step.Act(Kind.FIND_ZOOM,emptyList(),it)
-            }
+        beforeZoom?.let { prior ->
+            if (ScreenCameraMotion.stationary(prior,f,mask)) lawn.reject(f,false)
+            beforeZoom=null
         }
+        val hits=scan(f,mask,null)
         val fit=WheatMapNavigator.readyFit(template,hits.filter{it.label.id!="building.shop"},f)
         val direct=hits.singleOrNull { it.label.id=="building.shop"&&it.score>=.90&&it.box.hint==ScanHint.OBJECT&&it.box.expectedId=="building.shop"&&it.box.fits(f.w,f.h)&&mask?.overlaps(it.box)!=true }
-        // The current shop must agree with multiple observed anchors in the
-        // owner's permanent map; a generic non-owner shop is not actionable.
-        if(direct!=null&&fit!=null&&fit.anchors>=2&&hypot(direct.box.x+direct.box.w*.5-fit.x(target),direct.box.y+direct.box.h*.5-fit.y(target))<=fit.scale*.32){
-            if(candidateTarget?.box?.iou(direct.box)?.let{it>=.70}==true)matched++ else matched=1
-            candidateTarget=direct
-            if(matched>=2){val b=direct.box;val p=OverlayPoint(b.x+b.w/2,b.y+b.h/2);if(p.x in (f.w*.12).toInt()..(f.w*.88).toInt()&&p.y in (f.h*.14).toInt()..(f.h*.82).toInt())return Step.Act(Kind.OPEN_SHOP,listOf(p))}
-            return retry("ยืนยันตำแหน่งร้านริมทาง")
-        }
-        candidateTarget=null;matched=0
-        scanCount++
-        if(scanCount<3)return retry("หาร้านริมทางจากผัง")
-        val pose=fit?:FarmCamera.bearing(template,hits,f)
         val obstacles=hits.map{it.box}+CameraPanSafety.mappedObstacles(template,fit,f)
-        if(pose!=null){val goal=CameraGoal.of(f,target,pose);if(hypot(goal.dx,goal.dy)>f.h*.10){
-            val path=WheatMapNavigator.cameraDrag(f,mask,obstacles,emptyList(),hits,emptyList(),-goal.dx,-goal.dy)
-            if(path!=null){oldFarm=f;lastPanStart=path.first();return Step.Act(Kind.FIND_PAN,path)}
-        }}
-        if(hits.any{it.label.category!="product"}&&navigated<8){val pinch=FarmCamera.pinch(f,mask,CameraPanSafety.interactive(hits),false,preferAway=CameraPanSafety.cropAreas(hits));if(pinch!=null){oldFarm=null;return Step.Act(Kind.FIND_ZOOM,emptyList(),pinch)}}
+        fun zoom(at:OverlayPoint?):Step {
+            val pinch=FarmCamera.pinch(f,mask,obstacles,false,at,fit,lawn)
+                ?:return Step.End("ไม่มีแนวหญ้าว่างสำหรับซูม • พักการหาร้าน",60_000L)
+            oldFarm=null
+            beforeZoom=f
+            return Step.Act(Kind.FIND_ZOOM,emptyList(),pinch)
+        }
+        // The current shop must agree with multiple observed anchors in the
+        // owner's permanent map. The center of its box can be a floating sign.
+        val own = direct != null && fit != null && fit.anchors>=2 &&
+            hypot(direct.box.x+direct.box.w*.5-fit.x(target),direct.box.y+direct.box.h*.5-fit.y(target))<=fit.scale*.32
+        if (own) {
+            val tray = ShopTray.locate(f,direct.box,mask)
+            val last = candidateTray
+            if (tray != null) {
+                val tolerance=maxOf(3,direct.box.w/22)
+                val steady=last!=null && abs(tray.x-last.x)<=tolerance && abs(tray.y-last.y)<=tolerance &&
+                    candidateTarget?.box?.iou(direct.box)?.let{it>=.70}==true
+                matched=if(steady)matched+1 else 1
+                candidateTarget=direct
+                candidateTray=tray
+                if(matched>=2)return Step.Act(Kind.OPEN_SHOP,listOf(tray))
+                return retry("ยืนยันถาดร้านริมทาง")
+            }
+            if (now-begun>45_000L || navigated>=8) return Step.End("ยังไม่เห็นช่องถาดร้านชัดเจน",60_000L)
+        }
+        candidateTarget=null;candidateTray=null;matched=0
+        if(zoomAt!=null && navigated<8)return zoom(zoomAt)
+        scanCount++
+        if(scanCount<(if(fit!=null)2 else 3) && !own)return retry("หาร้านริมทางจากผัง")
+        val pose=fit?:FarmCamera.bearing(template,hits,f)
+        if(pose!=null && navigated<12) {
+            val goal=CameraGoal.of(f,target,pose)
+            if(hypot(goal.dx,goal.dy)>f.h*.10) {
+                val path=WheatMapNavigator.cameraDrag(f,mask,obstacles,emptyList(),hits,emptyList(),-goal.dx,-goal.dy,calibration.gain)
+                if(path!=null){oldFarm=f;lastPanStart=path.first();return Step.Act(Kind.FIND_PAN,path)}
+            }
+        }
+        if (own) return Step.End("ถาดร้านยังถูกบัง • ไม่แตะ",60_000L)
+        if(hits.any{it.label.category!="product"} && navigated<8)return zoom(null)
         if(now-begun>45_000L||navigated>=12)return Step.End("ยังหาตำแหน่งร้านไม่เจอ • ตรวจใหม่",60_000L)
         return retry("หาจุดอ้างอิงร้านริมทาง")
     }

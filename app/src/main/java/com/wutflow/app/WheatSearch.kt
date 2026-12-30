@@ -29,11 +29,12 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
     private var zooms = 0
     // Bounded acquisition of a usable overview when there is no scale at all.
     // Unlike a map-guided zoom, this needs independent visual camera evidence.
-    private data class RecoveryZoom(val before:HarvestFrame,val pinch:Pinch,var frames:Int=0,var votes:Int=0)
+    private data class RecoveryZoom(val before:HarvestFrame,val pinch:Pinch,var frames:Int=0,var votes:Int=0,var unchanged:HarvestFrame?=null)
     private var recoveryZoom:RecoveryZoom?=null
     private var recoveryZooms=0
     private var unlocatedFrame:HarvestFrame?=null
     private var unlocatedVotes=0
+    private var zoomBefore: HarvestFrame? = null
     private var zoomFrom: Double? = null
     private var previousScale: Double? = null
     private var zoomIn = false
@@ -68,12 +69,39 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         unlocatedFrame = null
         unlocatedVotes = 0
         recoveryZoom?.votes = 0
+        recoveryZoom?.unchanged = null
         zoomVotes = 0
         stationary = 0
         glide = null
         menuClearFrames = 0
         unreadableFrames = 0
         registration = null
+    }
+
+    /** Run this cheap negative check before invoking the object classifier
+     * or surveying beds. A second settled view with no verified reduction
+     * ends this attempt, including a pinch against the zoom limit. */
+    fun checkRecovery(f:HarvestFrame, controls:ScanBox?):Reading? {
+        val recovery = recoveryZoom ?: return null
+        fun wait() = Reading(WheatMapNavigator.Step.Inspect,Status.RELOCALIZE)
+        fun stop(): Reading {
+            calibration.lawn.reject(f,false)
+            return Reading(WheatMapNavigator.Step.Inspect,Status.LIMIT,recoveryReason="ZOOM_UNVERIFIED")
+        }
+        if (++recovery.frames > 6) return stop()
+        if (!ScreenCameraMotion.zoomedOut(recovery.before,f,controls,recovery.pinch)) {
+            recovery.votes = 0
+            if (recovery.unchanged?.let { ScreenCameraMotion.stationary(it,f,controls) } == true) return stop()
+            recovery.unchanged = f
+            return wait()
+        }
+        recovery.unchanged = null
+        if (++recovery.votes < 2) return wait()
+        recoveryZoom = null
+        unlocatedFrame = null
+        unlocatedVotes = 0
+        missed = 0
+        return null
     }
 
     fun observe(f:HarvestFrame,mask:ScanBox?,matches:List<ScanMatch>,survey:List<WheatObservation>?=null,
@@ -102,6 +130,12 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         if(dismissals>0){
             if(++menuClearFrames<2)return Reading(WheatMapNavigator.Step.Inspect,Status.CHECK_PICKER)
             dismissals=0;menuWait=0;menuClearFrames=0;missed=0;dismissAvoid.clear()
+        }
+        checkRecovery(f,controls)?.let { return it }
+        fun zoomOnGrass(zoomIn: Boolean, fit: LayoutFit?, beds: List<WheatObservation>, at: OverlayPoint? = null): Pinch? {
+            val blocked = matches.map { it.box } + beds.map { it.box } + avoid +
+                CameraPanSafety.mappedObstacles(template,fit,f)
+            return FarmCamera.pinch(f,controls,blocked,zoomIn,at,fit,calibration.lawn)
         }
         val direct=WheatMapNavigator.landmarks(template,matches,emptyList())
         val previous=pending
@@ -140,8 +174,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 // Try zooming around that same point instead of blindly
                 // repeating the drag. Never carry the old registration.
                 if(recoveryZooms<2) {
-                    val protected=CameraPanSafety.interactive(matches)+listOfNotNull(picker)
-                    val pinch=FarmCamera.pinch(f,controls,protected,false,center=previous.start,preferAway=CameraPanSafety.cropAreas(matches,survey ?: WheatSurvey.read(f,mask)))
+                    val pinch=zoomOnGrass(false,previous.fit,survey ?: WheatSurvey.read(f,mask),previous.start)
                     if(pinch!=null) {
                         recoveryZooms++;recoveryZoom=RecoveryZoom(f,pinch)
                         pending=null;stationary=0;registration=null;progressFrom=null
@@ -151,7 +184,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                             recoveryReason="PAN_STATIONARY")
                     }
                 }
-                // If no legal zoom exists, a different origin is the fallback.
+                // A verified stationary pan can try another grass origin.
                 failedPans++
                 avoid+=CameraPanSafety.failedStart(f,previous.start)
                 registration=previous.fit
@@ -186,18 +219,6 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         // A zoom changes all offsets. Require a new scale in the requested
         // direction on two frames, without carrying the old world transform.
         val scale = goal?.scale ?: FarmCamera.sceneScale(template,seen,f)
-        recoveryZoom?.let { recovery ->
-            // Do not act on a bed or issue another pinch until a new camera
-            // scale has been confirmed twice from the image itself.
-            if (++recovery.frames > 6) return inspect(Status.LIMIT)
-            if (!ScreenCameraMotion.zoomedOut(recovery.before,f,controls,recovery.pinch)) {
-                recovery.votes=0
-                return inspect(Status.RELOCALIZE)
-            }
-            if (++recovery.votes<2) return inspect(Status.RELOCALIZE)
-            recoveryZoom=null
-            unlocatedFrame=null;unlocatedVotes=0;missed=0
-        }
         // A repeated pen (or a visible crop) may give a scale but no
         // position or direction. Scale alone must not suppress recovery.
         // Do not interrupt an already-dispatched, still-verifying zoom.
@@ -209,8 +230,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             unlocatedFrame=f
             if(unlocatedVotes>=3) {
                 if(recoveryZooms>=2)return inspect(Status.LIMIT)
-                val protected=CameraPanSafety.interactive(matches)+listOfNotNull(picker)
-                val pinch=FarmCamera.pinch(f,controls,protected,false,preferAway=CameraPanSafety.cropAreas(matches,beds))
+                val pinch=zoomOnGrass(false,fit,beds)
                 if(pinch!=null) {
                     recoveryZooms++
                     recoveryZoom=RecoveryZoom(f,pinch)
@@ -221,21 +241,26 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 }
                 // No legal pinch after repeated confirmed stationary views.
                 // Return to scheduler instead of spending 40 identical frames.
-                if(unlocatedVotes>=5)return inspect(Status.LIMIT).copy(recoveryReason="NO_SAFE_PINCH",estimatedScale=scale)
+                return inspect(Status.LIMIT).copy(recoveryReason="NO_SAFE_PINCH",estimatedScale=scale)
             }
         } else { unlocatedFrame=null;unlocatedVotes=0 }
         val steady = scale!=null && previousScale?.let { abs(it/scale-1) < .09 }==true
         previousScale = scale
         zoomFrom?.let { old ->
-            if (++zoomFrames > 12) return inspect(Status.LIMIT)
+            val unchanged = zoomBefore?.let { ScreenCameraMotion.stationary(it,f,controls) } == true
+            if (++zoomFrames > 6 || unchanged && zoomFrames >= 2) {
+                calibration.lawn.reject(f,zoomIn)
+                return inspect(Status.LIMIT).copy(recoveryReason="ZOOM_UNVERIFIED")
+            }
             val ratio = (scale ?: 0.0)/old
-            if (scale == null || (if (zoomIn) ratio !in 1.065..2.2 else ratio !in .45.. .94)) {
+            if (unchanged || scale == null || (if (zoomIn) ratio !in 1.065..2.2 else ratio !in .45.. .94)) {
                 zoomVotes=0
                 return inspect(Status.RELOCALIZE)
             }
             zoomVotes = if (abs(lastZoomScale/scale - 1) <= .09) zoomVotes+1 else 1
             lastZoomScale = scale
             if (zoomVotes < 2) return inspect(Status.RELOCALIZE)
+            zoomBefore=null
             zoomFrom=null
             zoomVotes=0
             zoomDirection=null
@@ -297,7 +322,13 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         if (boardDirection && !boardAgrees) return inspect(Status.LANDMARKS)
         val boardPan = if (boardDirection) WheatMapNavigator.explore(f,controls,template,target,
             matches,beds,probes,avoid,calibration) as? WheatMapNavigator.Step.Pan else null
-        if (boardPan == null && scale != null && zooms < 2 && !PlantingVision.covered(f)) {
+        // A centered, fully read target already supplies the required detail.
+        // Do not discard good geometry just because the scale is unusual.
+        val initial=WheatMapNavigator.targetBed(beds,target,fit)
+        val resolved = fit != null && initial != null && WheatTile.UNKNOWN !in initial.tiles &&
+            WheatMapNavigator.centered(f,target,fit) && controls?.overlaps(initial.box) != true
+        var blockedZoom = false
+        if (!resolved && boardPan == null && scale != null && zooms < 2 && !PlantingVision.covered(f)) {
             val zoom = when {
                 scale > f.h*.49 || fit==null && scale > f.h*.32 -> false
                 fit!=null && scale < maxOf(48.0,f.h*.125) && goal!=null && goal.remaining < 1.45 -> true
@@ -309,11 +340,12 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                     zoomDirection=zoom
                     return inspect(Status.RELOCALIZE)
                 }
-                val protected = CameraPanSafety.interactive(matches)+listOfNotNull(picker)
-                val pinch = FarmCamera.pinch(f,controls,protected,zoom,preferAway=CameraPanSafety.cropAreas(matches,beds))
+                val pinch = zoomOnGrass(zoom,fit,beds)
+                blockedZoom = pinch == null
                 if (pinch!=null) {
                     zooms++
                     zoomIn=zoom
+                    zoomBefore=f
                     zoomFrom=scale
                     zoomVotes=0
                     zoomFrames=0
@@ -330,7 +362,6 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         }
         // A map-guided detection must never become an anchor for its own fit.
         val projected=fit?.let{MappedWheatVision.projection(target,it,f)}
-        val initial=WheatMapNavigator.targetBed(beds,target,fit)
         // A detected crop fragment may overlap the mapped area but not
         // establish all cells. It must not prevent local edge recovery.
         val recovered=if(focused==null && projected!=null && (initial==null || initial.choice==null))
@@ -375,13 +406,16 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 val panel=SowResultEvidence.growthPanel(f)
                 if(box!=null && panel?.overlaps(box)==true){
                     val blocked=CameraPanSafety.interactive(matches)+listOf(panel)+avoid
-                    ActiveVision.shortPan(f,controls,box,blocked,panel)?.let{
+                    ActiveVision.shortPan(f,controls,box,blocked,panel,
+                        matches.map{it.box}+visible.map{it.box}+CameraPanSafety.mappedObstacles(template,fit,f))?.let{
                         step=WheatMapNavigator.Step.Pan(it,false)
                         unreadableFrames=0
                     }
                 }
             }
         }
+        if (blockedZoom && (step == WheatMapNavigator.Step.Inspect || unreadable && step == WheatMapNavigator.Step.WaitForCrop))
+            return inspect(Status.LIMIT).copy(recoveryReason="NO_SAFE_PINCH",estimatedScale=scale)
         val status=when(step){
             WheatMapNavigator.Step.Inspect->when {
                 fit!=null -> Status.NO_GRASS

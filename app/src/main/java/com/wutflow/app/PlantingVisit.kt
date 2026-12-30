@@ -98,8 +98,11 @@ internal class PlantingVisit(
         // Recompute obstacles only when recovery is actually needed; do
         // not keep old scan boxes after a picker recentered the camera.
         val fresh=scan(f,mask,null,true)
-        val blocked=CameraPanSafety.interactive(fresh)+listOfNotNull(observation.obstruction,CameraPanSafety.picker(f,mask),actionToolArea)
-        val move=recovery.choose(f,mask,observation,blocked,elapsed,CameraPanSafety.cropAreas(fresh,cameraBeds))
+        if (CameraPanSafety.picker(f,mask)!=null || SeedMenuPager.panelVisible(f)) return recheck(now)
+        val blocked=CameraPanSafety.interactive(fresh)+listOfNotNull(observation.obstruction,actionToolArea)
+        val fit=WheatMapNavigator.readyFit(template,fresh,f,cameraBeds)
+        val objects=fresh.map{it.box}+cameraBeds.map{it.box}+CameraPanSafety.mappedObstacles(template,fit,f)
+        val move=recovery.choose(f,mask,observation,blocked,elapsed,objects,fit,cameraCalibration.lawn)
             ?:return if(plan.phase==PlotPhase.SOWING)Step.End(plan.awaitSowCheck(now,sowStarted),true) else recheck(now)
         recovering=true;lastRecoveryAt=elapsed
         val bed=lock
@@ -463,13 +466,14 @@ internal class PlantingVisit(
             return if (++blockedMenuFrames>=3) fail(PlotPhase.UNCLEAR,now,true) else Step.Again
         }
         blockedMenuFrames=0
-        val matches = if (picker == null) scan(f, mask, search.expectedDrag, confirming) else emptyList()
-        val reading = search.observe(f,mask,matches,picker=picker,controls=controls,
+        val checking = if (picker == null) search.checkRecovery(f,controls) else null
+        val matches = if (picker == null && checking == null) scan(f, mask, search.expectedDrag, confirming) else emptyList()
+        val reading = checking ?: search.observe(f,mask,matches,picker=picker,controls=controls,
             reference=previous.takeIf { confirming }) { emptyList() }
         val beds = reading.beds
         when (reading.status) {
             WheatSearch.Status.WRONG_WAY, WheatSearch.Status.PICKER_BLOCKED -> return fail(PlotPhase.LOST, now, true)
-            WheatSearch.Status.LIMIT, WheatSearch.Status.NO_MOTION -> return fail(PlotPhase.POSITION, now)
+            WheatSearch.Status.LIMIT, WheatSearch.Status.NO_GRASS, WheatSearch.Status.NO_MOTION -> return fail(PlotPhase.POSITION, now)
             else -> Unit
         }
         if (reading.step != WheatMapNavigator.Step.WaitForCrop) {

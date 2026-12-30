@@ -145,64 +145,12 @@ internal object FarmCamera {
         return ScreenPan(dx.roundToInt(), dy.roundToInt(), .90)
     }
 
-    /** Camera gestures can start on any farm surface. Only HUD, real
-     * interactive controls and modal panels are excluded; world objects and
-     * crops are not controls. Reverify camera geometry on the next frame. */
+    /** Pinch only with two independent, positively verified lawn corridors. */
     fun pinch(f: HarvestFrame, mask: ScanBox?, protected: List<ScanBox>, enlarge: Boolean,
-              center:OverlayPoint?=null,preferAway:List<ScanBox> = emptyList()): Pinch? {
+              center: OverlayPoint? = null, fit: LayoutFit? = null, memory: CameraLawn.Memory? = null): Pinch? {
         if (f.w <= f.h || f.h < 180 || PlantingVision.covered(f)) return null
-        val panel=SowResultEvidence.growthPanel(f)
-        val near = (f.h * .17).roundToInt()
-        val far = (f.h * .25).roundToInt()
-        val from = if (enlarge) near else far
-        val to = if (enlarge) far else near
-        val origin=center?:OverlayPoint(f.w/2,(f.h*.48).roundToInt())
-        val centers=sequenceOf(origin)+CameraPanSafety.cameraPoints(f)
-            .sortedBy { hypot((it.x-origin.x).toDouble(),(it.y-origin.y).toDouble()) }
-        var fallback:Pinch?=null
-        for(c in centers.distinct()) {
-            // A failed pan asks for a zoom at that origin. The optional
-            // foliage preference may shift the center within one inner
-            // finger radius, not wander across the map.
-            if(center!=null && fallback!=null &&
-                hypot((c.x-origin.x).toDouble(),(c.y-origin.y).toDouble())>near)return fallback
-            for(span in listOf(1.0,.80,.65,.50)) for ((vx, vy) in listOf(1.0 to 0.0, .8 to .6, .8 to -.6, 0.0 to 1.0)) {
-                fun finger(sign: Int) = listOf(from, to).map { radius ->
-                    OverlayPoint(c.x+(vx*sign*radius*span).roundToInt(), c.y+(vy*sign*radius*span).roundToInt())
-                }
-                val a = finger(-1)
-                val b = finger(1)
-                if ((a+b).any { it.x !in (f.w*.13).toInt()..(f.w*.87).toInt() ||
-                        it.y !in (f.h*.15).toInt()..(f.h*.81).toInt() }) continue
-                if (listOf(a,b).any { (p,q) ->
-                    val pad=maxOf(5,f.h/45)
-                    val path=ScanBox(minOf(p.x,q.x)-pad,minOf(p.y,q.y)-pad,
-                        abs(p.x-q.x)+pad*2+1,abs(p.y-q.y)+pad*2+1)
-                    mask?.overlaps(path)==true || panel?.overlaps(path)==true ||
-                        protected.any{it.overlaps(path)}
-                }) continue
-                val candidate=Pinch(a,b,enlarge)
-                // A ripe neighboring bed may consume the first contact.
-                // Prefer nearby alternative geometry without making any
-                // terrain type a requirement. Preserve the first safe
-                // candidate if no alternative is available.
-                if(fallback==null)fallback=candidate
-                val touchesCrop=listOf(a,b).any{(p,q)->
-                    val pad=maxOf(5,f.h/45)
-                    val sweep=ScanBox(minOf(p.x,q.x)-pad,minOf(p.y,q.y)-pad,
-                        abs(p.x-q.x)+pad*2+1,abs(p.y-q.y)+pad*2+1)
-                    // Under cloud cover no whole crop bed may have been
-                    // recognized. Sample existing local foliage evidence
-                    // along the short stroke as a soft preference, never a
-                    // terrain requirement or a new crop classification.
-                    preferAway.any{it.overlaps(sweep)} ||
-                        listOf(p,OverlayPoint((p.x+q.x)/2,(p.y+q.y)/2),q).any{
-                            CameraPanSafety.cropContact(f,it)
-                        }
-                }
-                if(!touchesCrop)return candidate
-            }
-        }
-        return fallback
+        if (memory?.rejected(f,mask,enlarge) == true) return null
+        val blocked = protected + listOfNotNull(mask, SowResultEvidence.growthPanel(f))
+        return CameraLawn(f, blocked).find(enlarge, center, fit, memory)
     }
 }

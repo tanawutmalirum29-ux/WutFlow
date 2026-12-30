@@ -4,7 +4,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToLong
 
 /** Camera-only strokes. They begin moving at t=0, with no dwell, and
- * finish before a farm item can enter its long-press interaction.
+ * use verified grass to keep the initial contact away from objects.
  * Crop drags and native tool taps retain their separate timings. */
 internal object CameraGestureTiming {
     data class PinchTiming(val durationMs:Long,val sdk:Int,val sampleMs:Int?,val refreshHz:Float?)
@@ -22,6 +22,8 @@ internal object CameraGestureTiming {
         require(path.size==2 && path[0]!=path[1] && displayHeight>0)
         val (a,b)=path
         val fraction=hypot((b.x-a.x).toDouble(),(b.y-a.y).toDouble())/displayHeight
-        return (fraction*450).roundToLong().coerceIn(90L,180L)
+        // A fast release triggered a second, inertial movement much longer
+        // than the finger stroke. Keep camera velocity below one height/s.
+        return (fraction*1100).roundToLong().coerceIn(105L,200L)
     }
 }

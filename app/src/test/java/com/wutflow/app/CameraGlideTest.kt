@@ -52,7 +52,7 @@ class CameraGlideTest {
         cal.observe(drag,pan,glide=true)
         cal.observe(forward,pan)
         cal.observe(forward,pan.copy(score=.51),glide=true)
-        assertEquals(1.12,cal.gain,0.0)
+        assertEquals(CameraPanCalibration.FIRST_GAIN,cal.gain,0.0)
         cal.observe(forward,pan,glide=true)
         assertEquals(351.0/160,cal.gain,.001)
         val next = CameraPanCalibration.command(-1000.0,0.0,w,h,cal.gain,.34)
