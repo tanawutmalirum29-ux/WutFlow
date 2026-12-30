@@ -34,7 +34,7 @@ class WgVision {
             current.controls.keys == previous.controls.keys &&
             current.controls.all { (k,p) -> previous.controls[k]?.let { hypot(it.x-p.x,it.y-p.y)<.015 } == true } &&
             current.selectedBoosters == previous.selectedBoosters && current.targets == previous.targets &&
-            current.moves == previous.moves && current.darts == previous.darts &&
+            current.moves == previous.moves && current.darts == previous.darts && current.level==previous.level &&
             current.coins == previous.coins && current.price == previous.price &&
             current.dartArmed == previous.dartArmed && current.currency == previous.currency &&
             current.boosterPrices == previous.boosterPrices &&
@@ -141,8 +141,8 @@ class WgVision {
 
     private fun recognize(f:WgFrame):WgObservation {
         fun result(s:WgScene=WgScene.UNKNOWN,c:Double=0.0, controls:Map<WgControl,WgPoint> = emptyMap(),
-                   board:List<WgCell> = emptyList(), armed:Boolean=false, boxes:Map<WgControl,Box> = emptyMap(), pixels:Pixels?=null, price:Int?=null, coins:Int?=null, currency:WgCurrency=WgCurrency.UNKNOWN, boosters:Map<Int,Int> = emptyMap(), moves:Int?=null, darts:Int?=null, targets:Map<String,Int> = emptyMap()) =
-            WgObservation(f.frameId,f.packageName,s,c,controls,board=board,dartArmed=armed, price=price,coins=coins,currency=currency,boosterPrices=boosters,moves=moves,darts=darts,targets=targets,controlBounds=if(pixels!=null)boxes.mapValues{pixels.bounds(it.value)} else emptyMap())
+                   board:List<WgCell> = emptyList(), armed:Boolean=false, boxes:Map<WgControl,Box> = emptyMap(), pixels:Pixels?=null, price:Int?=null, coins:Int?=null, currency:WgCurrency=WgCurrency.UNKNOWN, boosters:Map<Int,Int> = emptyMap(), moves:Int?=null, darts:Int?=null, targets:Map<String,Int> = emptyMap(), selected:Set<Int> = emptySet(), level:Int?=null) =
+            WgObservation(f.frameId,f.packageName,s,c,controls,selectedBoosters=selected,board=board,dartArmed=armed, price=price,coins=coins,currency=currency,boosterPrices=boosters,level=level,moves=moves,darts=darts,targets=targets,controlBounds=if(pixels!=null)boxes.mapValues{pixels.bounds(it.value)} else emptyMap())
         if(f.width<120 || f.height<120 || f.width.toLong()*f.height!=f.argb.size.toLong()) return result()
         if(f.packageName.startsWith("com.android.vending") || f.packageName.startsWith("com.google.android.gms")) return result(WgScene.PAYMENT,.99)
         val p=Pixels(f)
@@ -168,19 +168,51 @@ class WgVision {
         if(modal!=null) {
             val button=greens.firstOrNull { it.inside(modal) && it.w>modal.w*.33 && it.w<modal.w*.82 && it.h in (modal.h*.08).toInt()..(modal.h*.24).toInt() && it.cy>modal.y+modal.h*.64 }
             if(button!=null) {
-                val boosters=blues.filter { it.inside(modal) && it.w in (modal.w*.13).toInt()..(modal.w*.28).toInt() && it.h in (modal.h*.12).toInt()..(modal.h*.30).toInt() && it.cy>modal.y+modal.h*.40 && it.cy<button.cy }.sortedBy { it.cx }
-                if(boosters.size==3 && boosters.maxOf{it.cy}-boosters.minOf{it.cy}<modal.h*.07) {
-                    // Three independent booster tiles and lower play button are a positive prep signature.
+                // Use either blue (unselected) or green (active) connected tile components.
+                // Identify the art as the three actual boosters, not the nearby Magic Hats bar.
+                val boosterTiles=(blues.map{it to false}+greens.map{it to true}).filter { (tile,_) ->
+                    tile.inside(modal) && tile.w in (modal.w*.13).toInt()..(modal.w*.30).toInt() &&
+                    tile.h in (modal.h*.12).toInt()..(modal.h*.30).toInt() &&
+                    tile.cy>modal.y+modal.h*.40 && tile.b<button.y &&
+                    tile.w.toDouble()/tile.h in .8..1.3
+                }.sortedBy{it.first.x}
+                val art=listOf(listOf(boosterBombBlue,boosterBombGreen),
+                    listOf(boosterRainbowBlue,boosterRainbowGreen),listOf(boosterDynamiteBlue,boosterDynamiteGreen))
+                fun artBox(tile:Box):Box {
+                    // The green component may include its connected badge; height provides
+                    // a more consistent side length. This is the art-search area, not a tap.
+                    val side=tile.h
+                    return Box(tile.x+(side*.17).roundToInt(),tile.y+(side*.11).roundToInt(),
+                        tile.x+(side*.83).roundToInt()-1,tile.y+(side*.70).roundToInt()-1,0)
+                }
+                if(boosterTiles.size==3 && boosterTiles.maxOf{it.first.cy}-boosterTiles.minOf{it.first.cy}<modal.h*.07 &&
+                    boosterTiles.mapIndexed{i,(tile,_) -> art[i].minOf{p.patchScore(artBox(tile),it)} }.all{it<.19}) {
+                    val boosters=boosterTiles.map{it.first}
                     val boxes=mapOf(WgControl.PLAY to button,WgControl.BOOSTER_1 to boosters[0],WgControl.BOOSTER_2 to boosters[1],WgControl.BOOSTER_3 to boosters[2])
-                    val stock=boosters.mapIndexedNotNull { i,b ->
-                        val badge=reds.firstOrNull { it.cx>b.cx && it.cx<b.r+b.w*.4 && it.cy>b.cy && it.cy<b.b+b.h*.3 && it.w in (b.w*.13).toInt()..(b.w*.5).toInt() }
-                        val count=badge?.let { p.digits(it) }
-                        val badgeRoi=Box(b.x+b.w/2,b.y+b.h/2,b.r+b.w/3,b.b+b.h/4,0)
-                        val size=(b.w*.40).roundToInt()
-                        val trained=listOf(ownedOne,ownedTwo).mapNotNull{p.locate(it,badgeRoi,size,size)?.second}.minOrNull()
-                        if((count!=null && count>0) || (trained!=null && trained<.10)) (i+1) to 0 else null
-                    }.toMap()
-                    return result(WgScene.LEVEL_PREP,.94,boxes.mapValues{p.p(it.value)},boxes=boxes,pixels=p,boosters=stock)
+                    val stock=mutableMapOf<Int,Int>()
+                    val selected=mutableSetOf<Int>()
+                    for((i,pair) in boosterTiles.withIndex()){
+                        val (tile,isGreen)=pair
+                        val side=tile.h
+                        val roi=Box(tile.x+side/2,tile.y+side/2,tile.x+side+(side*.35).roundToInt(),tile.b+tile.h/4,0)
+                        val size=(side*.40).roundToInt()
+                        fun score(pattern:String)=p.locate(pattern,roi,size,size)?.second ?: 1.0
+                        val owned=min(score(ownedOne),score(ownedTwo))
+                        val check=score(boosterCheck)
+                        val infinity=score(boosterInfinity)
+                        // Positive evidence only: the same green tile alone is not enough.
+                        // Infinity also requires a separately detected timer component; the
+                        // timer value may change and is deliberately not encoded as a template.
+                        val timer=blues.any { t->t.x>=tile.x-side/6 && t.x<=tile.x+side/5 &&
+                            t.cy>tile.y+side*.65 && t.cy<tile.b && t.w in (side*.45).toInt()..(side*.95).toInt() &&
+                            t.h in (side*.18).toInt()..(side*.45).toInt() }
+                        when {
+                            isGreen && check<.13 && check+.035<infinity && check+.035<owned -> selected+=i+1
+                            isGreen && i==1 && timer && infinity<.13 && infinity+.035<check && infinity+.035<owned -> selected+=i+1
+                            !isGreen && owned<.11 && owned+.025<check && owned+.025<infinity -> stock[i+1]=0
+                        }
+                    }
+                    return result(WgScene.LEVEL_PREP,.94,boxes.mapValues{p.p(it.value)},boxes=boxes,pixels=p,boosters=stock,selected=selected)
                 }
                 // Match actual visible purchase button art and separately decode coin glyph and price.
                 val roi=Box(modal.x,modal.y-modal.h/4,modal.r,modal.y+modal.h/6,0)
@@ -199,6 +231,51 @@ class WgVision {
                 return result(WgScene.UNKNOWN,.35)
             }
             return result()
+        }
+        // HOME has a red, right-pointing level-number button at the lower right.
+        // Verify the silhouette and gold rim, read the changing level digits, and
+        // corroborate with independent top HUD star and coin icons. Never match garden art.
+        val homeButtons=reds.filter{it.cx>p.w*.74 && it.cy>p.h*.68 &&
+            it.w in (p.w*.045).toInt()..(p.w*.14).toInt() &&
+            it.h in (p.h*.06).toInt()..(p.h*.18).toInt() &&
+            it.w.toDouble()/it.h in .75..1.65 && it.n.toDouble()/(it.w*it.h) in .42.. .82}
+        for(button in homeButtons){
+            val silhouette=listOf("01110000","00111100","01111110","10000111","10000011","11111110","11111100","11110000")
+            var checks=0;var mismatch=0
+            for(j in 0 until 8)for(i in 0 until 8){
+                // Ignore the changing white level text and optional upper-left x2 badge.
+                if(j in 2..5 && i in 1..6 || j<2 && i<2)continue
+                val x=(button.x+(i+.5)*button.w/8).toInt();val y=(button.y+(j+.5)*button.h/8).toInt()
+                if(red(p.rgb(x,y))!=(silhouette[j][i]=='1'))mismatch++
+                checks++
+            }
+            if(mismatch>checks*.22)continue
+            val rim=max(2,(button.h*.10).roundToInt())
+            val ring=Box(button.x-rim,button.y-rim,button.r+rim,button.b+rim,0)
+            var goldRim=0;var ringPixels=0
+            for(y in ring.y..ring.b)for(x in ring.x..ring.r){
+                if(red(p.rgb(x,y)))continue
+                if(x in button.x+button.w/8..button.r-button.w/8 && y in button.y+button.h/3..button.b-button.h/3)continue
+                var nearRed=false
+                for(dy in -rim..rim)for(dx in -rim..rim)if(red(p.rgb(x+dx,y+dy)))nearRed=true
+                if(!nearRed)continue
+                ringPixels++;if(gold(p.rgb(x,y)))goldRim++
+            }
+            if(goldRim<ringPixels*.06 || ringPixels==0)continue
+            val digits=Box(button.x+(button.w*.10).roundToInt(),button.y+(button.h*.31).roundToInt(),
+                button.x+(button.w*.83).roundToInt(),button.y+(button.h*.66).roundToInt(),0)
+            val level=p.digits(digits)?.takeIf{it>0} ?: continue
+            val hud=golds.filter{it.y<p.h*.34 && it.b<button.y && it.cx>p.w*.45 &&
+                it.h in (p.h*.026).toInt()..(p.h*.10).toInt() && it.w>it.h*1.5}
+            fun hudScore(tile:Box,pattern:String):Double{
+                val side=tile.h
+                val roi=Box(tile.x-side/4,tile.y-side/4,tile.x+side*5/4,tile.b+side/4,0)
+                return p.locate(pattern,roi,side,side)?.second?:1.0
+            }
+            val stars=hud.filter{hudScore(it,homeStar)<.17}
+            val coins=hud.filter{hudScore(it,homeCoin)<.17}
+            if(stars.none{star->coins.any{coin->coin.cx>star.cx && abs(coin.cy-star.cy)<max(star.h,coin.h)*.65}})continue
+            return result(WgScene.HOME,.93,mapOf(WgControl.START to p.p(button)),boxes=mapOf(WgControl.START to button),pixels=p,level=level)
         }
         // The sampled board has a large cyan playfield, cream square cells and a vertical
         // right-side stack of separate cream buttons. These relationships scale with capture size.
@@ -285,6 +362,11 @@ private val victoryPatch = "171e142a2a1838341a423b1a5a4a178b721dd8bc3bf8d729f7b7
 private val armPatch = "239ccc1084d0155e932c3b46553725772d11a5320fd04417e24d1eea521feb521edc4d18b64a25702f2038131021100e0bacf60c87f30879eb086cd34d5580cd4b2aed815df3aa91f0b39ef1bba6f4baa5f27e5af9551ef15a29ba3925521d150aa3f5018bf70176ed035ed31768c95080addbbc70f49a4af75e2cf3784ff5bfaef8ded1f46d45fd4e13ef4423ae34222f5975256ba659639184627c6b8baa99885fea8f10e97705eb3c03f9430df09b82fadccff56b42fa460eda320ea62b16704916834b1ad7380dea6b4dd7bbb5cb7f60c44310c4360ce6431cf18266f6cbbef38f77f84211e43508c028066f220e584a1e6b4d21c2350eeb4921ce8681c7a5adc69493d6998fecac9ef2a395f36d50f13c0edd2e04c129069934147545233f2c174f361c7f3614ca330ce63c12e64f2ee2593dea5a3aee4c25eb3a0fdd2f05ca2a07ac290d752c165e321a57341c3f2f1e4f381f5c3e22724326903d1db83b18d13913ce310fc22c0cb22a0e9c2c1483371d6b40244d3522381c1326120f"
 private val coinPatch = "05c60441ae0e95d04fccd551fbe852fddc3efac729fac428fac71ffcd127fedb2fcdc2248eba1739b3030cbe0003c60249b210d6d84cf6e154f7c732f5ad17f4a513f3b025f3b328f2aa16f7a30cfbac11fcc018f5cb22d0c11c76ae0b17b704dccf36fee32df2a711f59f0afcbb1cfdde3efbe63cfce630fcdc28f1b210ffb00efca107f8b512fecf21f2c018739309fddd2ffecd1ff49b05feb613ffdd31fbe935e9ae12f9c01cfcbe17f4b10dfebb0cfeb60aeca103ffd326fec214cea922fbd226ffd42bf6ad0ffdb60ef5bb12f8d221f6d01effd823ffd621f4ba0effb90dfeb008f1b30dfdcc1efabb0ecc961bd3a218ffd222ffd42ef6b918f9b20df9ae0ffcc318facb1cf9b818f7a30cfdb515f9ba1dfbd027fbbb13efa51274710c4e7405d69e12f4b616fcc624fac827fdc320fcbc1bf8b41afbba1afcbe1bfac021fbc123f5b011cf8f0f7873061c8a0f07980d41770b8c730ece860eec9611f8a812fbaf0efdaf0dfead0cf8a408f1990ac67f0d89720c3c760b128e0a02a009"
 private val digitTemplates=listOf(
+Pair(1, "000111100111111111111111000111110000011100011111000111110001111100000110000001110001111100000010"),
+Pair(9, "001111000111111101100111111000110110001101111111001111110000111000001110000011100001110000000000"),
+Pair(0, "000010000011111001111110011001100100001011000010010000110100001001100010011011100111111000111100"),
+Pair(0, "000110000111111001111110111001101100001111000011110000111100001101000010011111100111111000111100"),
+Pair(2, "000111000111111101111111000001110000011100001110000011100001110000111100011110000111110001111111"),
 Pair(7, "111111101111111111111111000001100000111000001100000011000001110000011000001110000011100001110000"),
 Pair(9, "001111000111111011111111111001111110011101111111011111110000111000001110000111000011100000111000"),
 Pair(0, "001111000111111001111110111001111110011111100111111001111110011111100111111111100111111000111100"),
@@ -336,3 +418,23 @@ private val dartsTitle = "a1163f831434a21442a91340aa1241a71641aa1441aa1442a91340
 private val ownedOne = "0092f1009ffd009dfe009cff0294f74279af695f77b35645ec572cf05f30ef5028e7452cd03435d1354bcc374bcc374b009afe009aff0097fb3d75b0ff764ffd7f4dfa7242ff6d41f26947891402a8341de95e47fd8050ff7c46df3118cd32380496ff0f8be36e4253f04f23fa632afc602fae3019a9665efff2e9f7f8f2fbf8efad635afd6029fd612efe7644e83e0d018dfc574b63e9411cff5f28ff5420f4522b76130dffebe2fde6e0faf9e7fcefe7a6564fff5317ff5317fd5b1dff65321981e2b32716fa4412fc4b08ff4907ff4a09ff460bfb5025872017fdf0e8fbf1e79f4d42ff490aff4908ff4908ff4d13136fd2872b3ae82f01ff4106ff3d00ff3e04ff4100f444128e2c21fff0e9f8efe69e453ffc4302fe4004fd4401fe44070258c9293d86961b16d32000ff3d00fb3b00fa3b04ee3f148c0700761914791d1e870900fa3b04fa3c00f0370bce1f029421409c2135951931991719c41a01ee340bf83d0afb3a03f23500ee3700f73900f43902e22c04ca1800a91a12a11b26"
 
 private val ownedTwo = "009dfe019dff019eff049afb3282c7646883bc5449eb5b26f55e2ff35731df432dd7362ccf3744cb354ed0384fd0384f009cfd0696f73f71acc04d38fe8b5fff7250da5439921a09830900921906ef684bff734ffb733fe83f18ca333ccb374d0a8fee843a47eb5b29fc6c37e8502bf9ded3f6f9f0f6f7f1fbf7eefbf6f0f5f4f2b47f71fe6136fb6f3eeb3f11cd29275a6593e54219fe622fff5b1ffe592c6e0800d69790682218702927fff9f7fff6edffebeafe5625fe5a27ff6c33dc2a04603553ff4b16fe4c10fc480bff450ac834169e5b4bf7f0eaf7f0eafbeee580231ec12911fd4708ff4609fa4e0ef13809652e58e93400ff4605ff3e00d43a16fae7e1f8f0e5f8f0e5f5f1e5f7ede4f9e7e7ffe2e5fb4408ff4208ff4a11da28041b439aa31c16d72100fa3b04d82e0baa655eae756cb07672af7573af7470ad7371aa696df03c01fc3c0bcc1d02aa1614952032901d2c98130eb01501e92e05ec4018e93e13e83d11e4390de6390feb3e14e53c11c31a00ac1b0aa0202fb72e3e"
+
+private val boosterBombBlue = "05d1f600c3fd10c2f23ab5bd09c4fb01c2fd03c1fd00c3ff00c3ff01c3ff00c2ff02c2ff01c3ff01c3ff00c0fe01c4fe00bffff6b53dffdc3ff4ad17ffd534ffe546d3b56d7c7ea57e81ac75799e255d8c00c0ff00bdff00bdff03bcff00bdff00b8fe03b1f81172a58e8cb3474866744938685163797c9d8486ac3a3657353453474364505278277e9200b6ff00b7fd00b1fd00b1ff175c86595c7f66668a56567841405f3b3b573939555e5e845f5e805250773e4363b88a4e58877704b5ff01adff0ca4ed6f72958a8cb29b9ebdaeaeca989bbe8487aa7d7da3656589565978524c70f2bd4de77707e18e2e01adff00a7ff9dbd8c595a788385aca6a6c2b9bacf9492b7777b9e6e6c9180724dfac134f8970ae5800ae1740b5d4f4203a8ff00a3ff178ac3f29b16fdb719fec923fdcd21ffc21afbbb13fcb211f59d08ec860adb790e4830302b2e4d0491e303a2fd029cfe05a0fd0f84c7a97b3df48c0ff08f0cf18b0dcf7b25be72365a415447415d383a513838540f7abe019eff029cfe"
+
+private val boosterBombGreen = "2fde0713d40031c2052ec30504d20505d10001d20402d20402d10003d10205d00205d00203d10202d20203d2000cd70126b400f8b92efac527fed339ebba1fffe343c8b6628085a5797c9b7275961cb62204cf0301cc0101cc0002cb0101cc0101c50100b0007a969a63658c432d39734837684f627c7ea47173993430493d3c5b474366515674338d1100c60100c60101c00003b605474c6a6464885d5d7f56567a4241613b3a593837575d5d7f56537e5151753e4066bd8b565b8c0000c30101bb003768557c7fa29494b8a6a7c3abacc89a9dc08588ab7174975e5e8452547a554e70f4ba4fe87906de902100bc0201af0054504774729a9696bab7b7d3bdbdd79894b579799d676374ebc86af7aa10f19b0ae9840ede76075e512701b40000b0059d8811f8a517fdc319fdce20fdce1efdc41bffba14fca90ff09307e67d08df7a104d2f2f2a2e49049c0b00b20100ab0501aa092f580cea8819f48d0af48f0dee8b0cd4802a93562a474163413c5a3d3954353a5008821300ab0502a806"
+
+private val boosterRainbowBlue = "0acff900cbf401c4fc02c5ff00bfff01bdfc2aaab5fcdb10fcdf17fbda11549a7809c1f300c4ff02c2ff02c2ff01c4fe00c0ff02c0fe02befe19b4ea645d868a7ea6746f97fbc436fcac00fabf1952507858548749426c1299c901bdfd00bdff01b7ff03b8ff655e886d6a97645a75885387f6c5c1ff94b4ee79a3fd89dee190dfedb6f04821564d406b45406905b4f700affe07396c64618e4a2d4bdea37bffae68ffcac2fff4fafecfe1f896e3e657e4ec45eaae48b55a2f743d3b6314366405a6f73c385d504973805775ffc13cffae29fdd1a2ffbc9ff8ab7fcfb28688bdcf76bbe4a087ef8951be3b3561373e6c03a3fb2b3968454069604764edcb2beecb0df1cc0afcc304edcd08c4da3a89f5d538d9e34dcafa67488c3a315c2d3a67049bf4d4a62cfdc300fec303ffef68e9f1b6a9d478a2dc2f3ad14e10ceb58ffbfe72cccdfff1a7fcbd00fb9b06e5a426009dfe0797eef6a0196632033c3f6a3730662b2b4d5a6ba37785d05b77cb5059907980aa2e326255261eff8e0d0d8bdf"
+
+private val boosterRainbowGreen = "21d9000ad5000ad10202d00311cd0637b307feda12fdde12f7d71069a10800d30000d30501d10301d10100ce0016d70402cd0200cd061c4e31b5abd06665915a5281e8c247f4b400f8c9175d487160507d59527e293b3d01c50000cd0000cc0000ca06645c81726b95665172c69fb2f9c2bfff9cbaea76a5ff84dbde8bdb723c7a4b235549426b433c6606bf0900c6000a4122605f8b442f4edea87cffa982ffcac0fffbfffccbe1f595dce658e2e74bedb74fbe562b733e3961193b2b03c1053c3b5b47446f806087fbbf23fdc23afec05bffaf5df9b143c3c04d6fc8c459c3ea7ba6f59756ca39305f3c426607b20b18391e453f3ff7e873ecdb65f2d20df0d91bf2cf03e8d00ac3e45948e1c55adce98ce6eef2de8742373334353004b503d6a815fec202ffc205ffea6abddcb0a6d57797dc2940cf4f0fcab591f8fdd0ebf2fff0a8fdc101faa100e8a61405ac060298127c83113e20223738703e3d7637376d292353262255262159302e6032386c323369372325ab7312019f0d019913"
+
+private val boosterDynamiteBlue = "04d5fe00c9fd01c5ff04c1ff00c5ff01c3ff02c2ff01c1ff00c2ff01c3ff03bffc00c5f800c2fc02c1f800c4ff00c4fe01c1ff00c0fe16b6eafa9344f3610efd8338c98348f46c2ef36729d2972fffef66fcef41f7c413aba34e06bcfd00bbfe01b7ff00baff57606fff4b04fc3f05e34805fb8525ff8019f87f0affd437f0801ed73b0a8f5f550cb1f504bafc00b6ff01b1fd04aefcd28b6fff4e02e93002fe5504ffbd62fbb61dffca11fdc01aff8e27ff8f2dfdb815e56e06db7f3e01b1ff02adff1092d0d0d6e6cf7f66d22600fe5301fa6d13ff5400fd4d01eb4400ec4300c62200e83306dd31039a432802abfc01a7fd43536ae1dfecd7d8eddcd9eae06f2dfc701bf54603eb3e02da2d03ab1a00b22104e22400b64026059cef00a8ff079bf3e45010f44601cb2e05e5e8efe1eaf1c4c9dfa6afce99a3c7898eb88e93bb9398c2a5aac70a81c502a3fe00a3ff009dfc088aea683838fb570fff7518fe6714d53e11a3656ab67e87ad8494b47e8b944d492871a8039af5019efb009dfe"
+
+private val boosterDynamiteGreen = "2ddc0510d60309d30106d20000d40000d40002d20002d20203d10204d00005d00403d00500d20005cf0001d1010ad60101cf0002d00189780eff8735f2711dfe842fc48222f46b23dc6c16faf158fef05bfeef3ef1c80eaca61e04cb0001ca0001c50106bd01f4580dfe4705ee3b03e04902fe8a27fe7f18f7ae23ffbb26c63500d63c0a8b60010abe0302c60200c60100bf0091caa1f04e00fd4505e53001fa5708ffb961f3b719fbc906f5912ffc821ff8912affc11be46902de802804be0103bc07dadce8efe3e3d0320bf84908ff5402fa6e16ff5601f44904ee4504db3a03c62300e63201dd31019c430705b90005ac04ebbdbddfe1f0dbd9eeffe4d0e97135ff701af84503e13301d02c09a71b04b31f01e12404b8460800aa0300b701435600ff4604ea3d03de8871eaebf0e0e7edc5ccdea4adca9294bb8793bb9194bf9597bea6b2cc098a1400b00300b00305a5072a6305bf3600ff6209f88220fc6a15d43c13a86668b5838eb488978d515b974c4921740a00aa0300ab0400a906"
+
+private val boosterCheck = "02a80600ab0500aa0902a80600a50b03a106019f020ba6041bb10722bd0921ad193e8819964534c7384ace364bce364b02a60902a80a00a008029c084ad7285de51f4bdd1837dd1133dc0d30dc0a31e1123cde1167e42462db343e791faf423d00a509049e0a008e0818b10719d30302d00100cb0000c90101cb0305c90300c70010b4171cb9121ed5075aea33079503009c0a03850900a20009cd0907b30f25752c317b300f9c1209c50c0eb9137fa782f4f3f1f5fbef42904409c7011ddb1702940d018a0903b10400b602005403edf4e4f6f3ecf0f2e7f6f4e8f8f6eaf5f0ece9f4e3007b0600b00700b30200ba01027a10036f0c00940e05b00c03a70a067f0e357135f3f6effaf0e7eff0e04f835303780603a70802a80809a30502ad090263120c4d1307641300860a01a207029f0a00a108069e0e0d961409951200a10e049e0a01a10d00a308009e0a0c7b128f2434a01f358c213146361d017a1000960d029f10009e09009d08029e0c039c0c019d0b068d14007f121955196b2c23"
+
+private val boosterInfinity = "0b950a03a50401a90c05a60b029c0601a1030daf0422ba051cb0022a97185c7321804e2bd2344bcf374ccf374ccf374c01a6ac0c9e9b028d3015b20b4ce31841dd0f34de0c30dd0f2edf0b34dc0d43e01354dd1b1cae0b794c2bc53849cc374a0b96b300922049ea2c25d90416bd1713b41809c50e02c60003d10405c40517b61b16be1326d4013ac61f33781b9a4540008d2423d62303c20009960cfbf4eaf8f3eff6f6eccce2cb4b744af3ffeaf9f6edf5f7ea1164160dc70a16bf0c346f1b00960d00bb0a0bab0b106814b3d2b050874dd9ecceeaf3e2f4f7eeeefce361945c84ab7fc8e3c40dab1007b70a1a811804892003a80e01a80308a5104b865072a67622641d0067040c8b1a175e18639967538f59038e0d03b00907a0101b6e1c005761047a2200961001a60a0aa30a00a20801a10905a20b00a10701a00601a60e00a20906a00c008d0a1c6b1c73392e2755b3264564095725027615019c10009c09009d03009c0b029b0b019d0c069d120698130174152f3f1b963137ba3145"
+
+private val homeStar = "63b0a85a7161817f73f7f7ffd9e6f7b5c6e2897a59ffec36ffe931ffb80ef1ac2d8f7e6e7e8ca98793ab8894ac8d97b0e2f4ffe2eafdd4e6fcbed4fb9cb3d38d7f4effec49fdf343ffee58f9bf15fbb100f9a811ea8a34ec8c35e88c37e98a369b8a76caa54cfbd74ffde64bfde52bffe22ffded36fef769fff293f6c82affc20ffcc60efcc513ffc212ffba1afbab20e5b030fbcd18fada23ffe83efdec3cfae443fae52afff256fff597f6d138ffdc27fbdc22ffcd21ffc313feb109ffa904a8bba79c8152d07910fda505f8c51cffe139feed6bfdd456f39d0af8b204fbcf18ffd426f28e04f68306f88518c55c09bab690acae87949a76d7c348fee147ffe95ffecc49fd9300f89901feac08fbab00ffc013ffc614fbaa13b55a09cf7330b0b189acaf90808c68fdd349ffe150f4a417ff9505ff870dfa8f05ffac04ffac04fda305fec10effb612db7a07d9742c8ea98859a99e4b7871f9ce4bfd9c0dfd8e0bf98113da6112a45417cc640feb8310ff9a12fc9508ff9f0ace670a8f3f1a"
+
+private val homeCoin = "959796eef1fadee3f7d1c9befff678fdf346fbf336fbeb34ffe62fffe22fffe92bfee02affe33dc39f3f978b8b8191aabec8d4bfc7d2a18e42fff468ffcf2de78a00ed790aee810cee8f0ff69c10ec8100eb7d02ffc51cfbd71fffd123e89a1cc3a372f7d13effec39ffe934fba504f7b811f5d149fff359fbf235fcf135feea3de6ab13feaa0af4ae0effd11fffcd1cb8831dfedd36ffe222fabf19f4b60bfff04cfeee36ffec36dd9608e78c00e98c09f5ac0ffcb908f39b03ffca31fdc816c78122ffd427fdd923ffd936ffb617f4b917ffe72efbe226fbe225fee123fddc2fe2a902ffb605ec9900ffde3eefc822ab8254f29f1ffbcc1cffd828eea700ffb60bfba615e29200ffd92cffdc28ed9102ee8b00f9a504e4e85d45a90851e221a29e8395642ae98f17ffc01dffda37ffe64df6c022e89b00f29c0bef9e07db9400f8b823edd03614a1040bb50a5bb261afa989a49f829a8f718b5b2dfe9f0fffb70dfeba0dffbc13ffbb0effba16ffba07ffb90bdea0170c950906a709007905"

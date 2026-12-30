@@ -24,6 +24,43 @@ class WgEngineTest {
         control(e.step(p.copy(frameId=6,selectedBoosters=setOf(1,2,3))),WgControl.PLAY)
         val d=e.step(board(7)); assertTrue(d.victoryLocked); assertEquals(1,d.stats.roundsStarted)
     }
+    @Test fun unlimitedAutoSelectedMiddleIsNeverTappedOrPurchased() {
+        val e=WgEngine()
+        val prep=obs(1,WgScene.LEVEL_PREP,WgControl.BOOSTER_1,WgControl.BOOSTER_2,
+            WgControl.BOOSTER_3,WgControl.PLAY).copy(selectedBoosters=setOf(2),
+            boosterPrices=mapOf(1 to 0,3 to 0))
+        control(e.step(prep),WgControl.BOOSTER_1)
+        assertNull(e.step(prep.copy(frameId=2)).action)
+        control(e.step(prep.copy(frameId=3,selectedBoosters=setOf(1,2))),WgControl.BOOSTER_3)
+        val ready=e.step(prep.copy(frameId=4,selectedBoosters=setOf(1,2,3)))
+        control(ready,WgControl.PLAY)
+        assertTrue(ready.victoryLocked)
+        assertEquals(0,ready.stats.coinPurchases)
+        assertEquals(0L,ready.stats.coinsSpent)
+    }
+    @Test fun unreadableOrExpiredMiddleCannotBeTreatedAsAutoSelected() {
+        val e=WgEngine()
+        val prep=obs(1,WgScene.LEVEL_PREP,WgControl.BOOSTER_1,WgControl.BOOSTER_2,
+            WgControl.BOOSTER_3,WgControl.PLAY).copy(selectedBoosters=setOf(1,3))
+        val result=e.step(prep)
+        assertNull(result.action)
+        assertEquals(WgState.WAITING,result.state)
+    }
+    @Test fun victoryContinueOnlyOnceThenReadNewHomeLevel() {
+        val e=WgEngine()
+        val first=e.step(board(1).copy(level=19001,targets=emptyMap()))
+        assertTrue(first.victoryLocked)
+        val victory=obs(2,WgScene.VICTORY,WgControl.CONTINUE).copy(level=null)
+        val completed=e.step(victory)
+        control(completed,WgControl.CONTINUE)
+        assertEquals(1,completed.stats.wins)
+        assertNull(e.step(victory.copy(frameId=3)).action)
+        assertEquals(1,e.step(victory.copy(frameId=4)).stats.wins)
+        val next=e.step(obs(5,WgScene.HOME,WgControl.START).copy(level=19002))
+        control(next,WgControl.START)
+        assertEquals(1,next.stats.wins)
+        assertNull(e.step(obs(6,WgScene.HOME,WgControl.START).copy(level=19002)).action)
+    }
     @Test fun dartUsesExplicitArmAndVerifiedDepletion() {
         val e=WgEngine()
         control(e.step(board(1)),WgControl.DART)

@@ -131,3 +131,7 @@ WF/WP และแยก WG), ผล replay ตามตาราง. JUnit exec
 ไม่พบ Android Emulator executable และ `/dev/kvm` ไม่มี.
 ยังไม่ได้ต่อโทรศัพท์/Redfinger; ไม่มีหลักฐาน real gesture, physical
 screen capture, Android audio/network lifecycle หรือ 24-hour soak.
+
+## Follow-up: selected boosters and level button (19:31 Bangkok)
+
+Replayed the new actual before/after setup references and HOME frame (10 distinct real supplied positive screenshots total). Paired state recognized selected={2} then selected={1,2,3}; planner replays 1→3→Play without toggling timed unlimited Rainbow Blast. Synthetic variants remove check/∞ or level-number evidence (no tap), change garden background (same detected button bounds), and replace a captured digit (19002→19000). Combined final pure JVM checks **43/43** passed; 120 synthetic rounds remain unchanged (not actual play). Prior draft Android APK and independent device CI passed on head `6936351`; this follow-up has to be checked on its own SHA. No APK released, no real actions. See [visual report](WG-VISION.md).
