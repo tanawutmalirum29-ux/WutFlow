@@ -39,6 +39,7 @@ fun main(args:Array<String>) {
             stages.fill(0)
             val begin=System.nanoTime()
             val shot=tracker.feed(f,ms,wall)
+            val focus=tracker.focus(shot)
             val elapsed=System.nanoTime()-begin
             val profile=JSONArray()
             var prior=begin
@@ -48,7 +49,12 @@ fun main(args:Array<String>) {
             }
             profile.put(if (stages.last()==0L) JSONObject.NULL else begin+elapsed-prior)
             rows.put(JSONArray().put(ms).put(tracker.latest?.let { PoolData.detection(it,w,h) } ?: JSONObject.NULL)
-                .put(tracker.audit.issue.name).put(elapsed).put(tracker.moving).put(profile))
+                .put(tracker.audit.issue.name).put(elapsed).put(tracker.moving).put(profile)
+                .put(focus?.json() ?: JSONObject.NULL)
+                .put(focus?.route?.let { route ->
+                    JSONObject().put("path",JSONArray(route.points.map { it.xy() }))
+                        .put("end",route.end).put("calibrated",route.calibrated)
+                } ?: JSONObject.NULL).put(JSONArray(tracker.trackKeys)))
             if (shot!=null) {
                 shots.put(shot)
                 shot.optJSONObject("stroke")?.takeIf { it.optBoolean("cue_continuous") }?.let(history::accept)

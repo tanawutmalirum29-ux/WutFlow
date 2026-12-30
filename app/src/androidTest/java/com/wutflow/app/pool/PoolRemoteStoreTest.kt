@@ -15,6 +15,34 @@ import org.json.JSONObject
 
 @RunWith(AndroidJUnit4::class)
 class PoolRemoteStoreTest {
+    @Suppress("DEPRECATION")
+    @Test fun guideIsTouchThroughAndRemovedEveryTime() {
+        val runner=InstrumentationRegistry.getInstrumentation()
+        val context=runner.targetContext
+        runner.runOnMainSync {
+            val view=PoolGuideWindow(context)
+            val wm=requireNotNull(context.getSystemService(android.view.WindowManager::class.java))
+            val display=android.util.DisplayMetrics()
+            wm.defaultDisplay.getRealMetrics(display)
+            val w=display.widthPixels
+            val h=display.heightPixels
+            val d=RouteDrawing(Bounds(0,0,w,w/2),w,h,PoolRoute(listOf(V(.2,.2),V(.8,.4)),"LIMIT"))
+            repeat(3) {
+                try {
+                    assertTrue(view.update(d))
+                    val params=view.layoutParams as android.view.WindowManager.LayoutParams
+                    assertTrue(params.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE!=0)
+                    assertTrue(params.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE!=0)
+                    assertTrue(params.alpha<=.8f)
+                    assertEquals(d,view.recent.first())
+                } finally { view.hide() }
+                assertFalse(view.isAttachedToWindow)
+                assertTrue(view.recent.isEmpty())
+            }
+            assertFalse(view.update(d.copy(width=w/2)))
+        }
+    }
+
     @Test fun migrateAndReconcilePendingReceiptsWithoutReset() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val name="pool-migration-${java.util.UUID.randomUUID()}.db"

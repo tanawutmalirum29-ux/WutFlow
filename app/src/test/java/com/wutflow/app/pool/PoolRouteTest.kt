@@ -1,0 +1,89 @@
+package com.wutflow.app.pool
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class PoolRouteTest {
+    private val box=Bounds(0,0,800,400)
+    private fun ball(x:Double,y:Double,id:Int?)=Reading(id,V(x,y),.03,if (id==null) .35 else .98)
+    private val cue=ball(.2,.5,0)
+    private val target=ball(.8,.5,5)
+    private fun table(angle:Double,vararg balls:Reading)=Detection(box,PoolPhysics.pockets,
+        listOf(cue)+balls,Indicators(aimAngle=angle))
+    private fun focus(d:Detection)=requireNotNull(PoolFocus.direction(d))
+
+    @Test fun aimChangesObjectLineAndNeverProjectsThroughAnObstruction() {
+        val blocker=ball(1.4,.5,null)
+        val f=focus(table(0.0,target,blocker))
+        val r=requireNotNull(f.route)
+        assertEquals(target.center,r.points.first())
+        assertEquals(1.34,r.points.last().x,.0001)
+        assertEquals("BALL",r.end)
+        assertFalse(r.calibrated)
+        assertTrue(requireNotNull(focus(table(2.0,target)).route).points.last().y<.5)
+        assertTrue(requireNotNull(focus(table(358.0,target)).route).points.last().y>.5)
+        assertNull(focus(table(12.0,target)).route)
+        assertNull(focus(table(0.0,target.copy(center=V(.8,.56)))).route)
+        assertNull(focus(table(0.0,target).copy(ui=Indicators(aimAngle=0.0,contact=V(.52,.5)))).route)
+        assertNull(focus(table(0.0,target,ball(.86,.5,4))).route)
+    }
+
+    @Test fun launchRetainsObjectReboundAndDoesNotInventDistanceWhenStoppedEarly() {
+        val d=table(0.0,target).copy(ui=Indicators(aimAngle=0.0,pull=.73))
+        fun route(speed:Double)=requireNotNull(PoolForecast.make(d,PoolCourse.baseline,MeasuredLaunch(speed,4))).focus.route
+        assertNull(route(.3))
+        val r=requireNotNull(route(1.7))
+        assertTrue(r.calibrated)
+        assertEquals("STOP",r.end)
+        assertEquals(target.center,r.points.first())
+        assertTrue(r.points.any { it.x>=1.969 })
+        assertTrue(r.points.last().x<1.96)
+        val intoMiddle=table(90.0,ball(.2,.8,7)).copy(balls=listOf(ball(1.0,.2,0),ball(1.0,.5,7)),
+            ui=Indicators(aimAngle=90.0,pull=.7))
+        val pocket=PoolForecast.make(intoMiddle,PoolCourse.baseline,MeasuredLaunch(1.6,4))
+        assertEquals("POCKET",pocket?.focus?.route?.end)
+    }
+
+    @Test fun measuredTrackRequiresSameTableContinuousKeyAndPreReleasePrediction() {
+        val h=RouteHistory()
+        val d=table(0.0,target)
+        val f=focus(d)
+        val keys=listOf(1,2)
+        fun step(at:Long,frame:Detection=d,ids:List<Int> = keys,aim:PoolFocus?=null,running:Boolean=true)=
+            h.update(frame,800,400,at,aim,ids,running)
+        val before=step(10,aim=f,running=false)
+        assertNull(step(85,frame=d.copy(ui=Indicators()),running=false))
+        val changed=d.copy(balls=listOf(target.copy(center=V(.92,.5)),cue))
+        val live=requireNotNull(step(165,changed,keys.reversed()))
+        assertEquals(before?.route,live.route)
+        assertEquals(listOf(target.center,V(.92,.5)),live.measured)
+        assertNull(step(240,ids=listOf(1,3)))
+        assertNull(step(300))
+        step(400,aim=f,running=false)
+        assertNull(step(820))
+        step(900,aim=f,running=false)
+        assertNull(step(960,d.copy(table=Bounds(21,0,821,400))))
+        step(1040,aim=f,running=false)
+        h.reset()
+        assertNull(step(1100))
+    }
+
+    @Test fun guideSuppressionPreservesOriginalForReplayAndLeavesOtherPixelsAlone() {
+        val route=requireNotNull(focus(table(0.0,target)).route)
+        val d=RouteDrawing(box,800,400,route)
+        val bg=0xff4288c2.toInt()
+        val data=IntArray(800*400){bg}
+        for (x in 380..445) data[200*800+x]=0xffbc44d5.toInt()
+        data[200*800+468]=0xffffffff.toInt()
+        data[222*800+400]=data[200*800+400]
+        val original=data.copyOf()
+        val image=Pixels(800,400,data)
+        val mask=GuideMask()
+        mask.clean(image,listOf(d))
+        assertEquals(bg,data[200*800+400])
+        assertEquals(-1,data[200*800+468])
+        assertEquals(original[222*800+400],data[222*800+400])
+        mask.restore(image)
+        assertArrayEquals(original,data)
+    }
+}

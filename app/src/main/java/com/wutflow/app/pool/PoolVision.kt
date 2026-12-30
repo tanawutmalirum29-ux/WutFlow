@@ -714,6 +714,90 @@ internal object PoolVision {
         return Indicators(power=power,meter=measured,pull=measured?.let { exposedPull(f,b,it) })
     }
 
+    /** Refine the 1° search using the centre of the bright shaft. On a
+     * long shot one bin can move the ghost by more than half a radius. */
+    private fun shaft(f:Pixels,b:Bounds,x:Int,y:Int,r:Int,coarse:Pair<Double,Int>):Pair<Double,Int> {
+        val v=V.direction(coarse.first)
+        val n=v.normal()
+        var sum=0.0
+        var norm=0.0
+        var hits=0
+        val last=coarse.second-2*r
+        for (d in 2*r..last step 2) {
+            var offset=0.0
+            var count=0
+            val width=max(3,r/2)
+            for (t in -width..width) {
+                val i=x+(d*v.x+t*n.x).roundToInt()
+                val j=y+(d*v.y+t*n.y).roundToInt()
+                if (i in b.l until b.r && j in b.t until b.b && white(f[i,j])) {
+                    count++
+                    offset+=t
+                }
+            }
+            if (count !in 1..width+1) continue
+            sum+=offset/count*d
+            norm+=d.toDouble()*d
+            hits++
+        }
+        if (hits<r || hits*4<last-2*r) return coarse
+        val correction=Math.toDegrees(atan(sum/norm))
+        return if (abs(correction)>1.5) coarse else (coarse.first+correction+360)%360 to coarse.second
+    }
+
+    /** A short outlined white guide sometimes continues through the target.
+     * Fit its centre line only if it agrees with the collision normal. The
+     * guide is evidence of direction, never speed or a measured outcome. */
+    fun outgoing(f:Pixels,b:Bounds,target:Reading,ghost:V):V? {
+        val v=(target.center-ghost).unit()
+        val n=v.normal()
+        val r=(target.radius*b.h).roundToInt()
+        if (r<6) return null
+        val x=b.l+target.center.x*b.w/2
+        val y=b.t+target.center.y*b.h
+        var count=0
+        var along=0.0
+        var side=0.0
+        var sum=0.0
+        var norm=0.0
+        var scatter=0.0
+        fun pixel(d:Int,t:Int):Int? {
+            val i=(x+v.x*d+n.x*t).roundToInt()
+            val j=(y+v.y*d+n.y*t).roundToInt()
+            return if (i in 0 until f.w && j in 0 until f.h) f[i,j] else null
+        }
+        for (d in r..r*7/2) {
+            val half=r/2+d/4
+            var start=0
+            var stop=0
+            var hits=0
+            for (t in -half..half) {
+                if (!white(pixel(d,t) ?: continue)) continue
+                if (hits++==0) start=t
+                stop=t
+            }
+            if (hits !in 1..max(3,r/2) || stop-start+1!=hits) continue
+            fun outline(t:Int,dir:Int)=(1..max(2,r/4)).any {
+                high(pixel(d,t+dir*it) ?: 0xffffff)<116
+            }
+            if (!outline(start,-1) || !outline(stop,1)) continue
+            val m=(start+stop)*.5
+            count++
+            along+=d
+            side+=m
+            sum+=m*d
+            norm+=d*d
+            scatter+=m*m
+        }
+        if (count<max(7,r*3/4)) return null
+        val denom=norm-along*along/count
+        if (denom<count*3.0) return null
+        val slope=(sum-along*side/count)/denom
+        val deviation=(scatter-side*side/count-denom*slope*slope)/count
+        if (abs(slope)>.36 || deviation>.9 || abs((side-along*slope)/count)>max(3.0,r*.33)) return null
+        return (v+n*slope).unit()
+    }
+
     private fun indicators(f: Pixels,b: Bounds,cue: Reading?): Indicators {
         val controls=controls(f,b)
         if (cue==null) return controls
@@ -752,7 +836,7 @@ internal object PoolVision {
             return if (best>=r*4) heading.toDouble() to best else null
         }
         val aim=if (white(f[(b.l+b.w/3),b.t+b.h/2]) &&
-            white(f[b.l+b.w/4,b.t+b.h/3])) null else line(true)
+            white(f[b.l+b.w/4,b.t+b.h/3])) null else line(true)?.let { shaft(f,b,x,y,r,it) }
         val cueAngle=line(false,aim?.let { (it.first+180)%360 })?.first?.let { (it+180)%360 }?.takeIf {
             aim==null || abs((aim.first-it+540)%360-180)<6
         }

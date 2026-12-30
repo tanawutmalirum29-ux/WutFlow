@@ -14,6 +14,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private val workspace=PoolVision.Scratch()
     fun profileStages(timestamps:LongArray) { workspace.profile=timestamps }
     private val tracks=PoolTracks()
+    val trackKeys get()=tracks.keys
     private var contacts=PoolContacts()
     private val meter=PullMeter()
     private val pockets=PocketHistory()
@@ -214,7 +215,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
     fun focus(finished:JSONObject?=null):PoolFocus? {
         val frame=latest ?: return null
         if (finished!=null || moving || stable<2) return null
-        return draft?.takeIf { it.frame==frame }?.focus ?: PoolFocus.direction(frame)
+        return draft?.takeIf { it.frame==frame }?.focus ?: PoolFocus.direction(frame,lastPixels)
     }
 
     /** Snapshot at capture time. Plans belong to stationary frames only.

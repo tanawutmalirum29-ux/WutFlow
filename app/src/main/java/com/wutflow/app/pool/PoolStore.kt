@@ -28,7 +28,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         db.rawQuery("SELECT seq,payload FROM records ORDER BY seq",null).use { rows ->
             while (rows.moveToNext()) {
                 val source=runCatching { JSONObject(rows.getString(1)).getString("source") }.getOrNull() ?: continue
-                db.execSQL("UPDATE records SET source=? WHERE seq=?",arrayOf(source,rows.getLong(0)))
+                db.execSQL("UPDATE records SET source=? WHERE seq=?",arrayOf<Any>(source,rows.getLong(0)))
             }
         }
     }
