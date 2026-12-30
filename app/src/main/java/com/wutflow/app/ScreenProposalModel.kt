@@ -198,6 +198,8 @@ internal object ScreenProposalModel {
         val tomatoField=BooleanArray(pixels.size)
         val cornLeaf=BooleanArray(pixels.size)
         val cornHead=BooleanArray(pixels.size)
+        val beanLeaf=BooleanArray(pixels.size)
+        val beanPod=BooleanArray(pixels.size)
         val foreground=BooleanArray(pixels.size)
         for(i in pixels.indices) {
             val p=pixels[i];val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
@@ -218,6 +220,19 @@ internal object ScreenProposalModel {
             // band. Propose their entire canopy; the signed model still has
             // to match crop.corn rather than wheat, soil or a roadside object.
             cornHead[i]=r>=165 && g>=139 && g*100>=r*85 && g-b>=80 && b<=115
+            // Full mature black bean beds have olive-green leaves and pale
+            // beige pods. The lawn is substantially greener and the furrows
+            // are much redder. A textured variant retains cloud-brightened
+            // foliage without joining it to the neighboring bare ground.
+            beanLeaf[i]=r>=75 && g in 75..200 && r*100>=g*82 && g*100>=r*88 &&
+                g-b>=60 && b<=110
+            beanPod[i]=r>=155 && g>=115 && b in 55..155 && r-g in 17..70 && g-b in 25..90
+            if(!beanLeaf[i] && r>=75 && g>=155 && r*100>=g*84 && g*100>=r*87 && g-b>=58 && b<=135 &&
+                i%W>0 && i>=W) {
+                fun difference(q:Int)=kotlin.math.abs(r-(q shr 16 and 255))+
+                    kotlin.math.abs(g-(q shr 8 and 255))+kotlin.math.abs(b-(q and 255))
+                beanLeaf[i]=difference(pixels[i-1])+difference(pixels[i-W])>42
+            }
             badges[i]=pale(r,g,b)
             blue[i]=b>r+12 && b>g+3 && b<220 && r<155 && g>r-7
             gray[i]=mx<170 && mn>35 && mx-mn<45
@@ -534,6 +549,38 @@ internal object ScreenProposalModel {
                 ).map{it.copy(expectedId=id)}
             }.take(12)
         }
+        // Mature bean proposals require coherent diamond-like foliage and
+        // repeated pods across the bed. They are search crops only; the
+        // signed visual classifier must independently name crop.black_bean.
+        // Do not infer maturity/identity or a gesture from this color mask.
+        val beanParts=components(close(dense(beanLeaf,6,30),2)).filter { c ->
+            c.w in 45..480 && c.h in 26..300 && c.w.toDouble()/c.h in 1.32..3.2 &&
+                c.area>=c.w*c.h*.42 && c.area<=c.w*c.h*.76
+        }.mapNotNull { c ->
+            val votes=IntArray(4)
+            var n=0
+            val cx=c.x+c.w*.5
+            val cy=c.y+c.h*.5
+            for(y in c.y until c.y+c.h)for(x in c.x until c.x+c.w) {
+                // Test the diamond interior, not nearby road, field or HUD.
+                if(kotlin.math.abs(x-cx)*2/c.w+kotlin.math.abs(y-cy)*2/c.h>1.0)continue
+                n++
+                if(beanPod[y*W+x])votes[(if(x>=cx)1 else 0)+(if(y>=cy)2 else 0)]++
+            }
+            val pods=votes.sum()
+            if(n==0 || pods<maxOf(8,(n*.012).roundToInt()) ||
+                votes.count{it>=maxOf(2,(n*.002).roundToInt())}<3)return@mapNotNull null
+            val box=workBox(c.x-.03*c.w,c.y-.045*c.h,1.06*c.w,1.19*c.h,ScanHint.FIELD,frame)
+                ?:return@mapNotNull null
+            val tight=workBox(c.x-.015*c.w,c.y-.02*c.h,1.03*c.w,1.13*c.h,ScanHint.FIELD,frame)
+            c.area to listOfNotNull(box,tight).map{it.copy(expectedId="crop.black_bean")}
+        }.sortedByDescending{it.first}
+        val beanGroups=mutableListOf<List<ScanBox>>()
+        for((_,boxes) in beanParts) {
+            if(beanGroups.none { old -> old.first().iou(boxes.first())>=.78 })beanGroups+=boxes
+            if(beanGroups.size>=3)break
+        }
+        val beans=beanGroups.flatMap{it}.distinct().take(6)
         val cotton=wholeRipe(cottonBlossom,"crop.cotton",7,5)+wholeRipe(cottonBlossom,"crop.cotton",9,4)
         val pumpkin=wholeRipe(pumpkins,"crop.pumpkin",7,8)
         val soil=fields(soilField,"crop.field_empty")
@@ -561,7 +608,7 @@ internal object ScreenProposalModel {
         val menu=first.count { it.hint==ScanHint.PRODUCT }>=2
         val landmarks=buildList {
             val lists=listOf(CowPenProposals.propose(frame),OrderBoardEvidence.proposals(frame),shops,houses,barns,salads,sushi,silos+clippedSilos,ovens,sugar,popcorn,dairies,
-                first.filter { it.hint!=ScanHint.PRODUCT },fieldFirst)
+                first.filter { it.hint!=ScanHint.PRODUCT },beans,fieldFirst)
             for(i in 0 until (lists.maxOfOrNull{it.size}?:0))
                 for(list in lists)list.getOrNull(i)?.let{add(it)}
         }

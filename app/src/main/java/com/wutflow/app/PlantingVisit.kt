@@ -21,7 +21,7 @@ internal class PlantingVisit(
         data class Recover(val move:ActiveVision.Move) : Step
         data class Open(val point: OverlayPoint, val sow: Boolean, val plan: PlotPlan) : Step
         data class ChangeSeedPage(val point:OverlayPoint,val from:Int):Step
-        data class Drag(val route: List<OverlayPoint>, val sow: Boolean, val checkpoint: PlotPlan) : Step
+        data class Drag(val route: List<OverlayPoint>, val sow: Boolean, val checkpoint: PlotPlan, val centerRetrace:Boolean=false) : Step
         data class End(val plan: PlotPlan, val reached: Boolean, val halt: Boolean = false) : Step
     }
 
@@ -277,10 +277,12 @@ internal class PlantingVisit(
         }
         if(maturityProbe && !sow)recovery.observe(elapsed,1.0,true)
         val vacancies=allowedVacancies
+        val centerRetrace=vacancies==null && actionField.shape==WheatFieldShape.T4
         val path = if(sow && vacancies!=null)ActiveVision.vacancyRoute(actionField,vacancies,selected)
+            else if(centerRetrace)actionField.harvestRoute(selected)
             else actionField.route(selected)
-        if(path.isEmpty() || path.distinct().size!=path.size ||
-            (vacancies==null && path.size!=actionField.tileCount))return fail(PlotPhase.CONFIRM,now)
+        if(path.isEmpty() || (!centerRetrace && path.distinct().size!=path.size) ||
+            (vacancies==null && path.distinct().size!=actionField.tileCount))return fail(PlotPhase.CONFIRM,now)
         plan = plan.copy(phase = if (sow) PlotPhase.SOWING else PlotPhase.HARVESTING, checkedAt = now)
         dragged = true
         sowVotes.clear();lastSowFrame=null;confirmed=0
@@ -289,7 +291,7 @@ internal class PlantingVisit(
         lock = WheatBedLock(actionField, f)
         actionToolArea=toolArea
         actionReference=lock
-        return Step.Drag(listOf(tool.point) + path, sow, plan)
+        return Step.Drag(listOf(tool.point) + path, sow, plan,centerRetrace)
     }
 
     private fun verifySow(f:HarvestFrame,mask:ScanBox?,now:Long,elapsed:Long,completedAt:Long,bed:WheatBedLock):Step {
@@ -423,7 +425,7 @@ internal class PlantingVisit(
         val field = reading.selected?.field ?: reading.projected?.let {
             PlantingVision.measure(f, mask, it, point.wheatShape)
         }
-        if (field == null || field.shape != point.wheatShape) {
+        if (field == null || !point.acceptsShape(field.shape)) {
             previous = null
             return if (++attempts >= 6) {
                 recovery.observe(elapsed,0.0,false)
@@ -490,7 +492,7 @@ internal class PlantingVisit(
                 reading.selected?.tiles?.getOrNull(it)!=WheatTile.RIPE
             }.thenBy{field.points[it].x}).firstOrNull{i->
                 val p=field.points[i]
-                field.route(i).size==field.tileCount &&
+                field.harvestRoute(i).distinct().size==field.tileCount &&
                     panel?.overlaps(ScanBox(p.x-8,p.y-8,17,17))!=true
             }?:return recheck(now)
             maturityProbe=true;sow=false;lock=WheatBedLock(field,f)
@@ -536,7 +538,7 @@ internal class PlantingVisit(
             else -> return recheck(now)
         }
         selected = field.points.indices.sortedBy { field.points[it].x }.firstOrNull {
-            field.route(it).size == field.tileCount
+            field.harvestRoute(it).distinct().size == field.tileCount
         } ?: return fail(PlotPhase.CONFIRM, now)
         lock = WheatBedLock(field, f)
         attempts = 0

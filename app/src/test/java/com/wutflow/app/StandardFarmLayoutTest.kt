@@ -259,4 +259,41 @@ class StandardFarmLayoutTest {
         assertEquals(3,hits.count{it.label.id=="animal.chicken"})
         assertEquals(setOf("coop-1","coop-2","coop-3"),hits.filter{it.label.id=="animal.chicken"}.map{it.layoutPoint?.slot}.toSet())
     }
+
+    @Test fun realClipPopcornAndFullFieldResolveWithoutEdgeFragments(){
+        // 0.13.0 trace t=2.04s: the visible tomato plot was called carrot.
+        // Type correction is a separate recognition improvement; identity
+        // depends on observed geometry, not which crop is growing.
+        val pop=hit("popcorn-pot").copy(box=ScanBox(388,9,138,123,ScanHint.POPCORN),score=.965)
+        val tomato=field("field-06",0.0,0.0,100.0,score=.95,kind="crop.tomato")
+            .copy(box=ScanBox(221,118,251,126,ScanHint.FIELD))
+        val edge=field("field-07",0.0,0.0,100.0,score=.854)
+            .copy(box=ScanBox(532,139,108,68,ScanHint.FIELD))
+        val observed=listOf(pop,tomato,edge)
+        val fit=StandardFarmLayout.fit(t,observed,640,352)
+        assertTrue(fit?.stable==true)
+        assertEquals("field-06",StandardFarmLayout.assign(t,observed,640,352,fit)[1].layoutPoint?.slot)
+        // No number or action authority from the sole machine, a clipped
+        // neighbor, low confidence, or a map-generated candidate.
+        for(bad in listOf(edge,tomato.copy(score=.89),tomato.copy(box=tomato.box.copy(hint=ScanHint.LAYOUT)),
+            tomato.copy(box=tomato.box.copy(x=0)),tomato.copy(box=tomato.box.copy(y=5,w=120,h=40)))) {
+            val uncertain=StandardFarmLayout.fit(t,listOf(pop,bad),640,352)
+            assertFalse(uncertain?.stable==true)
+        }
+        assertFalse(StandardFarmLayout.fit(t,listOf(pop),640,352)?.stable==true)
+    }
+
+    @Test fun realClipSugarClippedAtTopAndFullFieldResolveFromVisiblePortion(){
+        // 0.13.0 scan trace t=17.91s after moving the farm.
+        val sugar=hit("sugar-mill").copy(box=ScanBox(308,0,90,77,ScanHint.SUGAR),score=.942)
+        val bed=field("field-03",0.0,0.0,100.0,score=.925)
+            .copy(box=ScanBox(100,59,243,118,ScanHint.FIELD))
+        val fit=StandardFarmLayout.fit(t,listOf(sugar,bed),640,352)
+        assertTrue(fit?.stable==true)
+        assertEquals("field-03",StandardFarmLayout.assign(t,listOf(sugar,bed),640,352,fit)[1].layoutPoint?.slot)
+        for(bad in listOf(sugar.copy(score=.91),sugar.copy(box=sugar.box.copy(x=50)),
+            sugar.copy(box=sugar.box.copy(hint=ScanHint.OBJECT)),sugar.copy(box=sugar.box.copy(h=30)))) {
+            assertFalse(StandardFarmLayout.fit(t,listOf(bad,bed),640,352)?.stable==true)
+        }
+    }
 }
