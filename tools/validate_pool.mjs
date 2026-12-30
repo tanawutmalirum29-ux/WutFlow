@@ -20,9 +20,10 @@ function optional(o,names,min,max) {
 }
 function point(p) { numbers(p,2,-.12,1.12); }
 function labSettings(s) {
-  fields(s,'mode cap explore limit group spin depth');
+  fields(s,'mode cap explore limit group spin depth','fixed');
+  if ('fixed' in s) check(typeof s.fixed==='boolean');
   check(['PLAY','LAB','HYBRID'].includes(s.mode) && ['SOLID','STRIPE','OPEN'].includes(s.group));
-  int(s.cap,20,100); int(s.explore,0,100); int(s.limit,1,100); int(s.depth,1,5);
+  int(s.cap,'fixed' in s ? 1 : 20,100); int(s.explore,0,100); int(s.limit,1,100); int(s.depth,1,5);
   check(typeof s.spin==='boolean');
 }
 function labTrial(t,s) {
@@ -32,7 +33,7 @@ function labTrial(t,s) {
   check(typeof t.hypothesis==='string' && /^(bank|cut|direct)-(10|[0-9])-(centre|spin)$/.test(t.hypothesis));
   int(t.revision,0,Number.MAX_SAFE_INTEGER);
   check(typeof t.exploring==='boolean');
-  int(t.target,1,15); int(t.pocket,0,5); int(t.power_target,1,s.cap);
+  int(t.target,1,15); int(t.pocket,0,5); int(t.power_target,s.fixed ? s.cap : 1,s.cap);
   num(t.angle_target,0,360); num(t.angle_aligned,0,360);
   numbers(t.spin_target,2,-1,1);
   array(t.predicted_pots,0,16).forEach(n=>int(n,0,15));

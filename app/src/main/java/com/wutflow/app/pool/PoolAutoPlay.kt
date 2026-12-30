@@ -61,30 +61,45 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     /** Return permission for the existing measured physics learner, never
      * a permission to shoot. A failed action cannot score a later shot. */
     fun complete(shot:JSONObject):Boolean {
+        val action=shot.optJSONObject("power_action") ?: return false
+        if (stage==Stage.TRACK && reference?.packed==true) {
+            val measured=action.optDouble("measured_pct")
+            if (action.optString("status")!="MEASURED" || action.optInt("target_pct")!=settings.cap ||
+                !measured.isFinite() || abs(measured-settings.cap)>2 || measured>settings.cap ||
+                !shot.has("actual_results")) stop("ยืนยันแรงเปิดโต๊ะไม่ได้ • ตรวจโต๊ะอีกครั้ง")
+            nextShot()
+            return false
+        }
         val t=trial ?: return false
-        if (!shot.has("power_action")) return false
         val result=if (running) t.evaluate(shot) else LabResult("INTERRUPTED")
         shot.put("lab",t.summary(result))
         if (running) memory.record(settings,t.choice.key,result)
         dataset.finish(t,shot,result,memory)
         trial=null
-        count++
         val pots=shot.optJSONArray("potted")
         val end=pots!=null && (0 until pots.length()).any { !settings.group.accepts(pots.getInt(it)) }
         if (!result.learn) stop("หลักฐานไม่ครบ • ${result.reason}")
         else if (result.scratch || end || 8 in t.trace.potted) stop("จบการทดลอง • ตรวจโต๊ะใหม่")
-        else if (count>=settings.limit) stop("ครบ $count ช็อต")
+        nextShot()
+        return result.learn
+    }
+
+    private fun nextShot() {
+        count++
+        if (count>=settings.limit) stop("ครบ $count ช็อต")
         stage=Stage.WAIT
         reference=null
         search=null
         first=0L
         stable=0
         aim=PoolAutoAim()
-        status="ประเมินแล้ว $count • รอโต๊ะ"
-        return result.learn
+        status="เล่นแล้ว $count • รอโต๊ะ"
     }
 
     private fun same(before:Detection,d:Detection):Boolean {
+        if (before.packed!=d.packed) return false
+        if (before.packed && before.balls.any { a -> d.balls.none { (a.center-it.center).length()<a.radius*.34 } })
+            return false
         if (before.balls.size!=d.balls.size || before.pockets.any { p->d.pockets.none { (it-p).length()<.018 } }) return false
         val a=before.table
         val b=d.table
@@ -96,9 +111,17 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
               moving:Boolean,model:Model,history:PullHistory,expert:PoolExpertModel):LabAction? {
         if (!running) return null
         if (!s.valid || image.w!=s.w || image.h!=s.h || screen?.let { it!=s }==true)
-            return abort("ขนาดจอเปลี่ยน")
+            return abort("เปิดเกมเต็มจอแนวนอน แล้วแชร์ทั้งหน้าจอ")
         screen=s
-        if (last!=0L && at-last !in 1..500) return abort("ภาพขาดช่วง")
+        // Projection and encoder startup can stall before the game is visible.
+        // No action or search exists here. Start the four-frame check over
+        // without extending the deadline or admitting out-of-order frames.
+        val starting=stage==Stage.WAIT && count==0
+        if (last!=0L && at-last !in 1..500) {
+            if (!starting || at<=last) return abort("ภาพขาดช่วง")
+            stable=0
+            reference=null
+        }
         last=at
         if (first==0L) first=at
         if (at-first>when(stage) {
@@ -106,12 +129,24 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 Stage.SPIN_OPEN,Stage.SPIN_VERIFY -> 2500
                 Stage.SEARCH -> 14000
                 else -> 12000
-            }) return abort("ยืนยันภาพไม่ทัน")
-        if (stage!=Stage.SPIN_OPEN && stage!=Stage.SPIN_VERIFY && (d==null || d.ui.placing || d.balls.isEmpty())) {
-            // Let the Android projection consent window leave the screen.
-            if (stage==Stage.WAIT && count==0 && reference==null && at-first<2500 && d==null) return null
-            return abort("อ่านโต๊ะไม่ได้")
+            }) return abort(when(stage) {
+                Stage.WAIT -> status
+                Stage.AIM -> "ยืนยันแนวเล็งหรือแรงไม่ได้ • เปิดแถบแรงซ้ายแล้วลองใหม่"
+                else -> "ยืนยันภาพไม่ทัน"
+            })
+        if (starting && (d==null || d.ui.placing || d.balls.isEmpty() || moving)) {
+            stable=0
+            reference=null
+            status=when {
+                d==null -> "เปิดโต๊ะฝึกเต็มจอ • แชร์ทั้งหน้าจอ"
+                d.ui.placing -> "วางลูกขาวให้เสร็จก่อน"
+                moving -> "รอให้ลูกหยุดนิ่ง"
+                else -> "มองไม่เห็นลูก • ปิดเมนูเกม"
+            }
+            return null
         }
+        if (stage!=Stage.SPIN_OPEN && stage!=Stage.SPIN_VERIFY && (d==null || d.ui.placing || d.balls.isEmpty()))
+            return abort("อ่านโต๊ะไม่ได้")
         if (busy || pending.get()!=null || at<after) return null
         if (stage==Stage.SPIN_OPEN) {
             val point=PoolAutoStroke.selector(image,requireNotNull(search?.winner).spin) ?: return null
@@ -124,14 +159,30 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (d==null || d.ui.placing || d.balls.isEmpty()) return abort("อ่านโต๊ะไม่ได้")
         if (stage==Stage.TRACK) return null
         if (moving) return abort("โต๊ะเคลื่อนก่อนยิง")
-        val spin=d.ui.spin
-        if (!d.ready || d.packed || d.known.none { it.id==0 } || PoolMouths.read(d.pockets)==null || spin==null || spin.length()>1 ||
-            !idle || d.ui.aimAngle==null || !stableFrame || (d.ui.pull ?: 1.0)>.015) {
+        val opening=if (count==0 && settings.group==LabGroup.OPEN) PoolOpening.read(d) else null
+        val problem=when {
+            d.packed && settings.group!=LabGroup.OPEN -> "เลือกโต๊ะเปิดในตั้งค่าเล่นอัตโนมัติ"
+            d.packed && opening==null -> "ยืนยันลูกเรียงสามเหลี่ยมไม่ได้"
+            PoolMouths.read(d.pockets)==null -> "ให้เห็นครบทั้ง 6 หลุม"
+            d.known.none { it.id==0 } -> "ให้เห็นลูกขาวชัด ๆ"
+            d.countConflict -> "จำนวนลูกไม่ตรงกับราง • เปิดโต๊ะเต็มจอ"
+            opening==null && !d.ready -> "อ่านลูกได้ ${d.known.size}/${d.balls.size} • อย่าให้มีอะไรบังโต๊ะ"
+            d.table.h<260 -> "ภาพโต๊ะเล็กเกินไป • เปิดเกมเต็มจอ"
+            d.ui.spin==null || d.ui.spin.length()>1 -> "ให้เห็นปุ่มสปินขวาบน"
+            opening!=null && d.ui.spin.length()>.10 -> "ตั้งสปินกลางก่อนเปิดโต๊ะ"
+            !idle || (d.ui.pull ?: 1.0)>.015 -> "เปิดแถบแรงซ้าย • ปล่อยไม้ไว้"
+            d.ui.aimAngle==null -> "ให้เห็นเส้นเล็งสีขาว"
+            !stableFrame -> "รอให้ภาพโต๊ะนิ่ง"
+            else -> null
+        }
+        if (problem!=null) {
+            if (stage!=Stage.WAIT && stage!=Stage.SPIN_VERIFY) return abort(problem)
+            if (stage==Stage.WAIT) reference=null
             stable=0
-            if (stage!=Stage.WAIT && stage!=Stage.SPIN_VERIFY) return abort("ภาพหรือแถบแรงไม่ชัด")
-            status="รอลูกครบ • แถบแรง • สปิน"
+            status=problem
             return null
         }
+        val spin=requireNotNull(d.ui.spin)
         val base=reference
         if (base!=null && !same(base,d)) {
             if (stage!=Stage.WAIT) return abort("ตำแหน่งลูกเปลี่ยน")
@@ -140,17 +191,44 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         }
         if (stage==Stage.WAIT) {
             if (reference==null) reference=d
-            if (++stable<4) return null
-            search=PoolShotOptimizer(d,settings,model,history,expert,memory)
-            stage=Stage.SEARCH
+            stable++
+            status="ตรวจโต๊ะ $stable/4"
+            if (stable<4) return null
             first=at
+            if (opening!=null) {
+                if (!opening.reaches(d,settings.cap,model,history)) return abort("แรงไม่ถึงลูกหน้า • ลองเพิ่มแรง")
+                practice.select(settings.cap)
+                stage=Stage.AIM
+            } else {
+                search=PoolShotOptimizer(d,settings,model,history,expert,memory)
+                stage=Stage.SEARCH
+            }
+        }
+        if (opening!=null) {
+            status="เล็งเปิดโต๊ะ • ${settings.cap}%"
+            when (val next=aim.read(d,opening.angle,opening.target)) {
+                AimStep.Abort -> return abort("ยืนยันแนวเปิดโต๊ะไม่ได้")
+                AimStep.Wait -> return null
+                is AimStep.Turn -> return offer(LabAction.Rotate(s,at,next.path))
+                AimStep.Locked -> Unit
+            }
+            val plan=practice.currentPlan() ?: return null
+            val contact=d.ui.contact ?: return null
+            if ((contact-opening.ghost).length()>.012 || plan.frame!==d ||
+                !PoolAutoStroke.valid(plan,s,settings.cap,opening.angle,at,settings) ||
+                !opening.reaches(d,settings.cap,model,history)) return abort("ยืนยันการชนลูกหน้าไม่ได้")
+            stage=Stage.TRACK
+            first=at
+            status="เปิดโต๊ะ • รอลูกหยุด"
+            return offer(LabAction.Shoot(s,at,plan))
         }
         val optimizer=requireNotNull(search)
         if (stage==Stage.SEARCH) {
             status="จำลองวิถี • ${count+1}/${settings.limit}"
             optimizer.step()
             if (!optimizer.done) return null
-            val winner=optimizer.winner ?: return abort("ไม่มีทางแทงที่ยืนยันได้")
+            val winner=optimizer.winner ?: return abort(
+                "ไม่มีทางแทงที่ปลอดภัยที่แรงนี้ • ลองปรับแรงหรือตรวจกลุ่มลูก")
             practice.select(winner.percent)
             first=at
             if ((winner.spin-spin).length()>.10) {
@@ -180,7 +258,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             AimStep.Locked -> Unit
         }
         val plan=practice.currentPlan() ?: return null
-        if (plan.frame!==d || !PoolAutoStroke.valid(plan,s,c,at,settings.cap)) return abort("แถบแรงไม่ตรง")
+        if (plan.frame!==d || !PoolAutoStroke.valid(plan,s,c.percent,c.route.angle,at,settings)) return abort("แถบแรงไม่ตรง")
         val forecast=optimizer.freeze(d,c)
         if (!PoolUncertainty.safe(forecast,c.route,settings.group)) return abort("วิถีจริงก่อนแทงเสี่ยงฟาวล์")
         val t=LabTrial(settings,c,plan,forecast,model,optimizer.speed(c.percent),expert.activeOutputs,memory.scored)

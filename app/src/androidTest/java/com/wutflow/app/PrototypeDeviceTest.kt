@@ -284,7 +284,7 @@ class PrototypeDeviceTest {
         // wait for the actual record button, not merely a visible header.
         if (!eventually(20_000) {
             if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
-            device.hasObject(By.text("เริ่ม WP"))
+            device.hasObject(By.text("เริ่ม WP • เล็งเอง"))
         }) {
             shot("wp-home-missing-before-teardown")
             device.dumpWindowHierarchy(File(evidence,"wp-home-missing.xml"))
@@ -310,12 +310,31 @@ class PrototypeDeviceTest {
             click("8 Ball Pool • WP")
             click("เปิดหน้าต่าง WP")
             wpOpenHome()
+            // No accessibility grant in this test. The power controls work
+            // without granting permission or implicitly starting projection.
+            findText("เปิดสิทธิ์ W")
+            assertFalse(device.hasObject(By.text("เริ่มเล่นอัตโนมัติ")))
+            assertTrue(findText("แรงไม่เกิน").isSelected)
+            findText("75%")
+            click("ใช้แรงตามนี้")
+            assertTrue(findText("ใช้แรงตามนี้").isSelected)
+            assertEquals(1,device.findObjects(By.clazz("android.widget.SeekBar")).size)
+            assertNull(FloatingOverlayService.poolObserver())
+            assertFalse(ScreenCaptureService.active)
+            shot("wp-auto-start")
+            click("เพิ่มเติม")
+            click("ตั้งค่าเล่นอัตโนมัติ")
+            click("เล่นสลับทดลอง")
+            click("เน้นลงหลุม")
+            click("‹ เมนู WP")
+            assertTrue(findText("ใช้แรงตามนี้").isSelected)
+            click("แรงไม่เกิน")
             click("เพิ่มเติม")
             assertFalse(device.hasObject(By.text("คิวส่ง • Cloudflare")))
             assertFalse(device.hasObject(By.text("ยืนยันส่งชุดนี้")))
             click("‹ เมนู WP")
             findText("อัดหน้าจอเมื่อเริ่มฟังก์ชัน").let { if(!it.isChecked) it.click() }
-            click("เริ่ม WP")
+            click("เริ่ม WP • เล็งเอง")
             consent()
             assertTrue("Android projection starts",eventually { ScreenCaptureService.active })
             val owner=java.lang.ref.WeakReference(requireNotNull(FloatingOverlayService.poolObserver()))
@@ -399,7 +418,7 @@ class PrototypeDeviceTest {
             assertFalse(device.hasObject(By.text("ยืนยันส่งชุดนี้")))
             click("‹ เมนู WP")
             findText("อัดหน้าจอเมื่อเริ่มฟังก์ชัน").let { if(!it.isChecked) it.click() }
-            click("เริ่ม WP")
+            click("เริ่ม WP • เล็งเอง")
             consent()
             assertTrue(eventually { ScreenCaptureService.active })
             lateinit var image: android.widget.ImageView
@@ -510,6 +529,7 @@ class PrototypeDeviceTest {
             assertFalse(device.hasObject(By.text("สนามจำลอง")))
             assertFalse(device.hasObject(By.text("วิเคราะห์ฟิสิกส์")))
             shot("wp-record-home")
+            click("เพิ่มเติม")
             click("แรง 50%")
             click("75%")
             findText("แรงเป้าหมาย 75%")
@@ -519,8 +539,8 @@ class PrototypeDeviceTest {
             assertFalse(ScreenCaptureService.active)
             shot("wp-power")
             click("ใช้แรงนี้")
-            findText("แรง 76%")
             click("เพิ่มเติม")
+            findText("แรง 76%")
             click("สนามจำลอง")
             click("เริ่มฝึก")
             assertTrue(device.wait(Until.hasObject(By.textStartsWith("ฝึก #")),15_000))

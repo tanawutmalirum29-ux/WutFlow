@@ -34,10 +34,14 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         val spins=if (settings.spin && d.ui.spinButton!=null)
             listOf(spin,V.ZERO,V(.25,0.0),V(0.0,-.25),V(0.0,.25)).distinct() else listOf(spin)
         for (r in shortlist) {
-            val desired=(.55+.42*r.distance+.2*r.cut).coerceAtMost(2.5)
-            val mid=(memory.curve.at(desired,true)?.percent?.roundToInt()
-                ?: (100*desired/model.k.speed).roundToInt()).coerceIn(15,settings.cap)
-            val levels=listOf((mid*.7).roundToInt(),mid,settings.cap).distinct()
+            // Fixed power restricts the actual candidates. Perturbations in
+            // refine() are simulations only and can never replace a candidate.
+            val levels=if (settings.fixed) listOf(settings.cap) else {
+                val desired=(.55+.42*r.distance+.2*r.cut).coerceAtMost(2.5)
+                val mid=(memory.curve.at(desired,true)?.percent?.roundToInt()
+                    ?: (100*desired/model.k.speed).roundToInt()).coerceAtLeast(15).coerceAtMost(settings.cap)
+                listOf((mid*.7).roundToInt(),mid,settings.cap).distinct()
+            }
             for (power in levels) for (s in spins) {
                 val key=memory.key(r,power,s)
                 candidates+=LabChoice(r,power,s,0.0,key,exploring)

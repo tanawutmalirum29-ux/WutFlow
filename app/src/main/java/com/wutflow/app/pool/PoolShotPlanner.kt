@@ -3,7 +3,7 @@ package com.wutflow.app.pool
 import kotlin.math.*
 
 internal enum class LabMode(val title:String) {
-    PLAY("Auto Play"), LAB("Physics Lab"), HYBRID("Hybrid Learning")
+    PLAY("เน้นลงหลุม"), LAB("ทดลองฟิสิกส์"), HYBRID("เล่นสลับทดลอง")
 }
 internal enum class LabGroup(val title:String) {
     OPEN("โต๊ะเปิด"), SOLID("ลูกสี"), STRIPE("ลูกลาย");
@@ -13,9 +13,11 @@ internal enum class LabGroup(val title:String) {
         STRIPE -> id in 9..15
     }
 }
-internal data class LabSettings(val mode:LabMode=LabMode.HYBRID,val cap:Int=75,val explore:Int=20,
-    val limit:Int=10,val group:LabGroup=LabGroup.OPEN,val spin:Boolean=false,val depth:Int=2) {
-    init { require(cap in 20..100 && explore in 0..100 && limit in 1..100 && depth in 1..5) }
+internal data class LabSettings(val mode:LabMode=LabMode.PLAY,val cap:Int=75,val explore:Int=20,
+    val limit:Int=10,val group:LabGroup=LabGroup.OPEN,val spin:Boolean=false,val depth:Int=2,
+    val fixed:Boolean=false) {
+    init { require(cap in 1..100 && explore in 0..100 && limit in 1..100 && depth in 1..5) }
+    fun allowsPower(percent:Int)=percent in 1..cap && (!fixed || percent==cap)
 }
 
 internal data class LabRoute(val ball:Int,val pocket:Int,val angle:Double,val cut:Double,

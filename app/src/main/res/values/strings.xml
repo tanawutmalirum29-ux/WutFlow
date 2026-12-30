@@ -5,8 +5,9 @@
     <string name="live_overlay_permission">อนุญาตให้ W แสดงเหนือเกม แล้วแตะสอนสดอีกครั้ง</string>
     <string name="live_overlay_error">เปิด W ไม่สำเร็จ กรุณาตรวจสิทธิ์หน้าต่างลอย</string>
     <string name="live_overlay_instructions">เปิดหน้าที่ต้องการสอน แล้วกด สอน AI สด ในแผง W</string>
+    <string name="pool_auto_pct">%1$d%%</string>
     <string name="pool_power_access">WutFlow • WP ฝึกแรง</string>
-    <string name="pool_power_access_description">ตรวจชื่อและขอบหน้าต่าง 8 Ball Pool เพื่อดึงแถบแรงเมื่อแตะ W หรือเล็ง ปรับสปิน และแทงตามภาพเมื่อคุณเริ่ม WP Autonomous Lab ในสนามฝึกออฟไลน์ กด ■ เพื่อหยุด บริการนี้ไม่อ่านข้อความในเกม</string>
+    <string name="pool_power_access_description">ตรวจชื่อและขอบหน้าต่าง 8 Ball Pool เพื่อดึงแถบแรงเมื่อแตะ W หรือเล็ง ปรับสปิน และแทงตามภาพเมื่อคุณเลือกเล่นอัตโนมัติ ในสนามฝึกออฟไลน์ กด ■ เพื่อหยุด บริการนี้ไม่อ่านข้อความในเกม</string>
     <string name="pool_shot_button">W ยิงหนึ่งครั้ง • ลากเพื่อย้าย</string>
     <string name="pool_target_pct">แรงเป้าหมาย %1$d%%</string>
 </resources>
