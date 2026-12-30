@@ -194,7 +194,7 @@ class WgVisionReplayTest {
         assertEquals(mapOf("fish_locked" to 6),a.board.filter{"fish" in it.targetIds}.groupingBy{it.label}.eachCount())
         assertEquals(mapOf("fish_locked" to 2,"fish_closed" to 2,"fish_open" to 2),b.board.filter{"fish" in it.targetIds}.groupingBy{it.label}.eachCount())
         assertEquals(mapOf("fish_closed" to 2,"fish_open" to 2,"fish_loose" to 4),c.board.filter{"fish" in it.targetIds}.groupingBy{it.label}.eachCount())
-        val ordinals=mapOf("fish_locked" to 3,"fish_closed" to 2,"fish_open" to 1,"fish_loose" to 0)
+        val ordinals=mapOf("fish_locked" to 5,"fish_closed" to 4,"fish_open" to 3,"fish_loose" to 2,"fish_packet_open" to 1,"fish_individual" to 0)
         assertTrue(listOf(a,b,c).flatMap{it.board}.filter{"fish" in it.targetIds}.all{it.obstacleLayers==ordinals[it.label]})
         val armed=observe("armed-goals.jpg")
         assertEquals(WgScene.BOARD,armed.scene)
@@ -252,13 +252,73 @@ class WgVisionReplayTest {
         val path=System.getenv("WG_REPLAY_DIR")
         assumeTrue("Set WG_REPLAY_DIR for private object references", path!=null)
         val v=WgVision()
-        for(label in listOf("locked","closed","open","loose")){
-            val im=ImageIO.read(File(path!!,"fish-"+label+".jpg"))
+        for((label,filename) in listOf("locked" to "locked","closed" to "closed","open" to "open","loose" to "loose","packet_open" to "packet-open","individual" to "individual")){
+            val im=ImageIO.read(File(path!!,"fish-"+filename+".jpg"))
             val px=im.getRGB(0,0,im.width,im.height,null,0,im.width)
             val f=WgFrame(im.width,im.height,px,WgEngine.PACKAGE,1)
             assertEquals("fish_"+label,v.classifyFishCrop(f))
             assertNull(v.classifyFishCrop(f.copy(argb=IntArray(px.size){0xff5566aa.toInt()})))
         }
+    }
+
+    @Test fun actualReleasedPacketAndIndividualFishAreDistinct() {
+        val path=System.getenv("WG_REPLAY_DIR")
+        assumeTrue("Set WG_REPLAY_DIR for private fish stage board references", path!=null)
+        val v=WgVision();var id=0L
+        fun observe(name:String):WgObservation {
+            val im=ImageIO.read(File(path!!,name))
+            val px=im.getRGB(0,0,im.width,im.height,null,0,im.width)
+            v.observe(im.width,im.height,px,WgEngine.PACKAGE,++id)
+            return v.observe(im.width,im.height,px,WgEngine.PACKAGE,++id)
+        }
+        val packet=observe("board-goals-23.jpg")
+        val individual=observe("board-goals-22.jpg")
+        assertEquals(listOf(23,22),listOf(packet.moves,individual.moves))
+        assertEquals(mapOf("box" to 10,"owl" to 47,"bone" to 0,"fish" to 12),packet.targets)
+        assertEquals(packet.targets,individual.targets) // stage changes are not collected fish
+        assertTrue(packet.board.count{it.label=="fish_packet_open" && it.obstacleLayers==1 && it.targetIds==setOf("fish")}>=2)
+        assertEquals(2,individual.board.count{it.label=="fish_individual" && it.obstacleLayers==0 && it.targetIds==setOf("fish")})
+        for(o in listOf(packet,individual)){
+            assertTrue(o.stable)
+            assertTrue(o.board.all{it.bounds?.contains(it.point)==true})
+            assertTrue(o.board.filter{it.label.startsWith("visual_")||it.label.startsWith("obstacle_")}.all{
+                it.label.matches(Regex("(visual|obstacle)_[0-9a-f]{12}")) && it.targetIds.isEmpty() && it.confidence>=.85
+            })
+        }
+    }
+
+    @Test fun anonymousGeometryIsNotAutomaticallyAnObstacle() {
+        val path=System.getenv("WG_REPLAY_DIR")
+        assumeTrue("Set WG_REPLAY_DIR for private board reference", path!=null)
+        val im=ImageIO.read(File(path!!,"board-goals-24.jpg"))
+        val w=im.width;val h=im.height;val px=im.getRGB(0,0,w,h,null,0,w)
+        fun classify(a:IntArray):WgObservation {
+            val v=WgVision();v.observe(w,h,a,WgEngine.PACKAGE,1)
+            return v.observe(w,h,a,WgEngine.PACKAGE,2)
+        }
+        val original=classify(px)
+        val target=original.board.first{it.label=="green" && it.row==0}
+        val b=target.bounds!!
+        val x0=(b.left*w).toInt();val x1=(b.right*w).toInt()
+        val y0=(b.top*h).toInt();val y1=(b.bottom*h).toInt()
+        fun changed(square:Boolean):WgObservation {
+            val copy=px.copyOf()
+            for(y in y0-3 until y1+3)for(x in x0-3 until x1+3){
+                val dx=(x-(x0+x1)/2.0)/((x1-x0)/2.0)
+                val dy=(y-(y0+y1)/2.0)/((y1-y0)/2.0)
+                copy[y*w+x]=if((square && x in x0 until x1 && y in y0 until y1) ||
+                    (!square && dx*dx+dy*dy<.92))0xff008dea.toInt() else 0xffd0b58b.toInt()
+            }
+            return classify(copy)
+        }
+        // Synthetic positive structural evidence (flat rectangular silhouette),
+        // versus a same-color curved unknown piece. Neither asserts a goal ID.
+        val square=changed(true).board.firstOrNull{it.row==target.row && it.col==target.col}
+        val curved=changed(false).board.firstOrNull{it.row==target.row && it.col==target.col}
+        assertNotNull(square)
+        assertTrue(square!!.label.startsWith("obstacle_"))
+        assertTrue(square.targetIds.isEmpty())
+        assertFalse(curved?.label?.startsWith("obstacle_")==true)
     }
 
 }

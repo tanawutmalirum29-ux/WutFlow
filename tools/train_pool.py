@@ -237,6 +237,8 @@ def process(folder, output, old, version):
                   sample_stride=row.get('sample_stride'), capture_settings=row.get('capture_settings')))
             write(output/'model_versions'/(key+'.json'), row['model_versions'])
             continue
+        if 'roll_predictions' in row:
+            write(output/'roll_predictions'/(key+'.json'),dict(usable=False,roll_predictions=row['roll_predictions']))
         if 'forecast' in row:
             write(output/'predictions'/(key+'.json'), dict(forecast=row['forecast'], usable=False,
                   endpoint_errors=row.get('endpoint_errors'), pot_mismatch=row.get('pot_mismatch')))

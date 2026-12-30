@@ -16,6 +16,7 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
     private var won = false
     private var failedRowSignature: String? = null
     private val failedRows = mutableSetOf<Int>()
+    private val genericMisses = mutableMapOf<String,Int>()
     private var level: Int? = null
     private var stats = WgStats()
     private val goals = linkedMapOf<String, Int>()
@@ -24,7 +25,7 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
     /** Explicit manual session reset; never called by autonomous loop. */
     fun reset() {
         pending = null; lastFrame = Long.MIN_VALUE; locked = false; blocked = null; armed = false
-        won = false; level = null; stats = WgStats(); goals.clear(); failedRowSignature = null; failedRows.clear()
+        won = false; level = null; stats = WgStats(); goals.clear(); failedRowSignature = null; failedRows.clear(); genericMisses.clear()
     }
     private fun result(state: WgState, reason: String, action: WgAction? = null) =
         WgDecision(action, state, reason, locked, stats)
@@ -83,7 +84,7 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
             else {
             pending = null
             when (p.kind) {
-                Kind.PLAY -> { locked = true; won = false; level = o.level; goals.clear(); stats = stats.copy(roundsStarted = stats.roundsStarted + 1) }
+                Kind.PLAY -> { locked = true; won = false; level = o.level; goals.clear(); genericMisses.clear(); stats = stats.copy(roundsStarted = stats.roundsStarted + 1) }
                 Kind.ARM -> armed = true
                 Kind.DART -> {
                     armed = false; stats = stats.copy(dartsUsed = stats.dartsUsed + 1)
@@ -95,11 +96,28 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
                         // Goal HUD is the progress receipt. Falling pieces, explosions
                         // and individual cell movement are not success by themselves.
                         // Learn only from the complete left-side counters before/after.
-                        if (completeTargetReceipt(p.before,o)) for (id in cell.targetIds) {
-                            val before = p.before.targets[id]
-                            val after = o.targets[id]
-                            if (before != null && after != null && before > 0)
-                                knowledge.record(cell.label,setOf(id),after < before)
+                        if (completeTargetReceipt(p.before,o)) {
+                            for (id in cell.targetIds) {
+                                val before = p.before.targets[id]
+                                val after = o.targets[id]
+                                if (before != null && after != null && before > 0)
+                                    knowledge.record(cell.label,setOf(id),after < before)
+                            }
+                            // A whole row/cascade is not causal proof. Only learn a weak
+                            // correlation for a unique observed non-labelled appearance,
+                            // excluding goals already associated with an object in the row.
+                            val row = p.before.board.filter { it.row == cell.row && it.confidence >= MIN_CONFIDENCE }
+                            val candidates = row.filter { WgDartPlanner.isDiscovery(it) }.map { it.label }.distinct()
+                            val known = row.flatMap { it.targetIds }.toSet()
+                            if (candidates.size == 1) for ((id,before) in p.before.targets) {
+                                if (before > 0 && id !in known)
+                                    knowledge.record(candidates.single(),setOf(id),o.targets.getValue(id)<before)
+                            }
+                            if (goalProgress(p.before,o)) genericMisses.clear()
+                            else if (WgDartPlanner.isGenericObstacle(cell)) {
+                                genericMisses[cell.label] = (genericMisses[cell.label] ?: 0) + 1
+                                while (genericMisses.size>256) genericMisses.remove(genericMisses.keys.first())
+                            }
                         }
                     }
                 }
@@ -124,7 +142,7 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
                 } else tap(o, WgControl.PLAY, Pending(Kind.PLAY, o), WgState.PREPARING)
             }
             WgScene.BOARD -> {
-                if (!locked) { locked = true; won = false; level = o.level; goals.clear(); stats = stats.copy(roundsStarted = stats.roundsStarted + 1) }
+                if (!locked) { locked = true; won = false; level = o.level; goals.clear(); genericMisses.clear(); stats = stats.copy(roundsStarted = stats.roundsStarted + 1) }
                 board(o)
             }
             WgScene.OUT_OF_MOVES, WgScene.OUT_OF_DARTS -> {
@@ -171,6 +189,7 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
         // inventory badge is temporarily unreadable. An unarmed stable frame
         // is mandatory; coin purchase receipts remain separately strict.
         Kind.DART -> !o.dartArmed && o.scene in setOf(WgScene.BOARD, WgScene.VICTORY, WgScene.OUT_OF_DARTS) &&
+            (p.cell?.let { !WgDartPlanner.isGenericObstacle(it) || completeTargetReceipt(p.before,o) } ?: true) &&
             (decreased(p.before.darts, o.darts) || (o.scene==WgScene.BOARD && goalProgress(p.before,o)))
         Kind.SWAP -> o.scene in setOf(WgScene.BOARD, WgScene.OUT_OF_MOVES, WgScene.VICTORY) && decreased(p.before.moves, o.moves)
         Kind.PURCHASE -> o.coins != null && p.before.coins != null &&
@@ -195,7 +214,7 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
         val cells = o.board.filter { it.confidence.isFinite() && it.confidence >= MIN_CONFIDENCE && it.point.valid() && it.row >= 0 && it.col >= 0 }
         if (cells.map { it.row to it.col }.distinct().size != cells.size) return stop("Ambiguous duplicate board cells")
         if (signature(o) != failedRowSignature) { failedRows.clear(); failedRowSignature = signature(o) }
-        val target = WgDartPlanner.choose(cells, goals, failedRows, knowledge)
+        val target = WgDartPlanner.choose(cells, goals, failedRows, knowledge, genericMisses.filterValues { it >= 3 }.keys)
         // A previous arm receipt is not authority to tap an unarmed
         // fresh frame (e.g. the overlay was dismissed while goals were hidden).
         if (armed && !o.dartArmed)
@@ -216,25 +235,42 @@ internal class WgEngine(private val reserveCoins: Int = 0, private val knowledge
 
 /** A dart clears a horizontal row, so rank whole observed rows, not individual cells. */
 internal object WgDartPlanner {
+    private val appearance = Regex("(?:visual|obstacle)_[0-9a-f]{12}")
+    private val obstacle = Regex("obstacle_[0-9a-f]{12}")
+    private val fish = listOf("fish_locked","fish_closed","fish_open","fish_loose","fish_packet_open","fish_individual")
+    fun isDiscovery(c:WgCell):Boolean = c.targetIds.isEmpty() && c.bounds?.contains(c.point)==true &&
+        (appearance.matches(c.label) || c.label == "purple_lock")
+    fun isGenericObstacle(c:WgCell):Boolean = isDiscovery(c) && (obstacle.matches(c.label) || c.label == "purple_lock")
     fun choose(cells: List<WgCell>, goals: Map<String, Int>, excluded: Set<Int> = emptySet(),
-               knowledge: WgKnowledge = WgKnowledge()): WgCell? {
+               knowledge: WgKnowledge = WgKnowledge(), excludedGeneric: Set<String> = emptySet()): WgCell? {
         val ranked = cells.groupBy { it.row }.filterKeys { it !in excluded }.mapNotNull { (row, contents) ->
             val eligible = contents.filter { it.targetIds.any { id -> (goals[id] ?: 0) > 0 } }
             if (eligible.isEmpty()) return@mapNotNull null
             val count = goals.entries.sumOf { (id, needed) -> minOf(needed.coerceAtLeast(0),eligible.count { id in it.targetIds }) }
             val layers = eligible.sumOf {
-                // User-confirmed fish stages: a loose pack is closer to
-                // collection than a still-locked crate. This is an ordinal
-                // tie-break, NOT a promised number of hits or collected fish.
-                if(it.label in setOf("fish_locked","fish_closed","fish_open","fish_loose"))
-                    3-it.obstacleLayers.coerceIn(0,3)
+                // Six visible fish stages are purely an ordinal tie-break,
+                // not a promised number of hits or collected fish.
+                if(it.label in fish) fish.indexOf(it.label)
                 else it.obstacleLayers.coerceIn(0,3)
             }
             val learning = eligible.sumOf { knowledge.score(it.label,it.targetIds) }
             val anchor = eligible.sortedWith(compareByDescending<WgCell> { it.confidence }.thenBy { it.col }).first()
             Triple(anchor,count * 100 + layers * 10 + learning,row)
         }
-        return ranked.sortedWith(compareByDescending<Triple<WgCell,Int,Int>> { it.second }.thenBy { it.third }).firstOrNull()?.first
+        val known = ranked.sortedWith(compareByDescending<Triple<WgCell,Int,Int>> { it.second }.thenBy { it.third }).firstOrNull()?.first
+        if (known != null || goals.values.none { it>0 }) return known
+        if (cells.any { c -> c.targetIds.any { (goals[it] ?: 0)>0 } }) return null
+        // No visible confirmed target: try a positively identified nonordinary
+        // obstacle, never a normal fruit, unclassified patch or inferred lattice point.
+        // Learned correlations only rank already eligible objects.
+        val active = goals.filterValues { it>0 }.keys
+        return cells.filter { it.row !in excluded && it.label !in excludedGeneric &&
+            it.confidence >= WgEngine.MIN_CONFIDENCE && isGenericObstacle(it) }
+            .groupBy { it.row }.values.map { row ->
+                val anchor = row.sortedWith(compareByDescending<WgCell> { knowledge.score(it.label,active) }
+                    .thenByDescending { it.confidence }.thenBy { it.col }).first()
+                anchor to (row.size * 10 + row.sumOf { knowledge.score(it.label,active) })
+            }.sortedWith(compareByDescending<Pair<WgCell,Int>> { it.second }.thenBy { it.first.row }).firstOrNull()?.first
     }
 }
 

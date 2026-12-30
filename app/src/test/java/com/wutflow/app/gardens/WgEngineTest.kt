@@ -158,10 +158,42 @@ class WgEngineTest {
         assertEquals(1,WgDartPlanner.choose(listOf(a,b,c),goals,setOf(2))?.row)
     }
     @Test fun fishStageIsOrdinalTieBreakNotCountOfHits() {
-        val locked=target.copy(row=1,label="fish_locked",targetIds=setOf("fish"),obstacleLayers=3)
-        val loose=target.copy(row=2,label="fish_loose",targetIds=setOf("fish"),obstacleLayers=0)
-        assertEquals(2,WgDartPlanner.choose(listOf(locked,loose),mapOf("fish" to 1))?.row)
-        assertNull(WgDartPlanner.choose(listOf(locked,loose),mapOf("fish" to 0)))
+        val stages=listOf("fish_locked","fish_closed","fish_open","fish_loose","fish_packet_open","fish_individual")
+            .mapIndexed { i,label -> target.copy(row=i,label=label,targetIds=setOf("fish"),obstacleLayers=5-i) }
+        assertEquals(5,WgDartPlanner.choose(stages,mapOf("fish" to 1))?.row)
+        assertEquals(4,WgDartPlanner.choose(stages,mapOf("fish" to 1),setOf(5))?.row)
+        assertNull(WgDartPlanner.choose(stages,mapOf("fish" to 0)))
+    }
+    @Test fun unidentifiedFruitNeverBecomesAnObstacleAndKnownGoalsTakePriority() {
+        val box=WgBounds(.1,.1,.9,.9)
+        val special=target.copy(row=2,label="obstacle_123456abcdef",targetIds=emptySet(),bounds=box)
+        val unknown=special.copy(row=3,label="visual_123456abcdef")
+        val ordinary=special.copy(row=4,label="orange")
+        val noBounds=special.copy(row=5,bounds=null)
+        assertEquals(special,WgDartPlanner.choose(listOf(special,unknown,ordinary,noBounds),mapOf("owl" to 2)))
+        assertNull(WgDartPlanner.choose(listOf(unknown,ordinary,noBounds),mapOf("owl" to 2)))
+        assertNull(WgDartPlanner.choose(listOf(special),mapOf("owl" to 2),excludedGeneric=setOf(special.label)))
+        assertNull(WgDartPlanner.choose(listOf(special),mapOf("owl" to 0)))
+        assertEquals(target,WgDartPlanner.choose(listOf(target,special),mapOf("apple" to 2)))
+        val observed=board(1,armed=true).copy(targets=mapOf("owl" to 2),board=listOf(special))
+        val bubble=WgRect(0,0,20,20)
+        assertNotNull(WgDispatchPolicy.points(observed,WgAction.Tap(special.point),1000,1000,bubble,true))
+        assertNull(WgDispatchPolicy.points(observed.copy(board=listOf(unknown)),WgAction.Tap(unknown.point),1000,1000,bubble,true))
+        assertNull(WgDispatchPolicy.points(observed.copy(board=listOf(special,target.copy(row=1,point=WgPoint(.7,.7))),targets=mapOf("apple" to 2)),WgAction.Tap(special.point),1000,1000,bubble,true))
+    }
+    @Test fun genericObstacleStopsRepeatingAfterThreeConfirmedMisses() {
+        val e=WgEngine()
+        val cell=target.copy(label="obstacle_123456abcdef",targetIds=emptySet(),bounds=WgBounds(.1,.1,.9,.9))
+        fun scene(n:Long,darts:Int,row:Int,armed:Boolean=false)=board(n,darts,armed)
+            .copy(targets=mapOf("fish" to 3),board=listOf(cell.copy(row=row)))
+        control(e.step(scene(1,5,0)),WgControl.DART)
+        assertTrue(e.step(scene(2,5,0,true)).action is WgAction.Tap)
+        control(e.step(scene(3,4,1)),WgControl.DART)
+        assertTrue(e.step(scene(4,4,1,true)).action is WgAction.Tap)
+        control(e.step(scene(5,3,2)),WgControl.DART)
+        assertTrue(e.step(scene(6,3,2,true)).action is WgAction.Tap)
+        val paused=e.step(scene(7,2,3))
+        assertNull(paused.action); assertTrue(paused.victoryLocked)
     }
     @Test fun unsolicitedConfirmationAndUnknownCurrencyNeverBuy() {
         val e=WgEngine()

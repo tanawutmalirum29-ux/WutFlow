@@ -277,6 +277,21 @@ class PrototypeDeviceTest {
     private fun wpBubble()=requireNotNull(
         device.wait(Until.findObject(By.descContains("WP เปิดแผงควบคุม")),12_000))
 
+    private fun wpOpenHome() {
+        wpBubble().click()
+        // On API 35 the overlay header can be published before the newly
+        // mounted ScrollView children. Refresh the accessibility cache and
+        // wait for the actual record button, not merely a visible header.
+        if (!eventually(20_000) {
+            if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+            device.hasObject(By.text("บันทึกคลิป"))
+        }) {
+            shot("wp-home-missing-before-teardown")
+            device.dumpWindowHierarchy(File(evidence,"wp-home-missing.xml"))
+            error("WP home record button was not visible")
+        }
+    }
+
     private fun hayDayReferences(): List<java.lang.ref.WeakReference<*>> {
         val active=requireNotNull(VisionBrain.state)
         return listOf(active,active.release,active.release.engine,active.release.screenPool)
@@ -294,8 +309,7 @@ class PrototypeDeviceTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
             click("8 Ball Pool • WP")
             click("เปิดหน้าต่าง WP")
-            wpBubble().click()
-            findText("บันทึกคลิป")
+            wpOpenHome()
             click("เพิ่มเติม")
             click("บันทึกในเครื่อง")
             consent()
@@ -364,8 +378,7 @@ class PrototypeDeviceTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
             click("8 Ball Pool • WP")
             click("เปิดหน้าต่าง WP")
-            wpBubble().click()
-            findText("บันทึกคลิป")
+            wpOpenHome()
             click("เพิ่มเติม")
             click("บันทึกในเครื่อง")
             consent()
@@ -473,8 +486,7 @@ class PrototypeDeviceTest {
             })
             wpMemory("Hay Day released")
             click("เปิดหน้าต่าง WP")
-            wpBubble().click()
-            findText("บันทึกคลิป")
+            wpOpenHome()
             findText("เพิ่มเติม")
             assertFalse(device.hasObject(By.text("สนามจำลอง")))
             assertFalse(device.hasObject(By.text("วิเคราะห์ฟิสิกส์")))

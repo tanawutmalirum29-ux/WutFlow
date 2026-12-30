@@ -43,7 +43,11 @@ internal object WgDispatchPolicy {
             if(requireBounds && chosen.any { it.bounds?.contains(it.point)!=true })return null
             when(a){
                 is WgAction.Tap -> {
-                    if(!o.dartArmed||(o.darts?:0)<=0||chosen.single().targetIds.none{(o.targets[it]?:0)>0})return null
+                    val cell=chosen.single()
+                    val known=cell.targetIds.any{(o.targets[it]?:0)>0}
+                    val generic=WgDartPlanner.isGenericObstacle(cell) && o.targets.values.any{it>0} &&
+                        cells.none{c->c.targetIds.any{(o.targets[it]?:0)>0}}
+                    if(!o.dartArmed||(o.darts?:0)<=0||(!known&&!generic))return null
                 }
                 is WgAction.Swipe -> {
                     if(o.dartArmed||(o.moves?:0)<=0)return null

@@ -44,7 +44,7 @@ internal class PoolClipTrace {
         shotCount++
         val summary=JSONObject().put("t_ms",ms)
         for(key in listOf("id","time_ms","failed_cases","usable","stroke","power_action","impact",
-            "observed_contacts","forecast","actual_results")) {
+            "observed_contacts","forecast","actual_results","roll_predictions")) {
             record.opt(key)?.let { summary.put(key,it) }
         }
         // Forecast paths and ball trajectories may be large; core shot
