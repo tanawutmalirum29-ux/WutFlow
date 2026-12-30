@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Read only an explicitly requested game's private Cloudflare clips.
+No upload, delete, acknowledgement, public URL, or automatic training.
+"""
+import argparse, hashlib, json, os, re, subprocess, tempfile, urllib.request, urllib.parse
+from pathlib import Path
+BASE='https://wutflow-learning-inbox.tanawutmalirum29.workers.dev/review/v2/video/'
+ID=re.compile(r'^[a-f0-9]{32}$'); HASH=re.compile(r'^[a-f0-9]{64}$')
+CHUNK=8*1048576
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs): return None
+
+def read_token(path):
+    p=Path(path)
+    if not p.is_file() or p.stat().st_mode&0o077: raise ValueError('private read-token file required')
+    value=p.read_text().strip()
+    if not 32<=len(value)<=180 or any(c.isspace() for c in value):raise ValueError('invalid read token')
+    return value
+
+def get(game,route,token,max_bytes):
+    url=BASE+game+'/'+route
+    req=urllib.request.Request(url,headers={'Authorization':'Bearer '+token})
+    with urllib.request.build_opener(NoRedirect()).open(req,timeout=60) as r:
+        b=r.read(max_bytes+1)
+        if len(b)>max_bytes:raise ValueError('response exceeds protocol bound')
+        return b,r.headers
+
+def items(game,token):
+    cursor=None;seen=set()
+    while True:
+        path='list'+('?' + urllib.parse.urlencode({'cursor':cursor}) if cursor else '')
+        data=json.loads(get(game,path,token,512*1024)[0])
+        for m in data['items']:
+            if m['game_id']!=game or not ID.fullmatch(m['id']) or m['state']!='queued' or m['id'] in seen:raise ValueError('review metadata')
+            seen.add(m['id']);yield m
+        cursor=data['next_cursor']
+        if cursor is None:break
+        if not re.fullmatch(r'\d{1,16}:[a-f0-9]{32}',cursor):raise ValueError('invalid cursor')
+
+def download(game,token,m,directory):
+    for k in ['sha256','trace_sha256']:
+        if not HASH.fullmatch(m[k]):raise ValueError('invalid hash')
+    n=m['bytes'];count=m['chunk_count'];ident=m['id']
+    if type(n)!=int or n<32 or count!=(n+CHUNK-1)//CHUNK:raise ValueError('length')
+    directory=Path(directory)
+    directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if directory.stat().st_mode&0o077:raise ValueError('use a private directory (0700)')
+    mp4=directory/(ident+'.mp4');trace=directory/(ident+'.json')
+    if mp4.exists() or trace.exists():raise ValueError('destination already exists')
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        t=Path(tmp); movie=t/'movie.mp4'; side=t/'trace.json';digest=hashlib.sha256()
+        with movie.open('wb') as out:
+            for i in range(count):
+                size=min(CHUNK,n-i*CHUNK);b,h=get(game,f'{ident}/chunk/{i}',token,size)
+                if len(b)!=size or hashlib.sha256(b).hexdigest()!=h.get('X-Chunk-SHA256'):raise ValueError('chunk integrity')
+                digest.update(b);out.write(b)
+        if movie.stat().st_size!=n or digest.hexdigest()!=m['sha256']:raise ValueError('video integrity')
+        b,h=get(game,ident+'/trace',token,m['trace_bytes'])
+        if len(b)!=m['trace_bytes'] or hashlib.sha256(b).hexdigest()!=m['trace_sha256'] or h.get('X-Trace-SHA256')!=m['trace_sha256']:raise ValueError('trace integrity')
+        j=json.loads(b);settings=j['settings'];mode=settings.get('mode');g=settings.get('game_id')
+        if (game=='pool' and (g!='pool' or mode!='POOL_REPLAY')) or (game=='hayday' and (g not in (None,'hayday') or mode in ('POOL_REPLAY','SYNTHETIC_TEST'))):raise ValueError('game mismatch')
+        side.write_bytes(b)
+        probe=subprocess.run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-show_entries','format=format_name,duration:stream=codec_type','-of','json',str(movie)],capture_output=True,check=True,timeout=30)
+        meta=json.loads(probe.stdout)
+        if 'mp4' not in meta['format']['format_name'].split(',') or float(meta['format']['duration'])<=0 or not any(x['codec_type']=='video' for x in meta['streams']):raise ValueError('not playable')
+        os.chmod(movie,0o600);os.chmod(side,0o600);movie.rename(mp4);side.rename(trace)
+    return {'game':game,'id':ident,'video':str(mp4),'trace':str(trace),'sha256':m['sha256'],'trace_sha256':m['trace_sha256']}
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--game',choices=['hayday','pool'],required=True);p.add_argument('--token-file',required=True)
+    subs=p.add_subparsers(dest='operation',required=True);subs.add_parser('list');sub=subs.add_parser('download');sub.add_argument('id');sub.add_argument('--directory',required=True)
+    args=p.parse_args();token=read_token(args.token_file)
+    if args.operation=='list':
+        for item in items(args.game,token):print(json.dumps(item),flush=True)
+    else:
+        if not ID.fullmatch(args.id):raise ValueError('invalid clip ID')
+        target=next((m for m in items(args.game,token) if m['id']==args.id),None)
+        if target is None:raise ValueError('clip not found in selected game')
+        print(json.dumps(download(args.game,token,target,args.directory)))
+if __name__=='__main__':
+    try:main()
+    except Exception as e:
+        print('Review failed: '+type(e).__name__,file=__import__('sys').stderr);raise SystemExit(1)

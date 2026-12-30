@@ -35,7 +35,7 @@ export default {async fetch(req,env){
   const path=new URL(req.url).pathname;
   if(path==='/health' && req.method==='GET')return response(200,{service:'wutflow-learning',schema:1,mode:'private-inbox',ready:!!env.DB&&typeof env.ADMIN_TOKEN==='string'&&env.ADMIN_TOKEN.length>=32,max_bytes:MAX_PAYLOAD,video_max_bytes:VIDEO_MAX,video_chunk_bytes:VIDEO_CHUNK,large_video_ready:!!env.VIDEO_BUCKET,large_video_chunk_bytes:LARGE_CHUNK,submission_count_limited:false,large_video_app_size_limited:false});
   if(!env.DB || typeof env.ADMIN_TOKEN!=='string'||env.ADMIN_TOKEN.length<32)return response(503,{error:'not_ready'});
-  if(path.startsWith('/v2/video/')||path.startsWith('/admin/v2/video/'))return largeVideoRoute(req,env,{response,sha256,equal});
+  if(path.startsWith('/v2/video/')||path.startsWith('/admin/v2/video/')||path.startsWith('/review/v2/video/'))return largeVideoRoute(req,env,{response,sha256,equal});
   if(path.startsWith('/v1/video/')||path.startsWith('/admin/v1/video/'))return videoRoute(req,env,{response,sha256,equal});
   if(path==='/v1/submit' && req.method==='POST'){
     if(!(req.headers.get('content-type')||'').toLowerCase().startsWith('application/json'))return response(415,{error:'content_type'});

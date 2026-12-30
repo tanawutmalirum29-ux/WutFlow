@@ -172,3 +172,34 @@ test('confirmed WP replay reuses V2 without mixing with Hay Day crops or losing 
  assert.equal((await worker.fetch(req('/admin/v2/video/'+id+'/ack','POST',receipt),v)).status,200);
  assert.equal((await (await start()).json()).state,'stored');
 });
+
+test('direct review lists only requested game, exact bytes, no ack or deletion',async()=>{
+ const wf='wf-read-test-'+ 'a'.repeat(32),wp='wp-read-test-'+ 'b'.repeat(32);
+ const v={...env(),VIDEO_BUCKET:fakeBucket(),WF_REVIEW_TOKEN:wf,WP_REVIEW_TOKEN:wp};
+ const scopes={hayday:{Authorization:'Bearer '+wf},pool:{Authorization:'Bearer '+wp}};
+ const data=mp4(),digest=await sha256(data);
+ const ids={hayday:'1'.repeat(32),pool:'2'.repeat(32),synthetic:'3'.repeat(32)};
+ for(const [game,id] of Object.entries(ids)){
+  const settings=game==='pool'?{game_id:'pool',mode:'POOL_REPLAY'}:game==='synthetic'?{mode:'SYNTHETIC_TEST'}:{mode:'SCAN'};
+  const trace=JSON.stringify({schema:1,recording_offset_ms:0,settings,dropped_events:0,events:[{t_ms:0,type:'scan',plot:null,data:{source:'screen'}}]});
+  assert.equal((await beginLarge(v,id,data.length,digest,{trace,trace_sha256:await sha256(Buffer.from(trace))})).status,201);
+  assert.equal((await putLarge(v,id,0,data)).status,201);
+  assert.equal((await worker.fetch(req('/v2/video/'+id+'/finish','POST',videoAuth),v)).status,200);
+ }
+ for(const game of ['hayday','pool']){
+  const base='/review/v2/video/'+game+'/',other=game==='pool'?'hayday':'pool';
+  assert.equal((await worker.fetch(req(base+'list'),v)).status,404);
+  assert.equal((await worker.fetch(req(base+'list','GET',scopes[other]),v)).status,404);
+  const list=await (await worker.fetch(req(base+'list','GET',scopes[game]),v)).json();
+  assert.deepEqual(list.items.map(i=>i.id),[ids[game]]);assert.equal(list.next_cursor,null);
+  assert.equal(list.items[0].game_id,game);assert.equal(Object.hasOwn(list.items[0],'trace'),false);
+  assert.equal((await worker.fetch(req(base+ids[other]+'/trace','GET',scopes[game]),v)).status,404);
+  assert.equal((await worker.fetch(req(base+ids[other]+'/chunk/0','GET',scopes[game]),v)).status,404);
+  const trace=await worker.fetch(req(base+ids[game]+'/trace','GET',scopes[game]),v);
+  assert.equal(trace.status,200);assert.equal(await sha256(Buffer.from(await trace.arrayBuffer())),list.items[0].trace_sha256);
+  const chunk=await worker.fetch(req(base+ids[game]+'/chunk/0','GET',scopes[game]),v);
+  assert.equal(chunk.status,200);assert.deepEqual(Buffer.from(await chunk.arrayBuffer()),data);
+  assert.equal((await worker.fetch(req('/admin/v2/video/'+ids[game]+'/ack','POST',scopes[game]),v)).status,404);
+  assert.equal((await (await worker.fetch(req(base+'list','GET',scopes[game]),v)).json()).items.length,1);
+ }
+});

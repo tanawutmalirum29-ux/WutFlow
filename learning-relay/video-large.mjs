@@ -151,6 +151,44 @@ export async function largeVideoRoute(req,env,helpers){
       await db.prepare("UPDATE large_videos SET state='aborted' WHERE id=? AND state='aborting'").bind(row.id).run();
       return response(200,{aborted:true});
     }
+    // Read-only, game-scoped review of complete owner-confirmed R2 clips.
+    // No raw payload in lists, no cross-game reads, no acknowledgement on read.
+    const review=path.match(/^\/review\/v2\/video\/(hayday|pool)\/(list|[a-f0-9]{32}\/(?:trace|chunk\/\d{1,10}))$/);
+    if(review&&req.method==='GET'){
+      const [,game,action]=review;
+      const scoped=game==='pool'?env.WP_REVIEW_TOKEN:env.WF_REVIEW_TOKEN;
+      if(!await equal(auth,'Bearer '+env.ADMIN_TOKEN)&&!(typeof scoped==='string'&&scoped.length>=32&&await equal(auth,'Bearer '+scoped)))return response(404,{error:'not_found'});
+      // The upload validator accepts JSON; exclude unknown/mismatched games
+      // and explicit integration fixtures. Legacy WF has no game_id.
+      const filter=game==='pool'
+        ? "json_extract(trace,'$.settings.game_id')='pool' AND json_extract(trace,'$.settings.mode')='POOL_REPLAY'"
+        : "COALESCE(json_extract(trace,'$.settings.game_id'),'hayday')='hayday' AND COALESCE(json_extract(trace,'$.settings.mode'),'') NOT IN ('POOL_REPLAY','SYNTHETIC_TEST')";
+      if(action==='list'){
+        const url=new URL(req.url), cursor=url.searchParams.get('cursor');
+        let arrived=Number.MAX_SAFE_INTEGER,id='f'.repeat(32);
+        if(cursor!==null){
+          const m=cursor.match(/^(\d{1,16}):([a-f0-9]{32})$/);
+          if(!m||!Number.isSafeInteger(Number(m[1])))return response(400,{error:'cursor'});
+          arrived=Number(m[1]);id=m[2];
+        }
+        const rows=(await db.prepare(`SELECT id,sha256,bytes,duration_ms,chunk_count,trace_sha256,trace_bytes,state,arrived,
+          json_extract(trace,'$.events[0].data.source') AS source FROM large_videos
+          WHERE state='queued' AND (${filter}) AND (arrived<? OR (arrived=? AND id<?))
+          ORDER BY arrived DESC,id DESC LIMIT 101`).bind(arrived,arrived,id).all()).results;
+        const items=rows.slice(0,100).map(r=>({...info(r),arrived:r.arrived,game_id:game,source:game==='pool'?(r.source==='screen'?'screen':r.source==='simulator'?'simulator':'unknown'):'screen'}));
+        const last=items.at(-1);
+        return response(200,{items,next_cursor:rows.length>100?`${last.arrived}:${last.id}`:null});
+      }
+      const [id,kind,index]=action.split('/');
+      const row=await db.prepare(`SELECT id,trace,trace_sha256 FROM large_videos WHERE id=? AND state='queued' AND (${filter})`).bind(id).first();
+      if(!row)return response(404,{error:'missing'});
+      if(kind==='trace')return new Response(row.trace,{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Trace-SHA256':row.trace_sha256}});
+      const part=await db.prepare('SELECT bytes,sha256 FROM large_video_parts WHERE video_id=? AND idx=?').bind(id,Number(index)).first();
+      if(!part)return response(404,{error:'missing'});
+      const object=await bucket.get(key(id,Number(index)));
+      if(!object||object.size!==part.bytes||object.checksums.toJSON().sha256!==part.sha256)return response(503,{error:'bad_chunk'});
+      return new Response(object.body,{status:200,headers:{'Content-Type':'application/octet-stream','Cache-Control':'no-store','X-Chunk-SHA256':part.sha256,'Content-Length':String(part.bytes)}});
+    }
     if(path.startsWith('/admin/v2/video/')&&await equal(auth,'Bearer '+env.ADMIN_TOKEN)){
       if(path==='/admin/v2/video/setup'&&req.method==='POST'){
         await db.batch(SCHEMA.map(sql=>db.prepare(sql)));return response(200,{ready:true});
