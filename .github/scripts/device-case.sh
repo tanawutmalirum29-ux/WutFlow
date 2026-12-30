@@ -19,10 +19,9 @@ for package in com.wutflow.app com.wutflow.app.test; do
 done
 adb logcat -c
 adb shell appops set com.wutflow.app SYSTEM_ALERT_WINDOW allow
-if [[ "$API" == 28 ]]; then
-  adb shell pm grant com.wutflow.app android.permission.READ_EXTERNAL_STORAGE
-  adb shell pm grant com.wutflow.app android.permission.WRITE_EXTERNAL_STORAGE
-else
+# Private recordings no longer request legacy external-storage permissions.
+# Exercise API 28 with no grants; notification permission exists on API 33+.
+if [[ "$API" -ge 33 ]]; then
   adb shell pm grant com.wutflow.app android.permission.POST_NOTIFICATIONS
 fi
 
