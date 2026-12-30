@@ -31,9 +31,25 @@ class PoolMouthsTest {
         assertNull(PoolMouths.read(holes.dropLast(1)+holes.first()))
     }
 
+    @Test fun oneOccludedCornerCannotSwitchTheWholeTableToFlushPhysics() {
+        fun recessed(p:List<V>)=requireNotNull(PoolMouths.read(p)).recessed
+        val masked=holes.toMutableList()
+        masked[2]=V(2.0,-.008)
+        assertTrue(recessed(masked.reversed()))
+        masked[3]=V(.0,1.01)
+        assertFalse(recessed(masked))
+        masked[3]=holes[3]
+        masked[2]=V(2.0,0.0)
+        assertFalse(recessed(masked))
+        assertFalse(recessed(PoolPhysics.pockets))
+    }
+
     @Test fun lipGrazeAndSidewaysPassAreNotPotsAndShortShotStops() {
         val mouths=requireNotNull(PoolMouths.read(holes))
         assertEquals(-1,mouths.entry(V(.957,radius),V.direction(-65.0),radius))
+        assertEquals(1,mouths.entry(V(1.037,radius),V.direction(-103.0),radius))
+        assertEquals(-1,mouths.entry(V(1.037,radius),V.direction(-90.0),radius))
+        assertEquals(-1,mouths.entry(V(1.037,radius),V.direction(-83.0),radius))
         assertEquals(-1,mouths.entry(V(1.0,radius),V.direction(-5.0),radius))
         assertEquals(-1,mouths.entry(V(1.0,radius),V.direction(90.0),radius))
         assertEquals(-1,mouths.entry(V(1.92,radius),V.direction(-90.0),radius))

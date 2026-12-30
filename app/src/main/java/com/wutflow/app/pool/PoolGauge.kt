@@ -8,7 +8,10 @@ import kotlin.math.roundToInt
  * The colour fit and its limits are documented in pool-vision/power-v1.md. */
 internal data class GaugeSample(val rest:Bounds,val tip:Int,val idle:Boolean,val power:Double?) {
     val center get()=(rest.l+rest.r)/2
-    val span get()=rest.h*263.0/279.0
+    val span get()=rest.h*ACTIVE_FRACTION
+    companion object {
+        const val ACTIVE_FRACTION=263.0/279.0
+    }
 }
 
 internal class PoolGauge {

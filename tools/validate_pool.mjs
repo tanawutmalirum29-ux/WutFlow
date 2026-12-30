@@ -268,7 +268,7 @@ function record(o) {
                             'WAIT_PULL','CALIBRATE','CHECK_POCKETS','CHECK_AIM']);
       array(o.decisions,o.frames.length).forEach((d,i)=>{
         if (d===null) return;
-        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths');
+        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview');
         if ('power_action' in d) powerAction(d.power_action,null);
         if ('roll_paths' in d) {
           check(d.state==='TRACK');
@@ -290,6 +290,29 @@ function record(o) {
         if ('plan' in d) {
           check(d.stable>=2 && frame?.pull>=.035 && !('shot_id' in d));
           forecast(d.plan,frame,true,true);
+        }
+        if ('preview' in d) {
+          check(frame && !['TRACK','RETRY','INTERRUPTED','END'].includes(d.state));
+          const p=d.preview;
+          fields(p,'target_pct history contact_only paths','target_index');
+          int(p.target_pct,1,100);
+          check(typeof p.history==='boolean' && typeof p.contact_only==='boolean');
+          const cue=frame.balls.findIndex(b=>b[0]===0);
+          check(cue>=0 && ('cue_deg' in frame || 'aim_deg' in frame));
+          if ('target_index' in p) {
+            int(p.target_index,0,frame.balls.length-1);
+            check(p.target_index!==cue);
+          }
+          const indices=new Set();
+          array(p.paths,1,frame.balls.length).forEach(line=>{
+            const [index,end,pot]=array(line,3);
+            int(index,0,frame.balls.length-1);
+            check(!indices.has(index) && typeof pot==='boolean');
+            if (p.contact_only) check(index===cue && !pot && 'target_index' in p);
+            indices.add(index);
+            point(end);
+          });
+          check(indices.has(cue));
         }
         if ('focus' in d) focus(d.focus,frame,d);
       });

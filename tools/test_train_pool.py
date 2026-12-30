@@ -292,7 +292,9 @@ class PoolTrainingTest(unittest.TestCase):
         frame.update(aim_deg=0)
         frame['balls'].append([-1, .6, .4, .03, .35])
         focus = dict(basis='AIM', end='BALL', path=[[.3,.4],[.57,.4]], target_index=1, touch=[.585,.4])
-        decision = dict(state='WAIT_PULL', scan_us=850, stable=4, tracks=[4,8], focus=focus)
+        preview = dict(target_pct=50, history=False, target_index=1, contact_only=False,
+                       paths=[[0,[.57,.4],False],[1,[.95,.4],False]])
+        decision = dict(state='WAIT_PULL', scan_us=850, stable=4, tracks=[4,8], focus=focus, preview=preview)
         mark = dict(frame=3, kind='TARGET', point=[.6,.4])
         item = dict(id=str(uuid.uuid4()), source='screen', time_ms=2400, app_version='0.14.4',
                     resolution=[1024,576], model_versions=pool.BASELINE, encode_ms=80,
@@ -308,6 +310,13 @@ class PoolTrainingTest(unittest.TestCase):
         self.assertEqual(0, report['screen_forecasts'])
         self.assertEqual([decision], result['decisions'])
         self.assertEqual(mark, result['focus_review'])
+        for bad in [dict(preview,target_pct=0),dict(preview,target_pct=101),dict(preview,history=1),
+                    dict(preview,contact_only=True),dict(preview,target_index=0),
+                    dict(preview,paths=preview['paths']*2),dict(preview,paths=[[0,[2,1],False]])]:
+            decision['preview']=bad
+            with self.assertRaises(ValueError):
+                check(capture)
+        decision['preview']=preview
         for bad in [dict(mark,frame=10),dict(mark,kind='MATCH'),dict(mark,point=[2,1]),dict(mark,note='bad')]:
             item['focus_review']=bad
             with self.assertRaises(ValueError):

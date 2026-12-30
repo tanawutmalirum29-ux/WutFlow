@@ -98,7 +98,13 @@ internal object PoolVision {
             var bestScore=0
             // A row of balls against one rail can end the felt band a
             // full diameter early. Require the same votes on both sides.
-            for (d in -outer.h/10..outer.h/14) {
+            // A near-vertical guide next to the cushion can split the
+            // column band. Look farther out only on an abnormally narrow
+            // projection. Still require two real seams with 15 votes each.
+            val normal=-outer.h/10
+            val reach=if (!horizontal && outer.h>=190 && outer.w<outer.h*1.94) outer.h/6 else -normal
+            for (d in outer.h/14 downTo -reach) {
+                if (d<normal && best!=null && best>=normal) break
                 if (edge+d*dir !in 1 until limit-1) continue
                 var votes=0
                 var score=0
@@ -107,7 +113,7 @@ internal object PoolVision {
                     val drop=brightness(i,d-1)-brightness(i,d+1)
                     if (drop>48) { votes++; score+=drop }
                 }
-                if (votes>=15 && score>bestScore) { best=d; bestScore=score }
+                if (votes>=15 && score>=bestScore) { best=d; bestScore=score }
             }
             return best
         }
@@ -468,12 +474,31 @@ internal object PoolVision {
                 }
             }
         }
-        val overlap=if (glossy && balls.none { it.number==0 }) coveredCue(f,box,balls) else null
+        if (recessed) {
+            // A jaw clips the distance transform. A disk at the lip can
+            // appear smaller than the rest of the table even in a clean
+            // frame. Refit only when there is a complete independent rim.
+            for ((i,ball) in balls.withIndex()) {
+                if (ball.number==0 || ball.radius>=.025 ||
+                    PoolPhysics.pockets.none { (it-ball.center).length()<.068 }) continue
+                val full=lipDisk(f,box,balls.filterIndexed { j,_ -> i!=j },false) ?: continue
+                if ((full.center-ball.center).length()<.021) balls[i]=full
+            }
+        }
+        val overlap=if (glossy && balls.none { it.number==0 && it.confidence>=.74 })
+            coveredCue(f,box,balls) else null
         if (overlap!=null) {
             val i=overlap.index
             balls[i]=balls[i].copy(number=0,confidence=.80)
-        } else if (recessed && balls.none { it.number==0 } && balls.size<16) {
-            lipDisk(f,box,balls,true)?.let { balls+=it }
+        } else if (glossy && balls.none { it.number==0 && it.confidence>=.74 }) {
+            val index=shaftCue(f,box,balls)
+            if (index!=null) balls[index]=balls[index].copy(number=0,confidence=.80)
+            else if (recessed && balls.none { it.number==0 } && balls.size<16) {
+                val atLip=lipDisk(f,box,balls,true)
+                if (atLip!=null) balls+=atLip
+                else if (surround.tray?.plus(balls.size)==15)
+                    splitCue(f,box,balls)?.let { balls+=it }
+            }
         }
         val lip=if (recessed && surround.tray?.plus(balls.size)==15 && balls.count { it.number==0 }==1)
             lipDisk(f,box,balls,false) else null
@@ -568,7 +593,77 @@ internal object PoolVision {
     private fun ivory(c:Int)=low(c)>152 && red(c)-blue(c) in 8..64 &&
         red(c)>=green(c)-5 && green(c)>blue(c)+3
 
-    internal data class Covered(val index:Int,val ring:V,val blocked:Boolean)
+    /** A cyan marker touching the cue rim can erase the distance peak.
+     * Search only for the last missing disk. Require two ivory rings,
+     * its own rim and both game-painted branches on this very frame. */
+    internal fun splitCue(f:Pixels,b:Bounds,balls:List<Reading>):Reading? {
+        val r=.0295*b.h
+        val pad=ceil(r*1.3).toInt()
+        if (r<7) return null
+        val step=max(2,(r/4).roundToInt())
+        var candidate:Reading?=null
+        var best=0
+        for (y in b.t+pad until b.b-pad step step) for (x in b.l+pad until b.r-pad step step) {
+            if (!ivory(f[x,y])) continue
+            val p=b.point(x.toDouble(),y.toDouble())
+            if (balls.any { (it.center-p).length()<.047 }) continue
+            var core=0; var face=0; var edge=0
+            for (v in directions) {
+                fun at(scale:Double)=f[x+(scale*v.x*r).roundToInt(),y+(scale*v.y*r).roundToInt()]
+                if (ivory(at(.44))) core++
+                val inner=at(.72)
+                if (ivory(inner)) face++
+                val outer=at(1.21)
+                if (distance(inner,outer)>125 && (high(outer)<140 || blueCloth(outer))) edge++
+            }
+            if (core<8 || face<9 || edge<11) continue
+            if (candidate!=null && (candidate.center-p).length()>.03) return null
+            if (face+core+edge<=best) continue
+            best=face+core+edge
+            candidate=Reading(0,p,.0295,.8)
+        }
+        val cue=candidate ?: return null
+        val ui=indicators(f,b,cue,null)
+        if (ui.placing || closeGuide(f,b,balls+cue,cue,ui,null)==null) return null
+        return cue
+    }
+
+    /** A coloured overlay can split the real cue along the game's
+     * black-edged aiming line. Require an ivory face on BOTH sides,
+     * plus a long painted guide and an opposing wooden shaft. No reuse
+     * of a past location, label, meter or display path. */
+    internal fun shaftCue(f:Pixels,b:Bounds,balls:List<Reading>):Int? {
+        return balls.indices.singleOrNull { i ->
+            val ball=balls[i]
+            if (ball.number!=null && ball.number!=0 || ball.radius !in .025.. .033) return@singleOrNull false
+            val x=(b.l+ball.center.x*b.w/2).roundToInt()
+            val y=(b.t+ball.center.y*b.h).roundToInt()
+            val r=(ball.radius*b.h).roundToInt()
+            if (r<7 || minOf(x,y,f.w-1-x,f.h-1-y)<r) return@singleOrNull false
+            val face=directions.count { v -> ivory(f[x+(v.x*r*.65).roundToInt(),y+(v.y*r*.65).roundToInt()]) }
+            if (face<6) return@singleOrNull false
+            val ui=indicators(f,b,ball,null)
+            val a=ui.aimAngle ?: return@singleOrNull false
+            val wood=ui.cueAngle ?: return@singleOrNull false
+            val contact=ui.contact ?: return@singleOrNull false
+            if (abs((a-wood+540)%360-180)>3 || (contact-ball.center).length()<6*ball.radius)
+                return@singleOrNull false
+            val normal=V.direction(a).normal()
+            var left=0; var right=0; var warm=0; var count=0
+            for (dy in -r..r) for (dx in -r..r) {
+                if (dx*dx+dy*dy>r*r*.72) continue
+                count++
+                if (!ivory(f[x+dx,y+dy])) continue
+                warm++
+                val side=dx*normal.x+dy*normal.y
+                if (side>r*.25) left++
+                if (side< -r*.25) right++
+            }
+            warm>=count*.38 && min(left,right)>=count*.10
+        }
+    }
+
+    internal data class Covered(val index:Int,val ring:V,val blocked:Boolean,val heading:Double?=null)
 
     /** On a frozen cut the game's contact ring can cover the cue itself.
      * Require actual warm ivory under the outline on this frame, a dark
@@ -600,24 +695,45 @@ internal object PoolVision {
             }
             val blocked=red>count*.10
             if (warm<count*.15 || dark<count*.13 || other>count*.08 ||
-                blocked && warm<count*.25 || !blocked && ball.number!=null) continue
-            var best=0
+                blocked && warm<count*.25 || !blocked && ball.number!=null && ball.number!=0) continue
+            var best=Double.NEGATIVE_INFINITY
             var ring:V?=null
-            val range=if (blocked) r else r/2
-            for (dy in -range..range step 2) for (dx in -range..range step 2) {
+            val heading=if (blocked) null else woodHeading(f,x,y,r)
+            val shaft=heading?.let(V::direction)
+            // The ghost may cover only the front crescent of the cue.
+            // Search a radius, then demand independent shaft alignment for
+            // offsets beyond the original half-radius window.
+            val range=r
+            val stride=maxOf(1,r/6)
+            val reach=range/stride*stride
+            for (dy in -reach..reach step stride) for (dx in -reach..reach step stride) {
+                if (dx*dx+dy*dy>r*r*1.25) continue
                 val point=b.point((x+dx).toDouble(),(y+dy).toDouble())
-                if (nearby.none { abs((it.center-point).length()-it.radius-ball.radius)<ball.radius*.4 }) continue
+                val contact=nearby.minOf { abs((it.center-point).length()-it.radius-ball.radius) }
+                if (contact>=ball.radius*.4) continue
+                val delta=point-ball.center
+                val side=if (shaft==null) 0.0 else abs(delta dot shaft.normal())
+                if (shaft!=null && (side>ball.radius*.55 || (delta dot shaft)<-ball.radius*.35)) continue
                 var votes=0
                 for (v in directions) {
                     fun pixel(d:Int)=f[x+dx+(v.x*d).roundToInt(),y+dy+(v.y*d).roundToInt()]
                     if ((r-2..r+2).none { val c=pixel(it); if (blocked) redInk(c) else white(c) && !ivory(c) }) continue
                     if ((r+1..r+4).any { high(pixel(it))<125 }) votes++
                 }
-                if (votes>best) { best=votes; ring=point }
+                if (votes<11) continue
+                if (!blocked && delta.length()>ball.radius*.5 &&
+                    (shaft==null || (shaft dot delta.unit())<.90 || nearby.none {
+                        ((it.center-point).unit() dot shaft)>.12 &&
+                            abs((it.center-point).length()-it.radius-ball.radius)<ball.radius*.4
+                    })) continue
+                // Tie-break on real contact and shaft alignment. Picking the
+                // first equal vote shifts the ring toward the top left.
+                val score=votes-(side+contact)/ball.radius*2
+                if (score>best) { best=score; ring=point }
             }
-            if (best<11 || ring==null) continue
+            if (ring==null) continue
             if (found!=null) return null
-            found=Covered(i,ring,blocked)
+            found=Covered(i,ring,blocked,heading)
         }
         return found
     }
@@ -646,7 +762,7 @@ internal object PoolVision {
             val horizontal=if (side) -extent..extent else 0..extent
             val vertical=if (side) (r*.65).toInt() else extent
             for (dy in 0..vertical) for (dx in horizontal) {
-                if (!side && (min(dx,dy)>r*.65 || dx+dy>2*r)) continue
+                if (!side && (min(dx,dy)>r*.8 || dx+dy>2*r)) continue
                 val x=when (corner.x) { 0.0 -> b.l+dx; 1.0 -> b.l+b.w/2+dx; else -> b.r-dx }
                 val y=if (corner.y==0.0)b.t+dy else b.b-dy
                 val k=y*f.w+x
@@ -761,6 +877,44 @@ internal object PoolVision {
         return false
     }
 
+    /** A projection may still contain the previous green trail across
+     * today's moving cue. Test for one thin line on a filled ivory disk.
+     * A coloured patch, a hollow ring or a white number cannot suffice. */
+    internal fun crossedIvory(f:Pixels,x:Int,y:Int,r:Double):Boolean {
+        val n=r.toInt()
+        if (n<7 || minOf(x,y,f.w-1-x,f.h-1-y)<n) return false
+        var count=0; var ink=0; var face=0; var other=0
+        var sx=0.0; var sy=0.0; var xx=0.0; var yy=0.0; var xy=0.0
+        for (j in -n..n) for (i in -n..n) {
+            if (i*i+j*j>r*r*.89) continue
+            val c=f[x+i,y+j]
+            count++
+            if (ivory(c)) face++
+            else if (green(c)>200 && green(c)>red(c)+35 && green(c)>blue(c)-21 &&
+                red(c)>70 && blue(c)>=128) {
+                ink++
+                sx+=i; sy+=j; xx+=i*i; yy+=j*j; xy+=i*j
+            } else if (high(c)-low(c)>65) other++
+        }
+        if (face<count*.45 || ink<count*.08 || ink>count*.38 || other>count*.08) return false
+        sx/=ink; sy/=ink
+        xx=xx/ink-sx*sx; yy=yy/ink-sy*sy; xy=xy/ink-sx*sy
+        val delta=hypot(xx-yy,2*xy)
+        if ((xx+yy-delta)*.5>r*r*.045 || (xx+yy+delta)*.5<r*r*.16) return false
+        val axis=atan2(2*xy,xx-yy)*.5
+        val dx=-sin(axis); val dy=cos(axis)
+        val centre=sx*dx+sy*dy
+        if (abs(centre)>r*.44) return false
+        var left=0; var right=0
+        for (j in -n..n) for (i in -n..n) {
+            if (i*i+j*j>r*r*.89 || !ivory(f[x+i,y+j])) continue
+            val side=i*dx+j*dy-centre
+            if (side>r*.23) left++
+            if (side< -r*.23) right++
+        }
+        return min(left,right)>=count*.05
+    }
+
     private fun classify(f: Pixels,x: Int,y: Int,r: Double,p: V,h: Int,rim: Int,glossy:Boolean): Reading? {
         var count=0
         var whites=0
@@ -808,6 +962,8 @@ internal object PoolVision {
             (fraction>.68 || fraction>.53 && ivory>count*.35) && n<count*.10 && blacks<count*.22 -> 0
             glossy && fraction>.55 && ivory>count*.45 && edge>.17 && blacks<count*.22 &&
                 cyanPixels in 1..(count*.23).toInt() && n-cyanPixels<count*.08 -> 0
+            glossy && fraction>.55 && ivory>count*.42 && blacks<count*.10 &&
+                edge>.16 && crossedIvory(f,x,y,r) -> 0
             blacks>count*.52 && n<count*.1 -> 8
             // A centre biased toward the blue shadow can include felt.
             // Require a separate dark core and limit non-felt chroma.
@@ -1096,7 +1252,7 @@ internal object PoolVision {
         val cueAxis=if((incoming dot tangent)>.11)outlinedRay(f,b,ghost,cue.radius,tangent) else null
         val observed=outgoing(f,b,target,ghost)
         val perpendicular=cueAxis?.normal()?.let { if ((it dot normal)<0) it*-1.0 else it }
-        val objectAxis=if (observed!=null && perpendicular!=null && (perpendicular dot observed)>.99)
+        val objectAxis=if (observed!=null && perpendicular!=null && (perpendicular dot observed)>.98)
             // The cue stub is shorter and supplies only a cross-check.
             (observed*3.0+perpendicular).unit() else observed
         return WhiteContact(index,ghost,cueAxis,objectAxis)
@@ -1109,6 +1265,11 @@ internal object PoolVision {
         val x=(b.l+cue.center.x*b.w/2).roundToInt()
         val y=(b.t+cue.center.y*b.h).roundToInt()
         val r=(cue.radius*b.h).roundToInt()
+        val angle=overlap?.heading ?: woodHeading(f,x,y,r) ?: return null
+        return shortContact(f,b,balls,cue,ui,overlap,angle,x,y,r)
+    }
+
+    private fun woodHeading(f:Pixels,x:Int,y:Int,r:Int):Double? {
         if (r<6) return null
         var best=0
         var angle=0.0
@@ -1127,15 +1288,28 @@ internal object PoolVision {
             }
             if (count>best) { best=count; angle=(index+180)%360.0 }
         }
-        if (best<5*r) return null
+        return angle.takeIf { best>=5*r }
+    }
+
+    private fun shortContact(f:Pixels,b:Bounds,balls:List<Reading>,cue:Reading,ui:Indicators,
+                             overlap:Covered?,angle:Double,x:Int,y:Int,r:Int):Indicators? {
         if (overlap!=null) {
             if (overlap.blocked) return null
             val axis=V.direction(angle)
             val delta=overlap.ring-cue.center
             if ((delta dot axis)<-cue.radius*.4 || abs(delta dot axis.normal())>cue.radius*.6) return null
             val guide=whiteContact(f,b,balls,cue,overlap.ring,axis) ?: return null
-            if (guide.cueExit==null || guide.objectExit==null) return null
-            return ui.copy(aimAngle=angle,contact=overlap.ring,guide=guide)
+            if (guide.cueExit!=null && guide.objectExit!=null)
+                return ui.copy(aimAngle=angle,contact=overlap.ring,guide=guide)
+            // A one-pixel ring fit error can clip a very short branch.
+            // Retry only inside this outline and never change target.
+            for (i in 0 until 8) {
+                val point=overlap.ring+directions[i*2]*(1.0/b.h)
+                val refined=whiteContact(f,b,balls,cue,point,axis) ?: continue
+                if (refined.target==guide.target && refined.cueExit!=null && refined.objectExit!=null)
+                    return ui.copy(aimAngle=angle,contact=point,guide=refined)
+            }
+            return null
         }
         val ghost=ghostRing(f,b,x,y,r,angle,null,true,overlap=true) ?: return null
         val guide=whiteContact(f,b,balls,cue,ghost) ?: return null
