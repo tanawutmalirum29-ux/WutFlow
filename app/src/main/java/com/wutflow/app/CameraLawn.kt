@@ -10,6 +10,11 @@ internal class CameraLawn(private val f: HarvestFrame, blocked: List<ScanBox>) {
     private val cols = (f.w + unit - 1) / unit
     private val rows = (f.h + unit - 1) / unit
     private val tiles = ByteArray(cols * rows)
+    // Separate caches: a failed grass test must not permanently veto a real
+    // dirt road. Explicit obstacles still veto both kinds of corridor.
+    private val terrain = ByteArray(cols * rows)
+    private val roadLow = ShortArray(cols * rows)
+    private val roadHigh = ShortArray(cols * rows)
     private val pad = maxOf(5, f.h / 45)
     private val left = f.w * 13 / 100
     private val right = f.w * 87 / 100
@@ -22,7 +27,10 @@ internal class CameraLawn(private val f: HarvestFrame, blocked: List<ScanBox>) {
             val x1 = (b.right.coerceIn(0, f.w) + unit - 1) / unit
             val y0 = b.y.coerceIn(0, f.h) / unit
             val y1 = (b.bottom.coerceIn(0, f.h) + unit - 1) / unit
-            if (x1 > x0) for (y in y0 until y1) tiles.fill(-1, y * cols + x0, y * cols + x1)
+            if (x1 > x0) for (y in y0 until y1) {
+                tiles.fill(-1, y * cols + x0, y * cols + x1)
+                terrain.fill(-1, y * cols + x0, y * cols + x1)
+            }
         }
     }
 
@@ -63,8 +71,43 @@ internal class CameraLawn(private val f: HarvestFrame, blocked: List<ScanBox>) {
         return true
     }
 
+    /** Textured, orange-brown farm road, not yellow plants, solid UI or
+     * an arbitrary unknown surface. A road corridor must contain real
+     * luminance variation across its full padded surface. */
+    private fun terrainTile(tx:Int,ty:Int):Int {
+        val k=ty*cols+tx
+        if(terrain[k].toInt()!=0)return terrain[k].toInt()
+        if(tiles[k].toInt()==1 || tiles[k].toInt()==0 && grassTile(tx*unit,ty*unit)){
+            tiles[k]=1;terrain[k]=1;return 1
+        }
+        var lo=765;var hi=0;var hits=0;var count=0
+        for(y in ty*unit until minOf((ty+1)*unit,f.h))for(x in tx*unit until minOf((tx+1)*unit,f.w)){
+            val c=f.rgb[y*f.w+x];val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+            count++
+            if(r in 145..245 && g in 70..160 && b in 20..100 && r-g>=35 && g-b>=25){
+                hits++;val light=r+g+b;lo=minOf(lo,light);hi=maxOf(hi,light)
+            }
+        }
+        if(hits*100<count*90){terrain[k]=-1;return -1}
+        roadLow[k]=lo.toShort();roadHigh[k]=hi.toShort();terrain[k]=2;return 2
+    }
+
+    fun clearTerrain(x:Int,y:Int,x2:Int=x,y2:Int=y):Boolean {
+        val l=minOf(x,x2)-pad;val t=minOf(y,y2)-pad
+        val r=maxOf(x,x2)+pad;val b=maxOf(y,y2)+pad
+        if(l<left || r>right || t<top || b>bottom)return false
+        var low=765;var high=0;var road=false
+        for(ty in t/unit..b/unit)for(tx in l/unit..r/unit){
+            when(terrainTile(tx,ty)){
+                -1 -> return false
+                2 -> {val k=ty*cols+tx;road=true;low=minOf(low,roadLow[k].toInt());high=maxOf(high,roadHigh[k].toInt())}
+            }
+        }
+        return !road || high-low>=14
+    }
+
     fun clear(pinch: Pinch): Boolean = listOf(pinch.first, pinch.second).all { (a,b) ->
-        clear(a.x,a.y,b.x,b.y)
+        if(pinch.terrain)clearTerrain(a.x,a.y,b.x,b.y) else clear(a.x,a.y,b.x,b.y)
     }
 
     /** Only a hint in farm coordinates survives a frame. No pixels, old masks
@@ -107,21 +150,19 @@ internal class CameraLawn(private val f: HarvestFrame, blocked: List<ScanBox>) {
             intArrayOf((near*x*scale).roundToInt(), (near*y*scale).roundToInt(),
                 (far*x*scale).roundToInt(), (far*y*scale).roundToInt())
         }
-        fun tryCenter(x: Int, y: Int): Pinch? {
+        fun tryCenter(x: Int, y: Int, useTerrain:Boolean): Pinch? {
             for ((nx,ny,fx,fy) in rays) {
-                if (!clear(x-fx,y-fy,x-nx,y-ny) || !clear(x+fx,y+fy,x+nx,y+ny)) continue
+                fun corridor(a:Int,b:Int,c:Int,d:Int)=if(useTerrain)clearTerrain(a,b,c,d) else clear(a,b,c,d)
+                if (!corridor(x-fx,y-fy,x-nx,y-ny) || !corridor(x+fx,y+fy,x+nx,y+ny)) continue
                 fun finger(sign: Int): List<OverlayPoint> {
                     val a = OverlayPoint(x+sign*nx, y+sign*ny)
                     val b = OverlayPoint(x+sign*fx, y+sign*fy)
                     return if (enlarge) listOf(a,b) else listOf(b,a)
                 }
                 if (fit != null) memory?.remember(fit,x,y)
-                return Pinch(finger(-1),finger(1),enlarge)
+                return Pinch(finger(-1),finger(1),enlarge,useTerrain)
             }
             return null
-        }
-        if (fit != null && center == null) memory?.project(fit)?.let {
-            if (it.x in left..right && it.y in top..bottom) tryCenter(it.x,it.y)?.let { p -> return p }
         }
         val cx = center?.x ?: f.w/2
         val cy = center?.y ?: (f.h*.48).roundToInt()
@@ -129,6 +170,10 @@ internal class CameraLawn(private val f: HarvestFrame, blocked: List<ScanBox>) {
         // Expand in rings. Each center is visited once, including on a
         // completely blocked screen. A failed pan stays local to its origin.
         val radius = if (center != null) near else maxOf(cx-left,right-cx,cy-top,bottom-cy)
+        for(useTerrain in listOf(false,true)) {
+            if (fit != null && center == null) memory?.project(fit)?.let {
+                if (it.x in left..right && it.y in top..bottom) tryCenter(it.x,it.y,useTerrain)?.let { p -> return p }
+            }
         for (ring in 0..radius/step) for (dy in -ring..ring) {
             val y = cy+dy*step
             if (y !in top..bottom) continue
@@ -136,8 +181,9 @@ internal class CameraLawn(private val f: HarvestFrame, blocked: List<ScanBox>) {
             for (dx in -ring..ring step stride) {
                 val x = cx+dx*step
                 if (x !in left..right || center != null && (dx*dx+dy*dy)*step*step > near*near) continue
-                tryCenter(x,y)?.let { return it }
+                tryCenter(x,y,useTerrain)?.let { return it }
             }
+        }
         }
         return null
     }

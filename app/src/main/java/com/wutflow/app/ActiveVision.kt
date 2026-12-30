@@ -126,14 +126,14 @@ internal object ActiveVision {
         val growth=SowResultEvidence.growthPanel(f)
         val safe=ScanBox((f.w*.12).toInt(),(f.h*.15).toInt(),(f.w*.76).toInt(),(f.h*.64).toInt())
         val lawn=CameraLawn(f,objects+obstacles+listOfNotNull(target,panel,growth,mask))
-        for(preferOutsideTarget in listOf(true,false)) for((dx,dy) in directions){
+        for(useTerrain in listOf(false,true)) for(preferOutsideTarget in listOf(true,false)) for((dx,dy) in directions){
             val moved=target.copy(x=target.x+dx,y=target.y+dy)
             // Never move an already clipped target farther off-screen.
             val oldVisible=visibleArea(target,safe)
             val newVisible=visibleArea(moved,safe)
             if(newVisible<oldVisible || newVisible==0L)continue
             for(p in CameraPanSafety.cameraPoints(f)){
-                if (!lawn.clear(p.x,p.y)) continue
+                if (!(if(useTerrain)lawn.clearTerrain(p.x,p.y) else lawn.clear(p.x,p.y))) continue
                 val q=OverlayPoint(p.x+dx,p.y+dy)
                 val pad=maxOf(6,f.h/36)
                 val sweep=ScanBox(minOf(p.x,q.x)-pad,minOf(p.y,q.y)-pad,abs(dx)+2*pad+1,abs(dy)+2*pad+1)

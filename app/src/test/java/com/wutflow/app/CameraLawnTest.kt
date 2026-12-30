@@ -85,6 +85,33 @@ class CameraLawnTest {
         assertEquals(WheatSearch.Status.LIMIT,done.status)
     }
 
+    @Test fun texturedRoadAllowsRecoveryWithoutMistakingSolidColorForFarm() {
+        // Unit fixture: an explicitly textured road with no lawn. Real
+        // decoded frames from the reported clip are replayed separately.
+        val f=frame(road)
+        for(y in 110 until 450) for(x in 140 until 890) {
+            val shift=(x*3+y*7)%17-8
+            f.rgb[y*f.w+x]=((197+shift) shl 16) or ((109+shift/2) shl 8) or 44
+        }
+        val guard=FarmMoveGuard()
+        assertNull(FarmCamera.pinch(frame(road),null,emptyList(),false))
+        for(enlarge in listOf(false,true)){
+            val g=FarmCamera.pinch(f,null,emptyList(),enlarge)!!
+            assertTrue(g.terrain)
+            assertTrue(guard.stillClear(f,null,g))
+            val a=g.first.first()
+            assertFalse(guard.stillClear(f,ScanBox(a.x-10,a.y-10,21,21),g))
+            assertFalse(guard.stillClear(frame(road),null,g))
+            assertEquals(enlarge,g.second.last().x>g.second.first().x)
+        }
+        val fullMask=ScanBox(130,80,780,420)
+        assertNull(FarmCamera.pinch(f,fullMask,emptyList(),false))
+        val drag=WheatMapNavigator.cameraDrag(f,null,emptyList(),emptyList(),emptyList(),emptyList(),120.0,-90.0)
+        assertNotNull(drag)
+        assertTrue(CameraLawn(f,emptyList()).clearTerrain(drag!![0].x,drag[0].y))
+        assertNull(WheatMapNavigator.cameraDrag(f,fullMask,emptyList(),emptyList(),emptyList(),emptyList(),120.0,-90.0))
+    }
+
     @Test fun liftedObjectIsDetectedBeforeFollowUpAndRedPlacementEvenAtStartup() {
         val guard=FarmMoveGuard()
         val coop=ScanBox(507,219,220,148)
