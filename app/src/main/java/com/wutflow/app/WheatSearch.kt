@@ -5,7 +5,8 @@ import kotlin.math.hypot
 
 /** One search for the selected slot. A successful Android callback does not
  * prove movement. Compare clean frames before planning another gesture. */
-internal class WheatSearch(private val template:FarmLayoutTemplate,private val target:LayoutPoint) {
+internal class WheatSearch(private val template:FarmLayoutTemplate,private val target:LayoutPoint,
+                           private val calibration:CameraPanCalibration=CameraPanCalibration()) {
     enum class Status { SCANNING, LANDMARKS, NO_GRASS, SEARCH_PAN, TARGET_PAN, CHECK_PAN,
         NO_MOTION, WRONG_WAY, LIMIT, ZOOM_IN, ZOOM_OUT, RELOCALIZE, VERIFY_BED, NOT_READY, UNREADABLE, DISMISS_PICKER, CHECK_PICKER, PICKER_BLOCKED }
 
@@ -117,6 +118,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                 pending=null;stationary=0
             }else{
                 if(!aligned(previous.delta,motion))return Reading(WheatMapNavigator.Step.Inspect,Status.WRONG_WAY)
+                calibration.observe(previous.delta,motion)
                 registration=previous.fit?.moved(motion.dx,motion.dy)
                 progressFrom=previous.goal
                 heldBearing=null
@@ -194,6 +196,13 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
                     return inspect(if (++suspect >= 4) Status.LIMIT else Status.RELOCALIZE)
                 }
                 suspect=0
+                // Continue only when a fresh fit proves meaningful approach.
+                // Refund a successful leg, not a repeated/failed gesture;
+                // outer visit frame/time limits still bound acquisition.
+                if(goal.remaining < old.remaining-.20) {
+                    pans=(pans-1).coerceAtLeast(0)
+                    probes=(probes-1).coerceAtLeast(0)
+                }
                 progressFrom=null
             }
         }
@@ -226,7 +235,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         boardSighted = boardDirection
         if (boardDirection && !boardAgrees) return inspect(Status.LANDMARKS)
         val boardPan = if (boardDirection) WheatMapNavigator.explore(f,controls,template,target,
-            matches,beds,probes,avoid) as? WheatMapNavigator.Step.Pan else null
+            matches,beds,probes,avoid,calibration) as? WheatMapNavigator.Step.Pan else null
         if (boardPan == null && scale != null && zooms < 2 && !PlantingVision.covered(f)) {
             val zoom = when {
                 scale > f.h*.49 || fit==null && scale > f.h*.32 -> false
@@ -282,9 +291,9 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
             }
         }
         var step=boardPan ?: WheatMapNavigator.decide(f,controls,target,fit,choices,matches,visible,
-            avoid,CameraPanSafety.mappedObstacles(template,fit,f))
+            avoid,CameraPanSafety.mappedObstacles(template,fit,f),calibration)
         if(boardPan==null && fit==null && missed>=4 && bearingFrames>=2 && seen.isNotEmpty()){
-            step=WheatMapNavigator.explore(f,controls,template,target,matches,beds,probes,avoid)
+            step=WheatMapNavigator.explore(f,controls,template,target,matches,beds,probes,avoid,calibration)
         }
         // Map projection/partial raster detections do not imply a visible
         // footprint. After two consecutive unreadable observations, center
@@ -294,7 +303,7 @@ internal class WheatSearch(private val template:FarmLayoutTemplate,private val t
         unreadableFrames=if(unreadable)unreadableFrames+1 else 0
         if(unreadableFrames>=2 && fit!=null){
             WheatMapNavigator.recenterUnreadable(f,controls,target,fit,matches,visible,avoid,
-                CameraPanSafety.mappedObstacles(template,fit,f))?.let{
+                CameraPanSafety.mappedObstacles(template,fit,f),calibration)?.let{
                 step=it
                 unreadableFrames=0
             }

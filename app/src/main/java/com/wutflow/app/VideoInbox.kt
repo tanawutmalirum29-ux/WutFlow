@@ -14,10 +14,10 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal data class RecordedClip(val uri:Uri,val bytes:Long,val duration:Long,val trace:String="") {
     companion object {
-        /** A playable gallery MP4 with positive length and duration, never an
+        /** A playable completed MP4 with positive length and duration, never an
          * earlier remembered clip or a pending MediaStore entry. */
         fun inspect(context:Context,uri:Uri,trace:String=""):RecordedClip?=runCatching {
-            require(uri.scheme=="content" && uri.authority=="media")
+            require(uri.scheme=="content" && (uri.authority==context.packageName+".recordings" || uri.authority=="media"))
             val size=requireNotNull(context.contentResolver.openFileDescriptor(uri,"r")).use{it.statSize}
             require(size>0)
             val reader=MediaMetadataRetriever()

@@ -60,7 +60,8 @@ internal object WheatMapNavigator {
 
     fun decide(f:HarvestFrame,mask:ScanBox?,target:LayoutPoint,fit:LayoutFit?,
                choices:List<WheatBedChoice>,matches:List<ScanMatch>,beds:List<WheatObservation> = emptyList(),
-               avoid:List<ScanBox> = emptyList(),sceneObstacles:List<ScanBox> = emptyList()):Step {
+               avoid:List<ScanBox> = emptyList(),sceneObstacles:List<ScanBox> = emptyList(),
+               calibration:CameraPanCalibration?=null):Step {
         if(fit==null || !fit.stable || fit.anchors<2 || fit.residual>.20)return Step.Inspect
         val x=fit.x(target);val y=fit.y(target)
         val halfW=target.w*fit.scale/2;val halfH=target.h*fit.scale/2
@@ -70,7 +71,8 @@ internal object WheatMapNavigator {
         // were detected. Keep the crop picker and the route away from the HUD.
         if((!visible || abs(dx)>f.w*.16 || abs(dy)>f.h*.17) && abs(dx)+abs(dy)>=f.h*.07) {
             val obstacles=matches.map{it.box}+beds.map{it.box}+choices.map{it.field.bounds()}+sceneObstacles
-            return cameraDrag(f,mask,obstacles,avoid,matches,beds,dx,dy)?.let{Step.Pan(it)} ?: Step.Inspect
+            return cameraDrag(f,mask,obstacles,avoid,matches,beds,dx,dy,
+                calibration?.gain?:1.0,if(calibration!=null).34 else .20)?.let{Step.Pan(it)} ?: Step.Inspect
         }
         if(!visible)return Step.Inspect
         if(beds.isNotEmpty()){
@@ -87,18 +89,19 @@ internal object WheatMapNavigator {
      * view until LOST. It is still only camera navigation, never plot identity. */
     fun recenterUnreadable(f:HarvestFrame,mask:ScanBox?,target:LayoutPoint,fit:LayoutFit?,
                            matches:List<ScanMatch>,beds:List<WheatObservation>,avoid:List<ScanBox>,
-                           obstacles:List<ScanBox>):Step.Pan? {
+                           obstacles:List<ScanBox>,calibration:CameraPanCalibration?=null):Step.Pan? {
         if(fit==null || !fit.stable || fit.anchors<2 || fit.residual>.20)return null
         val dx=f.w*.5-fit.x(target);val dy=f.h*.48-fit.y(target)
         if(abs(dx)<f.w*.075 && abs(dy)<f.h*.075)return null
         return cameraDrag(f,mask,matches.map{it.box}+beds.map{it.box}+obstacles,
-            avoid,matches,beds,dx,dy)?.let{Step.Pan(it)}
+            avoid,matches,beds,dx,dy,calibration?.gain?:1.0)?.let{Step.Pan(it)}
     }
 
     /** A single landmark may suggest which part of the farm to reveal, never a
      * field number. Small search movements require visual farm evidence. */
     fun explore(f:HarvestFrame,mask:ScanBox?,template:FarmLayoutTemplate,target:LayoutPoint,
-                matches:List<ScanMatch>,beds:List<WheatObservation>,attempt:Int,avoid:List<ScanBox> = emptyList()):Step {
+                matches:List<ScanMatch>,beds:List<WheatObservation>,attempt:Int,avoid:List<ScanBox> = emptyList(),
+                calibration:CameraPanCalibration?=null):Step {
         val seen=landmarks(template,matches,beds)
         if(attempt !in 0..3 || seen.isEmpty())return Step.Inspect
         val hint=FarmCamera.bearing(template,seen,f) ?: return Step.Inspect
@@ -106,7 +109,8 @@ internal object WheatMapNavigator {
         // Attempt number limits travel. It never changes the bearing.
         if (hypot(goal.dx,goal.dy) < f.h*.115) return Step.Inspect
         val obstacles=matches.map{it.box}+beds.map{it.box}
-        return cameraDrag(f,mask,obstacles,avoid,matches,beds,-goal.dx,-goal.dy)?.let{Step.Pan(it,true)} ?: Step.Inspect
+        return cameraDrag(f,mask,obstacles,avoid,matches,beds,-goal.dx,-goal.dy,
+            calibration?.gain?:1.0,if(calibration==null).20 else if(hint.anchors>=2).30 else .24)?.let{Step.Pan(it,true)} ?: Step.Inspect
     }
 
     /** Prefer clear grass, then real road/soil or a recognized world object.
@@ -114,7 +118,7 @@ internal object WheatMapNavigator {
      * Motion verification in WheatSearch remains mandatory after every pan. */
     internal fun cameraDrag(f:HarvestFrame,mask:ScanBox?,preferredObstacles:List<ScanBox>,
                            avoid:List<ScanBox>,matches:List<ScanMatch>,beds:List<WheatObservation>,
-                           dx:Double,dy:Double):List<OverlayPoint>? {
+                           dx:Double,dy:Double,gain:Double=1.0,reach:Double=.20):List<OverlayPoint>? {
         if(PlantingVision.covered(f))return null
         val interactive=CameraPanSafety.interactive(matches)+listOfNotNull(SowResultEvidence.growthPanel(f))
         // Existing WheatSearch closes a verified seed picker before navigation.
@@ -123,10 +127,23 @@ internal object WheatMapNavigator {
         val world=CameraPanSafety.worldObjects(matches)+beds.filter{b->
             b.tiles.any{it!=WheatTile.UNKNOWN}
         }.map{it.box}
-        val factor=maxOf(1.0,abs(dx)/(f.w*.20),abs(dy)/(f.h*.20))
+        // A long diagonal can move most of the shared texture off-screen.
+        // Before extending past the original drag, use the verifier's current
+        // texture lattice to find the longest leg that retains evidence.
+        // Use the high observed real-clip gain (1.24) as a buffer, then
+        // still require independent motion in the next fresh frame.
+        val proposed=CameraPanCalibration.command(dx,dy,f.w,f.h,gain,reach)
+        val normal=CameraPanCalibration.command(dx,dy,f.w,f.h,gain,.20)
+        val overlap=if(reach>.20)ScreenCameraMotion.panOverlap(f,mask) else null
+        val upperGain=maxOf(1.24,gain)
+        val base=if(overlap==null)proposed else
+            CameraPanCalibration.evidenceBounded(proposed,normal,upperGain,overlap)
+        // Move as far toward the measured goal as safe visible endpoints
+        // allow, compensating for actual drag-to-camera displacement.
         for(fallback in listOf(false,true)){
             for(length in listOf(1.0,.72,.50)){
-                val mx=(dx*length/factor).roundToInt();val my=(dy*length/factor).roundToInt()
+                val delta=OverlayPoint((base.x*length).roundToInt(),(base.y*length).roundToInt())
+                val mx=delta.x;val my=delta.y
                 if(hypot(mx.toDouble(),my.toDouble())<f.h*.05)continue
                 for(start in CameraPanSafety.grassPoints(f)){
                     val px=start.x;val py=start.y

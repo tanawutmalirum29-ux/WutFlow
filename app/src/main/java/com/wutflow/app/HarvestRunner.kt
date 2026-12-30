@@ -52,10 +52,11 @@ internal class HarvestRunner(
     private var selectedBed=false
     private var navigating=true
     private val template=VisionBrain.farmTemplate()
+    private val cameraCalibration=CameraPanCalibration()
     private val target=template.points.firstOrNull{it.field&&it.slot==request.targetSlot}
     private var navigationFrames=0
     private var cropWaitStarted=0L
-    private var search=target?.let{WheatSearch(template,it)}
+    private var search=target?.let{WheatSearch(template,it,cameraCalibration)}
     private var lastFound:WheatBedChoice?=null
     private data class Analysis(val frame:HarvestFrame,val nav:WheatSearch.Reading?,val step:WheatProductionCycle.Step?)
     private var closed = false
@@ -445,7 +446,7 @@ internal class HarvestRunner(
                 selectedBed = false
             }
             navigating = true
-            search = target?.let { WheatSearch(template,it) }
+            search = target?.let { WheatSearch(template,it,cameraCalibration) }
             navigationFrames = 0
             lastFound = null
             cropWaitStarted = 0L
@@ -494,7 +495,8 @@ internal class HarvestRunner(
         if (waitForControls(listOf(path))) return
         main.removeCallbacks(timeout);main.postDelayed(timeout,4500)
         FloatingOverlayService.wheatProgress(request,if(dismiss)tr("ปิดเมนู","Close menu") else tr("เลื่อน","Pan"))
-        if(request.record)request.trace.event(if(dismiss)"dismiss_picker" else "pan",request.plotNumber,pathTrace(path,dw,dh))
+        if(request.record)request.trace.event(if(dismiss)"dismiss_picker" else "pan",request.plotNumber,pathTrace(path,dw,dh)
+            .put("analysis_width",fw).put("analysis_height",fh).put("camera_gain",cameraCalibration.gain))
         FloatingOverlayService.suspendPerformanceGesture(request,path)
         if(!valid()||!HarvestAccess.perform(path,durationMs=650L){ok->
             if(request.record)request.trace.event("gesture_result",request.plotNumber,JSONObject().put("action",if(dismiss)"dismiss_picker" else "pan").put("ok",ok))
@@ -515,7 +517,7 @@ internal class HarvestRunner(
         fun tick(){
             if(!valid() || !HarvestAccess.foreground()){end(lost);return}
             val left=until-SystemClock.elapsedRealtime()
-            if(left<=0){navigating=true;navigationFrames=0;search=target?.let{WheatSearch(template,it)};lastFound=null;cropWaitStarted=0L;FloatingOverlayService.wheatProgress(request,tr("หาแปลงเดิม","Find same bed"));next(0);return}
+            if(left<=0){navigating=true;navigationFrames=0;search=target?.let{WheatSearch(template,it,cameraCalibration)};lastFound=null;cropWaitStarted=0L;FloatingOverlayService.wheatProgress(request,tr("หาแปลงเดิม","Find same bed"));next(0);return}
             val sec=(left+999)/1000
             FloatingOverlayService.wheatProgress(request,"%d:%02d".format(sec/60,sec%60))
             main.postDelayed({tick()},minOf(1000L,left))
@@ -691,7 +693,7 @@ internal class HarvestRunner(
                 .put("dx",outcome.dx).put("dy",outcome.dy).put("zoom",outcome.zoom).put("pinch_ratio",outcome.zoomRatio)
                 .put("before",outcome.before).put("after",outcome.after)
                 .put("elapsed_ms",outcome.elapsedMs).put("success",outcome.success))
-        })
+        },cameraCalibration=cameraCalibration)
         FloatingOverlayService.wheatProgress(request, tr("หาแปลง", "Find"))
         return true
     }
@@ -706,11 +708,17 @@ internal class HarvestRunner(
         val completed = dragCompletedAt
         request.scanFrames++
         worker.execute {
+            val startedAnalysis=SystemClock.elapsedRealtime()
+            val confirming=active.confirming
             val result = runCatching {
                 val pixels = IntArray(fw * fh)
                 bitmap.getPixels(pixels, 0, fw, 0, 0, fw, fh)
                 active.inspect(HarvestFrame(fw, fh, pixels), controls, System.currentTimeMillis(), taken, completed, controls)
             }
+            if(request.record)request.trace.event("vision_cycle",active.point.number,JSONObject()
+                .put("analysis_ms",SystemClock.elapsedRealtime()-startedAnalysis)
+                .put("frame_age_ms",SystemClock.elapsedRealtime()-taken)
+                .put("confirming",confirming),sample=true)
             bitmap.recycle()
             main.post {
                 if (!valid() || !HarvestAccess.foreground()) { end(lost); return@post }

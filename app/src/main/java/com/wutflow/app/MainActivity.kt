@@ -537,7 +537,7 @@ class MainActivity : Activity() {
             addBlock(label(tr("หน้าต่างลอย: ", "Overlay: ") +
                 if (FloatingOverlayService.hasPermission(this@MainActivity)) tr("อนุญาต", "granted") else tr("ยังไม่อนุญาต", "not granted")))
             addBlock(label("Accessibility • " + if (HarvestAccess.connected) tr("พร้อม", "Ready") else tr("ปิดอยู่", "Off")))
-            addBlock(label(tr("ภาพที่แคปอาจปรากฏในแกลเลอรี ตรวจภาพตัดก่อนยืนยันส่งสอน AI", "Captures may appear in the gallery. Check crops before sending them to teach AI."), 13f, subtle), 0)
+            addBlock(label(tr("ภาพที่แคปเก็บใน WutFlow ตรวจภาพตัดก่อนยืนยันส่งสอน AI", "Captures stay in WutFlow. Check crops before sending them to teach AI."), 13f, subtle), 0)
         }
         card(parent, tr("เครดิตภาพ", "Artwork credits")) {
             addBlock(label("Twemoji v14.0.2 © Twitter, Inc and other contributors • CC BY 4.0\n" +

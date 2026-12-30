@@ -42,6 +42,7 @@ internal object PlantingVision {
      * occupancy, never the species, maturity or presence of a tool. */
     fun foliage(frame: HarvestFrame, p: OverlayPoint, w: Int, h: Int): Boolean {
         var plants = 0
+        var colorful = 0
         var textured = 0
         for (row in -3..3) {
             var low = 255
@@ -55,13 +56,20 @@ internal object PlantingVision {
                 val g = c shr 8 and 255
                 val b = c and 255
                 if (g >= 72 && g > b + 35 && (g > r - 21 || r > 170 && g > 106)) plants++
+                else if (r >= 150 && r > g + 45 && g > b + 12 && r > b + 80) colorful++
                 low = minOf(low, r)
                 high = maxOf(high, r)
             }
             if (high - low >= 36) textured++
         }
-        return plants >= 42 && textured >= 5
+        // Ripe red crops hide much of the green foliage. Red alone can
+        // be bare soil; require co-located leaves, red fruit and texture.
+        // Occupancy only: species and native sickle proof remain separate.
+        return foliageEvidence(plants,colorful,textured)
     }
+
+    internal fun foliageEvidence(leaves:Int,fruit:Int,textureRows:Int):Boolean =
+        textureRows >= 5 && (leaves >= 42 || leaves >= 15 && fruit >= 25 && leaves + fruit >= 65)
 
     /** Mature corn's tall yellow-green heads occupy the upper part of every
      * measured diamond while stalks and exposed soil remain below. The normal
@@ -209,7 +217,16 @@ internal object PlantingVision {
         if(page!=null && page.page!=1)return null
         val otherIcons = if (page != null) {
             val related=pageIconProbes(f,page.anchor?:p,page,mask)
-            val results = classify(f, related.keys.toList())
+            // Check the two best-ranked scales at each badge first.
+            // A complete five-label page, with no equal or conflicting
+            // badges, is strong independent evidence; do not classify
+            // redundant smaller crops. An incomplete/ambiguous page still
+            // evaluates every remaining proposal on the same fresh frame.
+            val groups=related.entries.groupBy{it.value}
+            val initial=groups.values.flatMap{it.take(2).map{entry->entry.key}}
+            val first=classify(f,initial)
+            val results=if(fullSeedPage(first,related))first else
+                first+classify(f,related.keys.filterNot{it in initial})
             val match = uniqueSeed(crop, results, related)
             if (match != null) return match.copy(stock = null)
             // A detected target rejected by uniqueSeed is ambiguous. When
@@ -257,7 +274,7 @@ internal object PlantingVision {
             }
         }
         val ordered=badges.sortedBy{abs(it.cx-p.x)+abs(it.cy-p.y)}
-        return listOf(1.4,1.18,1.6,.95).flatMap{factor->
+        return listOf(1.4,1.6,1.18,.95).flatMap{factor->
             val radius=(unit*factor).toInt().coerceAtLeast(10)
             ordered.map{b->ScanBox(b.cx-radius,b.cy-radius,radius*2,radius*2,ScanHint.PRODUCT) to b}
         }.filter{(box,_)->box.fits(f.w,f.h)&&mask?.overlaps(box)!=true}.toMap()
@@ -265,6 +282,16 @@ internal object PlantingVision {
 
     private fun isMenuEvidence(hit: Candidate) = hit.cosine >= .90 &&
         (SeedPickerKnowledge.isLabel(hit.label) || InventoryKnowledge.isLabel(hit.label))
+
+    internal fun fullSeedPage(results:List<Pair<ScanBox,Candidate>>,badges:Map<ScanBox,SeedBadge>):Boolean {
+        val locations=badges.values.toSet()
+        if(locations.size!=SeedPickerKnowledge.ids.size)return false
+        val byBadge=results.filter{(box,hit)->box in badges && isMenuEvidence(hit)}
+            .groupBy{badges.getValue(it.first)}
+        if(byBadge.keys!=locations)return false
+        val labels=byBadge.values.map{hits->hits.map{it.second.label.id}.distinct().singleOrNull()}
+        return labels.none{it==null} && labels.toSet()==SeedPickerKnowledge.ids
+    }
 
     internal fun uniqueSeed(crop: Crop, results: List<Pair<ScanBox, Candidate>>,
                             badges: Map<ScanBox, SeedBadge>): Tool? {

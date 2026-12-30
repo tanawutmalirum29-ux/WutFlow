@@ -170,10 +170,21 @@ internal object SeedMenuPager {
         val p=probes.firstOrNull(::outlined)
         if(p!=null)return controls(f,p,field.tileW,mask)?.copy(anchor=p)
         val page=controls(f,target,field.tileW,mask)?:return null
+        // The native highlight can be narrower than the measured ground
+        // diamond after zoom/recenter. Only with independently verified
+        // opposed pager controls, test a small range of actual outline sizes.
+        // Four visible edges and positive soil still have to agree; this
+        // never infers a selection from the menu location alone.
         fun compressed(q:OverlayPoint)=VisibleWheatVision.inside(f,q,w+8,h+8,mask) &&
-            VisibleWheatVision.pickerSoil(f,q,field.tileW,field.tileH) && compressedOutline(f,q,w,h)
+            VisibleWheatVision.pickerSoil(f,q,field.tileW,field.tileH) &&
+            listOf(1.0,.90,1.10).any { scale ->
+                compressedOutline(f,q,(w*scale).roundToInt(),(h*scale).roundToInt())
+            }
         if(field.points.indices.any{it!=selected && compressed(field.points[it])})return null
-        val q=probes.firstOrNull(::compressed)?:return null
+        val widerX=listOf(0,-field.tileW/12,field.tileW/12,-field.tileW/6,field.tileW/6)
+        val widerY=listOf(0,-field.tileH/5,field.tileH/5,-field.tileH/3,field.tileH/3)
+        val q=widerX.flatMap{dx->widerY.map{dy->OverlayPoint(target.x+dx,target.y+dy)}}
+            .firstOrNull(::compressed)?:return null
         return page.copy(anchor=q)
     }
 }
