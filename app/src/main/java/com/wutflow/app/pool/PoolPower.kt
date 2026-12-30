@@ -161,6 +161,10 @@ internal class PowerPractice(target:Int) {
         var samples=0
         var pct=0.0
         var tipFraction=0.0
+        private var minTip=0
+        private var maxTip=0
+        private var minPct=0.0
+        private var maxPct=0.0
         val aim=PoolFocus.direction(plan.frame)
         val targetId=aim?.target?.let { plan.frame.balls[it].number }
         fun action()=plan.json().put("id",id).put("expected_touch",aim?.touch?.xy())
@@ -168,17 +172,36 @@ internal class PowerPractice(target:Int) {
         fun sample(now:Long,stamp:Long,gauge:GaugeSample?) {
             if (hold==0L || now<hold || release>0 && now>release || movement!=0L) return
             val pctNow=gauge?.power?.times(100)
-            if (gauge==null || pctNow==null || gauge.idle ||
+            if (gauge==null || pctNow==null || gauge.idle || gauge.tip<=plan.gauge.rest.t ||
+                abs(gauge.rest.t-plan.gauge.rest.t)>2 ||
                 abs(gauge.center-plan.gauge.center)>2 || abs(gauge.rest.b-plan.gauge.rest.b)>2) {
                 samples=0
                 return
             }
-            if (stamp-lastStamp !in 10..200 || abs(pctNow-pct)>2.0) samples=0
+            // A slow final step can look like a plateau in colour alone.
+            // Bound the spread over the entire contiguous hold, including
+            // both tip positions, before averaging the colour readings.
+            val tip=gauge.tip
+            val tolerance=maxOf(1,(plan.gauge.rest.h*.004).roundToInt())
+            if (samples==0 || stamp-lastStamp !in 10..200 ||
+                tip !in maxTip-tolerance..minTip+tolerance ||
+                pctNow<maxPct-2.0 || pctNow>minPct+2.0) {
+                samples=0
+                minTip=tip
+                maxTip=tip
+                minPct=pctNow
+                maxPct=pctNow
+            } else {
+                minTip=minOf(minTip,tip)
+                maxTip=maxOf(maxTip,tip)
+                minPct=minOf(minPct,pctNow)
+                maxPct=maxOf(maxPct,pctNow)
+            }
             lastTime=now
             lastStamp=stamp
             samples++
             pct+=(pctNow-pct)/samples
-            tipFraction=(gauge.tip-gauge.rest.t).toDouble()/gauge.rest.h
+            tipFraction=(tip-plan.gauge.rest.t).toDouble()/plan.gauge.rest.h
         }
         fun measured()=samples>=2 && release-lastTime in 0..200 && !invalid && !cancelled &&
             hold-start in plan.dragMs-50..plan.dragMs+250 &&

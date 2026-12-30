@@ -49,6 +49,11 @@ internal class PoolGauge {
         val shaft=d.ui.meter
         if (shaft!=null && shaft.h in (b.h*.62).toInt()..(b.h*.86).toInt() &&
             shaft.t-b.t in 0..(b.h*.21).toInt() && rails(shaft,true)) {
+            // The tip can already be moving while both rails still look
+            // dim. Never re-zero partway down the same fixed slot.
+            val ref=origin
+            if (ref!=null && abs(ref.b-shaft.b)<=2 && abs(ref.l+ref.r-shaft.l-shaft.r)<=4 &&
+                shaft.t>ref.t+2) return null
             origin=shaft
             return GaugeSample(shaft,shaft.t,true,null)
         }

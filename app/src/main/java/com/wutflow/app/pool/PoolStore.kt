@@ -82,6 +82,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
                 append("เป้า ${power.getInt("target_pct")}% • วัด ")
                 append(if (measured) "%.1f%% • Δ %+.1f จุด".format(power.getDouble("measured_pct"),power.getDouble("error_pct")) else "ไม่ได้")
                 append("\nเล็ง %.1f° • ลาก %d px • %d ms".format(power.getDouble("aim_deg"),power.getInt("drag_px"),power.getInt("drag_ms")))
+                if (power.has("tip_px")) append(" • ปลายไม้ขยับ %.1f px".format(power.getDouble("tip_px")))
                 append("\nลูกขาววิ่ง ${stroke?.opt("travel") ?: "–"} • ความเร็วลูกเป้าหลังชน ${hit?.opt("post_speed") ?: "–"}")
                 append("\nจุดชน ${hit?.opt("point") ?: "–"} • คลาดเคลื่อน ${power.opt("touch_error") ?: "–"}")
             }

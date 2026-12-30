@@ -42,3 +42,34 @@ In part 3 the cue reached the striped blue ball at 8.834 s. Its subsequent centr
 Two additional sessions from 0.14.11 contained seven original 1024 × 576 recordings and 400 frames. All seven MP4/trace pairs passed hash and frame timestamp checks. Their five tracked events linked to three observation batches. None of these decisions or events contained a WP power command. The monitor shown in the images was the observation monitor. The five separate simulator batches were excluded.
 
 Using the same decoded frames, session ordering, presentation times and a 1024 × 576 test display, both revisions produced the same eligible paths for 25%, 50%, 75%, 100% and 43% on 207 of 400 frames. In the most recent segment the bar and table passed the gate on 75 of 80 frames. The idle controller generated zero commands without a button tap. This test exercises reading and planning only. It cannot measure Android gesture success or repeated shot variance.
+
+## Release review in 0.14.14
+
+One session on 0.14.13 contained 12 screen segments (1,715 frames at 1024 × 576) and 11 observation batches. All 23 pairs passed hash verification. Screen timestamps matched the MP4 frames. All 12 observations linked to screen decisions, including nine distinct W commands. Three events without a command were excluded from power statistics.
+
+### Measurements logged on the device
+
+The target was 50% on a 1280 × 720 display in the ≤100 ms frame interval group. The controller used the same start (51, 244), vertical direction, 600 ms drag and 300 ms hold. These times describe the plan. Completion callbacks arrived 935–968 ms after dispatch.
+
+| Phase | Command in display pixels | Attempts | Verified bar readings | Mean bar | Sample SD in percentage points |
+|---|---:|---:|---:|---:|---:|
+| Before correction | 164 | 7 | 5 | 51.60% | 0.083 |
+| Fixed correction | 159 | 2 | 1 | 49.96% | unavailable |
+
+The app recorded three unreadable attempts. They remain excluded. The two pre-correction misses had four hold readings each but lost the cue at release. The other miss lost cue identity in the last hold frame. The single verified reading after correction does not establish lower variance. No other target, cue or display can be calibrated from this session.
+
+The reference band described above was visible at rest at y = 192.5. Its final held centre was at 324.5 in all seven initial attempts and 320.5 in both corrected attempts. The corresponding 132 and 128 capture pixels map to 165 and 160 display pixels. In early frames the shaft had started moving before the rails brightened. Resetting the origin then understated some displacements by up to 8.26 display pixels. The reader now preserves the idle reference and checks the entire range of tip positions and colour readings in the contiguous hold. The colour reading and the displacement remain separate signals.
+
+### Offline check on the same session
+
+Both revisions decoded the same MP4s in order with the original timestamps and a continuous tracker. The guide is visible in the encoded video. A bright cyan stroke crossing the ivory disk sometimes split the foreground. On glossy blue cloth, neutral pixels on opposite sides can support a narrow gap. The disk still needs visible white rim and ivory support. The pale ball-in-hand halo alone cannot supply that evidence.
+
+| Replay metric | 0.14.13 | 0.14.14 |
+|---|---:|---:|
+| Frames with a cue identity | 1,469 | 1,531 |
+| W releases linked to a stroke | 4/9 | 9/9 |
+| Complete shots eligible for endpoint scoring | 0 | 0 |
+
+We checked all 62 added cue positions against the underlying frame crops. No prior cue frame was lost. A release matched when the recorded start of a stroke fell within 130 ms of the final visible held tip for that command. This comparison tests the vision and tracking code on the development session. Encoding changes colour values, and live tracking also filters recent guide strokes. The offline counts do not replace device measurements or represent a new set of Android gestures.
+
+One visible contact with the green six had a replay surface estimate of (0.6772, 0.0708) in cloth coordinates. The six moved about 9 px left and 3 px up over the next two post-contact frames 82 ms apart. This agrees with the local replay speed of 0.297 table heights/s on a 389 px cloth. Unresolved identities elsewhere prevent whole-shot scoring. No replay, inferred endpoint or simulated frame was promoted to a physics training label.
