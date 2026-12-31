@@ -207,6 +207,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     }
 
     init {
+        require(model.practice==null || settings.learning && settings.untimed)
         require(layout==null || settings.learning && settings.untimed && layout.matches(d))
         require(!d.packed && (if (railOnly) bodies.size==1 else bodies.size in 2..16) && bodies.count { it.id==0 }==1)
         val routes=if (railOnly) listOf(requireNotNull(layout).railRoute(d)).filter(::allowed)
@@ -343,7 +344,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             val r=PoolShotPlanner.routes(balls,d.pockets,settings.group,obstacles).firstOrNull() ?: break
             val shot=Shot(r.angle,c.percent*.01)
             simulations++
-            val next=PoolPhysics.play(balls,shot,model.k,holes=d.pockets,previewSpeed=speed(c.percent),expert=expert,recordPath=false)
+            val next=PoolPhysics.play(balls,shot,model.k,holes=d.pockets,previewSpeed=speed(c.percent),expert=expert,recordPath=false,practice=model.practice)
             if (!PoolUncertainty.safe(next,r,settings.group,obstacles,black) || !PoolUncertainty.pot(next,r)) break
             depth++
             trace=next
@@ -441,7 +442,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         if (map.toSet().size!=bodies.size) return null
         val focus=planned ?: run {
             val speed=speed(c.percent)
-            val trace=PoolPhysics.play(bodies,c.shot(),model.k,holes=d.pockets,previewSpeed=speed,expert=expert)
+            val trace=PoolPhysics.play(bodies,c.shot(),model.k,holes=d.pockets,previewSpeed=speed,expert=expert,practice=model.practice)
             PoolFocus.fromTrace(bodies,trace,c.percent,speed!=null,d.pockets).copy(basis="AUTO").also { planned=it }
         }
         val board=focus.board ?: return null

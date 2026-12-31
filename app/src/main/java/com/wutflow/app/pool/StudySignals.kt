@@ -21,7 +21,9 @@ internal object StudySignals {
             if (power>=.1) put("LAUNCH",power,data.optDouble("speed_h_s"))
             // CueMotion.drag requires a continuous pre-contact straight
             // segment, at least 5 distinct samples and a 300 ms baseline.
-            if (data.has("speed_h_s")) put("DRAG",power,stroke.optDouble("drag"))
+            val drag=stroke.optDouble("drag")
+            if (data.has("speed_h_s") && (drag>=.25 || drag in .05.. .15 && data.getDouble("speed_h_s")<=.8))
+                put("DRAG",power,drag)
             val locked=before.optJSONArray("baseline_stop")
             val actual=data.optJSONArray("actual_stop")
             if (locked!=null && actual!=null && abs(data.optDouble("power_delta_pp"))<=2 &&

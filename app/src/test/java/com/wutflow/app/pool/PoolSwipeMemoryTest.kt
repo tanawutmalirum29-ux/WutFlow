@@ -57,6 +57,159 @@ class PoolSwipeMemoryTest {
         assertTrue((start(blocked).from-drag.from).length()>20)
     }
 
+    @Test fun practiceMayCrossOrEndOnABallButNeverStartOnIt() {
+        val d=at(250.0)
+        val start=GuideInk.pixel(d.table,V(.80,.25))
+        val ball=GuideInk.pixel(d.table,d.balls.last().center)
+        val end=GuideInk.pixel(d.table,V(1.20,.25))
+        val pixels=Pixels(screen.w,screen.h,IntArray(screen.w*screen.h) { 0x137f8a })
+        pixels.rgb[ball.y.toInt()*screen.w+ball.x.toInt()]=0xffffff
+        val patch=AimPatch(pixels,PoolVision.Cloth()::matches)
+        assertTrue(PoolAutoAim.clearTurn(d,LabDrag(start,end),patch))
+        assertTrue(PoolAutoAim.clearTurn(d,LabDrag(start,ball),patch))
+        assertFalse(PoolAutoAim.clearTurn(d,LabDrag(ball,end),patch))
+        assertFalse(PoolAutoAim.clearTurn(d,LabDrag(start,end),patch,practice=false))
+    }
+
+    @Test fun practiceRotationsRequireEmptyClothEvenWhenADiskWasMissed() {
+        val d=at(264.0)
+        val framePixels=Pixels(screen.w,screen.h,IntArray(screen.w*screen.h) { 0x137f8a })
+        val patch=AimPatch(framePixels,PoolVision.Cloth()::matches)
+        fun plan(board:Detection):AimStep {
+            val aim=PoolAutoAim()
+            assertEquals(AimStep.Wait,aim.read(board,270.0,1,patch=patch))
+            return aim.read(board,270.0,1,patch=patch)
+        }
+        val first=(plan(d) as AimStep.Turn).path
+        val point=d.table.point(first.from.x,first.from.y)
+        // Even a small, uncertain outline next to the proposed start is reserved.
+        val near=d.copy(balls=d.balls+Reading(null,point+V(.025,.0),.02,.35,remembered=true))
+        assertFalse(PoolAutoAim.clearTurn(near,first,patch))
+        assertNotEquals(first.from,(plan(near) as AimStep.Turn).path.from)
+        // A bright disk on the cloth, absent from the tracked balls.
+        val x=first.from.x.toInt()
+        val y=first.from.y.toInt()
+        for (row in y-9..y+9) framePixels.rgb.fill(0xffffff,row*screen.w+x-9,row*screen.w+x+10)
+        assertFalse(PoolAutoAim.clearTurn(d,first,patch))
+        val second=(plan(d) as AimStep.Turn).path
+        assertTrue(PoolAutoAim.clearTurn(d,second,patch))
+        assertNotEquals(first.from,second.from)
+        framePixels.rgb.fill(0xffffff)
+        assertEquals(AimStep.Abort,plan(d))
+    }
+
+    @Test fun heldPracticeSwipeChangesRadiusCrossesZeroAndTapersAtTheGoal() {
+        val cue=frame.balls.first().center
+        var part=requireNotNull(PracticeSweep.make(at(330.0),cue,60.0,330.0,24.0,.0,.31))
+        val turns=mutableListOf<Double>()
+        val radii=mutableListOf<Double>()
+        var angle=330.0
+        while (true) {
+            val points=part.points.map { frame.table.point(it.x,it.y)-cue }
+            val angleMoved=points.zipWithNext().sumOf { (a,b) -> PoolAutoAim.error(b.degrees(),a.degrees()) }
+            assertEquals(part.turn,angleMoved,1e-6)
+            assertTrue(points.zipWithNext().all { (a,b) -> PoolAutoAim.error(b.degrees(),a.degrees())>0 })
+            radii+=points.map { it.length() }
+            turns+=part.turn
+            angle=(angle+part.turn*.5)%360
+            val next=part.follow(at(angle)) ?: break
+            assertEquals(part.points.last(),next.points.first())
+            assertEquals(part.index+1,next.index)
+            part=next
+        }
+        assertTrue(radii.max()-radii.min()>.15)
+        assertTrue(turns.max()>=50 && turns.last()<3 && turns.size in 3..12)
+        assertEquals(60.0,angle,PoolAutoAim.TOLERANCE)
+    }
+
+    @Test fun heldSwipeNeedsFreshMovementOnTheOriginalBoard() {
+        val d=at(320.0)
+        val first=requireNotNull(PracticeSweep.make(d,d.balls.first().center,250.0,320.0,-24.0,.0,.31))
+        assertNotNull(first.follow(at(300.0)))
+        assertNull(first.follow(d))
+        assertNull(first.follow(at(249.0)))
+        assertNull(first.follow(at(300.0).copy(ui=Indicators())))
+        assertNull(first.follow(at(300.0).copy(balls=d.balls.dropLast(1))))
+        assertNull(first.follow(at(300.0).copy(table=Bounds(115,136,895,526))))
+        assertNull(first.follow(at(300.0).copy(balls=listOf(d.balls.first().copy(center=V(.9,.84)),d.balls.last()))))
+    }
+
+    @Test fun fitLearnsOncePerPressAndReusesOnlyConfirmedSensitivityAfterRestart() {
+        fun align(p:PoolSwipeMemory):Pair<Int,Int> {
+            var angle=253.38
+            var tick=0L
+            var parts=0
+            val aim=PoolAutoAim(p)
+            repeat(36) {
+                tick+=100
+                when (val step=aim.read(at(angle),270.0,1,delivered=true,at=tick)) {
+                    is AimStep.Turn -> {
+                        var arc=requireNotNull(step.path.sweep)
+                        while (true) {
+                            parts++
+                            tick+=150
+                            angle+=arc.turn*1.5
+                            val next=arc.follow(at(angle)) ?: break
+                            aim.continued(next)
+                            arc=next
+                        }
+                    }
+                    AimStep.Locked -> {
+                        assertEquals(270.0,angle,PoolAutoAim.TOLERANCE)
+                        return aim.moves to parts
+                    }
+                    AimStep.Abort -> fail("aborted at $angle")
+                    AimStep.Wait -> Unit
+                }
+            }
+            error("no lock")
+        }
+        repeat(3) { assertEquals(2,align(PoolSwipeMemory(state,screen,390,fit=true)).first) }
+        val saved=state.toString()
+        val reopened=JSONObject(saved)
+        val frozen=PoolSwipeMemory(reopened,screen,390,fit=false)
+        assertEquals(1 to 1,align(frozen))
+        assertEquals(saved,reopened.toString())
+        assertFalse(frozen.dirty)
+        assertNull(PoolSwipeMemory(reopened,screen,290,fit=true).gain())
+    }
+
+    @Test fun trainingPrefersFewerTouchesThenLowerLatencyWithinEachRange() {
+        val p=PoolSwipeMemory(state,screen,390,fit=true)
+        repeat(3) {
+            for (lane in 1..3) assertTrue(p.record(lane,20.0,10.0,0,gap=10.0,
+                remaining=if (lane==1) 1.5 else .05,elapsed=100L*lane))
+        }
+        assertTrue(p.rank(2,10.0)>p.rank(1,10.0))
+        assertTrue(p.rank(2,10.0)>p.rank(3,10.0))
+        assertEquals(.0,p.rank(2,100.0),.0)
+        assertTrue(p.precise(.50))
+        p.record(2,20.0,22.0,0,elapsed=310)
+        assertFalse(p.precise(.50))
+    }
+
+    @Test fun wholeClipCountsDoNotDependOnRetainedSegmentsOrPrealignedShots() {
+        val report=PracticeAimReport()
+        report.lock(50,.01)
+        assertNull(report.json())
+        repeat(40) { n ->
+            val t=100L+n*500
+            report.down(t)
+            if (n<12) report.down(t+80)
+            report.parts+=4
+            report.lock(t+260,.12)
+            report.lock(t+290,.12)
+        }
+        report.down(22000)
+        val out=requireNotNull(report.json())
+        assertEquals(53,out.getInt("drags"))
+        assertEquals(52,out.getInt("locked_drags"))
+        assertEquals(40,out.getInt("locks"))
+        assertEquals(28,out.getInt("one_drag"))
+        assertEquals(0,out.getJSONObject("first").getInt("one_drag"))
+        assertEquals(10,out.getJSONObject("recent").getInt("one_drag"))
+    }
+
     @Test fun measuredSwipesReduceTurnsAndKeepTheSameOpticalLock() {
         fun align(p:PoolSwipeMemory):Int {
             var angle=253.38

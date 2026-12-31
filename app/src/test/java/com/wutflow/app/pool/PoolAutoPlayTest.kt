@@ -674,6 +674,19 @@ class PoolAutoPlayTest {
         assertTrue((0..59).firstNotNullOfOrNull { step(d,engine=auto) } is LabAction.Shoot)
     }
 
+    @Test fun practiceRevokesUnclaimedRotationWhenABallAppearsAtTouchDown() {
+        val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
+        val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=250.0,cueAngle=250.0))
+        val rotate=(0..59).firstNotNullOfOrNull { step(d,engine=auto) } as LabAction.Rotate
+        val from=rotate.path.from
+        val disk=Reading(null,d.table.point(from.x,from.y),.03,.35)
+        assertNull(step(d.copy(balls=d.balls+disk),engine=auto))
+        assertFalse(auto.claim(rotate,time))
+        assertTrue(auto.running)
+        assertEquals("WAIT",auto.stageName)
+        assertTrue(saved.isEmpty())
+    }
+
     @Test fun practiceMotionOnDifferentTableRemainsTerminal() {
         val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
         val offAim=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=250.0,cueAngle=250.0))

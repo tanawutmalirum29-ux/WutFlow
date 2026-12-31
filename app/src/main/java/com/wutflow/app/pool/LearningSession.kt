@@ -10,7 +10,8 @@ internal data class StudyRun(
     val id:String, val group:String, val role:StudyRole, val original:Model,
     val candidate:StudyModel?, val duration:Long, val active:Long=0, val paused:Long=0,
     val trials:Int=0, val usable:Int=0, val board:String=studyId(), val quotaMb:Int=512,
-    val controller:Model=original,val rackBlocked:Boolean=false,val drill:StudyDrill=StudyDrill.GAME
+    val controller:Model=original,val rackBlocked:Boolean=false,val drill:StudyDrill=StudyDrill.GAME,
+    val editor:Boolean=drill!=StudyDrill.GAME,val cap:Int=60
 )
 internal interface StudyJournal {
     fun prepare(id:String,board:String,at:Long,hypothesis:JSONObject)
@@ -18,12 +19,36 @@ internal interface StudyJournal {
     fun finish(id:String,at:Long,result:EvidenceResult):EvidenceResult
     fun checkpoint(board:String,elapsed:Long,state:String,reason:String)
     fun telemetry(values:JSONObject) {}
-    fun batch() {}
+    val loop:PracticeLoop? get()=null
 }
 
 /** One fresh capture grant. Resuming creates a new controller and fresh
  * track keys. No gesture or pre-pause coordinate is deserialised. */
 internal class LearningSession(val run:StudyRun,private val journal:StudyJournal,private val clock:()->Long) {
+    val loop get()=journal.loop?.takeIf { run.role==StudyRole.TRAIN }
+    val controller get()=loop?.shooter(run.editor)?.model ?: run.controller
+    val opponent get()=loop?.opponent(run.editor)?.model ?: run.candidate?.model
+    val arranging get()=run.role==StudyRole.TRAIN && run.editor &&
+        (run.drill!=StudyDrill.GAME || loop?.paired==true)
+    fun nextLayout(spin:Boolean,skipped:Int):StudyLayout {
+        check(arranging)
+        val pending=loop?.first?.getJSONObject("layout")
+        if (pending!=null) return StudyLayout.read(pending)
+        val mode=if (run.drill==StudyDrill.GAME) StudyDrill.AUTO else run.drill
+        val goal=StudyLayout.choose(mode,(loop?.lessons ?: trials)+skipped,spin,curriculum)
+        return if (loop?.paired==true) goal.copy(tolerance=StudyLayout.TOLERANCE/2) else goal
+    }
+    fun swipeProfile(screen:LabScreen,height:Int)=loop?.let {
+        PoolSwipeMemory(it.touch,screen,height,fit=it.part(run.editor)==PracticePart.FIT)
+    }
+    fun comparable(d:Detection)=loop?.first?.let {
+        PracticeLoop.comparable(it.getJSONObject("placement"),PracticeLoop.placement(d,run.cap))
+    } ?: true
+    private var recording:PracticeClip?=null
+    fun recordingStarted(session:String,at:Long) {
+        loop?.let { recording=PracticeClip(session,run,at,it) }
+    }
+    fun recordingReport()=recording?.finish(requireNotNull(loop),elapsed(),curriculum)
     var curriculum:JSONObject?=null
     var layout:StudyLayout?=null
     private var board=run.board
@@ -128,11 +153,11 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
         val info=JSONObject().put("command_id",id).put("kind",kind).put("capture_ms",action.time)
             .put("screen",JSONArray(listOf(action.screen.sw,action.screen.sh)))
             .put("resolution",JSONArray(listOf(action.screen.w,action.screen.h)))
-        if (run.drill!=StudyDrill.GAME) {
+        if (arranging) {
             check(run.role==StudyRole.TRAIN && action !is LabAction.Rack)
             val goal=requireNotNull(layout)
             info.put("layout",goal.json())
-            if (action is LabAction.Shoot) check(goal.matches(action.plan.frame) && choice!=null &&
+            if (action is LabAction.Shoot) check(goal.matches(action.plan.frame) && comparable(action.plan.frame) && choice!=null &&
                 goal.accepts(choice.route) && (choice.spin-goal.spin).length()<=.10)
         } else check(action !is LabAction.Edit)
         if (d!=null) info.put("observations",PoolData.detection(d,action.screen.w,action.screen.h))
@@ -141,6 +166,7 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
             }))
         when (action) {
             is LabAction.Rotate -> info.put("from",action.path.from.vector()).put("to",action.path.to.vector())
+                .put("pivot_px",action.path.sweep?.pivot?.vector()).put("goal_deg",action.path.sweep?.goal)
             is LabAction.Spin -> info.put("from",action.path.from.vector()).put("to",action.path.to.vector())
             is LabAction.Edit -> info.put("operation",action.kind.name).put("page",action.tools.page)
                 .put("from",action.path.from.vector()).put("to",action.path.to.vector())
@@ -160,7 +186,7 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
                     .put("spin_target",(choice?.spin ?: V.ZERO).vector())
                     .put("spin_basis",if (frame.ui.spin==null) "DEFAULT_CENTER" else "OBSERVED")
                     .put("prediction",forecast.json())
-                    .put("model",run.controller.json()).put("cue_stop",cue.xy()).put("candidate_id",run.candidate?.id)
+                    .put("model",controller.json()).put("cue_stop",cue.xy()).put("candidate_id",run.candidate?.id)
                     .put("experimental_bend",run.candidate?.history?.opt("experimental_bend"))
                     .put("candidate_stop",shadow?.takeIf { it.stopped && 0 !in it.potted }?.end?.singleOrNull { it.id==0 }?.p?.xy())
                     .put("candidate_scratch",shadow?.potted?.contains(0)).put("unsafe",unsafe)
@@ -170,6 +196,16 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
                     .put("baseline_prediction",baseline?.takeIf { it!==forecast }?.json())
                     .put("baseline_stop",baseline?.takeIf { it.stopped && 0 !in it.potted }?.end?.singleOrNull { it.id==0 }?.p?.xy())
                     .put("height_px",frame.table.h)
+                loop?.let { state ->
+                    if (choice!=null) {
+                        val shooter=state.shooter(run.editor)
+                        info.put("partition",state.part(run.editor).name).put("shooter",shooter.id)
+                            .put("trial",state.candidate?.id).put("candidate_id",state.opponent(run.editor)?.id)
+                            .put("weights",shooter.json()).put("opponent",state.opponent(run.editor)?.json())
+                            .put("placement",PracticeLoop.placement(frame,run.cap))
+                            .put("paired_with",state.first?.getString("shot_id"))
+                    }
+                }
                 track=StudyTrack(action.time,frame,keys,target)
             }
         }
@@ -213,10 +249,16 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
         if (run.role==StudyRole.VALIDATION && run.candidate!=null && stopped==null && !expired())
             motion.curveReplay(pending,judged,run.candidate)
         val result=journal.finish(id,clock(),judged)
+        recording?.shot(pending,result,requireNotNull(loop))
         if (sent) trials++
-        if (run.role==StudyRole.TRAIN && result.usable && result.data.has("error_h")) {
+        if (run.role==StudyRole.TRAIN && pending.optString("partition","FIT")=="FIT" && result.usable && result.data.has("error_h")) {
             curriculum?.let { plan ->
                 val key=StudyPlan.key(lesson,pending.getInt("target_pct"))
+                // Only a new run can add a group. Reopening a paused one
+                // keeps the original group and advances the lesson ages.
+                for (topic in plan.keys()) plan.optJSONObject(topic)?.let { item ->
+                    item.put("since",item.optInt("since")+1)
+                }
                 val row=plan.optJSONObject(key) ?: JSONObject().put("groups",0)
                 val value=result.data.getDouble("error_h")
                 if (!row.optBoolean("current")) row.put("current",true).put("groups",row.optInt("groups")+1)
@@ -229,7 +271,6 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
         frozen=null
         track=null
         journal.checkpoint(board,elapsed(),"RUNNING","")
-        if (run.role==StudyRole.TRAIN && trials>0 && trials%12==0 && stopped==null) journal.batch()
         return result
     }
     fun close(state:String,reason:String) {

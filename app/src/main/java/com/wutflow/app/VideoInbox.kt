@@ -1,6 +1,8 @@
 package com.wutflow.app
 
 import android.content.Context
+import com.wutflow.app.pool.PracticeClip
+import com.wutflow.app.pool.AimDrill
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import org.json.JSONObject
@@ -13,6 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.ConcurrentHashMap
 
 internal data class RecordedClip(val uri:Uri,val bytes:Long,val duration:Long,val trace:String="") {
+    val aimDrill=trace.contains("\"aim_drill\":") && trace.contains("\"game_id\":\"pool\"")
+    val training=trace.contains("\"training\":") && trace.contains("\"game_id\":\"pool\"")
     companion object {
         /** A playable completed MP4 with positive length and duration, never an
          * earlier remembered clip or a pending MediaStore entry. */
@@ -37,6 +41,20 @@ internal data class RecordedClip(val uri:Uri,val bytes:Long,val duration:Long,va
 internal class VideoInbox(private val context:Context) {
     companion object {
         const val CHUNK=8*1048576
+        internal fun trainingKey(trace:String):String {
+            val root=JSONObject(trace)
+            val settings=root.getJSONObject("settings")
+            require(settings.getString("game_id")=="pool" && settings.getString("mode")=="POOL_REPLAY")
+            val events=root.getJSONArray("events")
+            require(events.length()==1 && events.getJSONObject(0).getString("type")=="pool_screen")
+            val data=events.getJSONObject(0).getJSONObject("data")
+            require(data.getString("source")=="screen")
+            if (data.has("aim_drill")) AimDrill.verify(data) else {
+                require(data.getJSONObject("capture_settings").getString("learning_role")=="TRAIN")
+                PracticeClip.verify(data.getString("session_id"),data.getJSONObject("training"))
+            }
+            return trace.toByteArray().sha256()
+        }
         internal fun replayStored(receipt:JSONObject,id:String,sha:String,size:Long,key:String):Boolean {
             check(receipt.getBoolean("accepted") && receipt.getString("id")==id &&
                 receipt.getString("sha256")==sha && receipt.getLong("bytes")==size &&
@@ -87,8 +105,14 @@ internal class VideoInbox(private val context:Context) {
     internal class MissingSession:IOException("missing receipt")
     internal class Rejected(val code:Int):IOException("upload rejected")
     fun submit(clip:RecordedClip,cancel:AtomicBoolean,progress:(Int)->Unit) {
-        upload(clip.bytes,clip.duration,clip.trace,cancel,progress,null) {
+        val key=if (clip.training || clip.aimDrill) trainingKey(clip.trace) else null
+        val receipt=upload(clip.bytes,clip.duration,clip.trace,cancel,progress,key) {
             requireNotNull(context.contentResolver.openInputStream(clip.uri))
+        }
+        if (key!=null) {
+            check(receipt.getString("trace_sha256")==key)
+            forgetReplay(key)
+            progress(100)
         }
     }
 

@@ -322,7 +322,7 @@ internal object PoolPhysics {
     fun play(initial: List<Ball>, shot: Shot, model: Coefficients,
              hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null, white:FirstWhiteContact?=null,
              previewSpeed:Double?=null, firstContactOnly:Boolean=false, expert:PoolExpertModel?=null,
-             recordPath:Boolean=true): Trace {
+             recordPath:Boolean=true, practice:PracticeTune?=null): Trace {
         require(previewSpeed==null || launch==null && previewSpeed>0 && previewSpeed<=10)
         require(initial.size in 1..16 && initial.map { it.id }.distinct().size == initial.size)
         require(initial.all { it.id in 0..15 && it.p.x in 0.0..2.0 && it.p.y in 0.0..1.0 && it.radius in .014..0.04 })
@@ -330,6 +330,7 @@ internal object PoolPhysics {
         require(hz in 240..1200 && holes.size == 6)
         val mouths=PoolMouths.read(holes)?.takeIf { it.recessed }
         val screenRoll=mouths!=null && launch?.drag==null
+        val rollingLoss=ROLL_DRAG*(practice?.friction ?: 1.0)
         val bodies = initial.map { Body(it) }
         // Lab-only, held-out measurements. Match the expert's rolling
         // regime, never substitute a rolling fit for launch or slide.
@@ -354,7 +355,7 @@ internal object PoolPhysics {
             // integrating it. Blend back into the 1.10 anchor monotonically.
             val rolling=min(measured*2/5,max(.0,1.10-measured)*.8)
             measured+rolling*ramp((measured-.50)/.22)+missed*ramp((measured-1.1)/.2)
-        } else measured ?: (shot.power * model.speed)
+        } else measured ?: practice?.launch(shot.power,model.speed) ?: (shot.power * model.speed)
         val axis=V.direction(shot.angle)
         // The early bank fit already includes launch slip. Fade in the
         // correction only where there is room to roll before a cushion.
@@ -411,7 +412,7 @@ internal object PoolPhysics {
         // The existing slip integrator then consumes draw/follow over
         // distance, including across the first hit. Do not add it again.
         val vertical=screenRoll && shot.spin.y!=0.0
-        if (vertical) cue.rolling=axis*(2.5*shot.spin.y*speedAtRelease)
+        if (vertical) cue.rolling=axis*(2.5*shot.spin.y*speedAtRelease*(practice?.follow ?: 1.0))
         cue.spin = shot.spin
         val rate = max(hz, ceil(max(model.speed,speedAtRelease) * 2 / initial.minOf { it.radius }).toInt())
         val dt = 1.0 / rate
@@ -456,8 +457,8 @@ internal object PoolPhysics {
                     // Once rolling is synchronized there is no slip or
                     // swerve. Integrate the same trapezoid without solving
                     // a zero-length friction vector on every solver tick.
-                    val next=if (speed<=dt*ROLL_DRAG) V.ZERO else v.unit(speed)*(speed-dt*ROLL_DRAG)
-                    b.p+=(v+next)*(.5*min(dt,speed/ROLL_DRAG))
+                    val next=if (speed<=dt*rollingLoss) V.ZERO else v.unit(speed)*(speed-dt*rollingLoss)
+                    b.p+=(v+next)*(.5*min(dt,speed/rollingLoss))
                     b.v=next
                     b.rolling=next
                 } else if (screenRoll) {
@@ -481,7 +482,7 @@ internal object PoolPhysics {
                     val slideSpeed=sliding.length()
                     val loss=if (remaining>0 && b in dragFits)
                         requireNotNull(expert).predict(ExpertKind.DRAG,b.start.id,slideSpeed,0.0,model.cushion)
-                        else ROLL_DRAG
+                        else rollingLoss
                     val rollTime=min(remaining,slideSpeed/loss)
                     val next=sliding.unit(slideSpeed)*max(0.0,slideSpeed-remaining*loss)
                     b.p+=(v+sliding)*(.5*slide)+(sliding+next)*(.5*rollTime)

@@ -13,11 +13,12 @@ internal fun JSONArray.objects()=(0 until length()).map { getJSONObject(it) }
 
 internal object StudyPlan {
     fun key(lesson:String,pct:Int)="$lesson/${pct/20}"
-    fun build(rows:List<JSONObject>):JSONObject {
+    fun build(rows:List<JSONObject>,currentGroup:String?=null):JSONObject {
         val plan=JSONObject()
-        val train=rows.filter { it.optString("role")=="TRAIN" && it.has("error_h") }
+        val train=rows.filter { it.optString("role")=="TRAIN" && it.optString("partition","FIT")=="FIT" && it.has("error_h") }
         for ((k,items) in train.groupBy { key(it.getString("lesson"),it.getInt("target_pct")) }) {
             plan.put(k,JSONObject().put("groups",items.map { it.getString("group") }.distinct().size)
+                .put("current",items.any { it.getString("group")==currentGroup })
                 .put("error",items.takeLast(8).map { it.getDouble("error_h") }.average())
                 .put("since",train.lastIndex-train.lastIndexOf(items.last())))
         }
@@ -59,7 +60,7 @@ internal object LearningBatch {
         .put("bootstrap_groups",2000).put("seed",1701).put("independent_unit","group")
 
     fun fit(rows:List<JSONObject>,source:Model):Double? {
-        require(rows.all { it.getString("role")=="TRAIN" })
+        require(rows.all { it.getString("role")=="TRAIN" && it.optString("partition","FIT")=="FIT" })
         val valid=rows.filter { it.optDouble("speed_h_s") in .03..10.0 && it.optDouble("measured_pct") in 10.0..100.0 }
         val groups=valid.groupBy { it.getString("group") }
         if (valid.size<MIN_SHOTS || groups.size<MIN_GROUPS ||

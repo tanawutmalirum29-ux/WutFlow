@@ -7,6 +7,7 @@ import org.json.JSONObject
 internal data class StudyCard(val model:StudyModel,val pinned:Boolean,val validation:JSONObject?,val test:JSONObject?,
     val selected:Boolean,val best:Boolean,val latest:Boolean,val protected:Boolean)
 internal class StudyShelf(private val db:SQLiteDatabase) {
+    fun practice(original:Model)=PracticeArchive(db,original)
     fun get(id:String):StudyModel?=db.rawQuery("SELECT snapshot,digest FROM sl_model WHERE id=? AND hidden=0",arrayOf(id)).use {
         if (!it.moveToFirst()) return null
         val raw=it.getString(0)
@@ -71,6 +72,7 @@ internal class StudyShelf(private val db:SQLiteDatabase) {
     fun trainCases(original:Model)=db.jsonRows("""SELECT a.summary FROM sl_action a JOIN sl_run r ON a.run=r.id
         WHERE r.role='TRAIN' AND r.source=? AND a.kind='SHOT' AND a.usable=1 AND a.fingerprint IS NOT NULL AND a.summary IS NOT NULL
         ORDER BY a.rowid DESC LIMIT 2048""",original.json().toString().studyHash()).reversed()
+        .filter { it.optString("partition","FIT")=="FIT" }
 
     fun latestExperiment(original:Model):JSONObject?=db.rawQuery(
         "SELECT results,digest FROM sl_experiment WHERE source=? ORDER BY seq DESC LIMIT 1",
@@ -126,11 +128,10 @@ internal class StudyShelf(private val db:SQLiteDatabase) {
 
     // The exact TRAIN set is rebuilt from committed rows, so a crash cannot
     // double-apply an update. A repeated batch is a checkpoint, not a model.
-    fun train(original:Model,parentId:String?=null,activeRun:String?=null):StudyModel?=db.studyTransaction {
-        if (activeRun==null) idle()
-        else require(db.scalar("SELECT role FROM sl_run WHERE id=? AND state='RUNNING'",activeRun)=="TRAIN")
+    fun train(original:Model,parentId:String?=null):StudyModel?=db.studyTransaction {
+        idle()
         val train=trainCases(original)
-        val experiments=if (activeRun==null) benchmark(original,train) else null
+        val experiments=benchmark(original,train)
         val source=parentId?.let { requireNotNull(get(it)).also { m -> require(m.original==original) }.model } ?: original
         val parent=parentId ?: "original-"+original.json().toString().studyHash()
         val prior=mutableSetOf<String>()
@@ -146,15 +147,8 @@ internal class StudyShelf(private val db:SQLiteDatabase) {
             it.has("speed_h_s") && it.optDouble("measured_pct")>=10 && it.getString("fingerprint") !in prior
         }.takeLast(512)
         val batch=rows.map { it.getString("fingerprint") }.sorted().joinToString("/").studyHash()
-        if (activeRun==null && pointer("batch-$parent")==batch) return@studyTransaction null
+        if (pointer("batch-$parent")==batch) return@studyTransaction null
         val speed=LearningBatch.fit(rows,source) ?: return@studyTransaction null
-        if (activeRun!=null) {
-            // Retain a draft without running the heavier development
-            // comparison or changing the model mid-session.
-            point("draft-$activeRun",JSONObject().put("batch",batch).put("parent",parent)
-                .put("speed",speed).put("shots",rows.size).toString())
-            return@studyTransaction null
-        }
         val n=db.scalar("SELECT coalesce(max(seq),0)+1 FROM sl_model")!!.toInt()
         val trained=source.copy(k=source.k.copy(speed=speed))
         val history=JSONObject().put("created",System.currentTimeMillis()).put("batch",batch)

@@ -157,7 +157,8 @@ class FloatingOverlayService : Service() {
         scrollPage=null
     }
     private val videoGate=RecordingOfferGate<HarvestRequest,RecordedClip>()
-    private var videoOffer:RecordedClip?=null
+    private val videoChoice=RecordingChoice<RecordedClip>()
+    private val videoOffer get()=videoChoice.clip
     private var videoCancel:java.util.concurrent.atomic.AtomicBoolean?=null
     private var videoProgress:TextView?=null
     private var videoPercent=0
@@ -166,7 +167,7 @@ class FloatingOverlayService : Service() {
     private val videoWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
     private fun offerVideo(clip:RecordedClip?) {
         if(clip==null || stopping || debugMode || harvest!=null)return
-        videoOffer=clip;videoPercent=0;videoError=false;videoQuotaFull=false;expanded=true
+        videoChoice.offer(clip);videoPercent=0;videoError=false;videoQuotaFull=false;expanded=true
     }
     private fun sendVideo(clip:RecordedClip) {
         if(videoCancel!=null || clip!==videoOffer)return
@@ -179,8 +180,9 @@ class FloatingOverlayService : Service() {
             handler.post {
                 if(stopping||videoCancel!==cancel)return@post
                 videoCancel=null
-                if(transfer.isSuccess){videoOffer=null;result=tr("ส่งคลิปเข้าคิวคลังส่วนตัวแล้ว","Video queued for private review")}
-                else if(cancel.get()){videoOffer=null;result=tr("หยุดส่ง • คลิปยังอยู่ใน WutFlow","Upload stopped • clip retained")}
+                videoChoice.finished(transfer.isFailure && !cancel.get())
+                if(transfer.isSuccess){result=tr("ส่งคลิปเข้าคิวคลังส่วนตัวแล้ว","Video queued for private review")}
+                else if(cancel.get()){result=tr("หยุดส่ง • คลิปยังอยู่ใน WutFlow","Upload stopped • clip retained")}
                 else {videoError=true;videoQuotaFull=(transfer.exceptionOrNull() as? VideoInbox.Rejected)?.code==429}
                 if(videoOffer==null) result?.let { if(pool)wp?.uploadStatus(it) else if(gardens)wg?.uploadStatus(it) }
                 showOverlay()
@@ -197,12 +199,16 @@ class FloatingOverlayService : Service() {
         content.note(tr("บันทึกวิดีโอสำเร็จแล้ว","Video saved"),true)
         content.note(tr("ระยะเวลา ","Duration ")+plantingTime(clip.duration)+" • "+"%.1f".format(clip.bytes/1048576.0)+" MB")
         content.note(tr("ส่งคลิปนี้พร้อมการตั้งค่าและบันทึกการตรวจ/คำสั่ง AI ไปคลัง Cloudflare R2 ส่วนตัวหรือไม่? ไม่มีการส่งเอง","Send this clip, settings and AI decision log to the private Cloudflare R2 library? Nothing is sent automatically."))
+        if (clip.aimDrill) content.note(tr("รวมเป้าฝึก แนวลาก เวลาและผลการหันคิว • ไม่ส่งก็ฝึกต่อในเครื่องได้",
+            "Includes targets, swipe paths, timing and aim results. Practice can continue locally."))
+        if (clip.training) content.note(tr("รวมผลฝึก WP น้ำหนักรุ่น และจุดฝึกต่อของรอบนี้ • ไม่ส่งก็ฝึกต่อในเครื่องได้",
+            "Includes WP results, weights and a training checkpoint. Local practice continues if you decline."))
         content.line(ui.note(videoStatus()).also{videoProgress=it})
         if(videoCancel!=null) {
             content.line(button(tr("หยุดส่ง","Cancel upload"),muted){videoCancel?.set(true)})
         }else{
-            content.line(button(tr("ส่งคลิปนี้","Send this clip"),OverlayPanelViews.ACCENT){sendVideo(clip)})
-            content.line(button(tr("ไม่ส่ง","Don't send"),muted){videoOffer=null;showOverlay()})
+            content.line(button(tr("ส่งคลิปนี้","Send this clip"),OverlayPanelViews.ACCENT){videoChoice.choose(clip,true,::sendVideo)})
+            content.line(button(tr("ไม่ส่ง","Don't send"),muted){videoChoice.choose(clip,false,::sendVideo);showOverlay()})
         }
     }
     private var params: WindowManager.LayoutParams? = null
@@ -875,7 +881,7 @@ class FloatingOverlayService : Service() {
             autoSell=mode==HarvestMode.SELLING || mode==HarvestMode.PLANTING && preferences.getBoolean("roadside_with_planting",false)).apply {
             if(mode==HarvestMode.SCAN)scanJournalToken=ScanLayoutJournal.begin() else progress=if(mode==HarvestMode.SELLING)tr("หาร้านริมทาง","Find shop")else if(mode==HarvestMode.LAYOUT_AUDIT)tr("เตรียมสำรวจผัง","Preparing audit")else tr("หาแปลง","Find bed")
         }
-        videoOffer=null
+        videoChoice.offer(null)
         videoGate.start(harvest,harvest?.record==true)
         expanded = false
         openOwn(CaptureConsentActivity::class.java, live = true)

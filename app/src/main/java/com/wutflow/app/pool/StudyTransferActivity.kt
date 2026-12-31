@@ -53,9 +53,8 @@ class StudyTransferActivity:Activity() {
                 val m=runCatching(job).getOrElse { "ทำรายการไม่ได้ • ตรวจสิทธิ์ ไฟล์ รุ่นแอป และเครือข่าย" }
                 val list=StudyCloud.list(store.writableDatabase)
                 val files=File(filesDir,"wp-lab").listFiles()?.filter { it.extension=="zip" }?.sortedByDescending { it.lastModified() }.orEmpty()
-                val auto=StudyCloud.owner?.let { StudyShelf(store.writableDatabase).pointer("auto-$it") }!=null
                 val names=files.map { it to it.nameWithoutExtension.takeLast(36) }
-                val display:()->Unit={ show(m,list,names,auto) }
+                val display:()->Unit={ show(m,list,names) }
                 display
             }
             runOnUiThread {
@@ -86,9 +85,10 @@ class StudyTransferActivity:Activity() {
         } finally { file.delete() }
     }
     @Suppress("DEPRECATION")
-    private fun show(message:String,list:List<StudyUpload>,files:List<Pair<File,String>>,auto:Boolean) {
+    private fun show(message:String,list:List<StudyUpload>,files:List<Pair<File,String>>) {
         row(ui.note("WP • สำรองและส่งตรวจ",true))
         if (message.isNotEmpty()) note(message)
+        note("ข้อมูลฝึกอัตโนมัติส่งกับคลิปหลังหยุดเท่านั้น ไม่ต้องเชื่อมคลังสำเนา")
         action("กลับห้องฝึก") { finish() }
         action("คืนสำเนาจาก ZIP ในเครื่อง") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/zip")
@@ -103,14 +103,9 @@ class StudyTransferActivity:Activity() {
                 refresh { StudyCloud.connect(value); "เชื่อมต่อแล้ว" }
             }
         } else {
-            note("คลังส่วนตัว ${StudyCloud.owner} • การส่งตัวเลข สำรอง และส่งตรวจแยกกัน")
-            action(if (auto) "ถอนสิทธิ์ส่งตัวเลขและยกเลิกค้างส่ง" else "เปิดส่งตัวเลข TRAIN ใหม่หลังหยุด") {
-                confirm(if (auto) "ยกเลิกข้อมูลตัวเลขที่ยังไม่ส่ง" else "ส่งเฉพาะแรง ความเร็ว ค่าคลาด และรหัสนิรนามของข้อมูลใหม่เมื่อหยุดฝึก ไม่มีภาพ") {
-                    refresh { StudyCloud.automatic(store.writableDatabase,!auto); "เปลี่ยนสิทธิ์แล้ว" }
-                }
-            }
+            note("คลังส่วนตัว ${StudyCloud.owner} • เฉพาะสำเนาและงานเดิม")
             action("ตัดการเชื่อมต่อและยกเลิกค้างส่ง") {
-                refresh { StudyCloud.automatic(store.writableDatabase,false);StudyCloud.disconnect(store.writableDatabase);"ตัดการเชื่อมต่อแล้ว" }
+                refresh { StudyCloud.disconnect(store.writableDatabase);"ตัดการเชื่อมต่อแล้ว" }
             }
             val code=input("รหัสสำเนาใน Cloud")
             action("ดาวน์โหลดและตรวจสำเนา") {

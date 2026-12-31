@@ -120,6 +120,8 @@ internal enum class FrameIssue(val label:String) {
 }
 
 internal class FrameAudit {
+    // Same per-frame surface calibration used by the detector. No pixel buffer is retained.
+    var felt:(Int)->Boolean={ false }
     var issue=FrameIssue.OK
     var mask=0
     var candidates=0

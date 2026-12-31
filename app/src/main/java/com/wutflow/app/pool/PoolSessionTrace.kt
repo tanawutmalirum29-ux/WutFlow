@@ -7,8 +7,9 @@ import org.json.JSONObject
 /** GameRecording owns the MP4, exactly as WF. This object owns diagnostics
  * only. Sample times are elapsed offsets into the recording, not encoded
  * frame numbers, since one virtual display alternates its output surface. */
-internal class PoolSessionTrace(private val store:PoolStore,private val settings:JSONObject,private val model:Model?=null) {
-    private val trace=PoolClipTrace()
+internal class PoolSessionTrace(private val store:PoolStore,private val settings:JSONObject,private val model:Model?=null,
+                                private val study:LearningSession?=null,private val drill:AimDrill?=null) {
+    private val trace=PoolClipTrace(study?.loop!=null || drill!=null)
     private var item:JSONObject?=null
     private var start:Long?=null
     private var index=0L
@@ -16,9 +17,11 @@ internal class PoolSessionTrace(private val store:PoolStore,private val settings
     fun started(tick:Long,wall:Long,w:Int,h:Int) {
         if(item!=null)return
         start=tick
+        val id=studyId()
+        study?.recordingStarted(id,tick)
         item=PoolData.base(BuildConfig.VERSION_NAME,model ?: store.model(),"screen",w,h,wall)
             .put("usable",false).put("failed_cases","uncertain")
-            .put("session_id",java.util.UUID.randomUUID().toString()).put("part",0)
+            .put("session_id",id).put("part",0)
             .put("session_ms",0).put("first_frame",0).put("capture_settings",settings)
             .put("video_clock","surface_elapsed")
     }
@@ -42,6 +45,14 @@ internal class PoolSessionTrace(private val store:PoolStore,private val settings
     fun finish(stop:LabStop?=null,play:PoolPlayTrace?=null):String?=item?.let {
         val data=trace.finish(it,stop).put("encode_ms",0).put("lab_control",play?.finish())
             .put("report_sampling","shared surface recording; diagnostics sampled on elapsed clock")
+        drill?.let {
+            data.put("aim_drill",it.report(data.getString("session_id")))
+            AimDrill.verify(data)
+        }
+        study?.recordingReport()?.let { report ->
+            PracticeClip.verify(data.getString("session_id"),report)
+            data.put("training",report)
+        }
         PoolData.replayTrace(listOf(data)).decodeToString()
     }
 }

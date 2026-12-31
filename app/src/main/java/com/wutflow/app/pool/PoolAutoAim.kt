@@ -2,14 +2,34 @@ package com.wutflow.app.pool
 
 import kotlin.math.*
 
-internal data class LabDrag(val from:V,val to:V,val retry:Int=0,val hold:Int=retry) {
+internal data class LabDrag(val from:V,val to:V,val retry:Int=0,val hold:Int=retry,val sweep:PracticeSweep?=null) {
     fun duration(screen:LabScreen):Long {
-        val travel=(screen.project(to)-screen.project(from)).length()
+        val travel=sweep?.points?.zipWithNext()?.sumOf { (a,b) -> (screen.project(b)-screen.project(a)).length() }
+            ?: (screen.project(to)-screen.project(from)).length()
         return when {
             from==to -> 65L
             hold>0 -> 160L+40L*hold
             else -> (90+190*travel/screen.sh).toLong().coerceAtMost(160L)
         }
+    }
+}
+/** A touch-down in the practice editor can pick up a disk. A clear
+ * geometric path is insufficient if a disk was missed by vision. */
+internal class AimPatch(private val pixels:Pixels,private val felt:(Int)->Boolean) {
+    fun clear(from:V,table:Bounds):Boolean {
+        val x=from.x.roundToInt()
+        val y=from.y.roundToInt()
+        val r=max(3,(table.h*.012).roundToInt())
+        if (x-r<0 || y-r<0 || x+r>=pixels.w || y+r>=pixels.h || !felt(pixels[x,y])) return false
+        val step=max(1,r/6)
+        var count=0
+        var other=0
+        for (dy in -r..r step step) for (dx in -r..r step step) {
+            if (dx*dx+dy*dy>r*r) continue
+            count++
+            if (!felt(pixels[x+dx,y+dy])) other++
+        }
+        return other*20<=count
     }
 }
 internal sealed interface AimStep {
@@ -24,6 +44,29 @@ internal sealed interface AimStep {
 internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     companion object {
         const val TOLERANCE=.2
+        fun clearTurn(d:Detection,drag:LabDrag,patch:AimPatch?=null,practice:Boolean=d.positionsOnly):Boolean {
+            val b=d.table
+            if (b.h<=0 || b.w<=0 || d.ui.placing || d.balls.isEmpty()) return false
+            val from=b.point(drag.from.x,drag.from.y)
+            val to=b.point(drag.to.x,drag.to.y)
+            val chord=to-from
+            val square=chord dot chord
+            if (square<=0) return false
+            // Reserve an extra pickup margin at pointer-down, including
+            // unnumbered, uncertain and briefly occluded balls.
+            for (ball in d.balls) {
+                val offset=ball.center-from
+                if (practice) {
+                    // The editor picks a ball only on pointer-down. Crossing
+                    // one later, or lifting over it, does not change the drag.
+                    if (offset.length()<=ball.radius*1.35+2.0/b.h) return false
+                    continue
+                }
+                val fraction=((offset dot chord)/square).coerceIn(.0,1.0)
+                if ((offset-chord*fraction).length()<=2*ball.radius) return false
+            }
+            return patch?.clear(drag.from,b)!=false
+        }
         fun error(target:Double,actual:Double)=Math.IEEEremainder(target-actual,360.0)
         fun resolved(range:Double,height:Int)=height>=260 && range*height*tan(Math.toRadians(TOLERANCE))>=.5
         // A half-pixel error is larger on short cuts. Require an
@@ -31,9 +74,10 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         fun shortRange(range:Double,height:Int)=height>=260 && range*height>=60
         fun uncertainty(range:Double,height:Int)=max(TOLERANCE,Math.toDegrees(atan2(.5,range*height)))
     }
-    private data class Swipe(val before:Double,val turn:Double,val lane:Int,val hold:Int,val supported:Boolean)
+    private data class Swipe(val before:Double,val turn:Double,val lane:Int,val hold:Int,val supported:Boolean,
+                             val at:Long,val gap:Double,val parts:Int=1,val commanded:Double=.0,val observed:Double=.0)
     private var gain=profile?.gain()
-    private var pending:Swipe?=null
+    @Volatile private var pending:Swipe?=null
     val sensitivity get()=gain
     var fromMemory=gain!=null
         private set
@@ -48,6 +92,15 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         private set
     private var prior:Double?=null
 
+    // Optical feedback after UP must correspond to the last move only.
+    fun continued(part:PracticeSweep) {
+        val p=pending ?: return
+        val moved=error(part.before,p.before)
+        pending=p.copy(before=part.before,turn=part.turn,parts=p.parts+1,
+            commanded=p.commanded+p.turn,observed=p.observed+moved,
+            supported=p.supported && part.index==p.parts && abs(moved/p.turn) in .01..2.0)
+    }
+
     fun resetLock() {
         prior=null
         quiet=0
@@ -60,7 +113,8 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     fun read(d:Detection,route:LabRoute)=read(d,route.angle,d.balls.indexOfFirst { it.number==route.ball },route.kick)
 
     fun read(d:Detection,angle:Double,target:Int,kick:Int?=null,shortCut:Boolean=false,
-             delivered:Boolean=false,onResponse:((Double,Boolean)->Unit)?=null):AimStep {
+             delivered:Boolean=false,patch:AimPatch?=null,practice:Boolean=d.positionsOnly,at:Long=0,resetAngle:Boolean=false,
+             onResponse:((Double,Boolean,Double,Double)->Unit)?=null):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
         val change=prior?.let { abs(error(actual,it)) }
@@ -76,9 +130,16 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             // only after Android success and two agreeing optical frames.
             val silent=abs(response)<(if (abs(swipe.turn)>=6) .3 else .06) ||
                 abs(ratio)<.05 && abs(response)<=TOLERANCE
-            val learn=delivered && !silent && supported && swipe.supported && !d.ui.aimOnly &&
-                profile?.record(swipe.lane,swipe.turn,response,swipe.hold)==true
-            onResponse?.invoke(response,learn)
+            // All intermediate segments contribute to ONE measurement.
+            // Summing signed deltas avoids aliasing when crossing 0 degrees.
+            val command=swipe.commanded+swipe.turn
+            val observed=swipe.observed+response
+            val coherent=swipe.parts==1 || (abs(response)<=.35 ||
+                abs(response-swipe.turn*(swipe.observed/swipe.commanded))<=max(.35,abs(response)*.35))
+            val learn=delivered && coherent && (!silent || swipe.parts>1 && abs(diff)<=TOLERANCE) &&
+                supported && swipe.supported && !d.ui.aimOnly && !d.ui.placing && d.ui.prohibited==null &&
+                profile?.record(swipe.lane,command,observed,swipe.hold,swipe.parts,swipe.gap,diff,at-swipe.at)==true
+            onResponse?.invoke(response,learn,command,observed)
             if (silent && abs(diff)>TOLERANCE) {
                 if (++stalled>=(if (d.positionsOnly) 4 else 2)) {
                     unresponsive=true
@@ -102,6 +163,10 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             attempted.clear()
             if (target !in d.balls.indices || d.ui.cueAngle?.let { abs(error(it,actual))>2.0 }==true)
                 return AimStep.Abort
+            // The drill can turn away to prepare a new repetition. This
+            // lock is only an angle and cannot be used to fire a shot.
+            if (resetAngle && practice && supported)
+                return if (++quiet>=3) AimStep.Locked else AimStep.Wait
             val focus=PoolFocus.direction(d) ?: return AimStep.Abort
             if (kick!=null) {
                 // A kick has no painted object exit on its first leg.
@@ -135,12 +200,15 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         // taper back to small feedback corrections near the final angle.
         val limit=when {
             gain==null || stalled!=0 -> 24.0
+            practice && abs(diff)>12 -> 56.0
             abs(diff)>22 && abs(sensitivity)<.55 -> 56.0
             abs(diff)>12 && abs(sensitivity) in .1.. .4 -> 56.0
             abs(sensitivity)<.4 -> 42.0
             else -> 24.0
         }
+        val precise=practice && fromMemory && stalled==0 && profile?.precise(sensitivity)==true
         val fraction=when {
+            precise -> .997
             gain==null || stalled!=0 || abs(diff)<=2.0 -> .85
             profile!=null && !fromMemory && abs(diff)<=6.0 -> .97
             else -> .94
@@ -159,7 +227,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         fun inside(p:V)=minOf(p.x,2-p.x,p.y,1-p.y)>.09
         // A completed Android gesture need not move the in-game cue.
         // Try a different clear patch and lever after a silent response.
-        val radii=when (retry) {
+        val radii=if (practice && retry==0 && abs(diff)>8) listOf(.31,.23,.16,.42,.51,.72) else when (retry) {
             1 -> listOf(.51,.35,.72,.23)
             3 -> listOf(.35,.51,.72,.23)
             else -> listOf(.72,.51,.35,.23)
@@ -167,33 +235,30 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         val shifts=if (retry==0) listOf(180,0,90,-90,135,-135,45,-45)
             else listOf(180,0,135,-135,45,-45,90,-90)
         // Reuse a successful lever and direction only if the current
-        // geometry still permits its entire chord. Retries must move off it.
+        // geometry still permits its touch-down. Retries must move off it.
         fun lane(radius:Double,shift:Int)=(radius*100).roundToInt()*1000+shift+180
         val paths=radii.flatMap { radius -> shifts.map { shift -> radius to shift } }
         val ordered=if (retry==0 && profile!=null) paths.sortedByDescending { (r,s) ->
-            profile.preference(lane(r,s))
+            profile.rank(lane(r,s),diff)
         } else paths
         for ((radius,shift) in ordered) {
             val from=cue.center+V.direction(actual+shift)*radius
             val to=cue.center+V.direction(actual+shift+turn)*radius
             // Keep the projected stroke under the accessibility service's
             // 40% screen-height bound, even for a long, slow correction.
-            if (!inside(from) || !inside(to)) continue
+            if (!inside(from) || !practice && !inside(to)) continue
             if (retry>0 && attempted.any { (from-it).length()<.16 }) continue
             val id=lane(radius,shift)
             val hold=if (retry==0) profile?.hold(id) ?: 0 else retry
-            val drag=LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry,hold)
+            val drag=if (practice) {
+                val sweep=PracticeSweep.make(d,cue.center,angle,actual,turn,actual+shift,radius,expected=sensitivity.takeIf { precise }) ?: continue
+                sweep.drag(retry,hold)
+            } else LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry,hold)
             if ((drag.to-drag.from).length() !in .5..b.b*.38) continue
-            // Check the entire chord, including the space between samples.
-            val chord=to-from
-            if (d.balls.any {
-                val offset=it.center-from
-                val fraction=((offset dot chord)/(chord dot chord)).coerceIn(0.0,1.0)
-                (offset-chord*fraction).length()<it.radius*2
-            }) continue
+            if (!clearTurn(d,drag,patch,practice)) continue
             attempted+=from
             moves++
-            pending=Swipe(actual,turn,id,hold,supported && !d.ui.aimOnly)
+            pending=Swipe(actual,turn,id,hold,supported && !d.ui.aimOnly,at,diff)
             prior=null
             return AimStep.Turn(drag)
         }
