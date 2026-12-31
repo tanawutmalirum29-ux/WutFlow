@@ -10,7 +10,7 @@ from collections import defaultdict
 from hashlib import sha256
 import json
 
-from .corpus import valid_sha, require_sha, digest
+from .corpus import valid_sha, require_sha, digest, evidence
 from .simulator import apply, matrix_apply, from_hex, to_hex, parse_shape
 
 
@@ -20,6 +20,17 @@ def curate(raw, decisions, profile):
     if decisions.get("schema")!=1 or decisions.get("profile_id")!=profile:
         raise ValueError("review profile/schema mismatch")
     review={}
+    png=decisions.get("evidence_png",{})
+    if not isinstance(png,dict):raise ValueError("reviewed PNG evidence mapping required")
+    used_png=set()
+    def bind_png(d,expected):
+        if d.get("evidence_sha256")!=expected or any(not valid_sha(v) for v in expected):
+            raise ValueError("review must bind exact actual event PNG evidence refs")
+        for v in expected:
+            if v not in png:raise ValueError("reviewed event PNG bytes missing")
+            evidence({"evidence_sha256":v,"evidence_base64":png[v]},"reviewed event PNG",require_bytes=True)
+            used_png.add(v)
+        return list(expected)
     for d in decisions.get("decisions",[]):
         ident=require_sha(d.get("id"),"review id")
         if ident in review:
@@ -30,6 +41,8 @@ def curate(raw, decisions, profile):
         if not isinstance(d.get("capture_sha256"),list) or not d["capture_sha256"] or \
            any(not valid_sha(v) for v in d["capture_sha256"]):
             raise ValueError("review must bind the actual capture hashes")
+        if not isinstance(d.get("evidence_sha256"),list) or not 1<=len(d["evidence_sha256"])<=2 or any(not valid_sha(v) for v in d["evidence_sha256"]):
+            raise ValueError("review must bind actual source PNG evidence hashes, separately from captures")
         review[ident]=d
     found=set()
     transitions=[];refills=[];ends=[];batches=defaultdict(list)
@@ -59,6 +72,7 @@ def curate(raw, decisions, profile):
                 "review_attestation":review[ident]["attestation"]}
         if kind=="batch":
             cap=require_sha(p.get("capture_sha256"),"batch capture")
+            common["event_evidence_sha256"]=bind_png(review[ident],[p.get("capture_evidence_sha256")])
             if review[ident]["capture_sha256"]!=[cap] or p.get("provenance")!="observed_full_tray":
                 raise ValueError("batch review/capture mismatch")
             if type(p.get("sequence")) is not int or p["sequence"]<0 or type(p.get("stamp_ms")) is not int or p["stamp_ms"]<0:
@@ -74,6 +88,7 @@ def curate(raw, decisions, profile):
         elif kind=="transition":
             before_cap=require_sha(p.get("before_capture_sha256"),"before capture")
             after_cap=require_sha(p.get("after_capture_sha256"),"after capture")
+            common["event_evidence_sha256"]=bind_png(review[ident],[p.get("before_evidence_sha256"),p.get("after_evidence_sha256")])
             if review[ident]["capture_sha256"]!=[before_cap,after_cap] or before_cap==after_cap or \
                p.get("provenance")!="inferred_unique_rule_match":
                 raise ValueError("transition review/capture mismatch")
@@ -106,6 +121,7 @@ def curate(raw, decisions, profile):
         elif kind=="game_over":
             # Only real, independently reviewed UI evidence; never infer solely from no legal move.
             cap=require_sha(p.get("capture_sha256"),"game-over capture")
+            common["event_evidence_sha256"]=bind_png(review[ident],[p.get("capture_evidence_sha256"),p.get("ui_evidence_sha256")])
             if review[ident]["capture_sha256"]!=[cap] or p.get("provenance")!="observed_game_over" or p.get("ui_proof_type")!="verified_template" or \
                p.get("candidate_has_legal_move") is not False or not valid_sha(p.get("ui_template_sha256")) or not valid_sha(p.get("ui_region_sha256")):
                 raise ValueError("game-over review/capture mismatch")
@@ -121,6 +137,9 @@ def curate(raw, decisions, profile):
            e.get("review_attestation")!="actual_visible_evidence_reviewed" or not e.get("reviewer"):
             raise ValueError("explicit real game-over evidence review required")
         require_sha(e.get("evidence_sha256"),"game-over proof")
+        refs=e.get("event_evidence_sha256")
+        if not isinstance(refs,list) or len(refs)!=2:raise ValueError("manual game-over proof needs actual board/tray and UI PNG evidence")
+        bind_png({"evidence_sha256":refs},refs)
         ends.append(dict(e))
     sessions=[]
     for name,items in sorted(batches.items()):
@@ -128,12 +147,12 @@ def curate(raw, decisions, profile):
         # Gaps are not secretly joined. Keep longest contiguous prefix; require
         # the reviewer to obtain missing evidence before extending a replay.
         for a,b in zip(items,items[1:]):
-            if b["raw_sequence"]!=a["raw_sequence"]+1 or b["stamp_ms"]<=a["stamp_ms"]:
+            if b["raw_sequence"]!=a["raw_sequence"]+1 or b["stamp_ms"]<=a["stamp_ms"] or b["continuity"] is not True:
                 raise ValueError("reviewed batch sequence has gap or stale timestamp; retain independent contiguous session evidence")
         transformed=[{"sequence":i,"source":"real","review_status":"verified",
                       "evidence_sha256":b["evidence_sha256"],"masks":b["masks"],
                       "raw_sequence":b["raw_sequence"],"capture_sha256":b["capture_sha256"],
-                      "reviewer":b["reviewer"],"review_attestation":b["review_attestation"]}
+                      "reviewer":b["reviewer"],"review_attestation":b["review_attestation"],"event_evidence_sha256":b["event_evidence_sha256"]}
                      for i,b in enumerate(items)]
         sessions.append({"source":"real","session_id":name,"initial_board":items[0]["board"],"batches":transformed})
     covered={"no_clear","row","column","simultaneous"}<=coverage
@@ -142,5 +161,5 @@ def curate(raw, decisions, profile):
             "refill":"after_three_placements","refill_status":"verified" if refills else "unknown",
             "game_over":"no_legal_move","game_over_status":"verified" if ends else "unknown",
             "evidence":transitions,"refill_evidence":refills,"game_over_evidence":ends},
-            "sessions":sessions,"review_decisions_sha256":digest(decisions),
+            "sessions":sessions,"evidence_png":{h:png[h] for h in sorted(used_png)},"review_decisions_sha256":digest(decisions),
             "raw_export_sha256":digest(raw),"unreviewed_observations":len(raw.get("items",[]))-len(found)}
