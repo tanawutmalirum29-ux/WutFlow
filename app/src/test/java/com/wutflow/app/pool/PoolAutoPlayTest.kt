@@ -685,6 +685,33 @@ class PoolAutoPlayTest {
         fail("no lock")
     }
 
+    @Test fun placementDuringSearchRequiresTheLeftTimerAndFreshFramesAgain() {
+        val d=frame.copy(positionsOnly=true)
+        val trace=PoolPlayTrace(time)
+        lab.trace=trace
+        clock.left=false
+        repeat(4) { assertNull(step(d)) }
+        clock.left=true
+        repeat(12) { if (lab.stageName!="SEARCH") assertNull(step(d)) }
+        assertEquals("SEARCH",lab.stageName)
+        val handled=d.copy(ui=Indicators(placing=true))
+        assertNull(step(handled,stable=false,idle=false))
+        assertEquals("WAIT",lab.stageName)
+        val events=trace.finish().getJSONArray("events")
+        assertEquals("PLACEMENT",events.getJSONObject(events.length()-1).getString("reason"))
+        fun read(input:Detection)=JSONObject().also { lab.report(it,input) }.optString("lab_cue")
+        assertEquals("PLACING",read(handled))
+        assertEquals("AIM_ONLY",read(d.copy(ui=d.ui.copy(aimOnly=true))))
+        assertEquals("",read(d))
+        clock.left=false
+        repeat(6) { assertNull(step(d)) }
+        assertEquals("WAIT_TURN",lab.stageName)
+        clock.left=true
+        repeat(3) { assertNull(step(d)) }
+        assertTrue((1..45).firstNotNullOfOrNull { step(d) } is LabAction.Shoot)
+        assertEquals(0,memory.trials)
+    }
+
     @Test fun manualPlacementCancelsQueuedRotationBeforeStartingOver() {
         val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=250.0,cueAngle=250.0))
         val queued=requireNotNull((1..60).firstNotNullOfOrNull { step(d) })

@@ -97,6 +97,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     fun report(decision:JSONObject,d:Detection?=null) {
         val current=stageName
         decision.put("lab_stage",current)
+        if (d?.ui?.placing==true) decision.put("lab_cue","PLACING")
+        else if (d?.ui?.aimOnly==true) decision.put("lab_cue","AIM_ONLY")
         if (d!=null && usesCentre(d)) decision.put("lab_spin_basis","DEFAULT_CENTER")
         selectedSpin?.let { decision.put("lab_spin_selected",it.vector()) }
         if (rings.targets.isNotEmpty()) decision.put("lab_target_basis","WHITE_RIM")
@@ -278,6 +280,13 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         return null
     }
 
+    private fun waitForPlacement():LabAction? {
+        pending.set(null)
+        recheck(cueLost=true,reason="PLACEMENT")
+        status="วางลูกขาวให้เสร็จก่อน"
+        return null
+    }
+
     // Never let the opponent's table, white rings or spin become our next
     // shot. A missing timer revokes a pending gesture immediately as well.
     private fun waitForTurn():LabAction? {
@@ -401,7 +410,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (stage==Stage.WAIT_ROUTE) {
             val base=reference ?: return recheck()
             if (d==null || !sameTable(base,d)) return abort("ภาพโต๊ะเปลี่ยน",LabStop.VISION)
-            if (d.ui.placing) return recheck(cueLost=true)
+            if (d.ui.placing) return waitForPlacement()
             if (!moving && idle && stableFrame && d.positionsOnly) {
                 val angle=d.ui.aimAngle ?: return null
                 val changed=silentAngle?.let { abs(PoolAutoAim.error(angle,it))>.35 }==true
@@ -412,7 +421,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (stage==Stage.WAIT_AIM) {
             val base=reference ?: return abort("รอตรวจโต๊ะใหม่",LabStop.VISION)
             if (d==null || !sameTable(base,d)) return abort("ภาพโต๊ะเปลี่ยน",LabStop.VISION)
-            if (d.ui.placing) return recheck(cueLost=true)
+            if (d.ui.placing) return waitForPlacement()
             val angle=d.ui.aimAngle ?: return null
             val previous=silentAngle ?: return null
             if (!moving && idle && stableFrame && d.positionsOnly &&
@@ -444,12 +453,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         // Manual placement invalidates a queued rotation.
         // Wait for a fresh confirmation from the new position on this table.
         if (d!=null && d.ui.placing && d.positionsOnly && settings.mode==LabMode.PLAY &&
-            (stage==Stage.SEARCH || stage==Stage.AIM) && reference?.let { sameTable(it,d) }==true) {
-            pending.set(null)
-            recheck(cueLost=true)
-            status="วางลูกขาวให้เสร็จก่อน"
-            return null
-        }
+            (stage==Stage.SEARCH || stage==Stage.AIM) && reference?.let { sameTable(it,d) }==true)
+            return waitForPlacement()
         if (stage!=Stage.SPIN_OPEN && stage!=Stage.SPIN_VERIFY && (d==null || d.ui.placing || d.balls.isEmpty()))
             return abort("อ่านโต๊ะไม่ได้",LabStop.VISION)
         if (stage!=Stage.TRACK) d?.ui?.spin?.let { offCentre=it!=V.ZERO }
