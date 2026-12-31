@@ -57,6 +57,7 @@ class FloatingOverlayService : Service() {
     private val farm get() = game==Game.HAYDAY
     private var wg:com.wutflow.app.gardens.WgPanel?=null
     private var wb:com.wutflow.app.block.WbPanel?=null
+    private var wbGuide:com.wutflow.app.block.WbGuideOverlay?=null
     private var wp: PoolPanel?=null
     private val preferences by lazy {
         getSharedPreferences(if (pool) "pool-overlay" else if(gardens) "wg-overlay" else if(blocks) "wb-overlay" else "floating_overlay", MODE_PRIVATE)
@@ -296,6 +297,10 @@ class FloatingOverlayService : Service() {
                 return
             }
             if (!captureHidden) {
+                if(wbGuide!=null && wb?.runtime?.target()==null)hideWbGuide()
+                if(blocks && wb?.isReviewing==true && wb?.runtime?.target()==null){
+                    wb?.dismissReview();expanded=false;showOverlay()
+                }
                 performanceHud.refresh(harvest)
                 if(pool && !expanded && !captureGate.isSuspended())wp?.ensurePassive()
             }
@@ -384,7 +389,7 @@ class FloatingOverlayService : Service() {
                         expanded=false
                         openOwn(CaptureConsentActivity::class.java,observeBlocks=true)
                         if(!captureHidden){expanded=true;wb?.end("เปิดหน้าขอสิทธิ์ไม่ได้")}
-                    })
+                    },::showWbGuide,::requestWbShapeReview)
             } else if (!debugMode) {
                 menu.select(OverlayTopic.GAME_FEATURES)
                 planting.load {
@@ -436,6 +441,7 @@ class FloatingOverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        hideWbGuide()
         if(wg?.runtime!=null){wg?.end("ขนาดจอเปลี่ยน • หยุด WG");ScreenCaptureService.stopSession(this)}
         if(wb?.runtime!=null){wb?.end("ขนาดหรือทิศหน้าจอเปลี่ยน • หยุด WB และอนุญาตใหม่");ScreenCaptureService.stopSession(this)}
         if (wp?.observer!=null) {
@@ -527,6 +533,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun suspendCapture() {
+        hideWbGuide()
         handler.removeCallbacks(recoverPendingLaunch)
         pendingLaunchToken = 0L
         if (stopping || (captureHidden && !debugCaptureVisible)) return
@@ -631,6 +638,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun detachWindow() {
+        hideWbGuide()
         controlWindow?.let { view ->
             try { windowManager.removeViewImmediate(view) } catch (_: RuntimeException) { /* already removed */ }
         }
@@ -654,7 +662,35 @@ class FloatingOverlayService : Service() {
         if (!debugMode && farm) plantingUi.detach()
     }
 
+    private fun hideWbGuide(){
+        wbGuide?.hide();wbGuide=null
+    }
+
+    private fun requestWbShapeReview(){
+        // Existing bounded WB overlay only, never a separate system-wide modal.
+        if(!blocks || stopping || expanded || captureHidden || wbGuide!=null ||
+            videoOffer!=null || captureGate.isSuspended() || controlWindow?.busy!=false)return
+        if(wb?.beginReview()!=true)return
+        expanded=true;showOverlay()
+    }
+    private fun showWbGuide(preview:com.wutflow.app.block.WbPreview):Boolean {
+        val owner=wb?.runtime?:return false
+        val target=owner.target()?:return false
+        val geometry=preview.capture.geometry
+        if(!blocks || stopping || !owner.isPaused || owner.record || owner.preview!==preview ||
+            target.geometry.packageId!=geometry.packageId || target.geometry.screenWidth!=geometry.screenWidth ||
+            target.geometry.screenHeight!=geometry.screenHeight || target.geometry.rotation!=geometry.rotation ||
+            !target.geometry.viewport.contains(geometry.viewport) || preview.regions.isEmpty())return false
+        hideWbGuide()
+        expanded=false;showOverlay()
+        val guide=com.wutflow.app.block.WbGuideOverlay(overlayContext,windowManager,geometry,preview.regions)
+        if(!guide.show()){expanded=true;showOverlay();return false}
+        wbGuide=guide
+        return true
+    }
+
     private fun clearAnnotations() {
+        hideWbGuide()
         scanOverlay?.hide()
         scanOverlay = null
     }
@@ -743,6 +779,7 @@ class FloatingOverlayService : Service() {
         val width=if(recordOnWp) min(screenWidth,baseWidth+dp(45)) else baseWidth
         val homeHeight=if(videoOffer==null)wp?.homeHeightDp else null
         val height = min(screenHeight,dp(when {
+            expanded && blocks && videoOffer==null && wb?.compact==true -> 280
             expanded -> homeHeight ?: listOf(382,416,456)[scale]
             strip -> if (autoStrip) 24 else if (recordOnWp) 42 else 28
             else -> bubble
@@ -775,7 +812,7 @@ class FloatingOverlayService : Service() {
                 { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},videoOffer?.let { clip -> column().also { videoPanel(it,clip) } } ?: requireNotNull(wg).body(),0,
                 closeText="ปิด WG") { }
             blocks -> ui.panel("WB • Block Intelligence",emptyList(),OverlayTopic.AI,
-                { expanded=false;showOverlay() },::emergencyStop,::dragHandle,{},
+                { wb?.dismissReview();if(wb?.runtime?.isPaused==true)wb?.runtime?.resume();expanded=false;showOverlay() },::emergencyStop,::dragHandle,{},
                 videoOffer?.let{clip->column().also{videoPanel(it,clip)}}?:requireNotNull(wb).body(),0,
                 closeText="ปิด WB"){ }
             panel==null -> buildPanel(pendingTitle)
@@ -839,6 +876,10 @@ class FloatingOverlayService : Service() {
             addView(stop, FrameLayout.LayoutParams(dp(34), dp(23), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin=dp(4) })
         }
         val bubble=button(if (pool) "WP" else if(gardens) "WG" else if(blocks) "WB" else "W", ink) {
+            if(blocks && wbGuide!=null){
+                hideWbGuide();val resumed=wb?.runtime?.resume()==true
+                expanded=!resumed;showOverlay();return@button
+            }
             expanded = true
             if (wp?.observer?.lab!=null) {
                 wp?.endObservation(if (wp?.observer?.lab?.learning!=null) "พักห้องฝึก • ยืนยันใหม่เพื่อฝึกต่อ"
@@ -872,6 +913,7 @@ class FloatingOverlayService : Service() {
             }
             dragHandle(this)
         }
+        if(blocks)wb?.bindBubble(bubble)
         return if (pool && wp?.observer!=null) wp?.bindMonitor(bubble) ?: bubble else bubble
     }
 
@@ -1488,11 +1530,11 @@ class FloatingOverlayService : Service() {
         fun unobserve(listener: Listener) { listeners.remove(listener) }
         private fun notifyState() { listeners.toList().forEach { it.onOverlayChanged() } }
         internal fun wbRuntime():com.wutflow.app.block.WbRuntime?=active?.takeUnless{it.stopping}?.wb?.runtime
-        internal fun wbPaused()=active?.let{it.expanded || it.captureHidden || it.controlWindow?.busy!=false}?:true
+        internal fun wbPaused()=active?.let{it.expanded || it.captureHidden || it.wbGuide!=null || it.controlWindow?.busy!=false}?:true
         internal fun wbEnded(owner:com.wutflow.app.block.WbRuntime,reason:String?){
             val service=active?:return
             if(!service.stopping && service.wb?.runtime===owner){
-                service.expanded=true;service.wb?.end(reason?:"หยุด WB แล้ว",fromCapture=true);service.showOverlay()
+                service.hideWbGuide();service.expanded=true;service.wb?.end(reason?:"หยุด WB แล้ว",fromCapture=true);service.showOverlay()
             }
         }
         internal fun wbMovieFinished(owner:com.wutflow.app.block.WbRuntime,clip:RecordedClip?){

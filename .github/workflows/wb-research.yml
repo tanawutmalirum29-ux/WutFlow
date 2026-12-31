@@ -1,0 +1,41 @@
+name: WB Research Tests
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/wb/**'
+      - 'learning-relay/wb-*.mjs'
+      - 'learning-relay/wb-*.sql'
+      - 'learning-relay/worker.mjs'
+      - '.github/workflows/wb-research.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/wb/**'
+      - 'learning-relay/wb-*.mjs'
+      - 'learning-relay/wb-*.sql'
+      - 'learning-relay/worker.mjs'
+      - '.github/workflows/wb-research.yml'
+permissions:
+  contents: read
+concurrency:
+  group: wb-research-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: node --test learning-relay/wb-*.test.mjs
+      - run: python3 -m unittest discover -s tools/wb/training -p 'test_*.py' -v
+      - name: Browser workflow on synthetic local fixture
+        run: |
+          npm install --no-save --ignore-scripts playwright@1.62.1
+          npx playwright install --with-deps chromium
+          CHROMIUM_PATH="$(node -p 'require("playwright").chromium.executablePath()')" node learning-relay/wb-dashboard.browser-test.mjs

@@ -164,6 +164,48 @@ class HarvestAccess : AccessibilityService() {
             }.getOrDefault(false)
         }
 
+        /** WB-only one-use drag lease. Existing WF/WP/WG gesture routes are
+         * unchanged. Foreground, exact window generation, fresh capture,
+         * signed field-test/user-session lease, path and overlay all checked
+         * again immediately before dispatch on the main looper. */
+        internal fun wbPerform(request:com.wutflow.app.block.control.WbDragRequest,finished:(Boolean)->Unit):Boolean {
+            val service=instance.get()?:return false
+            if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper() || FloatingOverlayService.wbPaused())return false
+            fun current()=wbTarget(request.target.geometry.packageId)?.let{
+                com.wutflow.app.block.control.WbLiveTarget(it.geometry,it.generation)
+            }
+            if(!request.valid(android.os.SystemClock.elapsedRealtime(),current()))return false
+            val a=request.source;val b=request.destination
+            val hit=Rect(minOf(a.x,b.x)-7,minOf(a.y,b.y)-7,maxOf(a.x,b.x)+8,maxOf(a.y,b.y)+8)
+            val geometry=request.target.geometry
+            val v=geometry.viewport
+            if(hit.left<v.left*geometry.screenWidth || hit.right>v.right*geometry.screenWidth ||
+                hit.top<v.top*geometry.screenHeight || hit.bottom>v.bottom*geometry.screenHeight)return false
+            val bubble=FloatingOverlayService.bubbleBounds()?:return false
+            if(Rect.intersects(bubble,hit))return false
+            val clear=runCatching {
+                val root=service.rootInActiveWindow?:return false
+                val game=service.windows.firstOrNull{it.id==root.windowId && it.type==AccessibilityWindowInfo.TYPE_APPLICATION}?:return false
+                service.windows.none{window->
+                    if(window.id==game.id || window.layer<=game.layer)false
+                    else {val bounds=Rect();window.getBoundsInScreen(bounds);Rect.intersects(bounds,hit)}
+                }
+            }.getOrDefault(false)
+            if(!clear || FloatingOverlayService.wbPaused() ||
+                !request.claim(android.os.SystemClock.elapsedRealtime(),current()))return false
+            // Dispatch only one authorized continuous drag; never retry/tap.
+            val path=Path().apply{moveTo(a.x.toFloat(),a.y.toFloat());lineTo(b.x.toFloat(),b.y.toFloat())}
+            val gesture=GestureDescription.Builder().addStroke(
+                GestureDescription.StrokeDescription(path,0L,request.durationMs)).build()
+            val once=java.util.concurrent.atomic.AtomicBoolean(false)
+            return runCatching{
+                service.dispatchGesture(gesture,object:GestureResultCallback(){
+                    override fun onCompleted(gestureDescription:GestureDescription?){if(once.compareAndSet(false,true))finished(true)}
+                    override fun onCancelled(gestureDescription:GestureDescription?){if(once.compareAndSet(false,true))finished(false)}
+                },null)
+            }.getOrDefault(false)
+        }
+
         internal fun pinch(gesture:Pinch,timing:CameraGestureTiming.PinchTiming=pinchTiming(),finished:(Boolean)->Unit):Boolean {
             val service = instance.get() ?: return false
             if (!service.inGame()) return false

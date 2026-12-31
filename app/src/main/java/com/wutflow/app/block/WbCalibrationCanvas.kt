@@ -16,7 +16,7 @@ import kotlin.math.min
  * screenshot and normalized screen transform are retained together. */
 internal class WbCalibrationCanvas(
     context:Context, private val preview:WbPreview, private val regions:MutableMap<WbRegion,WbRect>,
-    private val selected:()->WbRegion, private val changed:()->Unit
+    private val selected:()->WbRegion, private val changed:()->Unit, private val editable:Boolean=true
 ):View(context) {
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val fitted=RectF()
@@ -27,6 +27,7 @@ internal class WbCalibrationCanvas(
     init { contentDescription="WB แก้กรอบพื้นที่เกมจากภาพจริง";isClickable=true }
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
         val b=preview.bitmap
+        if(b.isRecycled || w<=0 || h<=0){fitted.setEmpty();return}
         val scale=min(w/b.width.toFloat(),h/b.height.toFloat())
         val dw=b.width*scale;val dh=b.height*scale
         fitted.set((w-dw)/2,(h-dh)/2,(w+dw)/2,(h+dh)/2)
@@ -79,6 +80,7 @@ internal class WbCalibrationCanvas(
         return if(relative.valid)preview.capture.geometry.viewport.within(relative) else null
     }
     override fun onTouchEvent(event:MotionEvent):Boolean {
+        if(!editable)return false
         when(event.actionMasked){
             MotionEvent.ACTION_DOWN -> {
                 if(!fitted.contains(event.x,event.y))return false
