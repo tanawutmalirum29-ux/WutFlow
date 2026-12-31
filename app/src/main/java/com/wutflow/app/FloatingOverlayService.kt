@@ -3,6 +3,7 @@ package com.wutflow.app
 import android.annotation.SuppressLint
 import com.wutflow.app.pool.PoolPanel
 import com.wutflow.app.pool.PoolObserver
+import com.wutflow.app.pool.WpOverlayPlacement
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -360,6 +361,7 @@ class FloatingOverlayService : Service() {
                     { expanded=true; showOverlay() },{ expanded=false; showOverlay() },
                     { controlWindow?.resumeAfterTap() }) {
                     monitorPosition=null
+                    wp?.resetShotPositions()
                     expanded=false
                     openOwn(CaptureConsentActivity::class.java,observePool=true)
                     if (!captureHidden) {
@@ -748,10 +750,10 @@ class FloatingOverlayService : Service() {
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
         var p = position(bounds.orientationKey)
         if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
-        // Leave both top corners, the side pocket and the left cue free.
-        // Moving the observer strip should not move the ordinary WP menu.
-        val point = if (strip) monitorPosition?.let(bounds::project)
-            ?: bounds.clamp(screenWidth*45/100-width/2,0) else bounds.project(p)
+        // WP begins in the top-right; the separate W/force window begins
+        // in the top-left. Preserve manual drags only within this session.
+        val point = if (pool && !expanded) bounds.project(monitorPosition ?: WpOverlayPlacement.monitorStart)
+            else bounds.project(p)
         val layout = WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             (if (typing) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -1450,7 +1452,7 @@ class FloatingOverlayService : Service() {
                         if (event.actionMasked != MotionEvent.ACTION_MOVE) {
                             val key = bounds.orientationKey
                             var p = bounds.normalize(OverlayPoint(current.x, current.y), position(key))
-                            if (!expanded && wp?.observer!=null) monitorPosition=p
+                            if (!expanded && pool) monitorPosition=p
                             else {
                                 if (!expanded && preferences.getBoolean("dock", false)) p = bounds.dock(p)
                                 savePosition(key, p)
@@ -1459,6 +1461,7 @@ class FloatingOverlayService : Service() {
                             current.x = point.x; current.y = point.y
                         }
                         updateLayout(current)
+                        if(pool && !expanded && event.actionMasked!=MotionEvent.ACTION_MOVE) wp?.repositionShot()
                     } else if (released) v.performClick()
                     true
                 }

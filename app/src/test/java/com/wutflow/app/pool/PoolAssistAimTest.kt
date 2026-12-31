@@ -29,7 +29,7 @@ class PoolAssistAimTest {
     }
     private fun solve() {
         val job=requireNotNull(a.work)
-        assertEquals(75,job.percent)
+        assertEquals(if(job.verify)a.plannedPower else 75,job.percent)
         a.solved(job,job.solve(PoolCourse.baseline,PullHistory(),PoolExpertModel()),now)
     }
     private fun observe(board:Detection=d,delay:Long=100,signal:PoolTurnGuard.Signal=PoolTurnGuard.Signal.LEFT):AssistTurn? {

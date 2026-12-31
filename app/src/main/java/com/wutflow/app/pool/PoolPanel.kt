@@ -224,7 +224,11 @@ internal class PoolObserver(
                 if (closed || scheduled!==job || a.work!==job) return@post
                 scheduled=null
                 if (angle.isFailure) a.fail()
-                else a.solved(job,angle.getOrNull(),SystemClock.elapsedRealtime())
+                else {
+                    a.solved(job,angle.getOrNull(),SystemClock.elapsedRealtime())
+                    if(drill==null && !job.verify && job.solution!=null && a.state==PoolAssistAim.State.AIMING &&
+                        !practice.selectAimPower(a.plannedPower))a.fail("รอไม้แรงพร้อม")
+                }
                 refreshAssist()
             }
         }
@@ -236,6 +240,11 @@ internal class PoolObserver(
         val a=assist
         if (a==null || !a.active) return drawGuide(sample)
         val turn=a.observe(f,signal,SystemClock.elapsedRealtime(),patch)
+        if(f!=null && f.stable && sample?.exactPrediction==true && sample.detection===f.d &&
+            a.previewAgrees(f.d,sample.focus)==false) {
+            a.replanPrediction(f,SystemClock.elapsedRealtime())
+            return refreshAssist()
+        }
         if (turn!=null) {
             val boxes=controls?.invoke()
             if (boxes==null || !PoolPowerAccess.rotate(this,turn,boxes.first,boxes.second))
@@ -397,7 +406,8 @@ internal class PoolObserver(
                 // game's contact ring or pocket rims during a rotation drill.
                 val routesOn=drill==null && (showRoutes || preferences.getBoolean("live-route",false)) && lab?.selectingSpin!=true
                 val planned=if (routesOn && d!=null && !t.moving && item==null) lab?.preview(d,activeExpert()) else null
-                val focus=planned ?: if (routesOn || drill==null && lab==null) tracker?.preview(target,item) else null
+                val exactPrediction=assist?.exactPrediction==true
+                val focus=planned ?: if (routesOn || drill==null && lab==null) tracker?.preview(target,item,exact=exactPrediction) else null
                 val observed=if (clips!=null && drill==null) tracker?.focus(item,estimate=false) else null
                 val drawing=if (!routesOn) {
                     routes.reset()
@@ -424,7 +434,7 @@ internal class PoolObserver(
                 else shotTrace?.frame(capturedTick,d,w,h,decision,evidence)
                 val display=drawing?.copy(byBall=preferences.getBoolean("route-by-ball",true),
                     disks=d?.balls.orEmpty())
-                val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,display) }
+                val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,display,exactPrediction) }
                 captured++
                 if (evidence.issue==FrameIssue.OVERLAY) overlayFrames++
                 else if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
@@ -640,6 +650,7 @@ internal class PoolPanel(
     private val shotWindow=PoolShotWindow(context)
     private val manualWindow=PoolShotWindow(context)
     private var monitor:TextView?=null
+    private var quickLevels:PoolQuickLevels?=null
     private var mini:FocusMini?=null
     private var reviewing:FocusFrame?=null
 
@@ -779,8 +790,11 @@ internal class PoolPanel(
             presets.map { "แรงแทง $it เปอร์เซ็นต์" },presets.indexOf(observer?.practice?.target ?: targetPct)) { index ->
             if(!closed && quickPower(index))levels.showSelection(index)
         }
+        quickLevels=levels
         return levels
     }
+    fun resetShotPositions() { shotWindow.resetPositions();manualWindow.resetPositions() }
+    fun repositionShot() { shotWindow.reposition();manualWindow.reposition() }
     fun mountShot(width:Int,height:Int,strip:View) {
         val owner=observer
         if(owner==null) {
@@ -874,6 +888,7 @@ internal class PoolPanel(
             showAction()
             val text=stripText()
             if (label.text.toString()!=text) label.text=text
+            quickLevels?.showSelection(WP_QUICK_POWER_LEVELS.indexOf(owner.practice.target))
             shotWindow.refresh(!a.blocksShot && owner.practice.canTap())
         }
         val statusRow=android.widget.FrameLayout(context).apply {
@@ -1158,6 +1173,7 @@ internal class PoolPanel(
         shotHint=null
         statusLabel=null
         monitor=null
+        quickLevels=null
         manualWindow.detach()
         shotWindow.detach()
         mini?.update(null)
@@ -1264,7 +1280,7 @@ internal class PoolPanel(
                 if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ควบคุม WP") { access() }
                 action("1   เลือกลูก • หันเข้ากลางลูก",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
                 action("2   เลือกลูกและหลุม • ฝึกแนวลง",PoolPowerAccess.connected) { beginAim(AimLesson.POCKET) }
-                note("สนามฝึกฟรี • หันคิวอย่างเดียว ไม่แทงจริง • ขั้น 2 จำลองแรง $targetPct%")
+                note("สนามฝึกฟรี • หันคิวอย่างเดียว ไม่แทงจริง • ขั้น 2 เลือกแรงตามผลทำนาย")
                 note("หมุนคิวกลับหาเป้าเดิมอัตโนมัติ • แตะปุ่มเป้าเพื่อยกเลิก")
                 val aimProfile=aimMemory()
                 note("เลือกลูก: "+AimCoverage(aimProfile,AimLesson.BALL).summary())

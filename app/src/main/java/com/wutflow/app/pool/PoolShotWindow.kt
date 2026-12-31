@@ -14,17 +14,22 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
-import androidx.core.content.edit
 import com.wutflow.app.OverlayBounds
 import com.wutflow.app.OverlayPanelViews
 import com.wutflow.app.OverlayPosition
+import com.wutflow.app.OverlayPoint
 import kotlin.math.roundToInt
 
 /** WP only. The monitoring strip pauses capture while it is being touched.
  * The shot button needs its own small window so a tap leaves the strip idle. */
 internal class PoolShotWindow(private val context:Context) {
     private val wm=requireNotNull(context.getSystemService(WindowManager::class.java))
-    private val prefs=context.getSharedPreferences("pool-overlay",Context.MODE_PRIVATE)
+    // Keep manual drags for redraws in this session only. Old saved
+    // positions must not displace the next session's initial anchors.
+    private val positions=mutableMapOf<String,OverlayPosition>()
+    private var recheck:(()->Unit)?=null
+    fun resetPositions() { positions.clear() }
+    fun reposition() { recheck?.invoke() }
     private var button:Button?=null
     private var window:View?=null
     private val density=context.resources.displayMetrics.density
@@ -68,14 +73,15 @@ internal class PoolShotWindow(private val context:Context) {
                click:(Rect,Rect)->Unit) {
         detach()
         val buttonGap=dp(3)
-        val powerWidth=dp(144)
+        val powerWidth=minOf(dp(144),(width-size-buttonGap).coerceAtLeast(1))
         val totalWidth=if(powerRow==null) size else size+powerWidth+buttonGap
         val bounds=OverlayBounds(width,height,totalWidth,size)
         val key=(if (avoidStop==null) "shot-" else "solo-w-")+bounds.orientationKey
         // A manually moved W can cover the gauge or spin marker. The
         // emergency button is fixed, so give it an independent position.
-        val start=bounds.project(if (editor) OverlayPosition(.01f,0f) else if (emergency!=null) OverlayPosition(.24f,0f)
-            else OverlayPosition(prefs.getFloat("$key-x",.24f),prefs.getFloat("$key-y",0f)))
+        val start=bounds.project(if (emergency!=null) {
+            if(editor) WpOverlayPlacement.shotStart else OverlayPosition(.24f,0f)
+        } else positions[key] ?: WpOverlayPlacement.shotStart)
         val lp=WindowManager.LayoutParams(totalWidth,size,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT).apply {
@@ -119,17 +125,17 @@ internal class PoolShotWindow(private val context:Context) {
         }
         fun avoidStrip() {
             if (button!==b || !b.isAttachedToWindow || !strip.isAttachedToWindow) return
-            val circleBox=box(group)
-            val stop=avoidStop?.invoke()
-            if (stop!=null && Rect.intersects(circleBox,stop)) {
-                val right=stop.right+dp(5)
-                move(if (right+totalWidth<=width) right else stop.left-totalWidth-dp(5),lp.y)
-                circleBox.offsetTo(lp.x,lp.y)
+            if(!group.isLaidOut || !strip.isLaidOut)return
+            val current=box(group)
+            // LayoutParams are relative to the usable display; the actual
+            // view locations can include system-bar insets.
+            val ox=current.left-lp.x
+            val oy=current.top-lp.y
+            val obstacles=listOfNotNull(box(strip),avoidStop?.invoke()).map {
+                WpOverlayPlacement.Box(it.left-ox,it.top-oy,it.right-ox,it.bottom-oy)
             }
-            val bar=box(strip)
-            if (!Rect.intersects(circleBox,bar)) return
-            val below=lp.y+bar.bottom-circleBox.top+dp(3)
-            move(lp.x,if (below+size<=height) below else lp.y+bar.top-circleBox.bottom-dp(3))
+            val point=WpOverlayPlacement.avoid(bounds,totalWidth,size,OverlayPoint(lp.x,lp.y),obstacles,dp(3))
+            if(point.x!=lp.x || point.y!=lp.y)move(point.x,point.y)
         }
         b.setOnTouchListener { view,event ->
             if (button!==view) return@setOnTouchListener true
@@ -156,12 +162,13 @@ internal class PoolShotWindow(private val context:Context) {
                         view.alpha=1f
                         val dragged=touch.dragging
                         if (touch.up()) view.performClick()
-                        else if (dragged) view.post {
-                            if (button!==b) return@post
-                            avoidStrip()
-                            val pos=bounds.normalize(bounds.clamp(lp.x,lp.y))
-                            prefs.edit { putFloat("$key-x",pos.x); putFloat("$key-y",pos.y) }
-                        }
+                        else if (dragged) view.postDelayed({
+                            if (button===b) {
+                                avoidStrip()
+                                val pos=bounds.normalize(bounds.clamp(lp.x,lp.y))
+                                positions[key]=pos
+                            }
+                        },32L)
                     }
                 }
                 MotionEvent.ACTION_CANCEL,MotionEvent.ACTION_POINTER_DOWN,MotionEvent.ACTION_POINTER_UP -> {
@@ -176,10 +183,15 @@ internal class PoolShotWindow(private val context:Context) {
         window=group
         button=b
         refresh(false)
+        recheck={ b.postDelayed({ avoidStrip() },32L) }
+        // The status window is mounted immediately before W. Recheck once
+        // its dimensions/coordinates have settled, without reflowing either.
+        group.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> b.post { avoidStrip() } }
         b.post { avoidStrip() }
     }
 
     fun detach() {
+        recheck=null
         val b=button ?: return
         button=null
         b.setOnClickListener(null)

@@ -13,7 +13,10 @@ const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
 const MAX=256*1024;
 
 export function validAimMastery(o){
-  if(!only(o,'schema game_id kind session_id app_version model_version stage rounds locked aligned failed cancelled evaluated_blocks proofs bands'.split(' '))||
+  const keys='schema game_id kind session_id app_version model_version stage rounds locked aligned failed cancelled evaluated_blocks proofs bands'.split(' ');
+  const plan=o&&Object.hasOwn(o,'power_pct');
+  if(plan)keys.push('power_pct','route_kind');
+  if(!only(o,keys)|| (plan&&(o.stage!=='POCKET'||!count(o.power_pct)||o.power_pct<1||o.power_pct>100||!['direct','cut','bank','kick','kick+bank'].includes(o.route_kind)))||
     o.schema!==1||o.game_id!=='pool'||o.kind!=='aim_mastery'||typeof o.session_id!=='string'||!uuid.test(o.session_id)||
     typeof o.app_version!=='string'||typeof o.model_version!=='string'||!version.test(o.app_version)||!version.test(o.model_version)||!['BALL','POCKET'].includes(o.stage)||
     ![o.rounds,o.locked,o.aligned,o.failed,o.cancelled,o.evaluated_blocks].every(count)||

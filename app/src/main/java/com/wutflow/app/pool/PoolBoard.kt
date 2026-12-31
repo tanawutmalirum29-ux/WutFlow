@@ -6,6 +6,24 @@ private fun PoolMouths.previewRelease(shot:Shot,model:Model):Double? =
     if (recessed && model.practice==null && shot.spin==V.ZERO && shot.power in .10..1.0)
         SoloPractice.nominal(shot.power) else null
 
+/** The visible force preview and user-nominated direct aim must use the
+ * same power-to-speed curve, guide, spin, friction and collision solver.
+ * Keep lab-only expert overrides out of both paths; do not silently change
+ * the displayed prediction when a player invokes direct aim. */
+internal object PoolPreviewPhysics {
+    data class Launch(val speed:Double?,val release:Double?)
+    fun launch(mouths:PoolMouths,shot:Shot,model:Model,history:PullHistory?,percent:Int):Launch {
+        val prior=mouths.previewRelease(shot,model)
+        val speed=if(model.practice==null)
+            history?.previewSpeed(percent,model.k.speed,extrapolate=prior==null) else null
+        return Launch(speed,prior.takeIf{speed==null})
+    }
+    fun play(balls:List<Ball>,shot:Shot,model:Model,holes:List<V>,white:FirstWhiteContact?,
+             launch:Launch,packed:Boolean=false,recordPath:Boolean=true)=
+        PoolPhysics.play(balls,shot,model.k,holes=holes,white=white,previewSpeed=launch.speed,
+            firstContactOnly=packed,practice=model.practice,releaseSpeed=launch.release,recordPath=recordPath)
+}
+
 /** Display coordinates are attached to this frame's list indices, never
  * painted numbers. No calculated endpoint enters an observation or a label. */
 internal data class BoardLine(val index:Int,val cue:Boolean,val radius:Double,
@@ -148,13 +166,13 @@ internal class PoolPreview(private val model:Model) {
             target=board.target?.let { mapping[it] },lines=board.lines.map { it.copy(index=mapping[it.index]) }))
     }
 
-    fun update(d:Detection,percent:Int,previousPocket:V?,history:PullHistory?,pixels:Pixels?):PoolFocus? {
-        val result=solve(d,percent,previousPocket,history,pixels)
+    fun update(d:Detection,percent:Int,previousPocket:V?,history:PullHistory?,pixels:Pixels?,exact:Boolean=false):PoolFocus? {
+        val result=solve(d,percent,previousPocket,history,pixels,exact)
         if (result?.board==null) reset()
         return result
     }
 
-    private fun solve(d:Detection,percent:Int,previousPocket:V?,history:PullHistory?,pixels:Pixels?):PoolFocus? {
+    private fun solve(d:Detection,percent:Int,previousPocket:V?,history:PullHistory?,pixels:Pixels?,exact:Boolean):PoolFocus? {
         val angle=PoolFocus.previewHeading(d) ?: return null
         if (!angle.isFinite() || d.ui.placing || percent !in 1..100 || d.balls.size !in 1..16) return null
         val cue=d.balls.indices.singleOrNull { d.balls[it].number==0 && d.balls[it].confidence>=.74 } ?: return null
@@ -186,14 +204,13 @@ internal class PoolPreview(private val model:Model) {
         if (spin.length()>1.00001 || balls.any { it.radius !in .014.. .04 ||
             it.p.x !in 0.0..2.0 || it.p.y !in 0.0..1.0 }) return direction
         val shot=Shot(angle,percent/100.0,spin)
-        val prior=mouths.previewRelease(shot,model)
-        val speed=if (model.practice==null)
-            history?.previewSpeed(percent,model.k.speed,extrapolate=prior==null) else null
+        val launch=PoolPreviewPhysics.launch(mouths,shot,model,history,percent)
+        val speed=launch.speed
         val input=Input(balls,shot,holes,white,percent,speed,d.packed,d.table,direction.target,mouths.recessed)
-        reuse(input,pixels)?.let { return it }
-        val trace=PoolPhysics.play(balls,shot,model.k,holes=holes,white=white,
-            previewSpeed=speed,firstContactOnly=input.packed,practice=model.practice,
-            releaseSpeed=if (speed==null) prior else null)
+        // During final assist verification never show a visually similar but
+        // previously solved heading as if it were the current forecast.
+        if(!exact || input==last)reuse(input,pixels)?.let { return it }
+        val trace=PoolPreviewPhysics.play(balls,shot,model,holes,white,launch,input.packed)
         val opening=input.packed && trace.events.lastOrNull()?.kind==Impact.BALL
         if (!trace.stopped && !opening) return direction
         val result=PoolFocus.fromTrace(balls,trace,percent,speed!=null,holes)

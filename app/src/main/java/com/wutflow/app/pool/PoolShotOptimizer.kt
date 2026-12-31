@@ -66,44 +66,93 @@ internal fun Detection.positionBodies():List<Ball> {
     return balls.map { Ball(if (it.number==0) 0 else ++slot,it.center,it.radius) }
 }
 
-/** A single nominated shot at the manual WP power. Never instantiate the
- * multi-shot search or allow it to fall back to another ball, bank or hit. */
+/** A user-nominated ball/pocket. Automatic aim chooses the force
+ * and direct or one-rail trajectory, never a different ball/pocket or shot.
+ * Both selection and final confirmation use the visible preview physics. */
 internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val percent:Int,
-                          val verify:Boolean=false) {
+                          val verify:Boolean=false,val excludedShots:List<Pair<Double,Int>> = emptyList(),
+                          val autoPower:Boolean=false,val chosen:LabRoute?=null,val allowIndirect:Boolean=autoPower) {
+    data class Solution(val route:LabRoute,val angle:Double,val percent:Int)
+    @Volatile var solution:Solution?=null
+        private set
+
+    @Suppress("UNUSED_PARAMETER")
     fun solve(model:Model,history:PullHistory,expert:PoolExpertModel):Double? {
-        if (frame.packed || frame.missingBlockers || PoolMouths.read(frame.pockets)==null) return null
+        if(frame.packed || frame.missingBlockers)return null
+        val mouths=PoolMouths.read(frame.pockets) ?: return null
         val balls=frame.positionBodies()
-        val route=PoolShotPlanner.direct(balls,frame.pockets,target,pocket) ?: return null
-        if (!PoolAutoAim.shortRange(route.approach,frame.table.h)) return null
+        val selected=balls.getOrNull(target)?.takeUnless{it.id==0} ?: return null
         val spin=frame.ui.spin ?: V.ZERO
-        val speed=if (model.practice==null) history.previewSpeed(percent,model.k.speed) else null
-        fun makes(angle:Double):Boolean {
-            val shot=Shot(angle,percent*.01,spin)
-            val trace=PoolForecast.lab(frame,balls,model,shot,speed,expert,verify)
-            if (!trace.stopped || !PoolUncertainty.pot(trace,route)) return false
-            val id=route.ball
-            val first=trace.events.firstOrNull() ?: return false
-            if (first.kind!=Impact.BALL || !(first.id==0 && first.other==id ||
-                first.id==id && first.other==0)) return false
-            // A coincidental pot after a rail or another collision is not direct.
-            val next=trace.events.drop(1).firstOrNull { it.id==id || it.kind==Impact.BALL && it.other==id }
-            return next?.kind==Impact.POCKET && next.other==pocket
+        if(pocket !in frame.pockets.indices)return null
+        val ratio=if(mouths.recessed) PoolPhysics.RAIL_TANGENT/PoolPhysics.RAIL_NORMAL else 1.0/model.k.cushion
+        val direct=PoolShotPlanner.direct(balls,frame.pockets,target,pocket)
+        val routes=when {
+            verify && chosen!=null -> listOf(chosen.copy(ball=selected.id,pocket=pocket))
+            !allowIndirect -> listOfNotNull(direct)
+            else -> (listOfNotNull(direct)+PoolShotPlanner.routes(balls,frame.pockets,LabGroup.OPEN,
+                balls.filter{it.id!=0 && it.id!=selected.id}.mapTo(mutableSetOf()){it.id},bankRatio=ratio)
+                .filter{it.ball==selected.id && it.pocket==pocket && it.bank}+
+                PoolCombinations(balls,frame.pockets,ratio).routes(listOf(selected)){it==selected.id}
+                    .filter{it.ball==selected.id && it.pocket==pocket && it.kick!=null && it.second==null})
+                .distinctBy{Triple(it.angle,it.kick,it.bankRail)}
+                .sortedWith(compareBy<LabRoute>{it.indirect}.thenBy{it.difficulty})
+        }.filter{PoolAutoAim.shortRange(it.approach,frame.table.h)}
+        if(routes.isEmpty())return null
+        fun makes(route:LabRoute,angle:Double,force:Int):Boolean {
+            val white=if(verify && route.kick==null)frame.ui.guide?.let { g ->
+                val hit=balls.getOrNull(g.target) ?: return false
+                if(g.target!=target || hit.id==0)return false
+                FirstWhiteContact(hit.id,g.centre,g.cueExit,g.objectExit)
+            } else null
+            if(verify && route.kick!=null && frame.ui.guide!=null)return false
+            val shot=Shot(angle,force/100.0,spin)
+            val launch=PoolPreviewPhysics.launch(mouths,shot,model,history,force)
+            val trace=PoolPreviewPhysics.play(balls,shot,model,frame.pockets,white,launch,recordPath=false)
+            if(!trace.stopped || !PoolUncertainty.pot(trace,route))return false
+            val first=trace.events.indexOfFirst{it.kind==Impact.BALL && (it.id==0 || it.other==0)}
+            if(first!=(if(route.kick==null)0 else 1))return false
+            val hit=trace.events[first]
+            if((if(hit.id==0)hit.other else hit.id)!=selected.id)return false
+            if(!route.bank){
+                val next=trace.events.drop(first+1).firstOrNull{it.id==selected.id || it.kind==Impact.BALL && it.other==selected.id}
+                if(next?.kind!=Impact.POCKET || next.other!=pocket)return false
+            }
+            return true
         }
-        if (verify) return frame.ui.aimAngle?.takeIf(::makes)
-        if (makes(route.angle)) return route.angle
-        // Small symmetric corrections for cut throw, in cloth units at contact.
-        for (offset in doubleArrayOf(.0015,-.0015,.003,-.003,.005,-.005)) {
-            val angle=(route.angle+Math.toDegrees(atan2(offset,route.approach))+360)%360
-            if (!makes(angle)) continue
-            // The first successful correction can lie right on the jaw.
-            // If a small error back towards the missed centre fails, only
-            // shift farther when both ends of the new interval still pot.
-            val step=PoolAutoAim.TOLERANCE.withSign(offset)
-            if (!makes(angle-step) && makes(angle+step) && makes(angle+2*step))
-                return (angle+step+360)%360
+        fun accept(route:LabRoute,angle:Double,force:Int):Double {
+            solution=Solution(route,angle,force)
             return angle
         }
-        return null
+        if(verify){
+            val angle=frame.ui.aimAngle ?: return null
+            val route=routes.first()
+            return if(makes(route,angle,percent))accept(route,angle,percent) else null
+        }
+        // Lower powers first for direct/short routes. If a rail path needs
+        // more energy, continue up to full force. Refine only real forecasts
+        // that could pot; the selected power is never inferred from distance alone.
+        val powers=if(autoPower)(10..100 step 10).toList()+ (5..95 step 10).toList() else listOf(percent)
+        var fallback:Solution?=null
+        for(route in routes){
+            val offsets=if(route.indirect) doubleArrayOf(0.0,.003,-.003,.006,-.006,.012,-.012,.020,-.020)
+                else doubleArrayOf(0.0,.0015,-.0015,.003,-.003,.005,-.005)
+            for(offset in offsets){
+                val angle=(route.angle+Math.toDegrees(atan2(offset,route.approach))+360)%360
+                for(force in powers){
+                    if(excludedShots.any{it.second==force && abs(PoolAutoAim.error(angle,it.first))<=PoolAutoAim.TOLERANCE})continue
+                    if(!makes(route,angle,force))continue
+                    val candidate=Solution(route,angle,force)
+                    if(fallback==null)fallback=candidate
+                    val tolerance=PoolAutoAim.TOLERANCE
+                    if(makes(route,(angle-tolerance+360)%360,force) &&
+                        makes(route,(angle+tolerance+360)%360,force))return accept(route,angle,force)
+                }
+            }
+            // If the nominal direct result can pot, prefer it to a long bank;
+            // the actual observed heading still has to pass a new forecast.
+            if(fallback!=null)break
+        }
+        return fallback?.let{accept(it.route,it.angle,it.percent)}
     }
 }
 
