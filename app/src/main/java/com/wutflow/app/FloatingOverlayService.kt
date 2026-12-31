@@ -818,6 +818,7 @@ class FloatingOverlayService : Service() {
             setTextColor(OverlayPanelViews.ACCENT)
             contentDescription = if (pool) "WP เปิดแผงควบคุม ลากเพื่อย้าย" else tr("WutFlow เปิดแผงควบคุม ลากเพื่อย้าย", "WutFlow open controls, drag to move")
             if (pool && wp?.observer!=null) {
+                if (wp?.observer?.lab!=null) contentDescription="WP แตะเพื่อหยุด ลากเพื่อย้ายแถบสถานะ"
                 setPadding(dp(4),0,dp(4),0)
                 isSingleLine=false
                 maxLines=2
@@ -1379,6 +1380,7 @@ class FloatingOverlayService : Service() {
             val bounds = geometry ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (!expanded) wp?.observer?.stripTouched()
                     downX = event.rawX; downY = event.rawY
                     originX = current.x; originY = current.y
                     dragged = false; true
@@ -1481,6 +1483,9 @@ class FloatingOverlayService : Service() {
             service.expanded=true
             service.showOverlay()
         }
+        internal fun poolStripBusy() = active?.let {
+            !it.expanded && it.wp?.observer?.lab!=null && it.controlWindow?.busy==true
+        }==true
         internal fun poolPaused() = active?.let { it.expanded || it.controlWindow?.busy!=false } ?: true
         internal fun liveTeacher(): LiveTeacher? = active?.takeUnless { it.stopping }?.teacher
         internal fun teachingEnded(owner: LiveTeacher) {
