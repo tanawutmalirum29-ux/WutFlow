@@ -145,6 +145,15 @@ internal class PoolObserver(
         refreshAssist()
     }
 
+    fun quickManualPower(percent:Int):Boolean {
+        val a=assist ?: return false
+        if (closed || lab!=null || drill!=null || !a.canChangeManualPower) return false
+        if (!practice.selectManualPreset(percent)) return false
+        a.changeManualPower(percent,SystemClock.elapsedRealtime())
+        refreshAssist()
+        return true
+    }
+
     fun manualShot() {
         latest=null
         if (assist?.active!=true) return
@@ -658,6 +667,8 @@ internal class PoolPanel(
     }
     private var origin=""
     private var lastIssue=""
+    val quickPowerVisible get()=observer?.let { it.lab==null && it.drill==null }==true
+
     fun bindMonitor(label:TextView):View {
         monitor=label
         label.text=stripText()
@@ -689,7 +700,7 @@ internal class PoolPanel(
             if (label.text.toString()!=text) label.text=text
             shotWindow.refresh(!a.blocksShot && owner.practice.canTap())
         }
-        return android.widget.FrameLayout(context).apply {
+        val statusRow=android.widget.FrameLayout(context).apply {
             addView(label,android.widget.FrameLayout.LayoutParams(-1,-1))
             if (showMini) {
                 val preview=FocusMini(context)
@@ -700,6 +711,41 @@ internal class PoolPanel(
                 })
             }
             addView(crosshair,android.widget.FrameLayout.LayoutParams((34*dp).toInt(),-1,android.view.Gravity.END))
+        }
+        // No power row during automatic play or aim-only training: this
+        // strip changes the user's next manual shot, not model decisions.
+        if (!quickPowerVisible) return statusRow
+        val presets=WP_QUICK_POWER_LEVELS
+        lateinit var levels:PoolQuickLevels
+        levels=PoolQuickLevels(context,ui,presets.map { "$it%" },
+            presets.map { "แรงแทง $it เปอร์เซ็นต์" },presets.indexOf(owner.practice.target)) { index ->
+            if (observer===owner && !closed) {
+                resumeAfterTap()
+                val pct=presets[index]
+                if (owner.quickManualPower(pct)) {
+                    targetPct=pct
+                    prefs.edit { putInt("target-pct",pct) }
+                    levels.showSelection(index)
+                    main.removeCallbacks(clearShotHint)
+                    shotHint=null
+                    compact=owner.practice.label()
+                    label.text=stripText()
+                    shotWindow.refresh(false)
+                } else {
+                    main.removeCallbacks(clearShotHint)
+                    shotHint="รอช็อตหรือการเล็งนี้จบ"
+                    label.text=stripText()
+                    main.postDelayed(clearShotHint,1500L)
+                }
+            }
+        }
+        return LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL
+            addView(statusRow,LinearLayout.LayoutParams(-1,0,1f))
+            addView(levels,LinearLayout.LayoutParams(-1,(24*dp).toInt().coerceAtLeast(1)).apply {
+                marginStart=(3*dp).toInt()
+                marginEnd=(3*dp).toInt()
+            })
         }
     }
     private var training=false
@@ -1105,7 +1151,7 @@ internal class PoolPanel(
                     })
                 }
                 add(LinearLayout(context).apply {
-                    for (pct in listOf(25,50,75,100)) addView(ui.button("$pct%",OverlayPanelViews.SURFACE) {
+                    for (pct in WP_QUICK_POWER_LEVELS) addView(ui.button("$pct%",OverlayPanelViews.SURFACE) {
                         slider.progress=pct
                     },LinearLayout.LayoutParams(0,-2,1f))
                 })

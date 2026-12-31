@@ -70,6 +70,20 @@ class PoolAssistAimTest {
         }
     }
 
+    @Test fun newManualForceReplansTheSameNominatedBallAndPocket() {
+        choose()
+        val old=requireNotNull(a.work)
+        a.changeManualPower(50,now)
+        val updated=requireNotNull(a.work)
+        assertNotSame(old,updated)
+        assertEquals(old.target,updated.target)
+        assertEquals(old.pocket,updated.pocket)
+        assertEquals(50,updated.percent)
+        assertTrue(a.blocksShot)
+        a.solved(old,270.0,now)
+        assertSame(updated,a.work)
+    }
+
     @Test fun blockedOrWrongPocketCannotFallBackToAnOpenRouteOrChangePower() {
         for (y in listOf(.55,.12)) {
             val blocked=d.copy(balls=d.balls+target.copy(center=V(1.0,y)))

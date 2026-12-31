@@ -123,6 +123,32 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         until=now+30_000
     }
 
+    val canChangeManualPower get()=drill==null && pending==null
+
+    /** Invalidate the previous direct-shot solution when the user picks
+     * another force. Keep their nominated ball/pocket where still valid. */
+    fun changeManualPower(percent:Int,now:Long) {
+        if (!canChangeManualPower || power==percent) return
+        power=percent
+        if (!active || selecting) return
+        val f=live ?: return fail("เปลี่ยนแรงแล้ว • เลือกเป้าใหม่")
+        val target=ball?.let { matchingDisk(f.d,it) }
+        val pocket=hole?.let { p -> f.d.pockets.indices.singleOrNull { (f.d.pockets[it]-p).length()<.012 } }
+        if (target==null || pocket==null || !f.usable() || !f.stable ||
+            now-f.at !in 0..500 || base?.sameBoard(f)!=true) {
+            fail("เปลี่ยนแรงแล้ว • เลือกเป้าใหม่")
+            return
+        }
+        base=f
+        aim=PoolAutoAim()
+        deliveredAt=null
+        lastPart=null
+        after=now
+        until=now+18_000
+        state=State.CALCULATING
+        work=DirectShot(f.d,target,pocket,percent)
+    }
+
     fun checkTime(now:Long) {
         val f=live ?: return
         if (now>until || now-f.at !in 0..800 || pending?.let { now-it.at>gestureLimit }==true) {

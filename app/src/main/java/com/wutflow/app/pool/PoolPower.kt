@@ -152,6 +152,8 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
     }
 }
 
+internal val WP_QUICK_POWER_LEVELS=listOf(25,50,75,100)
+
 /** User button and gesture callbacks run on the main thread. Camera frames
  * and the SQLite handoff run on the WP worker. No timer can start a shot. */
 internal class PowerPractice(target:Int,private val cap:Int?=null) {
@@ -172,6 +174,14 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
         lastResult=""
         waitReason="รอโต๊ะ"
     }
+    /** The live manual strip may change the next pull, never the shot
+     * already in progress or an optimizer-owned power setting. */
+    @Synchronized fun selectManualPreset(percent:Int):Boolean {
+        if (cap!=null || active!=null || percent !in WP_QUICK_POWER_LEVELS) return false
+        select(percent)
+        return true
+    }
+
     private var ready:PowerPlan?=null
     private var manual:PowerPlan?=null
     private var active:Attempt?=null
