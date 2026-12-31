@@ -223,4 +223,41 @@ class PoolReplayBankTest {
             assertTrue(run.stopped && run.stop().x<1)
         }
     }
+
+    @Test fun repeatedCentreDrivesReachTheFarCornerAfterDifferentRailSequences() {
+        for (hz in listOf(240,360,720,1200)) for (mirror in listOf(false,true)) {
+            val cue=ball(0,if (mirror) .99872 else 1.00128,.50129)
+            val right=if (mirror) 0 else 1
+            fun check(deg:Double,rails:List<Int>) {
+                val shot=Shot(if (mirror) 180-deg else deg,1.0)
+                val t=PoolPhysics.play(listOf(cue),shot,model,hz,holes,previewSpeed=4.90953)
+                assertEquals(t,PoolPhysics.play(listOf(cue),shot,model,hz,holes,full))
+                assertEquals(rails,t.rails())
+                assertEquals(setOf(0),t.potted)
+                assertEquals(if (mirror) 3 else 5,t.events.last().other)
+                assertTrue(t.events.all { it.outgoing.length()<=it.incoming.length() })
+                assertTrue(t.path.all { it.p.x in .0..2.0 && it.p.y in .0..1.0 })
+            }
+            check(332.348465,listOf(2,right,3,right xor 1))
+            for (delta in listOf(-.05,.0,.05))
+                check(323.931871+delta,listOf(2,right,3,right xor 1,2))
+        }
+    }
+
+    @Test fun aSlidingReturnAndARollingSkimStayOnTheCloth() {
+        for (hz in listOf(240,360,720,1200)) {
+            fun check(x:Double,y:Double,angle:Double,stop:V):Trace {
+                val t=PoolPhysics.play(listOf(ball(0,x,y)),Shot(angle,1.0),model,hz,holes,full)
+                assertTrue(t.stopped && t.potted.isEmpty())
+                assertTrue((t.stop()-stop).length()<.06)
+                return t
+            }
+            val direct=check(1.4448,.8509,350.125809,V(.254,.447))
+            assertEquals(listOf(1,0,1,2,0),direct.rails())
+            val bevel=check(.99872,.50129,353.73579,V(.110,.607))
+            assertEquals(listOf(1,0,2,1,2),bevel.rails().take(5))
+            check(.1104,.60668,353.72447,V(.049,.545))
+            check(.04878,.54499,353.77178,V(.033,.517))
+        }
+    }
 }

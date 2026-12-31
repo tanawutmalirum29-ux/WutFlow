@@ -76,6 +76,23 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
         return dir.normal()*side-dir*sqrt(1-side*side)
     }
 
+    /** A near-parallel roll departing the long rail can still catch
+     * the bevel of the short one. Fade to the flat face over the last
+     * part of a radius, using the crossing before tick overshoot. */
+    fun returnNormal(p:V,dir:V,r:Double,weight:Double):V? {
+        val left=p.x<1
+        val top=p.y<.5
+        val dx=if (left) -dir.x else dir.x
+        val away=if (top) dir.y else -dir.y
+        if (!recessed || dx<=0 || away<0 || away>=.20*dx) return null
+        val depth=if (left) p.x else 2-p.x
+        val offset=(if (top) p.y else 1-p.y)-away*(r-depth)/dx
+        val span=CORNER_WIDTH+.15*r-offset
+        if (span<=0) return null
+        val tilt=.235*weight*PoolPhysics.ramp(span/(.30*r))*PoolPhysics.ramp((.20-away/dx)/.10)
+        return V(if (left) 1.0 else -1.0,if (top) -tilt else tilt).unit()
+    }
+
     /** After a missed side pocket, the ball can reach the round
      * end of the cushion. Only allow travel
      * inside that gap when the swept disk actually intersects the lip
@@ -131,7 +148,7 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
     /** Test at first contact of the ball centre with a cushion (one radius
      * inside the cloth). A side shot must clear both lips from there to
      * the rail. A corner has a diagonal opening joining adjacent rails. */
-    fun entry(p:V,dir:V,r:Double):Int {
+    fun entry(p:V,dir:V,r:Double,returnWeight:Double=.0):Int {
         val top=p.y<.5
         val row=if (top) 0 else 3
         val dy=if (top) -dir.y else dir.y
@@ -159,7 +176,8 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
         // A ball running along the cushion can clip the bevel even when
         // drifting slightly away. Check clearance at the cloth edge too.
         // Allow at most a sixth of a radius of outward travel to that edge.
-        if (dy<0 && (-dy*x>dx*r/6 || y-dy*x/dx>CORNER_WIDTH-.25*r)) return -1
+        val clearance=(.25+.35*returnWeight)*r
+        if (dy<0 && (-dy*x>dx*r/6 || y-dy*x/dx>CORNER_WIDTH-clearance)) return -1
         if (dx<0 && (-dx*y>dy*r/6 || x-dx*y/dy>CORNER_WIDTH-.25*r)) return -1
         // A stationary ball can already overhang the jaw. Only an
         // inward impact through the opening takes it into the well.
