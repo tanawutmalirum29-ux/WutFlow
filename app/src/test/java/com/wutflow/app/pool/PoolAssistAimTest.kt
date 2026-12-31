@@ -184,6 +184,43 @@ class PoolAssistAimTest {
         assertFalse(a.active)
     }
 
+    @Test fun allSixPocketsConvergeDespiteDifferentSwipeGainAndDirection() {
+        // Synthetic measurements. Recompute the visible contact for each actual
+        // heading, including the correction away from a corner jaw.
+        for ((i,well) in d.pockets.withIndex()) {
+            val axis=(well-V(1.0,.5)).unit()
+            val white=cue.copy(center=well-axis*.81)
+            val objectBall=target.copy(center=well-axis*.22)
+            val centre=GuideInk.pixel(d.table,white.center)
+            for (offset in listOf(0.0,8.0,-10.0,60.0,-60.0,125.0)) for (gain in listOf(.7,1.0,1.3,-.8)) {
+                a.reset()
+                var angle=(axis.degrees()-offset+360)%360
+                fun current():Detection {
+                    val view=rotated(angle).copy(balls=listOf(white,objectBall))
+                    val hit=PoolFocus.direction(view)?.takeIf { it.target==1 }?.path?.last()
+                    return view.copy(ui=view.ui.copy(contact=hit))
+                }
+                start(current())
+                tap(objectBall.center)
+                tap(well)
+                assertEquals(i,a.work?.pocket)
+                val began=now
+                var turns=0
+                while (a.blocksShot && now-began<18_000) {
+                    if (a.work!=null) solve()
+                    val turn=observe(current(),110) ?: continue
+                    turns++
+                    val swipe=PoolAutoAim.error((turn.drag.to-centre).degrees(),(turn.drag.from-centre).degrees())
+                    angle=(angle+gain*swipe+360)%360
+                    now+=160
+                    a.delivered(turn,true,now)
+                }
+                assertEquals("pocket=$i offset=$offset gain=$gain",State.READY,a.state)
+                assertTrue(turns<=20)
+            }
+        }
+    }
+
     @Test fun markersRespectPixelMappingAndShareExistingGuideInk() {
         val drawing=RouteDrawing(d.table,screen.w,screen.h,PoolRoute(emptyList(),"PICK"),
             disks=d.balls,selected=target,selectedPocket=d.pockets[1])

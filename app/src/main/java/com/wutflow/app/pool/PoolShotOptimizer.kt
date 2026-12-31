@@ -90,7 +90,14 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         // Small symmetric corrections for cut throw, in cloth units at contact.
         for (offset in doubleArrayOf(.0015,-.0015,.003,-.003,.005,-.005)) {
             val angle=(route.angle+Math.toDegrees(atan2(offset,route.approach))+360)%360
-            if (makes(angle)) return angle
+            if (!makes(angle)) continue
+            // The first successful correction can lie right on the jaw.
+            // If a small error back towards the missed centre fails, only
+            // shift farther when both ends of the new interval still pot.
+            val step=PoolAutoAim.TOLERANCE.withSign(offset)
+            if (!makes(angle-step) && makes(angle+step) && makes(angle+2*step))
+                return (angle+step+360)%360
+            return angle
         }
         return null
     }
