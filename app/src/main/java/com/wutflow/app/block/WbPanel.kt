@@ -54,10 +54,10 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             text=when {
                 runtime==null -> "WB"
                 runtime?.isPaused==true -> "WB ▶"
-                runtime?.hasCalibration==true -> "WB ✓"
+                runtime?.currentCalibration==true -> "WB ✓"
                 else -> "WB …"
             }
-            contentDescription="WB • $summary • แตะเพื่อดูสถานะ"
+            contentDescription=if(runtime?.isPaused==true) "WB • $summary • แตะเพื่อกลับไปเล่น" else "WB • $summary • แตะเพื่อดูสถานะ"
         }
     }
     fun bindBubble(view:TextView){

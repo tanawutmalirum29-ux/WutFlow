@@ -36,6 +36,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private var calibration:WbCalibration?=null
     private var latestComplete=false
     val hasCalibration get()=calibration!=null
+    val currentCalibration get()=!paused && latestComplete && calibration!=null && target()!=null
     val frameCount get()=frames
     val acceptedCount get()=accepted
     private var stabilityToken=Long.MIN_VALUE
@@ -67,7 +68,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     fun pause(){if(!closed && !paused){epoch++;paused=true;proof.reset();report("พักการอ่านภาพ")}}
     fun resume():Boolean {
         if(closed || target()==null)return false
-        epoch++;paused=false;proof.reset();report("กำลังอ่านภาพ… เล่นได้ตามปกติ");return true
+        epoch++;paused=false;latestComplete=false;proof.reset();report("กำลังอ่านภาพ… เล่นได้ตามปกติ");return true
     }
     fun close(){
         if(closed)return
@@ -201,11 +202,13 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     report(when {
                         latestComplete && calibration!=null -> "กรอบพร้อม ✓ เล่นต่อได้ตามปกติ"
                         latestComplete -> "พบกระดานและบล็อกครบ 3 ชิ้น • กำลังยืนยัน"
+                        preview?.proposal!=null && calibration!=null -> "บันทึกกรอบแล้ว • กำลังอ่านภาพ"
                         preview?.proposal!=null -> "พบกระดาน • เล่นต่อให้บล็อกชุดใหม่ครบ 3 ชิ้น"
                         else -> "ยังไม่พบกระดาน • เปิดเกมให้เห็นทั้งกระดาน"
                     })
                 }else{
                     frame.recycle()
+                    latestComplete=false
                     if(assessment.state!=WbFrameState.UNCHANGED_TOO_LONG){
                         proof.reset();latestComplete=false;clearPreview()
                     }
