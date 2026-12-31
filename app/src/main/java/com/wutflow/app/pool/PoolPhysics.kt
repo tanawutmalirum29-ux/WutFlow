@@ -81,7 +81,7 @@ internal object PoolPhysics {
     // Keep these separate from signed launch physics and other ball classes.
     const val CUE_ROLL_RAIL_NORMAL=.49
     const val CUE_ROLL_RAIL_TANGENT=.76
-    private const val SLOW_CUE_LIMIT=.46
+    const val SLOW_CUE_LIMIT=.46
     // Direct cue banks on the recessed cloth in WP 0.15.14. Tracking
     // between rails gave a tangential ratio of ~.99 at grazing incidence
     // and a normal ratio of ~.65 near the end of the launch slide.
@@ -96,6 +96,15 @@ internal object PoolPhysics {
     private fun ramp(x:Double):Double {
         val t=x.coerceIn(0.0,1.0)
         return t*t*(3-2*t)
+    }
+
+    // In isolated slow cue rebounds the measured tangential ratio was
+    // .928–.953 at normal fractions .54–.66. Blend toward the cloth
+    // ratio for glancing rolls. Keep square, quick and higher learned
+    // responses intact. Evaluate at impact, not at the start of a run.
+    private fun cueTangent(base:Double,speed:Double,incidence:Double):Double {
+        val blend=ramp((.90-incidence)/.20)*ramp((SLOW_CUE_LIMIT-speed)/.08)
+        return base+max(0.0,RAIL_TANGENT-base)*blend
     }
 
     private data class Bank(val velocity:V,val weight:Double,val slide:Double=0.0)
@@ -163,7 +172,7 @@ internal object PoolPhysics {
         }
         val axis=covariance.unit()
         val speed=(covariance.length()+correction)/variance
-        if (speed<.08 || speed-t.first()*drag>.46 || axis==V.ZERO) return null
+        if (speed<.08 || speed-t.first()*drag>SLOW_CUE_LIMIT || axis==V.ZERO) return null
         fun shift(i:Int)=t[i]*(speed-.5*drag*t[i])
         val origin=(sum-axis*t.indices.sumOf(::shift))*(1.0/points.size)
         if (points.indices.any { (points[it].p-origin-axis*shift(it)).length()>max(.006,3.5/height) }) return null
@@ -174,15 +183,17 @@ internal object PoolPhysics {
      * normal and tangential rebound ratios. Slow-roll drag is separate,
      * never substituted for the initial sliding/launch model. Reject paths
      * near pockets, corners or another disk rather than invent a stop. */
-    data class RollPath(val points:List<V>,val rails:List<Int>,val distance:Double)
+    data class RollPath(val points:List<V>,val rails:List<Int>,val distance:Double,
+                        val tangents:List<Double> = emptyList())
     fun rollPath(from:V,radius:Double,roll:Roll,cushion:Double,holes:List<V>,
-                 others:List<Ball>,margin:Double,tangent:Double=1.0):RollPath? {
+                 others:List<Ball>,margin:Double,tangent:Double=1.0,recessedCue:Boolean=false):RollPath? {
         if (holes.size!=6 || cushion !in .25..1.0 || tangent !in .25..1.0 || radius<=0 || roll.speed<=0) return null
         var p=from
         var v=roll.velocity
         var total=0.0
         val points=mutableListOf(p)
         val rails=mutableListOf<Int>()
+        val tangents=mutableListOf<Double>()
         fun clear(a:V,b:V):Boolean {
             val delta=b-a
             val axis=delta.unit()
@@ -193,7 +204,7 @@ internal object PoolPhysics {
         repeat(4) {
             val speed=v.length()
             val dir=v.unit()
-            if (speed<1e-8) return RollPath(points,rails,total)
+            if (speed<1e-8) return RollPath(points,rails,total,tangents)
             val remaining=speed*speed/(2*roll.drag)
             val candidates=listOf(
                 if(dir.x< -1e-8) (radius-p.x)/dir.x else Double.POSITIVE_INFINITY,
@@ -208,11 +219,14 @@ internal object PoolPhysics {
             if (!clear(p,q)) return null
             points+=q
             total+=dist
-            if (remaining<=hit) return RollPath(points,rails,total)
+            if (remaining<=hit) return RollPath(points,rails,total,tangents)
             if (rails.size>=3 || candidates.indices.any { it!=edge && abs(candidates[it]-hit)<margin }) return null
             val speedAtRail=sqrt(max(0.0,speed*speed-2*roll.drag*hit))
             val incoming=dir*speedAtRail
-            v=if(edge<2) V(-incoming.x*cushion,incoming.y*tangent) else V(incoming.x*tangent,-incoming.y*cushion)
+            val incidence=abs(if(edge<2) dir.x else dir.y)
+            val along=if(recessedCue) cueTangent(tangent,speedAtRail,incidence) else tangent
+            tangents+=along
+            v=if(edge<2) V(-incoming.x*cushion,incoming.y*along) else V(incoming.x*along,-incoming.y*cushion)
             rails+=edge
             p=q
         }
@@ -315,6 +329,11 @@ internal object PoolPhysics {
         // fit. The reviewed 75% interval measured 2.59 table heights/s.
         val fast=if (screenRoll && measured!=null && shot.spin==V.ZERO)
             ramp((speedAtRelease-1.8)/.6)*ramp((3.3-speedAtRelease)/.55) else 0.0
+        // At measured full power (~5.1 heights/s) a nearby, square hit
+        // had much less follow than the 75% case. Limit this separate
+        // fit to early impact during slide, never a bank, cut or spin.
+        val full=if (screenRoll && measured!=null && shot.spin==V.ZERO)
+            ramp((speedAtRelease-4.0)/.8)*ramp((6.0-speedAtRelease)/.6) else 0.0
         if (speedAtRelease>0) cue.v = axis * speedAtRelease
         cue.spin = shot.spin
         val rate = max(hz, ceil(max(model.speed,speedAtRelease) * 2 / initial.minOf { it.radius }).toInt())
@@ -465,6 +484,16 @@ internal object PoolPhysics {
                             else rebound dot axis
                         rebound=n*component(ExpertKind.NORMAL,n)+tangent*component(ExpertKind.TANGENT,tangent)
                     }
+                    // Use the same angular correction as the live roll guide,
+                    // only after slip ends. Preserve the normal component.
+                    if (slowCue && jaw==null && shot.spin==V.ZERO && (b.rolling-before).length()<1e-6) {
+                        val along=before dot tangent
+                        if (abs(along)>1e-9) {
+                            val speed=before.length()
+                            val ratio=(rebound dot tangent)/along
+                            rebound+=tangent*(along*(cueTangent(ratio,speed,-vn/speed)-ratio))
+                        }
+                    }
                     // The settled speed already accounts for the loss of
                     // rotational energy. A second cap at the translation
                     // speed would erase follow on an almost immediate bank.
@@ -608,11 +637,12 @@ internal object PoolPhysics {
                     // Short, nearly full hits during a fast launch showed
                     // much less follow than an intact rolling sphere. Fade
                     // out through thinner cuts and the end of the slide.
-                    if (cueAfterCut && fast>0 && events.isEmpty() && !rollingHit) {
+                    if (cueAfterCut && (fast>0 || full>0) && events.isEmpty() && !rollingHit) {
                         val incoming=cue.v.length()
                         val aligned=ramp((closing/incoming-.92)/.06)
                         val fraction=cue.rolling.length()/incoming
-                        cue.rolling*=1.0-.5*fast*aligned*ramp((1-fraction)/.4)
+                        val reduction=.5*fast+full*ramp((100-time)/30.0)
+                        cue.rolling*=1.0-reduction*aligned*ramp((1-fraction)/.4)
                     }
                     val impulse = n * ((1+model.restitution)*closing*.5)
                     a.v -= impulse

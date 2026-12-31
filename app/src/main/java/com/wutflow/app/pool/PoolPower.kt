@@ -119,7 +119,7 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
      * export a guessed heading or a default cadence as a measurement. */
     fun manual(d:Detection?,gauge:GaugeSample?,now:Long,w:Int,h:Int,sw:Int,sh:Int,
                history:PowerHistory):PowerPlan? {
-        if (cap!=null || d==null || d.ui.prohibited!=null || gauge?.confirmsRest(d.ui)!=true ||
+        if (cap!=null || d==null || d.ui.aimOnly || d.ui.prohibited!=null || gauge?.confirmsRest(d.ui)!=true ||
             sw<=sh || sh<1 || w<=h || h<1 || abs(w.toDouble()*sh/(sw.toDouble()*h)-1)>.05) return null
         return plan(d,gauge,null,periods.sorted().let { it.getOrNull(it.size/2) } ?: 100,
             now,w,h,sw,sh,history)
