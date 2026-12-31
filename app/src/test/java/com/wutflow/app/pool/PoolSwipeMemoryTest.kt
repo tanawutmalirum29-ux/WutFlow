@@ -170,8 +170,9 @@ class PoolSwipeMemoryTest {
 
     @Test fun drillLaneCalibrationKeepsSlowLeverSeparateFromFastLever() {
         val p=PoolSwipeMemory(state,screen,389,fit=true,drillSeed=true)
-        assertEquals(.60,requireNotNull(p.drillLaneGain(31180)),.001)
+        assertEquals(.572255,requireNotNull(p.drillLaneGain(31180)),.000001)
         repeat(3){p.record(31180,20.0,11.4,0,1,40.0,.1,1000)}
+        assertEquals(1.14662,requireNotNull(p.drillLaneGain(31090)),.000001)
         repeat(3){p.record(31270,20.0,19.6,0,1,40.0,.1,1000)}
         assertEquals(.57,requireNotNull(p.drillLaneGain(31180)),.001)
         assertEquals(.98,requireNotNull(p.drillLaneGain(31270)),.001)

@@ -78,7 +78,7 @@ internal object GuideInk {
 
     fun bounds(d:RouteDrawing):Bounds {
         val t=d.table
-        if (d.selected!=null) {
+        if (d.selected!=null || d.queuedDisks.isNotEmpty()) {
             val pad=ceil(t.h*.17).toInt()
             return Bounds(max(0,t.l-pad),max(0,t.t-pad),min(d.width,t.r+pad),min(d.height,t.b+pad))
         }
@@ -176,6 +176,11 @@ internal object GuideInk {
         }
         polyline(d.measured,t,OBSERVED,draw)
         for (path in d.others) polyline(path,t,OBSERVED,draw)
+        for (disk in d.queuedDisks) {
+            val center=pixel(t,disk.center)
+            val radius=t.h*disk.radius*FACE_CLEARANCE+width(t)
+            for(i in 1 until ring.size)draw(center+ring[i-1]*radius,center+ring[i]*radius,SELECTED)
+        }
         d.selected?.let { disk ->
             val center=pixel(t,disk.center)
             val radius=t.h*disk.radius*FACE_CLEARANCE+width(t)

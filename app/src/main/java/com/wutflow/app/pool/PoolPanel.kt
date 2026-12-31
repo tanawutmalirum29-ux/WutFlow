@@ -114,6 +114,11 @@ internal class PoolObserver(
     fun toggleAssist() {
         val a=assist ?: return
         if (closed) return
+        if(a.selecting && drill?.queue?.targets?.isNotEmpty()==true) {
+            a.confirmQueue(SystemClock.elapsedRealtime())
+            refreshAssist()
+            return
+        }
         if (a.active && (drill==null || a.state!=PoolAssistAim.State.READY)) return cancelAssist()
         if (a.active) {
             a.reset()
@@ -195,7 +200,7 @@ internal class PoolObserver(
                 ?: d.balls.singleOrNull { it.number==0 }?.center
             from?.let { (it-ball.center).unit() }
         }
-        return guide.update(shown.copy(selected=a.ball,selectedPocket=a.hole,selectionAxis=axis),
+        return guide.update(shown.copy(selected=a.ball.takeUnless{a.selecting && drill?.queue!=null},selectedPocket=a.hole,selectionAxis=axis,queuedDisks=drill?.queue?.targets?.map{it.reading}.orEmpty().takeIf{a.selecting}.orEmpty()),
             region.takeIf { a.selecting },if (a.selecting) ::pick else null)
     }
 
@@ -523,7 +528,8 @@ internal class PoolObserver(
         }
     }
 
-    fun masteryReport()=requireNotNull(drill).masteryReport(BuildConfig.VERSION_NAME,activeModel.json())
+    var aimReportStatus=""
+        private set
 
     private var finishedTrace:String?=null
     private var traceReady=false
@@ -542,6 +548,13 @@ internal class PoolObserver(
         if (closed) return
         closed=true
         assist?.reset()
+        // Stop/close is the single completion point, before optional movie
+        // processing. Publish incomplete sessions too, independent of video.
+        val closingDrill=drill
+        if(closingDrill!=null && closingDrill.number>1) aimReportStatus=runCatching {
+            closingDrill.sessionReport(BuildConfig.VERSION_NAME,activeModel.json())?.let{WpAimReportInbox.publish(context,it)}
+            "รายงานฝึก • รอส่งอัตโนมัติ"
+        }.getOrDefault("บันทึกรายงานฝึกไม่ได้")
         main.removeCallbacks(assistWatch)
         main.removeCallbacks(clearAssist)
         scheduled=null
@@ -878,6 +891,7 @@ internal class PoolPanel(
         fun showAction() {
             crosshair.update(a)
             if (owner.drill!=null) crosshair.contentDescription=when {
+                a.selecting && owner.drill?.queue!=null -> "เริ่มฝึกตามคิว"
                 a.state==PoolAssistAim.State.READY -> "เลือกเป้าใหม่"
                 a.active -> "ยกเลิกการหันคิว"
                 else -> "เลือกลูกฝึกหันคิว"
@@ -932,6 +946,15 @@ internal class PoolPanel(
         }
         PoolUploadJob.suspendLegacy(context)
         WpAimReportInbox.schedule(context)
+        GameSession.poolWorker.execute {
+            if(!closed) runCatching {
+                WpAimReportInbox.recoverProfile(context.applicationContext,BuildConfig.VERSION_NAME,store.model().version)
+            }.onSuccess{queued->
+                if(queued)main.post{
+                    if(!closed && observer==null && !finishingClip) message("พบข้อมูลฝึกเดิม • "+WpAimReportInbox.status(context))
+                }
+            }
+        }
         refresh()
     }
 
@@ -1033,7 +1056,7 @@ internal class PoolPanel(
     private fun beginAim(lesson:AimLesson) {
         if (closed || page!=Page.AIM_DRILL || observer?.let{ it.lab!=null || it.drill!=null || it.share }==true || finishingClip || updateBusy) return
         auto.startProblem()?.let { message(it); redraw(); return }
-        val drill=AimDrill(lesson,10,SystemClock.elapsedRealtime(),aimMemory(),continuous=true) { raw ->
+        val drill=AimDrill(lesson,10,SystemClock.elapsedRealtime(),aimMemory(),continuous=true,queued=lesson==AimLesson.BALL) { raw ->
             aimPrefs.edit { putString("profile",raw) }
         }
         observe(drill=drill)
@@ -1062,7 +1085,7 @@ internal class PoolPanel(
                 prefs.edit { putBoolean("live-route",false) }
                 passiveTried=true
             }
-            endObservation(observer?.lab?.label ?: "หยุดบันทึกแล้ว")
+            endObservation(observer?.lab?.label ?: if(observer?.drill!=null)"จบการฝึก" else "หยุดบันทึกแล้ว")
             ScreenCaptureService.stopSession(context)
             return
         }
@@ -1111,11 +1134,8 @@ internal class PoolPanel(
             if(drill?.mastered==true) {
                 val owner=observer
                 if(owner?.drill===drill) {
-                    // Persist exactly once before closing the capture owner.
-                    // A network failure only delays the numeric report.
-                    val queued=runCatching{WpAimReportInbox.publish(context,requireNotNull(owner).masteryReport())}.isSuccess
-                    val finalLabel=drill.result+" • "+if(queued)"รายงานรอส่งอัตโนมัติ" else "บันทึกรายงานไม่ได้"
-                    endObservation(finalLabel)
+                    // The capture owner closes and queues one numeric report.
+                    endObservation(drill.result)
                     ScreenCaptureService.stopSession(context)
                 }
                 return@PoolObserver
@@ -1130,6 +1150,21 @@ internal class PoolPanel(
         message("รอสิทธิ์อ่านหน้าจอ")
         requestCapture()
     }
+    private var aimReportWatch:Runnable?=null
+    private fun watchAimReport(reason:String) {
+        aimReportWatch?.let(main::removeCallbacks)
+        val check=object:Runnable{
+            override fun run(){
+                if(closed || observer!=null)return
+                val upload=WpAimReportInbox.status(context)
+                if(upload.contains("รอส่ง"))main.postDelayed(this,1500L)
+                else if(upload.isNotBlank() && page==Page.AIM_DRILL && !finishingClip){
+                    message(reason+"\n"+upload);redraw()
+                }
+            }
+        }
+        aimReportWatch=check;main.postDelayed(check,1000L)
+    }
     fun endObservation(reason:String,fromCapture:Boolean=false) {
         reviewing=null
         val owner=observer ?: return
@@ -1143,8 +1178,10 @@ internal class PoolPanel(
             owner.drill!=null -> Page.AIM_DRILL
             else -> Page.HOME
         }
-        message(if(willFinish) (if(owner.drill?.mastered==true) reason+" • " else "")+"กำลังบันทึกวิดีโอและรายงาน…" else reason)
         owner.close()
+        val detail=listOf(reason,owner.aimReportStatus,if(willFinish)"กำลังบันทึกวิดีโอ…" else "").filter{it.isNotBlank()}.joinToString("\n")
+        message(detail)
+        if(owner.aimReportStatus.startsWith("รายงานฝึก"))watchAimReport(reason)
         if (owner.lab!=null || owner.drill!=null) expand() else redraw()
     }
     fun movieFinished(owner:PoolObserver,clip:com.wutflow.app.RecordedClip?):Boolean {
@@ -1153,7 +1190,8 @@ internal class PoolPanel(
         finishingClip=false
         val result=if(owner.autoShotUpload) "ส่งแล้ว ${WpShotInbox.sent(context)} • รอส่ง ${WpShotInbox.pending(context)}"
             else if (clip==null) "ไม่มีวิดีโอที่บันทึกสำเร็จ • ไม่ส่งข้อมูล" else "บันทึกวิดีโอสำเร็จแล้ว"
-        message(owner.lab?.let { it.label+"\n"+result } ?: if(owner.drill?.mastered==true) owner.drill.result+"\n"+WpAimReportInbox.status(context)+"\n"+result else result)
+        message(owner.lab?.let { it.label+"\n"+result } ?: if(owner.drill!=null)
+            listOf(owner.drill.result.takeIf{owner.drill.mastered} ?: "จบการฝึก",if(owner.aimReportStatus.isNotBlank())WpAimReportInbox.status(context).ifBlank{owner.aimReportStatus} else "",result).filter{it.isNotBlank()}.joinToString("\n") else result)
         return true
     }
     fun manualMovieFinished(owner:PoolObserver,clip:com.wutflow.app.RecordedClip?,stream:Boolean):Boolean {
@@ -1271,17 +1309,17 @@ internal class PoolPanel(
         }
         when (page) {
             Page.AIM_DRILL -> if (!finishingClip && observer?.let{it.lab!=null || it.drill!=null || it.share}!=true) {
-                note("วางลูก → เลือกขั้น → แตะปุ่มเป้า • ■ จบ")
+                note("วางลูก → เลือกขั้น → แตะเป้าเลือกลูกตามลำดับ → แตะเป้าอีกครั้งเพื่อเริ่ม")
                 add(ui.recordingCheckbox(prefs) {})
                 shotUploadOption()
                 note("ฝึก 36 มุม ทุก 10° • ผ่าน 3 ชุดติดกันแล้วจบเอง")
-                note("ส่ง Log ตัวเลขเมื่อฝึกสำเร็จ แม้ไม่เลือกอัดคลิป")
+                note("ส่ง Log เมื่อหยุดหรือฝึกสำเร็จ และส่งสถิติเดิมครั้งเดียว แม้ไม่อัดคลิป")
                 WpAimReportInbox.status(context).takeIf{it.isNotBlank()}?.let{note(it)}
                 if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ควบคุม WP") { access() }
-                action("1   เลือกลูก • หันเข้ากลางลูก",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
+                action("1   เลือกคิวลูก • ฝึกหันเข้ากลาง",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
                 action("2   เลือกลูกและหลุม • ฝึกแนวลง",PoolPowerAccess.connected) { beginAim(AimLesson.POCKET) }
                 note("สนามฝึกฟรี • หันคิวอย่างเดียว ไม่แทงจริง • ขั้น 2 เลือกแรงตามผลทำนาย")
-                note("หมุนคิวกลับหาเป้าเดิมอัตโนมัติ • แตะปุ่มเป้าเพื่อยกเลิก")
+                note("เลือกได้ทุกลูก • แตะลูกเดิมเอาออก • ผ่านแล้วไปลูกถัดไป • ลูกที่บังไว้จะวนกลับ")
                 val aimProfile=aimMemory()
                 note("เลือกลูก: "+AimCoverage(aimProfile,AimLesson.BALL).summary())
                 note("เลือกหลุม: "+AimCoverage(aimProfile,AimLesson.POCKET).summary())
@@ -1310,7 +1348,7 @@ internal class PoolPanel(
                     }
                     owner.drill!=null -> {
                         pair("กลับไปฝึก",resume,"จบการฝึก",{ observe() },true)
-                        note("แตะปุ่มเป้าเพื่อเลือกลูกใหม่")
+                        note("แตะเป้าเพื่อเลือกคิว/เริ่มฝึก หรือหยุดหมุนชั่วคราว")
                     }
                     owner.lab!=null -> action("หยุดเล่นอัตโนมัติ") { observe() }
                     else -> {

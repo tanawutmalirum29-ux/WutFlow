@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {validAimMastery,wpAimReportRoute} from './wp-aim-report.mjs';
+import {validAimMastery,validAimProfile,wpAimReportRoute} from './wp-aim-report.mjs';
 const report=()=>{
   let round=0;
   return {schema:1,game_id:'pool',kind:'aim_mastery',session_id:'e1111111-2222-4333-8444-555555555555',
@@ -26,6 +26,24 @@ test('pocket mastery may carry only a verified numeric power and route type',()=
   assert.equal(validAimMastery(r),true);
   r.power_pct=101;assert.equal(validAimMastery(r),false);
   r.power_pct=60;r.route_kind='anything';assert.equal(validAimMastery(r),false);
+});
+test('stopped session can upload measured aggregates without completing a proof',()=>{
+  const r=report();
+  r.kind='aim_session';r.outcome='STOPPED';r.rounds=1;r.locked=1;r.evaluated_blocks=0;r.proofs=[];
+  r.bands=Array.from({length:36},(_,i)=>i===0?[1,0,1000,1]:[0,0,0,0]);
+  r.recent=[{round:1,before_deg:170,goal_deg:180,actual_deg:180.05,error_deg:.05,elapsed_ms:1000,drags:1,parts:2,status:'LOCKED'}];
+  r.drag_histogram=[['LOCKED',1,1]];r.lane_gain=[{geometry:'1280x720/1024x576/24',lane:31270,n:1,mean:.97,mode_count:1,modes:[97]}];
+  assert.equal(validAimMastery(r),true);
+  r.drag_histogram[0][2]=2;assert.equal(validAimMastery(r),false);
+  r.drag_histogram[0][2]=1;r.outcome='MASTERED';assert.equal(validAimMastery(r),false);
+});
+test('numeric profile recovery preserves the 123 historical counts without inventing raw rounds',()=>{
+  const r={schema:1,game_id:'pool',kind:'aim_profile',session_id:report().session_id,
+    app_version:'1.2.1',model_version:'1.0.0',coverage_v1:{},coverage_v2:{BALL:{3:{attempts:123,success:118,mean_ms:2900,mean_drags:1.1,mean_px:140,recent_failure:.04}}},
+    swipes_v1:{'1280x720/1024x576/24':[[31270,.97414,0,1,900,1]]},last:{round:123,status:'LOCKED'}};
+  assert.equal(validAimProfile(r),true);
+  r.coverage_v2.BALL[3].success=124;assert.equal(validAimProfile(r),false);
+  r.coverage_v2.BALL[3].success=118;r.last.image='no';assert.equal(validAimProfile(r),false);
 });
 test('write-only intake, idempotent retry, private review and acknowledgement',async()=>{
   const rows=new Map(),token='a'.repeat(40);
@@ -55,4 +73,19 @@ test('write-only intake, idempotent retry, private review and acknowledgement',a
   assert.equal((await call('/review/v1/wp-aim/'+digest+'/ack','POST',undefined,true)).status,200);
   assert.equal((await (await call('/review/v1/wp-aim/list','GET',undefined,true)).json()).items.length,0);
   assert.equal((await call('/v1/wp-aim/submit','POST',body,false,digest)).status,200);
+});
+
+test('queued stop report validates per-target totals and refuses partial graduation',()=>{
+  const r=report();
+  r.kind='aim_session';r.outcome='STOPPED';r.rounds=2;r.locked=1;r.failed=1;r.evaluated_blocks=0;r.proofs=[];
+  r.bands=Array.from({length:36},(_,i)=>i===0?[1,0,1000,1]:[0,0,0,0]);
+  r.recent=[{round:1,before_deg:170,goal_deg:180,actual_deg:180.05,error_deg:.05,elapsed_ms:1000,drags:1,parts:1,status:'LOCKED'},
+    {round:2,before_deg:100,goal_deg:180,elapsed_ms:4000,drags:0,parts:0,status:'FAILED'}];
+  r.drag_histogram=[['LOCKED',1,1],['FAILED',0,1]];r.lane_gain=[];
+  r.targets=[{slot:1,rounds:1,locked:1,aligned:0,failed:0,cancelled:0,deferred:0,proof_sets:0,mastered:false},
+    {slot:2,rounds:1,locked:0,aligned:0,failed:1,cancelled:0,deferred:1,proof_sets:0,mastered:false}];
+  assert.equal(validAimMastery(r),true);
+  r.targets[1].rounds=2;assert.equal(validAimMastery(r),false);
+  r.targets[1].rounds=1;r.targets[0].mastered=true;assert.equal(validAimMastery(r),false);
+  r.targets[0].mastered=false;r.outcome='MASTERED';assert.equal(validAimMastery(r),false);
 });
