@@ -365,7 +365,7 @@ class PrototypeDeviceTest {
             assertTrue("Android projection starts",eventually { ScreenCaptureService.active })
             val owner=java.lang.ref.WeakReference(requireNotNull(FloatingOverlayService.poolObserver()))
             assertTrue(owner.get()?.share==true)
-            val wpPrefs=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
+            val wpPrefs=context.getSharedPreferences("pool-settings",android.content.Context.MODE_PRIVATE)
             assertFalse(wpPrefs.getBoolean("live-route",false))
             wpBubble().click()
             wpClick("เปิดเส้นทำนาย")
