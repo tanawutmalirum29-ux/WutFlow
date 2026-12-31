@@ -316,6 +316,7 @@ class PoolAutoPlayTest {
         repeat(50) {
             val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=angle,cueAngle=angle))
             when (val action=step(d,145)) {
+                is LabAction.Edit -> fail("ordinary play cannot edit the table")
                 is LabAction.Rotate -> {
                     assertTrue(lab.claim(action,time))
                     turns++
@@ -934,6 +935,7 @@ class PoolAutoPlayTest {
         repeat(90) {
             val d=frame.copy(balls=anonymous,positionsOnly=true,ui=frame.ui.copy(aimAngle=angle,cueAngle=angle))
             when (val action=step(d,delay=145)) {
+                is LabAction.Edit -> fail("ordinary play cannot edit the table")
                 is LabAction.Rotate -> {
                     assertTrue(lab.claim(action,time))
                     val report=JSONObject().also(lab::report)

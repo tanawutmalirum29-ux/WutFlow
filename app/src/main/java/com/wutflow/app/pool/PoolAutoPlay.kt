@@ -11,11 +11,14 @@ internal enum class LabStop { ENDED, USER, CONTROL, VISION, MOVED, AIM, NO_RESPO
  * may propose one action. The UI thread consumes that exact proposal once.
  * STOP is terminal, including while a search or a gesture is in flight. */
 internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAutoDataset,
-    private val practice:PowerPractice) {
+    private val practice:PowerPractice,val learning:LearningSession?=null) {
+    init { require(settings.learning==(learning!=null)) }
     private enum class Stage { WAIT, WAIT_TURN, RACK, SEARCH, SPIN_OPEN, SPIN_VERIFY, AIM, WAIT_AIM, WAIT_ROUTE, TRACK }
     private var stage=Stage.WAIT
     val stageName get()=if (running) stage.name else "STOP"
-    private val memory by lazy { dataset.memory() }
+    private val memory by lazy {
+        if (learning==null) dataset.memory() else PoolExperiment(JSONObject().put("curriculum",learning.curriculum))
+    }
     private data class Halt(val reason:String,val code:LabStop)
     private val halt=AtomicReference<Halt?>()
     private val pending=AtomicReference<LabAction?>()
@@ -46,9 +49,38 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     private var count=0
     private var openingAllowed=true
     private val rack=PoolPracticeRack()
+    private var setup:StudyTable?=null
+    private var skipped=0
+    private val drills get()=learning!=null && learning.run.drill!=StudyDrill.GAME
+    private val setupPending get()=drills && stage==Stage.WAIT && setup?.ready!=true
+    private fun arrange(image:Pixels,s:LabScreen,at:Long,d:Detection?,stableFrame:Boolean):LabAction? {
+        val session=requireNotNull(learning)
+        val table=setup ?: StudyTable(StudyLayout.choose(session.run.drill,session.trials+skipped,
+            settings.spin,session.curriculum)).also { setup=it; session.layout=it.goal }
+        val queued=pending.get() as? LabAction.Edit
+        if (queued!=null) {
+            if (at-queued.time !in 0..200 || !stableFrame || !table.current(image,d))
+                return abort("ภาพเปลี่ยนก่อนจัดลูก",LabStop.CONTROL)
+            return null
+        }
+        if (busy || at<after) return null
+        if (at-first>45000) return abort("ยืนยันโต๊ะฝึกไม่ได้ • ตรวจแถบจัดลูก",LabStop.TIMEOUT)
+        practiceReady=d?.positionsOnly==true
+        val action=table.observe(image,s,at,d,stableFrame,session::placed)
+        table.failure?.let { return abort(it,LabStop.CHECK) }
+        status=table.status
+        if (table.ready) {
+            openingAllowed=false
+            recovering=true
+            reference=null
+            stable=0
+            first=at
+        }
+        return action?.let { offer(it) }
+    }
     // Allow starting on a cleared table, or continuing after the last
     // object. Loss of the entire field mid-game must not reset it.
-    private var rackAllowed=true
+    private var rackAllowed=learning?.run?.rackBlocked!=true
     private var stable=0
     // The game saves the release point, including a drag back to centre.
     // A failed Android dispatch leaves the actual release point unknown.
@@ -61,7 +93,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
 
     // A new turn starts at centre. A hidden button doesn't change it.
     // Keep the camera observation unmodified for the power gate and logs.
-    private fun usesCentre(d:Detection)=settings.mode==LabMode.PLAY && d.positionsOnly &&
+    private fun usesCentre(d:Detection)=(learning==null || !settings.spin) && settings.mode==LabMode.PLAY && d.positionsOnly &&
         !spinCommanded && !offCentre && d.ui.spin==null
 
     private var previousSpin:LabDrag?=null
@@ -131,17 +163,18 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     }
 
     fun stop(reason:String,code:LabStop=LabStop.ENDED) {
-        halt.compareAndSet(null,Halt(reason,code))
+        if (halt.compareAndSet(null,Halt(reason,code))) learning?.stop()
         pending.set(null)
     }
     fun claim(action:LabAction,now:Long):Boolean {
-        if (!running || busy || !canAct || now-action.time !in 0..200 || !pending.compareAndSet(action,null)) return false
+        if (learning?.live(action.time,now)==false || !running || busy || !canAct || now-action.time !in 0..200 || !pending.compareAndSet(action,null)) return false
         busy=true
         rotating=action is LabAction.Rotate
         draggingSpin=(action as? LabAction.Spin)?.selection
         return running
     }
     fun delivered(ok:Boolean,at:Long) {
+        learning?.callback(ok,at)
         if (!ok) stop("ส่งคำสั่งไม่สำเร็จ",LabStop.CONTROL)
         else if (running) draggingSpin?.let { selectedSpin=it }
         draggingSpin=null
@@ -153,14 +186,24 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         rotating=false
         busy=false
     }
-    private fun offer(action:LabAction):LabAction? {
+    private fun offer(action:LabAction,choice:LabChoice?=null,target:Int?=null,
+                      forecast:Trace?=null,shadow:Trace?=null,baseline:Trace?=null):LabAction? {
         if (!running || !canAct || !pending.compareAndSet(null,action)) return null
+        if (learning!=null) {
+            try {
+                learning.prepare(action,choice,target,forecast,shadow,baseline,
+                    shadow!=null && choice!=null && search?.safe(shadow,choice)!=true)
+            } catch (_:Exception) {
+                return abort("บันทึกก่อนสั่งไม่ได้ • ตรวจพื้นที่และหลักฐาน",LabStop.CONTROL)
+            }
+            if (!running || !learning.live(action.time)) return abort("ภาพหมดอายุก่อนส่ง • ตรวจสนามใหม่",LabStop.VISION)
+        }
         trace?.control(action,count+1)
         return action
     }
     private fun abort(reason:String,code:LabStop=LabStop.CHECK):LabAction? { stop(reason,code);return null }
     private fun aimFailed(d:Detection,opening:Boolean=false):LabAction? = when {
-        aim.unresponsive && settings.mode==LabMode.PLAY && d.positionsOnly -> {
+        aim.unresponsive && !drills && settings.mode==LabMode.PLAY && d.positionsOnly -> {
             // Never send an unbounded stream of swipes. Keep observing on
             // the same table until actual rotation, then plan from scratch.
             pending.set(null)
@@ -176,6 +219,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         else -> abort("ยืนยันมุมไม่ได้",LabStop.AIM)
     }
     private fun persistSwipes() {
+        if (learning!=null) return
         val profile=calibration ?: return
         if (profile.dirty) {
             dataset.saveCueMemory(memory)
@@ -188,6 +232,10 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     // or rack tap just because the status strip moved.
     fun stripTouched() {
         if (!running) return
+        if (learning!=null) {
+            stop("พักห้องฝึก • ยืนยันสนามใหม่",LabStop.CONTROL)
+            return
+        }
         val queued=pending.getAndSet(null)
         rack.reset()
         previousSpin=null
@@ -208,13 +256,27 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         trial=null
         dataset.finish(t,null,LabResult("INTERRUPTED"),memory)
     }
-    fun sample(at:Long,d:Detection?,keys:List<Int>) { trial?.observe(at,d,keys) }
+    fun sample(at:Long,d:Detection?,keys:List<Int>,moving:Boolean=false,settled:Boolean=false) {
+        trial?.observe(at,d,keys)
+        learning?.sample(at,d,keys,moving,settled)
+    }
 
     /** Return permission for the existing measured physics learner, never
      * a permission to shoot. A failed action cannot score a later shot. */
     fun complete(shot:JSONObject):Boolean {
         val action=shot.optJSONObject("power_action") ?: return false
         if (!running || stage!=Stage.TRACK) return false
+        if (learning!=null) {
+            val judged=learning.complete(shot)
+            if (judged==null || !judged.data.optBoolean("settled") ||
+                judged.data.optString("reason") in setOf("NO_MOTION","CONTROL") && !judged.data.has("moving_ms"))
+                stop("ยืนยันการเคลื่อนหรือหยุดไม่ได้ • ตรวจสนามใหม่",LabStop.CHECK)
+            else {
+                shot.put("study_topics",judged.data.optJSONObject("topics"))
+                nextShot(recover=true)
+            }
+            return false
+        }
         if (reference?.packed==true || search?.byPosition==true) {
             // A settled result can start a fresh positional search. Do not
             // train numbered endpoints or infer pots from missing labels.
@@ -272,6 +334,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     }
 
     private fun nextShot(recover:Boolean=false) {
+        setup=null
+        skipped=0
         recovering=recover
         spinCommanded=false
         selectedSpin=null
@@ -402,6 +466,13 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     fun frame(image:Pixels,s:LabScreen,at:Long,d:Detection?,idle:Boolean,stableFrame:Boolean,
               moving:Boolean,model:Model,history:PullHistory,expert:PoolExpertModel):LabAction? {
         if (!running) return null
+        if (learning!=null) {
+            if (learning.expired()) return abort("ครบเวลาฝึก",LabStop.LIMIT)
+            if (!learning.live(at)) return abort("ภาพเก่า • เริ่มจากภาพสดใหม่",LabStop.VISION)
+            if (last!=0L && at-last !in 1..500) return abort("ภาพขาดช่วง • ตรวจสนามใหม่",LabStop.VISION)
+            if (!selectingSpin && !setupPending && practiceReady && d==null && stage!=Stage.RACK)
+                return abort("ไม่เห็นโต๊ะ • ยืนยันสนามใหม่",LabStop.VISION)
+        }
         if (!s.valid || image.w!=s.w || image.h!=s.h || screen?.let { it!=s }==true)
             return abort("เปิดเกมเต็มจอแนวนอน แล้วแชร์ทั้งหน้าจอ")
         screen=s
@@ -420,6 +491,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         }
         last=at
         if (first==0L) first=at
+        if (setupPending) return arrange(image,s,at,d,idle && stableFrame && !moving)
         if (stage==Stage.RACK) {
             // While the UI has not consumed this exact proposal, loss of
             // the empty table or button revokes it. Once sent, never retry
@@ -435,6 +507,10 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             if (busy || at<after || d==null || !d.positionsOnly || !d.packed || moving ||
                 !stableFrame || !idle ||
                 PoolOpening.read(d,practice=true)==null) return null
+            if (learning!=null) {
+                if (d.balls.any { it.remembered } || d.balls.size!=16) return null
+                learning.racked()
+            }
             rack.reset()
             openingAllowed=true
             stage=Stage.WAIT
@@ -471,7 +547,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 first=at
             }
         }
-        if (settings.untimed && stage==Stage.WAIT && rackAllowed) {
+        if (!drills && settings.untimed && stage==Stage.WAIT && rackAllowed) {
             val point=rack.observe(image,d,at,idle,stableFrame,moving)
             if (d?.balls?.singleOrNull()?.number==0 && !d.ui.placing) {
                 reference=null
@@ -550,6 +626,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (stage==Stage.SPIN_VERIFY && (d==null || d.balls.isEmpty() || !stableFrame || !idle)) return null
         if (d==null || d.ui.placing || d.balls.isEmpty()) return abort("อ่านโต๊ะไม่ได้",LabStop.VISION)
         if (stage==Stage.TRACK) return null
+        if (drills && setup?.goal?.matches(d)!=true)
+            return abort("ตำแหน่งเปลี่ยนหลังจัดลูก • งดแทง",LabStop.MOVED)
         if (updatedRings) {
             updatedRings=false
             if (stage==Stage.SEARCH || stage==Stage.AIM) return recheck(reason="RINGS")
@@ -598,8 +676,12 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             !same(previous,d) && same(previous,d,recheckOnly=true)) return recheck()
         val opening=if (openingAllowed && settings.group==LabGroup.OPEN) PoolOpening.read(d,settings.untimed) else null
         val bar=powerBarHint(d.ui,idle)
-        val observedSpin=d.ui.spin ?: if (usesCentre(d)) V.ZERO else selectedSpin?.takeIf { positional }
+        val observedSpin=d.ui.spin ?: if (usesCentre(d)) V.ZERO else selectedSpin?.takeIf { positional && learning==null }
         val problem=when {
+            learning!=null && d.balls.any { it.remembered } -> "รอภาพลูกจริงทุกลูก"
+            learning!=null && !settings.spin && observedSpin!=V.ZERO -> "ตั้งสปินกลางก่อนเล่นต่อ"
+            learning!=null && d.balls.size==2 && d.balls.any { it.number!=0 && !it.blackCandidate && it.tint==null } ->
+                "ยังแยกลูกสุดท้ายไม่ได้"
             d.packed && settings.group!=LabGroup.OPEN -> "เลือกโต๊ะเปิดในตั้งค่าเล่นอัตโนมัติ"
             d.packed && opening==null -> "ยืนยันลูกเรียงสามเหลี่ยมไม่ได้"
             opening!=null && marked -> "วงแดงห้ามแทง • รอแนวเปิดโต๊ะ"
@@ -607,7 +689,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             PoolMouths.read(d.pockets)==null -> "ให้เห็นครบทั้ง 6 หลุม"
             d.balls.count { it.number==0 && it.confidence>=.74 }!=1 ->
                 if (reacquiring) "รอลูกขาว • ถ้ามีรูปมือ ให้วางลูกให้พ้นกลุ่ม" else "ให้เห็นลูกขาวชัด ๆ"
-            d.balls.none { it.number!=0 } -> "รอลูกเป้า"
+            d.balls.none { it.number!=0 } && setup?.goal?.cueOnly!=true -> "รอลูกเป้า"
             settings.untimed && d.balls.size==2 && d.balls.any { it.remembered } -> "รอยืนยันลูกสุดท้าย"
             d.balls.any { it.radius !in .014.. .04 || it.center.x !in 0.0..2.0 || it.center.y !in 0.0..1.0 } ->
                 "รอให้เห็นขอบลูกชัด ๆ"
@@ -663,7 +745,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             first=at
             if (positional) {
                 if (!settings.untimed) turn.begin(at)
-                calibration=PoolSwipeMemory(memory.state,s,d.table.h)
+                calibration=if (learning==null || learning.run.role==StudyRole.TRAIN)
+                    PoolSwipeMemory(memory.state,s,d.table.h) else null
                 aim=PoolAutoAim(calibration)
             }
             if (opening!=null) {
@@ -674,7 +757,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 // Replanning after a release must not open the selector again.
                 val options=if (selectedSpin==null) settings else settings.copy(spin=false)
                 val begin=System.nanoTime()
-                search=PoolShotOptimizer(physicsFrame,options,model,history,expert,memory,prohibited,rings.eligible(d))
+                search=PoolShotOptimizer(physicsFrame,options,model,history,expert,memory,prohibited,rings.eligible(d),setup?.goal)
                 computeNs=System.nanoTime()-begin
                 stage=Stage.SEARCH
             }
@@ -692,10 +775,20 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             if ((contact-opening.ghost).length()>.012 || plan.frame!==d ||
                 !PoolAutoStroke.valid(plan,s,settings.cap,opening.angle,at,settings) ||
                 !opening.reaches(physicsFrame,settings.cap,model,history)) return abort("ยืนยันการชนลูกหน้าไม่ได้")
+            val spread=if (learning!=null) {
+                val disks=d.positionBodies()
+                val projected=PoolPhysics.play(disks,Shot(requireNotNull(plan.angle),settings.cap*.01,spin),
+                    model.k,holes=d.pockets,expert=expert)
+                if (!projected.stopped || 0 in projected.potted || disks.indices.any { i ->
+                        val b=d.balls[i]
+                        disks[i].id in projected.potted && (b.blackCandidate || b.tint==null)
+                    }) return abort("วิถีเปิดโต๊ะเสี่ยง • ลองลดแรง")
+                projected
+            } else null
             tracking()
             first=at
             status="เปิดโต๊ะ • รอลูกหยุด"
-            return offer(LabAction.Shoot(s,at,plan))
+            return offer(LabAction.Shoot(s,at,plan),target=opening.target,forecast=spread)
         }
         val optimizer=requireNotNull(search)
         if (stage==Stage.SEARCH) {
@@ -705,6 +798,11 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             computeNs+=System.nanoTime()-begin
             if (!optimizer.done) return null
             trace?.plan(at,count+1,optimizer,at-first,computeNs/1000)
+            if (drills && optimizer.winner==null) {
+                if (++skipped>2 || spinCommanded) return abort("ไม่มีแนวปลอดภัยสำหรับโจทย์นี้")
+                setup=null
+                return recheck(reason="DRILL_ROUTE")
+            }
             val winner=optimizer.winner ?: return if (positional) waitForRoute(d)
                 else abort(if (prohibited.isNotEmpty())
                 "ไม่พบเป้าอื่นที่ปลอดภัย • ไม่แทงลูกติดวงแดง"
@@ -751,6 +849,9 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (positional && !same(requireNotNull(reference),d,turning=false)) return recheck()
         if (marked) return recheck()
         val plan=practice.currentPlan() ?: return null
+        if (learning!=null && (d.ui.spin==null && !usesCentre(d) || d.balls.any { it.remembered } ||
+            d.balls.size==2 && d.balls[target].blackCandidate && d.balls[target].tint!=8 && !d.balls[target].darkDisk))
+            return abort("ยืนยันขาว ดำ หรือสปินไม่ได้")
         if (plan.frame!==d || !PoolAutoStroke.valid(plan,s,c.percent,c.route.angle,at,settings)) return abort("แถบแรงไม่ตรง",LabStop.CONTROL)
         val forecast=optimizer.freeze(physicsFrame,c) ?: return abort("ตำแหน่งลูกเปลี่ยน",LabStop.MOVED)
         if (!optimizer.safe(forecast,c)) return if (positional) waitForRoute(d)
@@ -762,8 +863,12 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             trial=t
         }
         first=at
-        tracking(d,d.balls[target])
+        tracking(d,d.balls[target].takeUnless { setup?.goal?.cueOnly==true })
         status="รอลูกหยุด • ${c.percent}% • $shotLabel"
-        return offer(LabAction.Shoot(s,at,plan))
+        val shadow=learning?.run?.candidate?.let { optimizer.freeze(physicsFrame,c,it.model) }
+        val baseline=learning?.run?.let {
+            if (model==it.original) forecast else optimizer.freeze(physicsFrame,c,it.original)
+        }
+        return offer(LabAction.Shoot(s,at,plan),c,target.takeUnless { setup?.goal?.cueOnly==true },forecast,shadow,baseline)
     }
 }

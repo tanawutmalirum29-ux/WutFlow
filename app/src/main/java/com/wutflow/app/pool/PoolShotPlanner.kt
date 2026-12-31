@@ -15,9 +15,10 @@ internal enum class LabGroup(val title:String) {
 }
 internal data class LabSettings(val mode:LabMode=LabMode.PLAY,val cap:Int=75,val explore:Int=20,
     val limit:Int=10,val group:LabGroup=LabGroup.OPEN,val spin:Boolean=false,val depth:Int=2,
-    val fixed:Boolean=false,val untimed:Boolean=false) {
+    val fixed:Boolean=false,val untimed:Boolean=false,val learning:Boolean=false) {
     init {
         require(cap in 1..100 && explore in 0..100 && limit in 1..100 && depth in 1..5)
+        require(!learning || untimed)
         require(!untimed || mode==LabMode.PLAY && group==LabGroup.OPEN)
     }
     fun forPracticeTable()=copy(mode=LabMode.PLAY,group=LabGroup.OPEN,untimed=true)

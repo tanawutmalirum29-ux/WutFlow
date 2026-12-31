@@ -76,7 +76,9 @@ class PoolPowerAccess : AccessibilityService() {
                 owner.practice.released(p,SystemClock.elapsedRealtime(),false)
                 return false
             }
+            is LabAction.Edit -> return arrange(owner,action,window,button,strip)
             is LabAction.Rack -> {
+                if (lab.learning?.run?.drill?.let { it!=StudyDrill.GAME }==true) return false
                 if (!lab.settings.untimed) return false
                 LabDrag(action.point,action.point)
             }
@@ -86,6 +88,59 @@ class PoolPowerAccess : AccessibilityService() {
         if (!lab.running) return false
         return swipe(owner,s,drag,action.time,window,button,strip,action is LabAction.Spin,
             { lab.stop("คำสั่งถูกยกเลิก",LabStop.CONTROL) },lab::delivered)
+    }
+
+    // A long editor drag is only for a verified TRAIN setup. Ordinary aim
+    // gestures retain their shorter distance and duration limits.
+    private fun arrange(owner:PoolObserver,action:LabAction.Edit,window:Rect,button:Rect,strip:Rect):Boolean {
+        val lab=owner.lab ?: return false
+        val session=lab.learning ?: return false
+        if (!lab.settings.untimed || session.run.role!=StudyRole.TRAIN || session.run.drill==StudyDrill.GAME ||
+            session.layout!=action.layout || !lab.running || inFlight!=null) return false
+        val s=action.screen
+        val a=s.project(action.path.from)
+        val b=s.project(action.path.to)
+        if (!clear(window,button,strip,a,b) || !session.live(action.time)) return false
+        val drag=action.kind!=TableEdit.CLEAR
+        if (drag==(a==b)) return false
+        val hold=when (action.kind) {
+            TableEdit.CLEAR -> 65L
+            TableEdit.ADD -> 100L
+            else -> 450L
+        }
+        val start=Path().apply { moveTo(a.x.toFloat(),a.y.toFloat()) }
+        val down=GestureDescription.StrokeDescription(start,0,hold,drag)
+        var cancelled=false
+        inFlight={ cancelled=true }
+        fun stillHere()=!cancelled && lab.running && !session.expired() && runCatching {
+            foreground(owner,s.sw,s.sh)==window
+        }.getOrDefault(false)
+        fun finish(ok:Boolean) {
+            inFlight=null
+            lab.delivered(ok && stillHere(),SystemClock.elapsedRealtime())
+        }
+        fun send(stroke:GestureDescription.StrokeDescription,next:()->Unit) {
+            val sent=runCatching {
+                dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(),object:GestureResultCallback() {
+                    override fun onCompleted(gestureDescription:GestureDescription?)=next()
+                    override fun onCancelled(gestureDescription:GestureDescription?)=finish(false)
+                },null)
+            }.getOrDefault(false)
+            if (stroke===down) session.dispatched(sent,SystemClock.elapsedRealtime())
+            if (!sent) finish(false)
+        }
+        send(down) {
+            if (!drag) finish(true)
+            else {
+                // Release the existing pointer in place on loss of ownership.
+                if (!stillHere()) cancelled=true
+                val movement=Path(start)
+                if (!cancelled) movement.lineTo(b.x.toFloat(),b.y.toFloat())
+                val duration=if (cancelled) 1L else (160+260*(a-b).length()/s.sh).toLong().coerceAtMost(600)
+                send(down.continueStroke(movement,0,duration,false)) { finish(true) }
+            }
+        }
+        return true
     }
 
     private fun assist(owner:PoolObserver,turn:AssistTurn,button:Rect,strip:Rect):Boolean {
@@ -103,7 +158,7 @@ class PoolPowerAccess : AccessibilityService() {
                       button:Rect,strip:Rect,spin:Boolean,interrupt:()->Unit,done:(Boolean,Long)->Unit):Boolean {
         val a=s.project(drag.from)
         val b=s.project(drag.to)
-        if (inFlight!=null || !clear(window,button,strip,a,b) || (a-b).length()>s.sh*.4 ||
+        if (owner.lab?.learning?.live(time)==false || inFlight!=null || !clear(window,button,strip,a,b) || (a-b).length()>s.sh*.4 ||
             SystemClock.elapsedRealtime()-time !in 0..200) return false
         val path=Path().apply {
             moveTo(a.x.toFloat(),a.y.toFloat())
@@ -126,6 +181,7 @@ class PoolPowerAccess : AccessibilityService() {
             override fun onCompleted(gestureDescription:GestureDescription?)=finish(true)
             override fun onCancelled(gestureDescription:GestureDescription?)=finish(false)
         },null) }.getOrDefault(false)
+        owner.lab?.learning?.dispatched(sent,SystemClock.elapsedRealtime())
         if (!sent) inFlight=null
         return sent
     }
@@ -133,7 +189,7 @@ class PoolPowerAccess : AccessibilityService() {
     private fun pull(owner:PoolObserver,session:PowerPractice,p:PowerPlan):Boolean {
         val maxAge=if (owner.lab==null) PowerPractice.MANUAL_FRAME_MS else 200L
         if (inFlight!=null || p.frame.ui.prohibited!=null || !permitted(owner,p) ||
-            SystemClock.elapsedRealtime()-p.capturedAt !in 0..maxAge) return false
+            owner.lab?.learning?.live(p.capturedAt)==false || SystemClock.elapsedRealtime()-p.capturedAt !in 0..maxAge) return false
         val path=Path().apply { moveTo(p.x.toFloat(),p.y.toFloat()); lineTo(p.x.toFloat(),p.endY.toFloat()) }
         val stroke=GestureDescription.StrokeDescription(path,0,p.dragMs,true)
         var cancelled=false
@@ -150,6 +206,7 @@ class PoolPowerAccess : AccessibilityService() {
                     override fun onCompleted(gestureDescription:GestureDescription?)=done()
                 },null)
             }.getOrDefault(false)
+            if (s===stroke) owner.lab?.learning?.dispatched(sent,SystemClock.elapsedRealtime())
             if (!sent) finish(false)
         }
         send(stroke) {

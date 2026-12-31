@@ -7,7 +7,7 @@ import org.json.JSONObject
 /** GameRecording owns the MP4, exactly as WF. This object owns diagnostics
  * only. Sample times are elapsed offsets into the recording, not encoded
  * frame numbers, since one virtual display alternates its output surface. */
-internal class PoolSessionTrace(private val store:PoolStore,private val settings:JSONObject) {
+internal class PoolSessionTrace(private val store:PoolStore,private val settings:JSONObject,private val model:Model?=null) {
     private val trace=PoolClipTrace()
     private var item:JSONObject?=null
     private var start:Long?=null
@@ -16,7 +16,7 @@ internal class PoolSessionTrace(private val store:PoolStore,private val settings
     fun started(tick:Long,wall:Long,w:Int,h:Int) {
         if(item!=null)return
         start=tick
-        item=PoolData.base(BuildConfig.VERSION_NAME,store.model(),"screen",w,h,wall)
+        item=PoolData.base(BuildConfig.VERSION_NAME,model ?: store.model(),"screen",w,h,wall)
             .put("usable",false).put("failed_cases","uncertain")
             .put("session_id",java.util.UUID.randomUUID().toString()).put("part",0)
             .put("session_ms",0).put("first_frame",0).put("capture_settings",settings)

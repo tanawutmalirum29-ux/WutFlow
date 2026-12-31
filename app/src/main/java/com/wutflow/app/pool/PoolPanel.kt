@@ -37,11 +37,31 @@ internal class PoolObserver(
 ) {
     private val main=Handler(Looper.getMainLooper())
     var onLabAction:((LabAction)->Unit)?=null
-    private var labModel:Model?=null
+    private val study=lab?.learning
+    private var labModel:Model?=study?.run?.controller
+    private var gameSeen=false
+    private var healthAt=0L
+    private fun checkStudy() {
+        val session=study ?: return
+        val now=SystemClock.elapsedRealtime()
+        val foreground=PoolPowerAccess.researchForeground()==true
+        if (foreground) gameSeen=true
+        val reason=when {
+            session.expired(now) -> { lab?.stop("ครบเวลาฝึก",LabStop.LIMIT); return }
+            gameSeen && !foreground -> "หน้าต่างเกมเปลี่ยน • ยืนยันสนามใหม่"
+            now-healthAt<1500 -> return
+            else -> {
+                healthAt=now
+                studyResourceProblem(context)
+            }
+        }
+        if (reason!=null) lab?.stop(reason,LabStop.CONTROL)
+    }
     private var lastFrame=0L
     private val watchdog=object:Runnable {
         override fun run() {
             if (closed || lab==null) return
+            checkStudy()
             when {
                 !lab.running -> Unit
                 !PoolPowerAccess.connected -> lab.stop("เปิดสิทธิ์ WutFlow • WP ฝึกแรง อีกครั้ง",LabStop.CONTROL)
@@ -201,17 +221,18 @@ internal class PoolObserver(
     private var generation=0
     private var tracker: PoolTracker?=null
     private val expertSession=java.util.UUID.randomUUID().toString()
-    private var expert:PoolExpertModel?=null
+    private var expert:PoolExpertModel?=if (study!=null) PoolExpertModel() else null
     private val showRoutes=lab==null || lab.settings.mode==LabMode.PLAY
-    private var clips=if (share) PoolSessionTrace(store,settings=JSONObject()
+    private var clips=if (share) PoolSessionTrace(store,model=study?.run?.controller,settings=JSONObject()
+        .put("learning_role",study?.run?.role?.name)
         .put("target_pct",practice.target).put("live_route",showRoutes && preferences.getBoolean("live-route",true))
         .put("lab",lab?.settings?.let { s -> JSONObject().put("mode",s.mode.name).put("cap",s.cap).put("fixed",s.fixed)
             .put("explore",s.explore).put("limit",s.limit).put("group",s.group.name)
             .put("spin",s.spin).put("depth",s.depth).apply {
                 if (s.untimed) put("untimed",true)
             } })) else null
-    private var history:PullHistory?=null
-    private var powerHistory:PowerHistory?=null
+    private var history:PullHistory?=if (study!=null) PullHistory() else null
+    private var powerHistory:PowerHistory?=if (study!=null) PowerHistory() else null
     private fun untracked(plan:PowerPlan)=PoolData.base(BuildConfig.VERSION_NAME,store.model(),
         "observation",plan.frameW,plan.frameH,System.currentTimeMillis())
     private fun interrupt() {
@@ -223,6 +244,10 @@ internal class PoolObserver(
     private var lastStroke=""
     private fun save(record:JSONObject) {
         val train=lab?.complete(record) ?: true
+        if (study!=null) {
+            clips?.shot(record)
+            return
+        }
         store.saveObserved(record,share=false,linked=share,expertSession=expertSession,updateLearning=train)
         if(record.has("physics_examples")) expert=store.physicsExpert()
         clips?.shot(record)
@@ -260,6 +285,7 @@ internal class PoolObserver(
         if (lab?.running==true) {
             if (lastFrame==0L) main.postDelayed(watchdog,350)
             lastFrame=capturedTick
+            checkStudy()
         }
         val epoch=generation
         val visible=guide.recent
@@ -272,7 +298,7 @@ internal class PoolObserver(
                 frame.getPixels(pixels,0,w,0,0,w,h)
                 val image=Pixels(w,h,pixels)
                 val wall=capturedAt
-                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,store.model(),
+                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,study?.run?.controller ?: store.model(),
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
                     expert={ expert ?: store.physicsExpert().also { expert=it } }) { history }.also { tracker=it }
                 val stats=history ?: store.pulls().also { history=it }
@@ -294,7 +320,7 @@ internal class PoolObserver(
                 val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
                 if (tracker==null || evidence.issue==FrameIssue.OVERLAY && lab?.selectingSpin!=true)
                     lab?.stop(evidence.issue.label,LabStop.VISION)
-                lab?.sample(capturedTick,d,t.trackKeys)
+                lab?.sample(capturedTick,d,t.trackKeys,t.moving,t.settledResult)
                 lab?.observeRings(image,d)
                 val routesOn=showRoutes && lab?.selectingSpin!=true && preferences.getBoolean("live-route",true)
                 val planned=if (routesOn && d!=null && !t.moving && item==null) lab?.preview(d) else null
@@ -438,6 +464,17 @@ internal class PoolObserver(
         GameSession.poolWorker.execute {
             routes.reset()
             runCatching { interrupt() }
+            study?.let { study ->
+                val state=if (lab?.stopCode in listOf(LabStop.USER,LabStop.LIMIT)) "STOPPED" else "PAUSED"
+                runCatching {
+                    study.close(state,lab?.label.orEmpty())
+                    if (state=="STOPPED" && study.run.role==StudyRole.TRAIN && studyResourceProblem(context)==null) {
+                        StudyShelf(store.writableDatabase).train(study.run.original,study.run.candidate?.id)
+                        StudyCloud.flush(context)
+                    }
+                }
+                    .onFailure { failure="บันทึกไม่ครบ • ตรวจพื้นที่ว่างและเปิดจุดกู้คืนใหม่" }
+            }
             val finished=runCatching { clips?.finish(lab?.stopCode,lab?.trace) }.getOrNull()
             clips=null
             tracker=null
@@ -510,11 +547,17 @@ internal class PoolPanel(
     private val resumeAfterTap:()->Unit,
     private val requestCapture: ()->Unit
 ) {
-    private enum class Page { HOME, LAB_OPTIONS, LAB_STATS, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, MODEL }
+    private enum class Page { HOME, LEARNING, LAB_OPTIONS, LAB_STATS, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, MODEL }
     private val main=Handler(Looper.getMainLooper())
     private val prefs=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
     private val auto=PoolAutoPanel(context,ui,prefs)
     private val store=PoolStore(context)
+    private val learning=LearningPanel(context,ui,prefs,LearningStore(context,store),
+        { if (!closed && page==Page.LEARNING) redraw() },::access) { session,options ->
+            if (!closed && page==Page.LEARNING && observer==null && !training && !finishingClip && !updateBusy &&
+                auto.startProblem()==null) observe(options,session)
+            else GameSession.poolWorker.execute { session.close("PAUSED","ตรวจสิทธิ์และยืนยันสนามใหม่") }
+        }
     private val power=context.getSystemService(PowerManager::class.java)
     private var page=Page.HOME
     private var finishingClip=false
@@ -536,22 +579,19 @@ internal class PoolPanel(
         }
     }
     private var compact="กำลังรอโต๊ะ"
-    private var detail=""
     private var shotHint:String?=null
     private val clearShotHint=Runnable {
         shotHint=null
         monitor?.text=stripText()
     }
     private fun stripText():String {
-        val line=if(observer?.share==true) "● อัดคลิปอยู่" else "ในเครื่อง"
         val a=observer?.assist
         val status=when {
             a==null -> compact
-            a.state!=PoolAssistAim.State.IDLE -> "${a.label} • เป้า $targetPct%"
-            PoolPowerAccess.connected && observer?.practice?.canTap()==true -> "${a.label} • $compact"
+            a.state!=PoolAssistAim.State.IDLE || PoolPowerAccess.connected && observer?.practice?.canTap()==true -> a.label
             else -> compact
         }
-        return "${shotHint ?: status}\n$line • $detail"
+        return wpStripStatus(shotHint ?: status)
     }
 
     private fun access() {
@@ -581,7 +621,7 @@ internal class PoolPanel(
             stop
         }
         if (owner.assist!=null) owner.controls={ shotWindow.obstacles(strip) }
-        shotWindow.attach(width,height,strip,emergency) { button,bar ->
+        shotWindow.attach(width,height,strip,emergency,owner.lab?.learning?.run?.drill?.let { it!=StudyDrill.GAME }==true) { button,bar ->
             if (observer!==owner || closed || owner.assist?.blocksShot==true) return@attach
             if (!PoolPowerAccess.connected) {
                 // Pause the projection before leaving for Android Settings.
@@ -610,7 +650,7 @@ internal class PoolPanel(
         val owner=observer ?: return label
         val a=owner.assist ?: return label
         val dp=context.resources.displayMetrics.density
-        val showMini=prefs.getBoolean("focus-mini",true)
+        val showMini=prefs.getBoolean("focus-mini",false)
         label.setPadding(((if (showMini) 46 else 4)*dp).toInt(),0,(34*dp).toInt(),0)
         val crosshair=AssistButton(context,{ a.active }) {
             if (observer===owner && !closed) {
@@ -786,7 +826,7 @@ internal class PoolPanel(
             main.postDelayed(runNext,if (warm) 4800L else 950L)
         }
     }
-    private fun observe(settings:LabSettings?=null) {
+    private fun observe(settings:LabSettings?=null,session:LearningSession?=null) {
         if(finishingClip)return
         if (observer!=null) {
             endObservation(observer?.lab?.label ?: "หยุดบันทึกแล้ว")
@@ -804,8 +844,7 @@ internal class PoolPanel(
             return
         }
         val practice=PowerPractice(settings?.cap ?: targetPct,settings?.cap)
-        val lab=settings?.let { PoolAutoPlay(it,PoolLabStore(store),practice) }
-        detail="รอโต๊ะ"
+        val lab=settings?.let { PoolAutoPlay(it,PoolLabStore(store),practice,session) }
         compact=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์"
         observer=PoolObserver(context.applicationContext,store,practice,prefs.getBoolean("record_game",false),lab) { d,text ->
             if (d!=null) {
@@ -820,19 +859,10 @@ internal class PoolPanel(
             mini?.update(sample)
             shotWindow.refresh(observer?.assist?.blocksShot!=true && practice.canTap())
             val line=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
-            val plan=sample?.focus?.board?.takeIf { prefs.getBoolean("live-route",true) }
-            val info=when {
-                d==null -> observer?.frameIssue?.takeUnless { it==FrameIssue.OK }?.label ?: "รอโต๊ะ"
-                plan?.previewPct!=null -> {
-                    val type=if (plan.contactOnly) "ชนแรก" else "ทาย"
-                    "$type ${plan.previewPct}%"
-                }
-                else -> "หลุม ${d.pockets.size}/6"
-            }
-            if (compact!=line || detail!=info) {
+            if (compact!=line) {
                 compact=line
-                detail=info
-                monitor?.text=stripText()
+                val status=stripText()
+                if (monitor?.text?.toString()!=status) monitor?.text=status
             }
             message(line+"\n"+text)
             if (lab?.running==false) main.post {
@@ -853,9 +883,9 @@ internal class PoolPanel(
         val willFinish=owner.share && (fromCapture || ScreenCaptureService.active)
         pendingMovie=owner.takeIf { willFinish }
         finishingClip=willFinish
-        page=Page.HOME
+        page=if (owner.lab?.learning!=null) Page.LEARNING else Page.HOME
         message(if(willFinish) "กำลังบันทึกวิดีโอและรายงาน…" else reason)
-        owner.close()
+        owner.close { if (owner.lab?.learning!=null && !closed) learning.load(owner.failure) }
         if (owner.lab!=null) expand() else redraw()
     }
     fun movieFinished(owner:PoolObserver,clip:com.wutflow.app.RecordedClip?):Boolean {
@@ -885,6 +915,7 @@ internal class PoolPanel(
         if (closed) return
         closed=true
         stopTraining()
+        learning.close()
         observer?.close()
         observer=null
         main.removeCallbacksAndMessages(null)
@@ -919,12 +950,13 @@ internal class PoolPanel(
                     LinearLayout.LayoutParams(0,-2,1f))
             })
         }
-        if (page!=Page.HOME) action("‹ เมนู WP") { show(Page.HOME) }
+        if (page!=Page.HOME) action("‹ เมนู WP",active=page!=Page.LEARNING || !learning.busy) { show(Page.HOME) }
         if (page !in listOf(Page.POWER,Page.LAB_OPTIONS,Page.LAB_STATS) &&
             status.isNotBlank() && (page!=Page.HOME || observer==null)) {
             add(ui.note(status,true).also { statusLabel=it })
         }
         when (page) {
+            Page.LEARNING -> if (!finishingClip) add(learning.body())
             Page.HOME -> {
                 val owner=observer
                 when {
@@ -935,6 +967,7 @@ internal class PoolPanel(
                             if (!closed && page==Page.HOME && observer==null && !training && !updateBusy) observe(settings)
                         })
                         pair("เริ่ม WP • เล็งเอง",{ observe() },"เพิ่มเติม",{ show(Page.MORE) })
+                        action("ห้องฝึก AI • ฝึกและตรวจหลักฐาน") { show(Page.LEARNING); learning.load() }
                         note("ปุ่มเป้าในโหมดเล็งเอง • แตะเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรีที่อนุญาตให้ช่วยเล็ง")
                     }
                     owner.lab!=null -> action("หยุดเล่นอัตโนมัติ") { observe() }
@@ -1109,7 +1142,7 @@ internal class PoolPanel(
                 }
                 if (byBall) note("แผนตามแรง • สีเดียวกันใช้เส้นทึบเหมือนกัน ขาวใช้ฟ้า สีไม่ชัดใช้สีเดิม")
                 note("เล็งแล้วทายตามแรงเป้าทันที • ข้าวหลามตัด = จุดชน • วงเล็ก = จุดหยุด • แถบสีที่ขอบนอกหลุม = คาดว่าลง • ถ้าหลักฐานไม่พอจะแสดงเฉพาะทิศหรือซ่อนเส้น")
-                val showMini=prefs.getBoolean("focus-mini",true)
+                val showMini=prefs.getBoolean("focus-mini",false)
                 action(if (showMini) "ซ่อนแนวในแถบ WP" else "แสดงแนวในแถบ WP") {
                     prefs.edit().putBoolean("focus-mini",!showMini).apply()
                     redraw()
@@ -1129,5 +1162,15 @@ internal class PoolPanel(
             }
         }
         return body
+    }
+}
+
+internal fun wpStripStatus(text:String):String {
+    val state=text.substringBefore('•').substringBefore('\n').trim()
+    return when {
+        state.startsWith("ตรวจโต๊ะ ") -> "ตรวจโต๊ะ"
+        state.startsWith("เล่นแล้ว ") -> "รอโต๊ะ"
+        state.startsWith("ปรับมุมครั้งที่ ") -> "ปรับมุม"
+        else -> state
     }
 }
