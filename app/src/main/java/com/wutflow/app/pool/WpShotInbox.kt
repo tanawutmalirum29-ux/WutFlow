@@ -100,6 +100,11 @@ internal object WpShotInbox {
     fun drain(c:Context,stopped:()->Boolean):Boolean {
         val token=token(c) ?: return false
         val dir=folder(c)
+        // A rename is the durable ack. Recover after process death during cleanup.
+        dir.listFiles().orEmpty().filter{it.extension=="sent"}.forEach {
+            val video=File(dir,it.nameWithoutExtension+".mp4")
+            if(!video.exists() || video.delete())it.delete()
+        }
         for(file in dir.listFiles().orEmpty().filter{it.extension=="json"}.sortedBy{it.lastModified()}) {
             if(stopped())return false
             if(!runCatching {
@@ -113,8 +118,10 @@ internal object WpShotInbox {
                 upload("$path.mp4",video,"video/mp4",token,digest)
                 upload("$path.json",file,"application/json",token,sha(file))
                 // Completion receipt is durable before local raw media goes away.
-                check(prefs(c).edit().putLong("sent",sent(c)+1).commit())
-                check(file.delete());video.delete()
+                val receipt=File(dir,"$id.sent")
+                check(file.renameTo(receipt))
+                prefs(c).edit().putLong("sent",sent(c)+1).apply()
+                if(video.delete())receipt.delete()
             }.isSuccess)return false
         }
         return true

@@ -6,7 +6,7 @@ import org.json.JSONObject
 
 /** Physics and sampled frame data stay separate from encoder timing.
  * Preserve the original measured/forecast record, not an inferred success. */
-internal class WpShotTrace(private val recorder:WpShotRecorder,private val settings:JSONObject) {
+internal class WpShotTrace(private val recorder:WpShotSink,private val settings:JSONObject) {
     private data class Frame(val tick:Long,val data:JSONObject)
     private val before=ArrayDeque<Frame>()
     private val frames=ArrayList<Frame>()
@@ -14,15 +14,20 @@ internal class WpShotTrace(private val recorder:WpShotRecorder,private val setti
     private var moved=false
     private var outcome:JSONObject?=null
     fun observe(tick:Long,d:Detection?,w:Int,h:Int,decision:JSONObject?,audit:FrameAudit,moving:Boolean,gaugeRest:Boolean,record:JSONObject?) {
+        val pulling=(d?.ui?.pull ?: 0.0)>.025
         frame(tick,d,w,h,decision,audit,gaugeRest)
-        if(start==null && (moving || (d?.ui?.pull ?: 0.0)>.025))begin(tick)
+        boundary(tick,pulling,moving,gaugeRest,record)
+    }
+    internal fun boundary(tick:Long,pulling:Boolean,moving:Boolean,gaugeRest:Boolean,record:JSONObject?) {
+        if(start!=null && outcome!=null && pulling && !moving)finish(tick,outcome,"UNCONFIRMED_SHOT")
+        if(start==null && (moving || pulling))begin(tick)
         if(start!=null){
             moved=moved || moving
             // Preserve failed/interrupted outcomes if the tracker returned one.
             if(record!=null)outcome=record
             if(!moving && gaugeRest && outcome!=null)finish(tick,outcome,"SHOT")
             else if(moved && !moving && gaugeRest)finish(tick,null,"UNCONFIRMED_SHOT")
-            else if(!moved && gaugeRest && (d?.ui?.pull ?: 0.0)<.01 && tick-requireNotNull(start)>2000)finish(tick,null,"CANCELLED_DRAW")
+            else if(!moved && gaugeRest && !pulling && tick-requireNotNull(start)>2000)finish(tick,null,"CANCELLED_DRAW")
         }else if(record!=null){begin(tick);outcome=record;if(gaugeRest)finish(tick,record,"SHOT")}
     }
     fun frame(tick:Long,d:Detection?,w:Int,h:Int,decision:JSONObject?,audit:FrameAudit,gaugeRest:Boolean=false) {
@@ -42,10 +47,11 @@ internal class WpShotTrace(private val recorder:WpShotRecorder,private val setti
     }
     fun finish(tick:Long,record:JSONObject?,kind:String){
         val at=start ?: return
+        val evidence=record ?: outcome
         val data=JSONObject().put("app_version",BuildConfig.VERSION_NAME).put("kind",kind)
             .put("capture_settings",settings).put("start_elapsed_ms",at).put("end_elapsed_ms",tick)
-            .put("frames",JSONArray(frames.map{it.data})).put("observation",record ?: JSONObject.NULL)
-            .put("confirmed",kind=="SHOT" && record?.optString("failed_cases")=="none" && record?.has("actual_results")==true)
+            .put("frames",JSONArray(frames.map{it.data})).put("observation",evidence ?: JSONObject.NULL)
+            .put("confirmed",kind=="SHOT" && evidence?.optString("failed_cases")=="none" && evidence?.has("actual_results")==true)
         recorder.end(tick,data);start=null;frames.clear();moved=false;outcome=null
     }
 }

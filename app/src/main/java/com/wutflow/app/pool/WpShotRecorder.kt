@@ -19,7 +19,12 @@ import java.util.concurrent.LinkedBlockingQueue
 /** One surface encoder with a short compressed pre-roll. Each shot is
  * muxed to its own private MP4 from an actual keyframe, without re-encoding.
  * Only this codec thread touches encoder buffers and muxers. */
-internal class WpShotRecorder(private val context:Context,private val w:Int,private val h:Int):CaptureMovie {
+internal interface WpShotSink {
+    fun begin(at:Long)
+    fun end(at:Long,report:JSONObject)
+}
+
+internal class WpShotRecorder(private val context:Context,private val w:Int,private val h:Int):CaptureMovie,WpShotSink {
     private data class Packet(val bytes:ByteArray,val pts:Long,val flags:Int,val tick:Long) {
         val key get()=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
     }
@@ -75,8 +80,8 @@ internal class WpShotRecorder(private val context:Context,private val w:Int,priv
         }.apply { name="WP-shot-encoder";start() }
     }
     fun invalidate(){unsafe=true}
-    fun begin(at:Long){queue.offer(Command.Begin(at))}
-    fun end(at:Long,report:JSONObject){queue.offer(Command.End(at,report.toString()))}
+    override fun begin(at:Long){queue.offer(Command.Begin(at))}
+    override fun end(at:Long,report:JSONObject){queue.offer(Command.End(at,report.toString()))}
     private fun open() {
         val at=startedAt ?: return
         val fmt=format ?: return
@@ -111,7 +116,7 @@ internal class WpShotRecorder(private val context:Context,private val w:Int,priv
             val report=JSONObject(end.report).put("schema",1).put("game_id","pool")
                 .put("source","real_screen").put("session_id",session).put("shot_id",UUID.randomUUID().toString())
                 .put("sequence",sequence++).put("video_start_elapsed_ms",clip.first.tick)
-                .put("video_duration_ms",duration).put("video_end_elapsed_ms",clip.first.tick+(clip.last-clip.first.pts)/1000)
+                .put("encoded_frames",clip.count).put("video_duration_ms",duration).put("video_end_elapsed_ms",clip.first.tick+(clip.last-clip.first.pts)/1000)
                 .put("video_resolution",org.json.JSONArray(listOf(w,h)))
             WpShotInbox.publish(context,clip.file,report)
         } finally { verify.release() }
@@ -149,12 +154,23 @@ internal class WpShotRecorder(private val context:Context,private val w:Int,priv
                         val buffer=requireNotNull(codec.getOutputBuffer(index))
                         buffer.position(info.offset);buffer.limit(info.offset+info.size)
                         val bytes=ByteArray(info.size);buffer.get(bytes)
-                        if(firstPts==null){firstPts=info.presentationTimeUs;firstTick=SystemClock.elapsedRealtime()}
+                        if(firstPts==null){
+                            firstPts=info.presentationTimeUs
+                            val elapsed=SystemClock.elapsedRealtime()
+                            val mono=System.nanoTime()/1_000_000
+                            val t=info.presentationTimeUs/1000
+                            firstTick=when {
+                                kotlin.math.abs(t-mono)<1000 -> elapsed+(t-mono)
+                                kotlin.math.abs(t-elapsed)<1000 -> t
+                                else -> elapsed
+                            }
+                        }
                         val tick=firstTick+(info.presentationTimeUs-requireNotNull(firstPts))/1000
                         val packet=Packet(bytes,info.presentationTimeUs,info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv(),tick)
                         ring.addLast(packet)
                         // Keep the latest keyframe preceding the three-second window.
-                        while(ring.size>1 && ring.drop(1).any{it.key && it.tick<tick-3000})ring.removeFirst()
+                        val obsolete=ring.indexOfLast{it.key && it.tick<tick-3000}
+                        if(obsolete>0)repeat(obsolete){ring.removeFirst()}
                         open()
                         active?.add(packet)
                         pending?.takeIf{tick>=it.at+250}?.let(::finishClip)
