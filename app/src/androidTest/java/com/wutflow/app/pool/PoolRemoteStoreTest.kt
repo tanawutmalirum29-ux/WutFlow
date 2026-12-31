@@ -1,5 +1,8 @@
 package com.wutflow.app.pool
 
+import com.wutflow.app.pool.research.EvidenceVideo
+import com.wutflow.app.pool.research.ResearchLog
+import java.io.File
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -15,6 +18,25 @@ import org.json.JSONObject
 
 @RunWith(AndroidJUnit4::class)
 class PoolRemoteStoreTest {
+    @Test fun researchAvcRoundTripPreservesIrregularTimestamps() {
+        // Encoder test pattern only. No report or observation is written.
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=File(context.cacheDir,"codec-test-"+java.util.UUID.randomUUID())
+        try {
+            ResearchLog(dir).use { log ->
+                val encoder=EvidenceVideo(log,30)
+                val stamps=listOf(45000L,78000L,116000L,231000L,301000L)
+                for ((i,t) in stamps.withIndex()) {
+                    val pixels=Pixels(640,352,IntArray(640*352) { 0x111111*(i+1) })
+                    assertEquals(t-stamps.first(),encoder.write(pixels,Bounds(16,16,624,336),t))
+                }
+                assertTrue(encoder.finish(stamps.last()))
+                assertTrue(File(dir,"capture.mp4").length()>0)
+                assertFalse(File(dir,"capture.pending").exists())
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
     @Suppress("DEPRECATION")
     @Test fun guideIsTouchThroughAndRemovedEveryTime() {
         val runner=InstrumentationRegistry.getInstrumentation()

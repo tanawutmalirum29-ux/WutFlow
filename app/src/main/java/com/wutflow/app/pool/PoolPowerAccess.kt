@@ -145,6 +145,15 @@ class PoolPowerAccess : AccessibilityService() {
     companion object {
         private var service=WeakReference<PoolPowerAccess>(null)
         internal val connected get()=service.get()!=null
+        // Optional foreground confirmation only when WP already has consent.
+        // Never retain a node, window text or the name of a different app.
+        internal fun researchForeground():Boolean? {
+            val owner=service.get() ?: return null
+            return runCatching {
+                val active=owner.rootInActiveWindow ?: return@runCatching false
+                active.packageName?.toString()==Game.POOL.packageName
+            }.getOrDefault(false)
+        }
         internal fun perform(owner:PoolObserver,action:LabAction,button:Rect,strip:Rect) {
             if (!runCatching { service.get()?.act(owner,action,button,strip)==true }.getOrDefault(false))
                 owner.lab?.stop("ตรวจจอ สิทธิ์ หรือมีแถบบัง",LabStop.CONTROL)
