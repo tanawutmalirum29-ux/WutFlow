@@ -508,4 +508,37 @@ class AimDrillTest {
         val report=drill.trace.finish().getJSONObject("aim")
         assertEquals(1,report.getInt("drags")-report.getInt("locked_drags"))
     }
+    @Test fun continuousCompletionStopsSchedulingAndBuildsNumericReportWithoutVideo() {
+        val drill=AimDrill(AimLesson.BALL,10,tick,continuous=true)
+        val goal=270.0
+        drill.select(frame(),target,null,tick)
+        var controller=drill.aim(frame(),goal)
+        var next:Double?
+        repeat(109) { index ->
+            val before=angle
+            val sweep=requireNotNull(PracticeSweep.make(d,cue.center,goal,before,10.0,0.0,.25,fineDrill=true))
+            drill.trace.rotate(tick,drill.number,screen,sweep.drag(),controller,before,goal)
+            drill.trace.pressed(tick)
+            tick+=200
+            drill.trace.delivered(tick,true)
+            angle=goal
+            tick+=100
+            next=drill.verified(frame(),tick)
+            if(index<108) {
+                assertNotNull(next)
+                angle=requireNotNull(next)
+                tick+=200
+                controller=drill.repeatFrom(frame(),target,null,tick)
+            } else assertNull(next)
+        }
+        assertTrue(drill.mastered)
+        assertTrue(drill.result.startsWith("ฝึกสำเร็จ"))
+        val log=drill.masteryReport("1.1.10",PoolCourse.baseline.json())
+        assertEquals(109,log.getInt("rounds"))
+        assertEquals(3,log.getJSONArray("proofs").length())
+        assertEquals(36,log.getJSONArray("proofs").getJSONArray(2).length())
+        assertFalse(log.has("video"))
+        System.getenv("WP_MASTERY_TRACE")?.let { java.io.File(it).writeText(log.toString()) }
+    }
+
 }

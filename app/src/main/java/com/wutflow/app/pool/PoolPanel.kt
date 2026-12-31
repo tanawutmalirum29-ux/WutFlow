@@ -513,6 +513,8 @@ internal class PoolObserver(
         }
     }
 
+    fun masteryReport()=requireNotNull(drill).masteryReport(BuildConfig.VERSION_NAME,activeModel.json())
+
     private var finishedTrace:String?=null
     private var traceReady=false
     private val traceCallbacks=mutableListOf<(String?)->Unit>()
@@ -914,6 +916,7 @@ internal class PoolPanel(
             putBoolean("prediction-visibility-v2",true)
         }
         PoolUploadJob.suspendLegacy(context)
+        WpAimReportInbox.schedule(context)
         refresh()
     }
 
@@ -1090,6 +1093,18 @@ internal class PoolPanel(
                 if (monitor?.text?.toString()!=status) monitor?.text=status
             }
             message(line+"\n"+text+if(observer?.autoShotUpload==true) "\nGitHub"+uploadCount else "")
+            if(drill?.mastered==true) {
+                val owner=observer
+                if(owner?.drill===drill) {
+                    // Persist exactly once before closing the capture owner.
+                    // A network failure only delays the numeric report.
+                    val queued=runCatching{WpAimReportInbox.publish(context,requireNotNull(owner).masteryReport())}.isSuccess
+                    val finalLabel=drill.result+" • "+if(queued)"รายงานรอส่งอัตโนมัติ" else "บันทึกรายงานไม่ได้"
+                    endObservation(finalLabel)
+                    ScreenCaptureService.stopSession(context)
+                }
+                return@PoolObserver
+            }
             if (lab?.running==false) main.post {
                 if (!closed && observer?.lab===lab) {
                     endObservation(lab.label)
@@ -1113,7 +1128,7 @@ internal class PoolPanel(
             owner.drill!=null -> Page.AIM_DRILL
             else -> Page.HOME
         }
-        message(if(willFinish) "กำลังบันทึกวิดีโอและรายงาน…" else reason)
+        message(if(willFinish) (if(owner.drill?.mastered==true) reason+" • " else "")+"กำลังบันทึกวิดีโอและรายงาน…" else reason)
         owner.close()
         if (owner.lab!=null || owner.drill!=null) expand() else redraw()
     }
@@ -1123,7 +1138,7 @@ internal class PoolPanel(
         finishingClip=false
         val result=if(owner.autoShotUpload) "ส่งแล้ว ${WpShotInbox.sent(context)} • รอส่ง ${WpShotInbox.pending(context)}"
             else if (clip==null) "ไม่มีวิดีโอที่บันทึกสำเร็จ • ไม่ส่งข้อมูล" else "บันทึกวิดีโอสำเร็จแล้ว"
-        message(owner.lab?.let { it.label+"\n"+result } ?: result)
+        message(owner.lab?.let { it.label+"\n"+result } ?: if(owner.drill?.mastered==true) owner.drill.result+"\n"+WpAimReportInbox.status(context)+"\n"+result else result)
         return true
     }
     fun manualMovieFinished(owner:PoolObserver,clip:com.wutflow.app.RecordedClip?,stream:Boolean):Boolean {
@@ -1243,7 +1258,9 @@ internal class PoolPanel(
                 note("วางลูก → เลือกขั้น → แตะปุ่มเป้า • ■ จบ")
                 add(ui.recordingCheckbox(prefs) {})
                 shotUploadOption()
-                note("ฝึก 36 มุม ทุก 10° • เพิ่มรอบมุมที่ยังอ่อน")
+                note("ฝึก 36 มุม ทุก 10° • ผ่าน 3 ชุดติดกันแล้วจบเอง")
+                note("ส่ง Log ตัวเลขเมื่อฝึกสำเร็จ แม้ไม่เลือกอัดคลิป")
+                WpAimReportInbox.status(context).takeIf{it.isNotBlank()}?.let{note(it)}
                 if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ควบคุม WP") { access() }
                 action("1   เลือกลูก • หันเข้ากลางลูก",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
                 action("2   เลือกลูกและหลุม • ฝึกแนวลง",PoolPowerAccess.connected) { beginAim(AimLesson.POCKET) }

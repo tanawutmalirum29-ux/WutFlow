@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {validAimMastery,wpAimReportRoute} from './wp-aim-report.mjs';
+const report=()=>{
+  let round=0;
+  return {schema:1,game_id:'pool',kind:'aim_mastery',session_id:'e1111111-2222-4333-8444-555555555555',
+    app_version:'1.1.10',model_version:'1.0.0',stage:'BALL',rounds:108,locked:108,aligned:0,failed:0,cancelled:0,evaluated_blocks:3,
+    bands:Array.from({length:36},()=>[3,0,3000,3]),
+    proofs:Array.from({length:3},()=>Array.from({length:36},(_,b)=>({round:++round,planned_band:b,goal_deg:180,
+      before_deg:180-(b%18===17?179:(b%18+1)*10)*(b<18?1:-1),actual_deg:180.05,error_deg:.05,elapsed_ms:1000,
+      drags:1,parts:2,travel_px:20,status:'LOCKED'})))};
+};
+test('independent proof verifies 108 distinct measured turns, rejects missing or forged angle',()=>{
+  assert.equal(validAimMastery(report()),true);
+  for(const f of [r=>r.proofs.pop(),r=>r.proofs[0][0].actual_deg=181,r=>r.proofs[0][0].planned_band=1,
+    r=>r.proofs[0][0].drags=0,r=>r.proofs[0][0].before_deg=180,
+    r=>r.proofs[0].slice(0,2).forEach(x=>x.elapsed_ms=4100),
+    r=>r.proofs[0].slice(0,4).forEach(x=>{x.drags=2;x.parts=2}),
+    r=>r.proofs[0][0].screenshot='no']) {
+    const r=report();f(r);assert.equal(validAimMastery(r),false);
+  }
+});
+test('write-only intake, idempotent retry, private review and acknowledgement',async()=>{
+  const rows=new Map(),token='a'.repeat(40);
+  const env={ADMIN_TOKEN:token,WP_REVIEW_TOKEN:'b'.repeat(40),DB:{prepare(sql){let args=[];return {
+    bind(...a){args=a;return this},
+    async run(){if(sql.startsWith('INSERT')){if(rows.has(args[1]))return {meta:{changes:0}};
+      rows.set(args[1],{id:args[0],session_id:args[1],arrived:args[2],payload:args[3]});return {meta:{changes:1}}}
+      if(sql.startsWith('UPDATE'))for(const r of rows.values())if(r.id===args[0])r.payload=null;
+      return {meta:{changes:0}}},
+    async first(){return sql.includes('session_id=?')?rows.get(args[0]):[...rows.values()].find(r=>r.id===args[0])},
+    async all(){return {results:[...rows.values()].filter(r=>r.payload).map(({payload,...r})=>r)}}};}}};
+  const helpers={sha256:async b=>createHash('sha256').update(b).digest('hex'),equal:async(a,b)=>a===b,response:(status,obj)=>Response.json(obj,{status})};
+  const call=async(path,method='GET',body,auth=false,key)=>wpAimReportRoute(new Request('https://test.invalid'+path,{
+    method,body,headers:{...(auth?{Authorization:'Bearer '+(auth==='wp'?env.WP_REVIEW_TOKEN:token)}:{}),...(body?{'Content-Type':'application/json','Idempotency-Key':key}: {})}}),env,helpers);
+  const body=JSON.stringify(report()),digest=await helpers.sha256(body);
+  assert.equal((await call('/v1/wp-aim/submit','POST',body,false,'wrong')).status,400);
+  for(const status of [201,200]){
+    const result=await call('/v1/wp-aim/submit','POST',body,false,digest);
+    assert.equal(result.status,status);assert.equal((await result.json()).sha256,digest);
+  }
+  const conflict=report();conflict.app_version='1.1.11';const other=JSON.stringify(conflict);
+  assert.equal((await call('/v1/wp-aim/submit','POST',other,false,await helpers.sha256(other))).status,409);
+  assert.equal((await call('/review/v1/wp-aim/list')).status,401);
+  assert.equal((await (await call('/review/v1/wp-aim/list','GET',undefined,'wp')).json()).items.length,1);
+  assert.equal((await call('/review/v1/wp-aim/'+digest+'/ack','POST',undefined,'wp')).status,401);
+  assert.equal(await (await call('/review/v1/wp-aim/'+digest,'GET',undefined,true)).text(),body);
+  assert.equal((await call('/review/v1/wp-aim/'+digest+'/ack','POST',undefined,true)).status,200);
+  assert.equal((await (await call('/review/v1/wp-aim/list','GET',undefined,true)).json()).items.length,0);
+  assert.equal((await call('/v1/wp-aim/submit','POST',body,false,digest)).status,200);
+});
