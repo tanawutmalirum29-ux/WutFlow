@@ -224,7 +224,7 @@ internal class GuideMask {
             val area=GuideInk.bounds(d)
             fun stroke(a:V,b:V,color:Int,outlined:Boolean) {
                 val core=(if (outlined) GuideInk.rimWidth(t) else GuideInk.strokeWidth(t,color))*.5
-                val half=ceil(core*(if (outlined) GuideInk.OUTLINE_SCALE else 1.0)+.5).toInt()
+                val half=ceil(core*(if (outlined) GuideInk.OUTLINE_SCALE else 1f)+.5).toInt()
                 val edge=GuideInk.outline(color)
                 val delta=b-a
                 val count=ceil(delta.length()).toInt()
