@@ -184,6 +184,58 @@ class PoolAssistAimTest {
         assertFalse(a.active)
     }
 
+    @Test fun editorRequiresConsecutiveEvidenceAndCancelsOnLossOrConflictingClock() {
+        val board=rotated(250.0)
+        fun sample(editor:Boolean,signal:PoolTurnGuard.Signal=PoolTurnGuard.Signal.UNKNOWN):AssistTurn? {
+            now+=120
+            return a.observe(frame(board).copy(editor=editor),signal,now)
+        }
+        for (signal in PoolTurnGuard.Signal.entries) {
+            choose(board)
+            solve()
+            assertNull(sample(true))
+            assertNull(sample(false))
+            assertNull(sample(true))
+            assertNull(sample(true))
+            val turn=requireNotNull(sample(true))
+            assertTrue(a.owns(turn))
+            assertNull(sample(signal!=PoolTurnGuard.Signal.UNKNOWN,signal))
+            assertFalse(a.owns(turn))
+            assertFalse(a.active)
+        }
+        choose(board)
+        solve()
+        repeat(15) { assertNull(sample(false)) }
+        assertFalse(a.active)
+        choose(board)
+        solve()
+        repeat(15) { assertNull(sample(true,PoolTurnGuard.Signal.STILL)) }
+        assertFalse(a.active)
+    }
+
+    @Test fun editorEvidenceNeedsBothRackGlyphsClearButtonAndPalette() {
+        val image=Pixels(1024,576,IntArray(1024*576))
+        val table=Bounds(122,136,902,526)
+        fun paint(x:Int,y:Int,w:Int,h:Int,c:Int) {
+            for (v in y until y+h) image.rgb.fill(c,v*1024+x,v*1024+x+w)
+        }
+        assertFalse(PoolPracticeToolbar.visible(image,table))
+        for (x in listOf(654,744)) paint(x-32,55,65,40,0x0061bd)
+        paint(795,55,75,40,0xee7310)
+        paint(230,65,20,15,0xd52332)
+        paint(383,65,20,15,0x1b8012)
+        for (x in listOf(654,744)) {
+            assertFalse(PoolPracticeToolbar.visible(image,table))
+            paint(x-10,62,21,20,0xffffff)
+        }
+        assertTrue(PoolPracticeToolbar.visible(image,table))
+        paint(795,55,75,40,0)
+        assertFalse(PoolPracticeToolbar.visible(image,table))
+        paint(795,55,75,40,0xee7310)
+        paint(383,65,20,15,0)
+        assertFalse(PoolPracticeToolbar.visible(image,table))
+    }
+
     @Test fun allSixPocketsConvergeDespiteDifferentSwipeGainAndDirection() {
         // Synthetic measurements. Recompute the visible contact for each actual
         // heading, including the correction away from a corner jaw.

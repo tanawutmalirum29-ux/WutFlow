@@ -20,13 +20,14 @@ function optional(o,names,min,max) {
 }
 function point(p) { numbers(p,2,-.12,1.12); }
 function labSettings(s) {
-  fields(s,'mode cap explore limit group spin depth','fixed');
+  fields(s,'mode cap explore limit group spin depth','fixed untimed');
+  if ('untimed' in s) check(s.untimed===true && s.mode==='PLAY' && s.group==='OPEN');
   if ('fixed' in s) check(typeof s.fixed==='boolean');
   check(['PLAY','LAB','HYBRID'].includes(s.mode) && ['SOLID','STRIPE','OPEN'].includes(s.group));
   int(s.cap,'fixed' in s ? 1 : 20,100); int(s.explore,0,100); int(s.limit,1,100); int(s.depth,1,5);
   check(typeof s.spin==='boolean');
 }
-const stages=['WAIT','WAIT_TURN','SEARCH','SPIN_OPEN','SPIN_VERIFY','AIM','WAIT_AIM','WAIT_ROUTE','TRACK','STOP'];
+const stages=['WAIT','WAIT_TURN','RACK','SEARCH','SPIN_OPEN','SPIN_VERIFY','AIM','WAIT_AIM','WAIT_ROUTE','TRACK','STOP'];
 const routePattern=/^(?:direct|cut|contact|(?:kick\+)?(?:relay\+)?(?:carom|combo)(?:\+bank)?|kick(?:\+bank)?|bank)$/;
 function route(name) { return typeof name==='string' && routePattern.test(name); }
 function clock(state,green) {
@@ -44,8 +45,8 @@ function controlLog(log,settings) {
     const base='t_ms shot kind';
     int(e.t_ms,previous,Number.MAX_SAFE_INTEGER);
     previous=e.t_ms;
-    int(e.shot,1,settings.limit);
-    if (['ROTATE','SPIN','SHOOT'].includes(e.kind)) {
+    int(e.shot,1,settings.untimed ? Number.MAX_SAFE_INTEGER : settings.limit);
+    if (['ROTATE','SPIN','SHOOT','RACK'].includes(e.kind)) {
       check(('end_ms' in e)===('delivered' in e));
       if ('delivered' in e) {
         check(typeof e.delivered==='boolean');
@@ -57,6 +58,9 @@ function controlLog(log,settings) {
       int(e.power_pct,settings.fixed?settings.cap:1,settings.cap);
       num(e.angle_deg,0,360);
       check([180,300,450,600].includes(e.hold_ms) && e.drag_ms===Math.max(600,e.hold_ms/3*5));
+    } else if (e.kind==='RACK') {
+      fields(e,base,'delivered end_ms');
+      check(settings.untimed===true);
     } else if (e.kind==='SPIN') {
       fields(e,base,'selection delivered end_ms');
       check(settings.spin);
@@ -417,6 +421,7 @@ function record(o) {
         if (d===null) return;
         fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage lab_goal_deg lab_turn_deg lab_turns lab_retries lab_bank lab_route lab_kick_rail lab_target_basis lab_wait lab_spin_basis lab_spin_selected lab_clock lab_green');
         if (Object.keys(d).some(k=>k.startsWith('lab_'))) check(o.capture_settings?.lab && stages.includes(d.lab_stage));
+        if (d.lab_stage==='RACK') check(o.capture_settings.lab.untimed===true);
         if ('lab_clock' in d || 'lab_green' in d) clock(d.lab_clock,d.lab_green);
         if ('lab_target_basis' in d) check(['WHITE_RIM','PRIOR_WHITE_RIM'].includes(d.lab_target_basis));
         if ('lab_wait' in d) check(d.lab_wait===({WAIT:'CUE_REACQUIRE',WAIT_AIM:'AIM_RESPONSE',WAIT_ROUTE:'NO_SAFE_ROUTE'})[d.lab_stage]);

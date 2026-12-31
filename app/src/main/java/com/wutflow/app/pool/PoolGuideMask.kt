@@ -21,7 +21,7 @@ internal object GuideInk {
         else -> fallback
     }
     // v1.0.9 single-pass colours and opacity. Keep the detector's mask
-    // on the same stroke widths and stripe gaps as the live surface.
+    // on the same stroke widths as the live surface.
     const val OPACITY=.65f
     // Retain v1.0.10's two-layer rim on the same overlay. Only the
     // trajectory paint needs attenuation to reach 65% after composition.
@@ -131,7 +131,7 @@ internal object GuideInk {
                 // outline in full-display captures. Keep the prediction in
                 // the report even when its final few pixels are hidden.
                 val overlap=(line.path.last()-line.path.first()).length()<=2*line.radius+width(t)/t.h
-                if (!overlap || line.path.size>2) polyline(line.path,t,color,draw,d.byBall && number in 9..15)
+                if (!overlap || line.path.size>2) polyline(line.path,t,color,draw)
                 if (overlap) continue
                 val end=pixel(t,line.path.last())
                 val r=t.h*line.radius
@@ -140,8 +140,7 @@ internal object GuideInk {
         } else if (plan==null) {
             // The game's white incoming line is already visible.
             if(d.guideCentre==null)polyline(d.aim,t,CUE,draw)
-            if(d.route.points!=d.aim)polyline(d.route.points,t,if (d.byBall) colour(d.primaryNumber,PREDICTED) else PREDICTED,draw,
-                d.byBall && d.primaryNumber!=null && d.primaryNumber in 9..15)
+            if(d.route.points!=d.aim)polyline(d.route.points,t,if (d.byBall) colour(d.primaryNumber,PREDICTED) else PREDICTED,draw)
             polyline(d.cueTail,t,CUE,draw)
         } else for (line in plan.lines) {
             val color=lineColour(d,line)
@@ -155,7 +154,9 @@ internal object GuideInk {
                     emptyList() // endpoint marker still shows a short stop
                 else line.points
             } else line.points
-            polyline(points,t,color,draw,d.byBall && d.numbers.getOrNull(line.index)?.let { it in 9..15 }==true)
+            if (line.cue && ghost!=null && points.size>=2)
+                cuePath(points,t,color,line.points.first(),ghost,draw)
+            else polyline(points,t,color,draw)
             if (plan.contactOnly || line.potted) continue
             val end=pixel(t,line.points.last())
             val r=t.h*line.radius
@@ -187,23 +188,37 @@ internal object GuideInk {
         }
     }
     val ring=(0..20).map { V.direction(it*18.0) }
-    inline fun polyline(points:List<V>,table:Bounds,color:Int,draw:(V,V,Int)->Unit,striped:Boolean=false) {
+    // A square bank can run back over the same white shaft several times.
+    // Clip only nearly coincident segments, keeping crossings and extensions
+    // past either end of the game's guide. The mask uses the same segments.
+    private inline fun cuePath(points:List<V>,t:Bounds,color:Int,cue:V,ghost:V,draw:(V,V,Int)->Unit) {
+        val start=pixel(t,cue)
+        val axis=pixel(t,ghost)-start
+        val length=axis.length()
+        val unit=axis.unit(length)
+        val normal=unit.normal()
+        val margin=width(t)*2
+        polyline(points,t,color,{ a,b,ink ->
+            val u=(a-start) dot unit
+            val v=(b-start) dot unit
+            if (abs((a-start) dot normal)>margin || abs((b-start) dot normal)>margin ||
+                max(u,v)<=0 || min(u,v)>=length) draw(a,b,ink)
+            else {
+                val delta=b-a
+                if (u<0 || u>length) draw(a,a+delta*((u.coerceIn(.0,length)-u)/(v-u)),ink)
+                if (v<0 || v>length) draw(a+delta*((v.coerceIn(.0,length)-u)/(v-u)),b,ink)
+            }
+        })
+    }
+
+    inline fun polyline(points:List<V>,table:Bounds,color:Int,draw:(V,V,Int)->Unit) {
         for (i in 1 until points.size) {
             val a=pixel(table,points[i-1])
             val b=pixel(table,points[i])
             val axis=(b-a).unit()
             // Leave the ball and the game's short contact guide uncovered.
             val start=if (i==1 && color!=OBSERVED) a+axis*min(table.h*.038,(b-a).length()*.5) else a
-            if (!striped) draw(start,b,color) else {
-                // The mask and both displays must see the same gaps.
-                val length=(b-start).length()
-                val unit=width(table)
-                var offset=0.0
-                while (offset<length) {
-                    draw(start+axis*offset,start+axis*min(length,offset+4*unit),color)
-                    offset+=6*unit
-                }
-            }
+            draw(start,b,color)
         }
     }
 }

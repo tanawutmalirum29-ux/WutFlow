@@ -107,6 +107,25 @@ class PoolGuideInkTest {
         }
     }
 
+    @Test fun reflectedCueLeavesTheObservedShaftClearAndContinuesPastTheCue() {
+        val start=V(1.0,.5)
+        val edge=V(.03,.5)
+        val path=listOf(start,edge,V(1.97,.501),V(.03,.502),V(1.5,.503))
+        val plan=BoardPlan(listOf(BoardLine(0,true,.03,path,false)),null,false,emptyList(),previewPct=100)
+        val focus=PoolFocus("PREVIEW","CUSHION",path.take(2),board=plan)
+        fun strokes(contact:V?)=buildList {
+            val d=Detection(table,PoolPhysics.pockets,listOf(Reading(0,start,.03,.99)),
+                Indicators(aimAngle=180.0,contact=contact))
+            val drawing=requireNotNull(RouteHistory().update(d,800,400,1,focus,listOf(0),false))
+            GuideInk.lines(drawing) { a,b,_ -> add(a to b) }
+        }
+        val lines=strokes(edge)
+        assertTrue(lines.all { (a,b) -> minOf(a.x,b.x)>=399.99 })
+        assertTrue(lines.any { (a,b) -> a.x<=400.01 && b.x>780 })
+        assertTrue(lines.any { (a,b) -> b.x<=400.01 && a.x>780 })
+        assertTrue(strokes(null).any { (a,b) -> a.x>380 && b.x<13 })
+    }
+
     @Test fun liveStrokesUse109OpacityAndWidth() {
         assertEquals(.65f,GuideInk.OPACITY,0f)
         assertEquals(.76f,GuideInk.WINDOW_OPACITY,0f)

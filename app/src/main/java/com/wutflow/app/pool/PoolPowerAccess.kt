@@ -76,6 +76,10 @@ class PoolPowerAccess : AccessibilityService() {
                 owner.practice.released(p,SystemClock.elapsedRealtime(),false)
                 return false
             }
+            is LabAction.Rack -> {
+                if (!lab.settings.untimed) return false
+                LabDrag(action.point,action.point)
+            }
             is LabAction.Rotate -> action.path
             is LabAction.Spin -> action.path
         }

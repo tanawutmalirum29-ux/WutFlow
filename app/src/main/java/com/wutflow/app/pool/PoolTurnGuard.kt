@@ -2,7 +2,7 @@ package com.wutflow.app.pool
 
 import kotlin.math.roundToInt
 
-/** Only a shrinking green arc on the LEFT profile authorises input.
+/** On timed tables only a shrinking green arc on the LEFT authorises input.
  * A frozen green arc also occurs while the balls are rolling. A white
  * flash, an orange clock and an unreadable profile are all non-playing. */
 internal class PoolTurnGuard {

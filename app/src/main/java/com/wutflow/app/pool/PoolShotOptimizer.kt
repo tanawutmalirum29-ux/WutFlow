@@ -57,6 +57,10 @@ internal fun matchingDisk(frame:Detection,base:Reading,turningFrom:Detection?=nu
     }
 }
 
+// Display tint 8 and a dark anonymous disk both warrant protection.
+// A numbered cue can also look dark under a hand or guide.
+internal val Reading.blackCandidate get()=number!=0 && (darkDisk || number==8 || tint==8)
+
 private fun Detection.positionBodies():List<Ball> {
     var slot=0
     return balls.map { Ball(if (it.number==0) 0 else ++slot,it.center,it.radius) }
@@ -117,21 +121,25 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     private val play=settings.mode==LabMode.PLAY && d.positionsOnly
     // Reserve legal first contacts and continuations by observed location.
     // Unlit bodies still block paths and participate in every collision.
-    private val lit=if (play && highlighted.isNotEmpty()) bodies.filter { b ->
+    private val lit=if (play && !settings.untimed && highlighted.isNotEmpty()) bodies.filter { b ->
         b.id!=0 && highlighted.any { (it.center-b.p).length()<it.radius*.75 }
     }.mapTo(mutableSetOf()) { it.id } else null
+    // A temporary slot is not a ball number. If the practice table
+    // has no confirmed black, protect unresolved colours until the next
+    // clear observation. The last remaining object is always eligible.
+    private val unresolvedBlack=settings.untimed && d.balls.none { it.blackCandidate }
+    private val black=if (byPosition) bodies.indices.filter { i ->
+        val b=d.balls[i]
+        b.darkDisk || b.number==8 || settings.untimed &&
+            (b.blackCandidate || unresolvedBlack && b.number==null && b.tint==null)
+    }.mapTo(mutableSetOf()) { bodies[it].id } else setOf(8)
     private val obstacles=if (byPosition) bodies.indices.filter { i ->
         val b=d.balls[i]
         if (lit!=null && bodies[i].id!=0 && bodies[i].id !in lit) true
-        else if (b.darkDisk || b.number==8) d.balls.any { it!==b && it.number!=0 }
+        else if (bodies[i].id in black) d.balls.any { it!==b && it.number!=0 }
         else settings.group!=LabGroup.OPEN && b.number?.let { settings.group.accepts(it) }!=true
     }.mapTo(mutableSetOf()) { bodies[it].id } else null
 
-    // Slot 8 need not be the black. Keep separate evidence for a
-    // black pot even when other unlit disks can legally fall.
-    private val black=if (byPosition) bodies.indices.filter { i ->
-        d.balls[i].darkDisk || d.balls[i].number==8
-    }.mapTo(mutableSetOf()) { bodies[it].id } else setOf(8)
     // A prohibition concerns the first hit only. Do not remove these
     // bodies, or make a later collision with one invalidate the shot.
     private val denied=bodies.indices.filter { i ->
@@ -146,11 +154,13 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         (PoolAutoAim.resolved(r.approach,d.table.h) || shortCut(r))
 
     fun target(frame:Detection,c:LabChoice):Int? {
-        if (c.route.ball in denied) return null
+        if (c.route.ball in denied || obstacles?.contains(c.route.ball)==true) return null
         val base=bodies.indexOfFirst { it.id==c.route.ball }
         if (base<0) return null
         return matchingDisk(frame,d.balls[base])?.takeIf { i ->
-            !frame.balls[i].darkDisk || frame.balls.none { it!==frame.balls[i] && it.number!=0 }
+            val seen=frame.balls[i]
+            (!seen.darkDisk && !(settings.untimed && seen.blackCandidate)) ||
+                frame.balls.none { it!==seen && it.number!=0 }
         }
     }
     private fun legal(trace:Trace,c:LabChoice)=c.route.ball !in denied &&

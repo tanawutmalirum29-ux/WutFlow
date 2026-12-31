@@ -90,6 +90,46 @@ class PoolBankTest {
         }
     }
 
+    @Test fun fullGaugeRollingReturnAfterOppositeCushionsStaysOnTheCloth() {
+        for (mirror in listOf(false,true)) {
+            fun position(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            val cue=Ball(0,position(1.57124,.75321),.0295)
+            val shot=Shot(if (mirror) 357.6 else 182.4,1.0)
+            val read=MeasuredLaunch(4.63393,10)
+            val run=PoolPhysics.play(listOf(cue),shot,k,holes=holes,launch=read)
+            assertEquals(if (mirror) listOf(1,0,1) else listOf(0,1,0),run.events.take(3).map { it.other })
+            assertTrue(run.stopped && run.potted.isEmpty())
+            assertTrue((run.end.single().p-position(1.8665,.12)).length()<.10)
+            assertEquals(run,PoolPhysics.play(listOf(cue),shot,k,holes=holes,previewSpeed=read.speed))
+        }
+    }
+
+    @Test fun fullGaugeGlancingReturnCanScratchInTheOppositeCorner() {
+        for (mirror in listOf(false,true)) {
+            val cue=Ball(0,V(if (mirror) .1181 else 1.8819,.49871),.0295)
+            val shot=Shot(if (mirror) 340.7 else 199.3,1.0)
+            val run=PoolPhysics.play(listOf(cue),shot,k,holes=holes,launch=MeasuredLaunch(4.60823,10))
+            assertEquals(listOf(Impact.CUSHION,Impact.CUSHION,Impact.POCKET),run.events.map { it.kind })
+            assertEquals(if (mirror) 3 else 5,run.events.last().other)
+            assertEquals(setOf(0),run.potted)
+        }
+    }
+
+    @Test fun firstObjectKeepsLaunchSlideAcrossTheTable() {
+        val balls=listOf(Ball(0,V(1.87164,.34447),.0295),Ball(1,V(.94224,.47558),.0295))
+        val guide=FirstWhiteContact(1,V(1.00512,.47872),null,V(-.99857,-.05354))
+        val model=Coefficients(2.24,.64,.82,.95,.12)
+        val shot=Shot(171.19318,1.0)
+        fun run(input:List<Ball>)=PoolPhysics.play(input,shot,model,holes=holes,
+            launch=MeasuredLaunch(4.60823,10),white=guide)
+        for (trace in listOf(run(balls),run(balls.reversed()))) {
+            val banks=trace.events.filter { it.kind==Impact.CUSHION && it.id==1 }
+            assertTrue(trace.stopped && trace.potted.isEmpty())
+            assertEquals(listOf(0,1,0,2,1),banks.map { it.other })
+            assertTrue((trace.end.single { it.id==1 }.p-V(1.90,.16)).length()<.20)
+        }
+    }
+
     @Test fun shallowFullGaugeBankClearsTheCornerOnTheReturn() {
         for (mirror in listOf(false,true)) {
             val cue=Ball(0,V(if (mirror) 1.2914 else .7086,.15424),.0295)

@@ -6,10 +6,12 @@ import kotlin.math.sqrt
  * the apex by frame index. Do not predict the spread or train from it. */
 internal data class PoolOpening(val target:Int,val angle:Double,val ghost:V) {
     companion object {
-        fun read(d:Detection):PoolOpening? {
+        fun read(d:Detection,practice:Boolean=false):PoolOpening? {
             if (!d.packed) return null
             val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return null
-            if (cue.center.x !in .1.. .95 || cue.center.y !in .1.. .9) return null
+            // The editor may leave the white at centre after a re-rack.
+            val maxX=if (practice) 1.05 else .95
+            if (cue.center.x !in .1..maxX || cue.center.y !in .1.. .9) return null
             // Check every slot against this frame's detected centres. A
             // cluster of fifteen balls near the foot spot isn't enough.
             var target=-1
@@ -22,6 +24,7 @@ internal data class PoolOpening(val target:Int,val angle:Double,val ghost:V) {
                 if (column==0) target=index
             }
             val apex=d.balls[target]
+            if (practice && apex.blackCandidate) return null
             val direction=(apex.center-cue.center).unit()
             val ghost=apex.center-direction*(cue.radius+apex.radius)
             if (!PoolAutoAim.resolved((ghost-cue.center).length(),d.table.h)) return null

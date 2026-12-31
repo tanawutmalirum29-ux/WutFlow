@@ -206,7 +206,9 @@ internal class PoolObserver(
         .put("target_pct",practice.target).put("live_route",showRoutes && preferences.getBoolean("live-route",true))
         .put("lab",lab?.settings?.let { s -> JSONObject().put("mode",s.mode.name).put("cap",s.cap).put("fixed",s.fixed)
             .put("explore",s.explore).put("limit",s.limit).put("group",s.group.name)
-            .put("spin",s.spin).put("depth",s.depth) })) else null
+            .put("spin",s.spin).put("depth",s.depth).apply {
+                if (s.untimed) put("untimed",true)
+            } })) else null
     private var history:PullHistory?=null
     private var powerHistory:PowerHistory?=null
     private fun untracked(plan:PowerPlan)=PoolData.base(BuildConfig.VERSION_NAME,store.model(),
@@ -302,6 +304,8 @@ internal class PoolObserver(
                     null
                 } else routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
                 val signal=guard?.observe(image,d?.table,capturedTick) ?: PoolTurnGuard.Signal.UNKNOWN
+                val editor=guard!=null && signal==PoolTurnGuard.Signal.UNKNOWN && d!=null &&
+                    PoolPracticeToolbar.visible(image,d.table)
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null) tracker?.decision(us,item,observed,drawing?.board) else null
@@ -331,7 +335,7 @@ internal class PoolObserver(
                     t.moving,evidence.issue,action,
                     if (lab!=null || d==null || t.moving || item!=null || evidence.issue==FrameIssue.OVERLAY) null
                     else AssistFrame(LabScreen(w,h,screenW,screenH),capturedTick,d,
-                        t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null),signal)
+                        t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,editor),signal)
             }
             frame.recycle()
             main.post {
@@ -1092,7 +1096,7 @@ internal class PoolPanel(
                     prefs.edit().putBoolean("route-by-ball",!byBall).apply()
                     redraw()
                 }
-                if (byBall) note("แผนตามแรง • ลูกเต็มเส้นทึบ ลูกลายเส้นประ ขาวใช้ฟ้า สีไม่ชัดใช้สีเดิม")
+                if (byBall) note("แผนตามแรง • สีเดียวกันใช้เส้นทึบเหมือนกัน ขาวใช้ฟ้า สีไม่ชัดใช้สีเดิม")
                 note("เล็งแล้วทายตามแรงเป้าทันที • ข้าวหลามตัด = จุดชน • วงเล็ก = จุดหยุด • แถบสีที่ขอบนอกหลุม = คาดว่าลง • ถ้าหลักฐานไม่พอจะแสดงเฉพาะทิศหรือซ่อนเส้น")
                 val showMini=prefs.getBoolean("focus-mini",true)
                 action(if (showMini) "ซ่อนแนวในแถบ WP" else "แสดงแนวในแถบ WP") {

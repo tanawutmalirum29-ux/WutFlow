@@ -531,7 +531,7 @@ internal object PoolVision {
         val recessed=glossy && recessedWells
         if (recessed && (positionsOnly || surround.tray==0) && balls.size in 3..16 &&
             (balls.size<16 || balls.none { it.number==0 })) {
-            val cue=balls.singleOrNull { it.center.x<1 && (it.number==0 ||
+            val cue=balls.singleOrNull { it.center.x<=1.05 && (it.number==0 ||
                 it.number==null && handOnCue(f,box,it)) }
             if (cue!=null && balls.all { it===cue || it.center.x in 1.44..1.78 && it.center.y in .34.. .66 }) {
                 openingDisks(f,box,surface)?.let { pack ->
@@ -1170,7 +1170,6 @@ internal object PoolVision {
         var core=0
         var n=0
         var outerWhite=0
-        var oppositeWhite=0
         var ivory=0
         var cyanPixels=0
         var clothPixels=0
@@ -1192,10 +1191,7 @@ internal object PoolVision {
             when {
                 white(c) -> {
                     whites++
-                    if (i*i+j*j>r*r*.46) {
-                        outerWhite++
-                        if (positionsOnly && glossy && white(f[x-i,y-j])) oppositeWhite++
-                    }
+                    if (i*i+j*j>r*r*.46) outerWhite++
                 }
                 dark(c) -> blacks++
                 high(c)-low(c)>45 -> {
@@ -1208,12 +1204,11 @@ internal object PoolVision {
         if (clothPixels>count*.17 && redPixels>count*.14) return null
         val fraction=whites.toDouble()/count
         val edge=outerWhite.toDouble()/count
-        // A rotating number patch can be white even on a solid. A stripe
-        // needs broad white coverage or white reaching the outer rim.
-        val stripe=(fraction>.34 && edge>.045) || (fraction>.18 && edge>.16) ||
-            (glossy && fraction>.17 && edge>.13) ||
-            // Two thin caps on opposite sides survive a side-on stripe.
-            (edge>.09 && oppositeWhite>count*.035 && fraction-edge<.06)
+        // Live aim and play need just the paint colour. White coverage
+        // still distinguishes the cue, but only numbered lab readings
+        // need to classify the pattern or disambiguate a number patch.
+        val stripe=!positionsOnly && ((fraction>.34 && edge>.045) ||
+            (fraction>.18 && edge>.16) || (glossy && fraction>.17 && edge>.13))
         val number=when {
             (fraction>.68 || fraction>.53 && ivory>count*.35) && n<count*.10 && blacks<count*.22 -> 0
             glossy && fraction>.55 && ivory>count*.45 && edge>.17 && blacks<count*.22 &&
@@ -1224,8 +1219,8 @@ internal object PoolVision {
             // A centre biased toward the blue shadow can include felt.
             // Require a separate dark core and limit non-felt chroma.
             glossy && blacks>count*.65 && coreDark>core*.80 && n-count*.10<clothPixels && n<count*.18 -> 8
-            n<count*.14 -> null
-            fraction in .14..0.21 && edge>.025 && !stripe ->
+            n<count*.14 || positionsOnly && rim<10 -> null
+            !positionsOnly && fraction in .14..0.21 && edge>.025 && !stripe ->
                 if (glossy && n>count*.55) PoolColour.solid(sr/n,sg/n,sb/n,edge) else null
             else -> {
                 val rgb=(sr/n shl 16) or (sg/n shl 8) or (sb/n)
@@ -1346,6 +1341,13 @@ internal object PoolVision {
         // A moving tip must have adjacent supporting columns, with both
         // ends in agreement. The bottom remains fixed as the tip travels.
         val tolerance=max(2,b.h/60)
+        // Gold trim below a row of white studs on the green table can
+        // outvote the real shaft, even while the game hides the slider.
+        // Exclude the decorative surround next to the cloth and require
+        // the fixed butt to end inside the scan. Never impose this limit
+        // on the moving tip or infer a pull from a shaft alone.
+        val surround=min(b.h/8,b.l/2)
+        shafts.removeAll { b.l-it.l<=surround || it.b-b.t<b.h*.60 || b.b-it.b<=tolerance }
         val group=shafts.map { a -> shafts.filter {
             abs(a.l-it.l)<=b.h/24 && abs(a.t-it.t)<=tolerance && abs(a.b-it.b)<=tolerance
         } }.maxByOrNull { it.size }
