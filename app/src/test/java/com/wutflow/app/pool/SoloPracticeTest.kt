@@ -206,9 +206,18 @@ class SoloPracticeTest {
             override fun begin(trial:LabTrial,pixels:Pixels)=error("ordinary play")
             override fun finish(trial:LabTrial,actual:JSONObject?,result:LabResult,memory:PoolExperiment)=error("ordinary play")
         },power,session)
-        val layout=session.nextLayout(false,0)
+        // Reproduce the uploaded clip: white at the table centre, playing
+        // horizontally. It is not at the curriculum's nominal target.
+        val layout=session.nextLayout(false,0).copy(cue=V(1.0,.5),target=V(1.8,.5))
         val d=frame(layout)
         val pixels=Pixels(1024,576,IntArray(1024*576))
+        val screen=LabScreen(1024,576,1024,576)
+        // Cold first analysis took 253 ms in the short clip. Drop it,
+        // remain running, then use the next fresh power-gate capture.
+        engine.sample(at-253,d,listOf(1))
+        assertNull(engine.frame(pixels,screen,at-253,d,true,true,false,base,
+            PullHistory(),PoolExpertModel()))
+        assertTrue(engine.running)
         repeat(80) {
             at+=100
             engine.sample(at,d,listOf(1))
@@ -219,13 +228,15 @@ class SoloPracticeTest {
             if (action==null) return@repeat
             assertTrue(action is LabAction.Shoot && engine.claim(action,at))
             assertEquals(10,locked.getInt("target_pct"))
+            assertEquals(0.0,locked.getDouble("goal_deg"),.01)
+            assertEquals(1.0,locked.getJSONObject("layout").getJSONArray("cue").getDouble(0),.001)
             assertEquals(0,locked.getJSONObject("prediction").getJSONArray("events").length())
             session.dispatched(true,at)
             engine.delivered(true,at+5)
             var end=d
             repeat(6) { i ->
                 at+=100
-                end=d.copy(balls=listOf(d.balls.single().copy(center=layout.cue+V(.0,-.03*(i+1)))))
+                end=d.copy(balls=listOf(d.balls.single().copy(center=layout.cue+V(.03*(i+1),.0))))
                 engine.sample(at,end,listOf(1),true,false)
             }
             at+=100

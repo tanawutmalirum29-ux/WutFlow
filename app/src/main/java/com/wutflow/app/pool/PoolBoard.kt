@@ -146,13 +146,24 @@ internal class PoolPreview(private val model:Model) {
     }
 
     private fun solve(d:Detection,percent:Int,previousPocket:V?,history:PullHistory?,pixels:Pixels?):PoolFocus? {
-        val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
+        val angle=PoolFocus.previewHeading(d) ?: return null
         if (!angle.isFinite() || d.ui.placing || percent !in 1..100 || d.balls.size !in 1..16) return null
         val cue=d.balls.indices.singleOrNull { d.balls[it].number==0 && d.balls[it].confidence>=.74 } ?: return null
         val direction=PoolFocus.direction(d,pixels) ?: return null
         val holes=d.pockets+listOfNotNull(previousPocket)
+        // A geometrically identified first blocker may already touch a
+        // second ball, making its zero-length ray unavailable. The full
+        // physics trace can resolve that contact rather than hide preview.
+        val touching=direction.target?.let { index ->
+            val hit=d.balls[index]
+            d.balls.indices.any { it!=index && it!=cue &&
+                (d.balls[it].center-hit.center).length()<=hit.radius+d.balls[it].radius+.006 }
+        }==true
+        val marked=d.ui.prohibited!=null && direction.target!=null &&
+            PoolProhibition.target(d)==d.balls[direction.target]
         if (d.missingBlockers || holes.size!=6 || PoolMouths.read(holes)==null || direction.end=="UNCERTAIN" ||
-            direction.end=="BALL" && direction.route==null && !d.packed && d.ui.guide?.target!=direction.target)
+            direction.end=="BALL" && direction.route==null && !d.packed && d.ui.guide?.target!=direction.target &&
+            !touching && !marked)
             return direction
         var next=1
         val balls=d.balls.mapIndexed { i,b -> Ball(if (i==cue) 0 else next++,b.center,b.radius) }

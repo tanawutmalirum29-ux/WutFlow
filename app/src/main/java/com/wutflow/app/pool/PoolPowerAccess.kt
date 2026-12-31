@@ -354,7 +354,9 @@ class PoolPowerAccess : AccessibilityService() {
             runCatching { service.get()?.assist(owner,turn,button,strip)==true }.getOrDefault(false)
 
         internal fun perform(owner:PoolObserver,action:LabAction,button:Rect,strip:Rect) {
-            if (!runCatching { service.get()?.act(owner,action,button,strip)==true }.getOrDefault(false))
+            if (owner.lab?.deferStaleSolo(action,SystemClock.elapsedRealtime())==true) return
+            if (!runCatching { service.get()?.act(owner,action,button,strip)==true }.getOrDefault(false) &&
+                owner.lab?.deferStaleSolo(action,SystemClock.elapsedRealtime())!=true)
                 owner.lab?.stop("ตรวจจอ สิทธิ์ หรือมีแถบบัง",LabStop.CONTROL)
         }
         /** Null means the one authorised attempt was dispatched. */

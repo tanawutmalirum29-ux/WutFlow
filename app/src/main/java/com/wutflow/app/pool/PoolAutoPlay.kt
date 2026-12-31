@@ -69,8 +69,15 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     private var openingAllowed=true
     private val rack=PoolPracticeRack()
     private var setup:StudyTable?=null
+    private var soloSetupTried=false
+    private var soloSetupAt=0L
+    private data class SoloKey(val ball:Ball,val shot:Shot,val holes:List<V>,val model:Model,
+                               val speed:Double?,val expert:PoolExpertModel)
+    private val soloPredictions=linkedMapOf<SoloKey,Trace>()
+    private val staleSolo=AtomicReference<LabAction?>()
     private var skipped=0
-    private val drills get()=learning?.arranging==true
+    val soloTraining get()=learning?.run?.drill==StudyDrill.SOLO
+    private val drills get()=learning?.arranging==true && !soloTraining
     val continuousPractice get()=settings.untimed && settings.mode==LabMode.PLAY && learning==null
     private val setupPending get()=drills && stage==Stage.WAIT && setup?.ready!=true
     private fun arrange(image:Pixels,s:LabScreen,at:Long,d:Detection?,stableFrame:Boolean):LabAction? {
@@ -194,6 +201,11 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         draggingSpin=(action as? LabAction.Spin)?.selection
         return running
     }
+    /** Main thread rejection due solely to the old capture, before claim.
+     * Finish the cancelled journal entry on the worker, never dispatch it. */
+    fun deferStaleSolo(action:LabAction,now:Long):Boolean =
+        soloTraining && now-action.time>200 && pending.compareAndSet(action,null) &&
+            staleSolo.compareAndSet(null,action)
     fun delivered(ok:Boolean,at:Long) {
         learning?.callback(ok,at)
         if (!ok) stop("ส่งคำสั่งไม่สำเร็จ",LabStop.CONTROL)
@@ -215,11 +227,20 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (learning!=null) {
             try {
                 learning.prepare(action,choice,target,forecast,shadow,baseline,
-                    shadow!=null && choice!=null && search?.safe(shadow,choice)!=true)
+                    if (soloTraining) forecast?.potted?.contains(0)==true || shadow?.let { !it.stopped || 0 in it.potted }==true
+                    else shadow!=null && choice!=null && search?.safe(shadow,choice)!=true)
             } catch (_:Exception) {
                 return abort("บันทึกก่อนสั่งไม่ได้ • ตรวจพื้นที่และหลักฐาน",LabStop.CONTROL)
             }
-            if (!running || !learning.live(action.time)) return abort("ภาพหมดอายุก่อนส่ง • ตรวจสนามใหม่",LabStop.VISION)
+            if (!running || !learning.live(action.time)) {
+                if (soloTraining && running) {
+                    pending.compareAndSet(action,null)
+                    learning.cancelUnsent()
+                    setup=null
+                    return recheck(reason="STALE_SOLO")
+                }
+                return abort("ภาพหมดอายุก่อนส่ง • ตรวจสนามใหม่",LabStop.VISION)
+            }
         }
         trace?.control(action,count+1)
         return action
@@ -291,7 +312,10 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (!running || stage!=Stage.TRACK) return false
         if (learning!=null) {
             val judged=learning.complete(shot)
-            if (judged==null || !judged.data.optBoolean("settled") ||
+            if (soloTraining && judged!=null) {
+                shot.put("study_topics",judged.data.optJSONObject("topics"))
+                nextShot(recover=true)
+            } else if (judged==null || !judged.data.optBoolean("settled") ||
                 judged.data.optString("reason") in setOf("NO_MOTION","CONTROL") && !judged.data.has("moving_ms"))
                 stop("ยืนยันการเคลื่อนหรือหยุดไม่ได้ • ตรวจสนามใหม่",LabStop.CHECK)
             else {
@@ -358,6 +382,9 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
 
     private fun nextShot(recover:Boolean=false) {
         setup=null
+        soloSetupTried=false
+        soloSetupAt=0L
+        soloPredictions.clear()
         learning?.layout=null
         skipped=0
         recovering=recover
@@ -511,9 +538,125 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         return step
     }
 
+    /** SOLO is a passive physics experiment: only the left force gauge is
+     * used for a shot. Optional verified cue placement varies distance or
+     * recovers a safe lane; never search/rotate aim or set spin. The actual
+     * optical heading and position are the hypothesis for each shot. */
+    private fun soloFrame(image:Pixels,s:LabScreen,at:Long,d:Detection?,idle:Boolean,stableFrame:Boolean,
+                          moving:Boolean,history:PullHistory,expert:PoolExpertModel):LabAction? {
+        val session=requireNotNull(learning)
+        if (session.expired()) return abort("ครบเวลาฝึก",LabStop.LIMIT)
+        if (!s.valid || image.w!=s.w || image.h!=s.h || screen?.let { it!=s }==true)
+            return abort("เปิดเกมเต็มจอแนวนอน แล้วแชร์ทั้งหน้าจอ")
+        screen=s
+        if (staleSolo.getAndSet(null)!=null) {
+            session.cancelUnsent()
+            setup=null
+            recheck(reason="STALE_SOLO")
+        }
+        if (busy || pending.get()!=null || stage==Stage.TRACK || at<after) return null
+        if (!session.live(at) || last!=0L && at<=last) {
+            status="รอภาพสดสำหรับดึงไม้"
+            return null
+        }
+        last=at
+        val cue=d?.balls?.singleOrNull()?.takeIf { it.number==0 && it.confidence>=.74 && !it.remembered }
+        setup?.let { table ->
+            practiceReady=d?.positionsOnly==true
+            val edit=table.observe(image,s,at,d?.takeIf { cue!=null },idle && stableFrame && !moving,session::placed)
+            if (table.failure!=null || at-soloSetupAt>10_000) {
+                session.abandonSetup()
+                setup=null
+                status="จัดระยะไม่ได้ • ใช้ตำแหน่งจริง"
+                return null
+            }
+            if (table.ready) {
+                setup=null
+                status="ตรวจตำแหน่งจริงหลังขยับ"
+                return null
+            }
+            status=table.status
+            return edit?.let { offer(it) }
+        }
+        if (d==null || cue==null || !d.positionsOnly || d.ui.placing || d.ui.aimOnly ||
+            d.ui.prohibited!=null || d.missingBlockers || moving || !idle || !stableFrame ||
+            PoolMouths.read(d.pockets)==null || (d.ui.spin ?: V.ZERO)!=V.ZERO) {
+            practiceReady=false
+            status="รอลูกขาวลูกเดียวและไม้แรงซ้ายพร้อม"
+            return null
+        }
+        practiceReady=true
+        val scheduled=session.nextLayout(false,0)
+        val pct=requireNotNull(scheduled.soloPower)
+        if (practice.target!=pct) practice.select(pct)
+        status="ฝึกดึงไม้ • $pct% • $shotLabel"
+        val plan=practice.currentPlan() ?: return null
+        val angle=plan.angle ?: return null
+        if (plan.frame!==d || !PoolAutoStroke.valid(plan,s,pct,angle,at,settings)) return null
+        val body=Ball(0,cue.center,cue.radius)
+        val active=session.controller
+        val shot=Shot(angle,pct*.01)
+        fun predict(m:Model):Trace {
+            val speed=if (m==active && m.practice==null) history.previewSpeed(pct,m.k.speed) else null
+            val key=SoloKey(body,shot,d.pockets,m,speed,expert)
+            // Reuse only identical observed geometry. The action itself
+            // still requires the current frame and current gauge plan.
+            soloPredictions[key]?.let { return it }
+            val result=PoolForecast.lab(d,listOf(body),m,shot,speed,expert,true)
+            if (soloPredictions.size>=6) soloPredictions.remove(soloPredictions.keys.first())
+            soloPredictions[key]=result
+            return result
+        }
+        val forecast=predict(active)
+        val paired=session.loop?.first!=null
+        // If necessary, shift the cue to a safe lane or recover a comparable
+        // paired distance. Only the recognized practice editor may move it.
+        // A failed placement is not a reason to stop the training session.
+        if ((!forecast.stopped || 0 in forecast.potted || paired && !session.comparable(d)) &&
+            !soloSetupTried && StudyTools.read(image,d.table)!=null) {
+            soloSetupTried=true
+            val desired=listOf(scheduled.cue,V(.55,.35),V(1.45,.65),V(.55,.65),V(1.45,.35))
+            val next=desired.firstOrNull { point ->
+                (point-cue.center).length()>.03 && PoolPhysics.play(listOf(body.copy(p=point)),shot,
+                    active.k,holes=d.pockets,previewSpeed=if (active.practice==null)
+                    history.previewSpeed(pct,active.k.speed) else null,expert=expert,practice=active.practice)
+                    .let { it.stopped && 0 !in it.potted }
+            }
+            if (next!=null) {
+                val goal=scheduled.copy(cue=next,target=next+V.direction(angle)*.25)
+                session.layout=goal
+                setup=StudyTable(goal)
+                soloSetupAt=at
+                return null
+            }
+        }
+        if (!forecast.stopped) {
+            // A failed prediction is diagnostics, not a valid training
+            // label. The next confirmed frame can retry without stopping.
+            status="คำนวณจุดหยุดใหม่"
+            return null
+        }
+        val rail=forecast.events.firstOrNull { it.id==0 && it.kind==Impact.CUSHION }?.other
+        val end=forecast.end.single().p
+        val actual=StudyLayout(StudyDrill.SOLO,cue.center,cue.center+V.direction(angle)*.25,null,V.ZERO,level=pct)
+        val goal=scheduled.takeIf { paired && it.matches(d) &&
+            abs(PoolAutoAim.error((it.target-it.cue).degrees(),angle))<=.30 } ?: actual
+        session.layout=goal
+        val distance=(end-cue.center).length()
+        val choice=LabChoice(LabRoute(0,null,angle,0.0,distance,distance,false,kick=rail),pct,V.ZERO,0.0,"solo",false)
+        val shadow=session.opponent?.let(::predict)
+        val baseline=if (active==session.run.original) forecast else predict(session.run.original)
+        reference=d
+        tracking()
+        first=at
+        status="รอไม้แรงซ้ายกลับ • $pct%"
+        return offer(LabAction.Shoot(s,at,plan),choice,forecast=forecast,shadow=shadow,baseline=baseline)
+    }
+
     fun frame(image:Pixels,s:LabScreen,at:Long,d:Detection?,idle:Boolean,stableFrame:Boolean,
               moving:Boolean,model:Model,history:PullHistory,expert:PoolExpertModel,patch:AimPatch?=null):LabAction? {
         if (!running) return null
+        if (soloTraining) return soloFrame(image,s,at,d,idle,stableFrame,moving,history,expert)
         val active=learning?.controller ?: model
         if (learning!=null) {
             if (learning.expired()) return abort("ครบเวลาฝึก",LabStop.LIMIT)

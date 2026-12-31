@@ -328,7 +328,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
      * It cannot arm the gate, create observations or replace the frozen draft. */
     fun preview(percent:Int,finished:JSONObject?=null):PoolFocus? {
         val d=latest
-        if (finished!=null || moving || d==null || d.ui.placing || d.ui.prohibited!=null || audit.issue==FrameIssue.OVERLAY ||
+        if (finished!=null || moving || d==null || d.ui.placing || audit.issue==FrameIssue.OVERLAY ||
             percent !in 1..100) {
             preview.reset()
             return null
