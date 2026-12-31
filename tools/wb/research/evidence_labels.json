@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "source": "4 owner supplied independently captured static game screenshots; manual readback labels",
+  "status": "pending",
+  "coordinate_system": "portrait UI normalized; row-major top-to-bottom left-to-right; landscape duplicate requires explicit clockwise 90 degrees",
+  "independent_screenshot_count": 4,
+  "no_individual_game_transition_verified": true,
+  "fixtures": [
+    {
+      "id": "game",
+      "portrait_file": "game-portrait.png",
+      "landscape_duplicate_file": "game-landscape.png",
+      "landscape_to_portrait_clockwise": 90,
+      "manual_board_mask": "00000000/00000000/00000000/00000000/00000000/00000000/00000000/00000000",
+      "manual_tray_masks_left_to_right": [
+        "1/1/1/1",
+        "111/001/001",
+        "11/10"
+      ],
+      "manually_read_score_not_OCR": 124,
+      "board_occupied": 0,
+      "evidence_status": "pending",
+      "independent_batch_frequency_not_established": true
+    },
+    {
+      "id": "game-1",
+      "portrait_file": "game-1-portrait.png",
+      "landscape_duplicate_file": "game-1-landscape.png",
+      "landscape_to_portrait_clockwise": 90,
+      "manual_board_mask": "11000111/10000001/00000001/00000000/10000000/10000000/10000000/10000000",
+      "manual_tray_masks_left_to_right": [
+        "1/1",
+        "1/1/1",
+        "01/11/10"
+      ],
+      "manually_read_score_not_OCR": 136,
+      "board_occupied": 12,
+      "evidence_status": "pending",
+      "independent_batch_frequency_not_established": true
+    },
+    {
+      "id": "game-2",
+      "portrait_file": "game-2-portrait.png",
+      "landscape_duplicate_file": "game-2-landscape.png",
+      "landscape_to_portrait_clockwise": 90,
+      "manual_board_mask": "11100111/11100001/11000001/00000000/00000000/00000000/00000000/00000000",
+      "manual_tray_masks_left_to_right": [
+        "11",
+        "11",
+        "1111"
+      ],
+      "manually_read_score_not_OCR": 155,
+      "board_occupied": 13,
+      "evidence_status": "pending",
+      "independent_batch_frequency_not_established": true
+    },
+    {
+      "id": "game-3",
+      "portrait_file": "game-3-portrait.png",
+      "landscape_duplicate_file": "game-3-landscape.png",
+      "landscape_to_portrait_clockwise": 90,
+      "manual_board_mask": "00000000/00000000/11110001/00000000/00000000/00000000/00000000/00000000",
+      "manual_tray_masks_left_to_right": [
+        "1/1",
+        "111/111",
+        "01/01/11"
+      ],
+      "manually_read_score_not_OCR": 213,
+      "board_occupied": 5,
+      "evidence_status": "pending",
+      "independent_batch_frequency_not_established": true
+    }
+  ]
+}
