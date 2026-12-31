@@ -334,6 +334,12 @@ internal object PoolPhysics {
         val full=if (screenRoll && measured!=null && shot.spin==V.ZERO)
             ramp((speedAtRelease-4.0)/.8)*ramp((6.0-speedAtRelease)/.6) else 0.0
         if (speedAtRelease>0) cue.v = axis * speedAtRelease
+        // On the WP cloth, give the ball angular velocity at release.
+        // A level impulse J at height y*R gives R*omega = 5*y*J/(2*m).
+        // The existing slip integrator then consumes draw/follow over
+        // distance, including across the first hit. Do not add it again.
+        val vertical=screenRoll && shot.spin.y!=0.0
+        if (vertical) cue.rolling=axis*(2.5*shot.spin.y*speedAtRelease)
         cue.spin = shot.spin
         val rate = max(hz, ceil(max(model.speed,speedAtRelease) * 2 / initial.minOf { it.radius }).toInt())
         val dt = 1.0 / rate
@@ -360,10 +366,14 @@ internal object PoolPhysics {
             val cueStart=cue.p
             var active=0
             for ((index,b) in bodies.withIndex()) {
-                if (b.down || b.v == V.ZERO) continue
+                if (b.down) continue
+                // A square, elastic impact can stop translation for one
+                // tick while the cue still carries angular momentum.
+                val driven=vertical && b===cue && b.rolling.length()>1e-8
+                if (b.v==V.ZERO && !driven) continue
                 val v = b.v
                 val speed = v.length()
-                if (speed < 1e-9) { b.v = V.ZERO; sample(b); continue }
+                if (speed < 1e-9 && !driven) { b.v = V.ZERO; sample(b); continue }
                 val r = b.start.radius
                 val start=b.p
                 if (screenRoll && v===b.rolling && b.spin==V.ZERO && b !in dragFits) {
@@ -392,14 +402,15 @@ internal object PoolPhysics {
                     val sliding=v-dv
                     val remaining=dt-slide
                     val slideSpeed=sliding.length()
-                    val dragFit=if (remaining>0 && b in dragFits)
+                    val loss=if (remaining>0 && b in dragFits)
                         requireNotNull(expert).predict(ExpertKind.DRAG,b.start.id,slideSpeed,0.0,model.cushion)
                         else ROLL_DRAG
-                    val loss=dragFit*(1-.16*b.spin.y)
                     val rollTime=min(remaining,slideSpeed/loss)
                     val next=sliding.unit(slideSpeed)*max(0.0,slideSpeed-remaining*loss)
                     b.p+=(v+sliding)*(.5*slide)+(sliding+next)*(.5*rollTime)
-                    b.v=(next+next.normal()*(model.spin*b.spin.x*dt)).unit()*next.length()
+                    // A level side strike spins about the vertical axis.
+                    // It changes the rebound, not the heading on flat felt.
+                    b.v=next
                     b.rolling=if (remaining>0) b.v else b.rolling+dv*2.5
                 } else {
                     val loss = (launch?.drag ?: model.drag) * (1 - .16*b.spin.y) * dt
@@ -507,14 +518,18 @@ internal object PoolPhysics {
                                 adjacent*max(.0,FAST_TANGENT-model.cushion) else 1.0
                             val across=model.cushion-.04*adjacent
                             n*(-vn*across) +
-                                tangent*((before dot tangent)*along + b.spin.x*model.spin*abs(vn))
+                                tangent*((before dot tangent)*along + if (screenRoll) 0.0 else b.spin.x*model.spin*abs(vn))
                         }
                     }
+                    // The inward normal points away from the cushion.
+                    // Right english at the top rail adds speed to the right.
+                    val side=if (screenRoll && b===cue && jaw==null && b.spin.x!=0.0)
+                        tangent*(-b.spin.x*model.spin*abs(vn)) else V.ZERO
                     val bank=if (jaw==null && screenRoll && b===cue && shot.spin==V.ZERO && !slowCue && events.size<=1)
                         cueBank(before,n,edge,events,speedAtRelease,(b.p-b.start.p).length(),r,rollingRail,
                             measured!=null && expert?.has(ExpertKind.NORMAL,0)!=true &&
                                 expert?.has(ExpertKind.TANGENT,0)!=true) else null
-                    var rebound=if (bank==null) base else base+(bank.velocity-base)*bank.weight
+                    var rebound=if (bank==null) base+side else base+(bank.velocity-base)*bank.weight
                     if (expert!=null && jaw==null && rollingRail && shot.spin==V.ZERO &&
                         (b.rolling-before).length()<1e-6) {
                         val speed=before.length()
@@ -708,7 +723,7 @@ internal object PoolPhysics {
                     active=active or (1 shl i) or (1 shl j)
                     // Follow/draw consumes remaining spin at object contact.
                     if (a === cue || b === cue) {
-                        cue.v += n * (if (a === cue) 1.0 else -1.0) * (model.spin*cue.spin.y*closing)
+                        if (!screenRoll) cue.v += n * (if (a === cue) 1.0 else -1.0) * (model.spin*cue.spin.y*closing)
                         cue.spin *= .35
                         firstWhite=null
                         if ((!screenRoll || direction!=null && !rollingHit) && observed!=null && target.start.id==observed.target &&
@@ -738,7 +753,7 @@ internal object PoolPhysics {
                         bodies.filter { it.down }.mapTo(mutableSetOf()) { it.start.id },time,false)
                 }
             }
-            moving = bodies.any { it.v != V.ZERO }
+            moving = bodies.any { it.v != V.ZERO } || vertical && !cue.down && cue.rolling.length()>1e-8
             if (recordPath && time >= nextSample) {
                 for (b in bodies) if (!b.down && b.v != V.ZERO) sample(b)
                 nextSample += 50

@@ -38,9 +38,9 @@ internal class PoolAutoAim {
 
     fun unchanged(angle:Double)=pending?.let { abs(error(angle,it.first))<.06 }==true
 
-    fun read(d:Detection,route:LabRoute)=read(d,route.angle,d.balls.indexOfFirst { it.number==route.ball })
+    fun read(d:Detection,route:LabRoute)=read(d,route.angle,d.balls.indexOfFirst { it.number==route.ball },route.kick)
 
-    fun read(d:Detection,angle:Double,target:Int):AimStep {
+    fun read(d:Detection,angle:Double,target:Int,kick:Int?=null):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
         val change=prior?.let { abs(error(actual,it)) }
@@ -52,11 +52,27 @@ internal class PoolAutoAim {
             pending=null
             stalled=0
             attempted.clear()
-            val ghost=d.ui.contact ?: run { quiet=0;return AimStep.Wait }
-            if (!resolved((ghost-cue.center).length(),d.table.h) ||
-                abs(error((ghost-cue.center).degrees(),actual))>.25 ||
-                d.ui.cueAngle?.let { abs(error(it,actual))>2.0 }==true ||
-                target<0 || PoolFocus.direction(d)?.target!=target) return AimStep.Abort
+            if (target !in d.balls.indices || d.ui.cueAngle?.let { abs(error(it,actual))>2.0 }==true)
+                return AimStep.Abort
+            val focus=PoolFocus.direction(d) ?: return AimStep.Abort
+            if (kick!=null) {
+                // A kick has no painted object exit on its first leg.
+                // Require an unobstructed, resolved white shaft to the
+                // named rail, plus a matching ring or independent stick.
+                val rim=focus.path.last()
+                val side=when(kick) { 0->rim.x; 1->2-rim.x; 2->rim.y; 3->1-rim.y; else->return AimStep.Abort }
+                if (focus.end!="LIMIT" || d.ui.guide!=null || abs(side-cue.radius)>.003 ||
+                    d.pockets.any { (it-rim).length()<.10 } ||
+                    !resolved((rim-cue.center).length(),d.table.h)) return AimStep.Abort
+                val ring=d.ui.contact
+                if (ring==null && d.ui.cueAngle==null) { quiet=0;return AimStep.Wait }
+                if (ring!=null && (rim-ring).length()>cue.radius*.7) return AimStep.Abort
+            } else {
+                val ghost=d.ui.contact ?: run { quiet=0;return AimStep.Wait }
+                if (!resolved((ghost-cue.center).length(),d.table.h) ||
+                    abs(error((ghost-cue.center).degrees(),actual))>.25 ||
+                    focus.target!=target) return AimStep.Abort
+            }
             return if (++quiet>=3) AimStep.Locked else AimStep.Wait
         }
         quiet=0

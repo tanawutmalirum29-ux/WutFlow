@@ -30,6 +30,8 @@ internal class LabTrial(val settings:LabSettings,val choice:LabChoice,val plan:P
             .put("strategy",settings.mode.name).put("group",settings.group.name)
             .put("exploring",choice.exploring).put("hypothesis",choice.key)
             .put("target",r.ball).put("pocket",r.pocket).put("bank",r.bank)
+            .put("route",r.kind).put("kick_rail",r.kick).put("second",r.second)
+            .put("transfer_rail",r.relayRail).put("finish_rail",r.bankRail).put("finisher",r.finisher)
             .put("angle_target",r.angle).put("angle_aligned",plan.angle)
             .put("power_target",choice.percent).put("power_limit",settings.cap).put("fixed",settings.fixed)
             .put("spin_target",choice.spin.vector()).put("speed_calibrated",speed)
@@ -44,6 +46,7 @@ internal class LabTrial(val settings:LabSettings,val choice:LabChoice,val plan:P
     fun summary(result:LabResult)=JSONObject().put("id",id).put("mode",settings.mode.name)
         .put("model",model.version).put("revision",revision).put("hypothesis",choice.key)
         .put("exploring",choice.exploring).put("target",choice.route.ball).put("pocket",choice.route.pocket)
+        .put("route",choice.route.kind).put("finisher",choice.route.finisher)
         .put("angle_target",choice.route.angle).put("angle_aligned",plan.angle)
         .put("power_target",choice.percent).put("spin_target",choice.spin.vector())
         .put("predicted_pots",JSONArray(trace.potted.toList())).put("evaluation",result.json())
@@ -83,7 +86,7 @@ internal class LabTrial(val settings:LabSettings,val choice:LabChoice,val plan:P
             seen[id]=V(2*row.getDouble(1),row.getDouble(2))
         }
         if (seen.keys+pots!=plan.frame.known.map { it.id }.toSet()) return failed
-        val scored=failed.copy(pot=choice.route.ball in pots && 0 !in pots,scratch=0 in pots)
+        val scored=failed.copy(pot=choice.route.finisher in pots && 0 !in pots,scratch=0 in pots)
         if (angleError==null || spinError==null) return scored
         if (angleError>PoolAutoAim.TOLERANCE || error==null || error>2.0 ||
             spinError>.10 || measured>settings.cap) return scored.copy(reason="CONTROL")
@@ -108,6 +111,7 @@ internal class LabTrial(val settings:LabSettings,val choice:LabChoice,val plan:P
 
 internal interface PoolAutoDataset {
     fun memory():PoolExperiment
+    fun saveCueMemory(memory:PoolExperiment) {}
     fun begin(trial:LabTrial,pixels:Pixels)
     fun finish(trial:LabTrial,actual:JSONObject?,result:LabResult,memory:PoolExperiment)
 }

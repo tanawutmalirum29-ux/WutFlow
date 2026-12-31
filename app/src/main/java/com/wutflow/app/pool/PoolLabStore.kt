@@ -22,6 +22,9 @@ internal class PoolLabStore(private val store:PoolStore):PoolAutoDataset {
         }
         return PoolExperiment(state)
     }
+    override fun saveCueMemory(memory:PoolExperiment) {
+        db.execSQL("INSERT OR REPLACE INTO state(name,value) VALUES('lab-memory-v1',?)",arrayOf(memory.state.toString()))
+    }
     override fun begin(trial:LabTrial,pixels:Pixels) {
         val b=trial.plan.frame.table
         val image=Bitmap.createBitmap(pixels.rgb,b.t*pixels.w+b.l,pixels.w,b.w,b.h,Bitmap.Config.ARGB_8888)
@@ -43,7 +46,7 @@ internal class PoolLabStore(private val store:PoolStore):PoolAutoDataset {
                 it.executeUpdateDelete()
             }
             check(updated==1)
-            db.execSQL("INSERT OR REPLACE INTO state(name,value) VALUES('lab-memory-v1',?)",arrayOf(memory.state.toString()))
+            saveCueMemory(memory)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }

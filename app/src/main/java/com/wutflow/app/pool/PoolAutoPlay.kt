@@ -26,6 +26,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     val label get()=halt.get()?.let { "หยุด • ${it.reason}" } ?: status
     val stopCode get()=halt.get()?.code
     private var trial:LabTrial?=null
+    private var cueStop:V?=null
     private var reference:Detection?=null
     private var search:PoolShotOptimizer?=null
     private var aim=PoolAutoAim()
@@ -75,7 +76,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         val c=solver.winner ?: return null
         // Once aligned, use the measured game line and the actual pull.
         val angle=d.ui.aimAngle ?: return null
-        if (abs(PoolAutoAim.error(c.route.angle,angle))<=PoolAutoAim.TOLERANCE ||
+        if (c.route.kick==null && abs(PoolAutoAim.error(c.route.angle,angle))<=PoolAutoAim.TOLERANCE ||
             reference?.let { sameTable(it,d) }!=true) return null
         return solver.preview(d)
     }
@@ -104,6 +105,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 .put("lab_turns",aim.moves)
                 .put("lab_retries",aim.retries)
                 .put("lab_bank",search?.winner?.route?.bank)
+                .put("lab_route",search?.winner?.route?.kind)
+                .put("lab_kick_rail",search?.winner?.route?.kick)
         }
     }
 
@@ -169,6 +172,10 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             reference?.takeUnless { it.positionsOnly }?.let { before -> shot.optJSONObject("actual_results")?.let { result ->
                 shot.put("positional_outcome",PoolPositionalOutcome.read(before,result))
             } }
+            val choice=search?.winner
+            val predicted=cueStop
+            if (predicted!=null && choice!=null && !powerFailed && memory.observeCue(choice,predicted,shot))
+                dataset.saveCueMemory(memory)
             val cueMissing=after==null ||
                 (0 until after.length()).none { after.getJSONArray(it).getInt(0)==0 }
             // No post-shot result means dispatch/motion itself was not
@@ -195,12 +202,12 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         dataset.finish(t,shot,result,memory)
         trial=null
         val pots=shot.optJSONArray("potted")
-        val end=pots!=null && (0 until pots.length()).any { !settings.group.accepts(pots.getInt(it)) }
+        val end=pots!=null && (0 until pots.length()).any { pots.getInt(it)==8 }
         val observed=shot.optJSONObject("actual_results")?.optJSONArray("balls")!=null
         // Keep the failed attempt and its measured control error in the
         // report, without treating it as a valid physics-learning example.
         if (!observed) stop("ยืนยันการเคลื่อนหลังแทงไม่ได้ • ตรวจโต๊ะอีกครั้ง",LabStop.CHECK)
-        else if (pots!=null && (0 until pots.length()).any { pots.getInt(it)==8 })
+        else if (end)
             stop("จบเกม • ตรวจโต๊ะใหม่")
         else if (!result.learn || result.scratch || end) shot.put("lab_recovery",
             JSONObject().put("reason",if (result.scratch || end) "FOUL_OR_TURN" else result.reason)
@@ -213,6 +220,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         recovering=recover
         spinCommanded=false
         selectedSpin=null
+        cueStop=null
         offCentre=false
         cueReacquire=false
         prohibited.clear()
@@ -501,6 +509,9 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         }
         if ((spin-c.spin).length()>.10) return abort("สปินเปลี่ยน")
         status=if (aim.moves==0 && c.route.pocket==null) "เล็งชนตรง • ${c.percent}%"
+            else if (aim.moves==0 && c.route.kick!=null) "ชิ่งลูกขาว • ${c.percent}%"
+            else if (aim.moves==0 && c.route.glance) "แฉลบลูกฝ่ายเรา • ${c.percent}%"
+            else if (aim.moves==0 && c.route.second!=null) "ชนต่อสองลูก • ${c.percent}%"
             else if (aim.moves==0 && c.route.bank) "ชิ่งลูกเป้า • ${c.percent}%"
             else if (aim.moves==0) "เล็ง • ${c.percent}%"
             else if (aim.retries>0) "เปลี่ยนจุดลาก • ${c.percent}%"
@@ -510,7 +521,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (positional && at-after<500 && aim.unchanged(requireNotNull(d.ui.aimAngle))) return null
         val target=optimizer.target(d,c) ?: return if (positional) recheck()
             else abort("ตำแหน่งลูกเป้าเปลี่ยน",LabStop.MOVED)
-        when (val next=aim.read(d,c.route.angle,target)) {
+        when (val next=aim.read(d,c.route.angle,target,c.route.kick)) {
             AimStep.Abort -> return aimFailed(d)
             AimStep.Wait -> return null
             is AimStep.Turn -> return offer(LabAction.Rotate(s,at,next.path))
@@ -524,6 +535,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (plan.frame!==d || !PoolAutoStroke.valid(plan,s,c.percent,c.route.angle,at,settings)) return abort("แถบแรงไม่ตรง",LabStop.CONTROL)
         val forecast=optimizer.freeze(physicsFrame,c) ?: return abort("ตำแหน่งลูกเปลี่ยน",LabStop.MOVED)
         if (!optimizer.safe(forecast,c)) return abort("วิถีจริงก่อนแทงเสี่ยงฟาวล์")
+        if (positional) cueStop=forecast.end.singleOrNull { it.id==0 }?.p
         if (!optimizer.byPosition) {
             val t=LabTrial(settings,c,plan,forecast,model,optimizer.speed(c.percent),expert.activeOutputs,memory.scored)
             dataset.begin(t,image)
