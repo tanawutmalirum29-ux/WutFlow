@@ -98,8 +98,8 @@ android {
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 118
-        versionName = "1.0.23"
+        versionCode = 119
+        versionName = "1.0.24"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

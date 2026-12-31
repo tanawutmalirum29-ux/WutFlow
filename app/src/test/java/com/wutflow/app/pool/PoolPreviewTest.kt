@@ -107,6 +107,46 @@ class PoolPreviewTest {
         assertEquals(pull,forecast.frame.ui.pull)
     }
 
+    @Test fun recessedPreviewUsesReleaseOutsideMeasuredRangeWithoutCreatingHistory() {
+        val h=PullHistory()
+        val holes=listOf(V(-.02,-.02),V(1.0,-.038),V(2.02,-.02),V(-.02,1.02),V(1.0,1.038),V(2.02,1.02))
+        val start=cue.copy(center=V(.76765,.49871))
+        val d=frame(.03391).copy(pockets=holes,balls=listOf(start))
+        val preview=PoolPreview(model)
+        fun plan(pct:Int)=requireNotNull(preview.update(d,pct,null,h,null)?.board)
+        val cold=plan(15)
+        assertFalse(cold.calibrated || cold.fromHistory)
+        assertEquals(1.2991,cold.lines.single().points.last().x,.015)
+        val long=plan(100)
+        assertFalse(long.fromHistory)
+        assertEquals(0,h.data.length())
+        val pull=.5*GaugeSample.ACTIVE_FRACTION
+        repeat(3) { h.accept(JSONObject().put("pull",pull).put("speed",1.42).put("travel",1.0)) }
+        val before=h.data.toString()
+        assertTrue(plan(50).fromHistory)
+        assertEquals(cold,plan(15))
+        assertEquals(long,plan(100))
+        assertEquals(before,h.data.toString())
+        val pulled=d.copy(ui=d.ui.copy(pull=pull,verifiedPower=.15))
+        assertEquals(cold.lines,requireNotNull(BoardPlan.estimate(pulled,model)).lines)
+        assertNull(h.launch(.15*GaugeSample.ACTIVE_FRACTION))
+    }
+
+    @Test fun centreReleaseCanReachAnObjectButCannotOverrideSpinOrFlushPhysics() {
+        val holes=listOf(V(-.02,-.02),V(1.0,-.038),V(2.02,-.02),V(-.02,1.02),V(1.0,1.038),V(2.02,1.02))
+        val d=frame().copy(pockets=holes,balls=listOf(cue,other.copy(center=V(1.06,.46))))
+        val preview=PoolPreview(model)
+        fun show(input:Detection)=requireNotNull(preview.update(input,20,null,null,null)?.board)
+        assertEquals(1,show(d).target)
+        assertFalse(show(d).fromHistory)
+        assertNull(show(d.copy(pockets=PoolPhysics.pockets)).target)
+        val spin=V(.15,.0)
+        val withSpin=show(d.copy(ui=d.ui.copy(spin=spin)))
+        val plain=PoolPhysics.play(d.balls.mapIndexed { i,b -> Ball(i,b.center,b.radius) },
+            Shot(.0,.20,spin),model.k,holes=holes)
+        assertEquals(plain.end.first().p,withSpin.lines.first { it.cue }.points.last())
+    }
+
     @Test fun measuredHistoryInterpolatesSmoothlyWithoutTrainingOnItself() {
         val h=PullHistory()
         fun add(pull:Double,speed:Double)=h.accept(JSONObject().put("speed",speed).put("travel",1.0).put("pull",pull))

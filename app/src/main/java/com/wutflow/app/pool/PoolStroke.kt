@@ -190,7 +190,7 @@ internal class PullHistory(val data:JSONObject=JSONObject()) {
      * between reliable 5% anchors so single percent changes still move
      * the line. Reject contradictory calibration instead of reversing
      * the power slider. No preview is ever fed back to accept(). */
-    fun previewSpeed(percent:Int,fullSpeed:Double):Double? {
+    fun previewSpeed(percent:Int,fullSpeed:Double,extrapolate:Boolean=true):Double? {
         require(percent in 1..100)
         var lastPct=0
         var lastSpeed=0.0
@@ -206,6 +206,10 @@ internal class PullHistory(val data:JSONObject=JSONObject()) {
             val sample=measured(row) ?: continue
             if (sample.speed !in .001..10.0) return null
             if (lastSpeed>=sample.speed) return null
+            // A half-power sample cannot anchor full power on the
+            // recessed cloth. The caller has a release prior outside
+            // the measured range, including below the first anchor.
+            if (!extrapolate && lastPct==0 && percent<pct) return null
             if (speed==null && percent<=pct)
                 speed=lastSpeed+(sample.speed-lastSpeed)*(percent-lastPct)/(pct-lastPct)
             lastPct=pct
@@ -213,6 +217,7 @@ internal class PullHistory(val data:JSONObject=JSONObject()) {
         }
         if (lastPct==0) return null
         if (speed!=null) return speed
+        if (!extrapolate) return null
         val top=if (fullSpeed>lastSpeed) fullSpeed else minOf(10.0,lastSpeed*100/lastPct)
         return lastSpeed+(top-lastSpeed)*(percent-lastPct)/(100-lastPct)
     }
