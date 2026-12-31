@@ -20,6 +20,11 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     private var current:JSONObject?=null
     private var start=0L
     private val coverage=AimCoverage(memory,lesson)
+    private val mastery=AimMastery()
+    private var plannedBand:Int?=null
+    private var extra=false
+    val mastered get()=continuous && mastery.complete
+    private val reportId=UUID.randomUUID().toString()
     private var startTravel=0.0
     private var downs=0
     private var parts=0
@@ -38,7 +43,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     var result=""
         private set
     val progress get()=if (continuous) {
-        if (resetting) "ตั้งมุมรอบ $number" else "เล็งรอบ $number"
+        (if (resetting) "ตั้งมุมรอบ $number" else "เล็งรอบ $number")+" • "+mastery.progress
     } else if (resetting) "ตั้งมุม $rep/$repetitions" else "เล็ง $rep/$repetitions"
     fun recording(at:Long) {
         check(number==1 && current==null)
@@ -50,6 +55,9 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         require((lesson==AimLesson.POCKET)==(pocket!=null))
         rep=1
         coverage.restart()
+        mastery.restart()
+        plannedBand=null
+        extra=false
         begin(f,ball,pocket,at)
     }
     private fun begin(f:AssistFrame,ball:Reading,pocket:V?,at:Long) {
@@ -85,9 +93,11 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     private fun finish(row:JSONObject,status:String,at:Long) {
         row.put("status",status).put("elapsed_ms",(at-start).coerceAtLeast(0))
             .put("drags",trace.drags-downs).put("parts",trace.parts-parts)
+        val travel=(trace.turnTravelPx-startTravel).coerceAtLeast(0.0)
+        if(continuous) mastery.record(plannedBand,extra,row,travel)
         if(continuous && row.has("before_deg") && row.has("goal_deg")) {
             coverage.record(row.getDouble("before_deg"),row.getDouble("goal_deg"),status,
-                row.getLong("elapsed_ms"),row.getInt("drags"),(trace.turnTravelPx-startTravel).coerceAtLeast(0.0),
+                row.getLong("elapsed_ms"),row.getInt("drags"),travel,
                 row.optDouble("error_deg").takeIf { it.isFinite() })
         }
         if (attempts.size>=32) attempts.removeFirst()
@@ -111,6 +121,10 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         finish(row,if (count==0) "ALIGNED" else "LOCKED",at)
         result=if (continuous) String.format(Locale.ROOT,"รอบ %d %.2f° %d ลาก",number-1,error,count)
             else String.format(Locale.ROOT,"%d/%d %.2f° %d ลาก %.1fวิ",rep,repetitions,error,count,(at-start)/1000.0)
+        if(mastered) {
+            result="ฝึกสำเร็จ • 108 มุมทดสอบผ่าน 3 ชุด"
+            return null
+        }
         return nextAngle()
     }
 
@@ -120,6 +134,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         // inside a rotating block of ten; rounds is the unbounded total.
         val offsets=doubleArrayOf(20.0,-35.0,55.0,-80.0,12.0,-25.0,40.0,-65.0,90.0,-20.0)
         val offset=if(continuous) coverage.offset() else offsets[(rep-1).coerceIn(offsets.indices)]
+        if(continuous) { plannedBand=AimCoverage.band(-offset);extra=coverage.lastExtra }
         rep=rep%repetitions+1
         resetting=true
         return (targetAngle+offset+360)%360
@@ -139,6 +154,15 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         check(resetting)
         begin(f,ball,pocket,at)
         return aim(f,targetAngle)
+    }
+
+    fun masteryReport(version:String,model:JSONObject):JSONObject {
+        check(mastered)
+        return JSONObject().put("schema",1).put("game_id","pool").put("kind","aim_mastery")
+            .put("session_id",reportId).put("app_version",version).put("model_version",model.optString("version","unknown"))
+            .put("stage",lesson.name).put("rounds",number-1).put("locked",locked).put("aligned",aligned)
+            .put("failed",failed).put("cancelled",cancelled).put("evaluated_blocks",mastery.evaluated)
+            .put("proofs",mastery.evidence()).put("bands",mastery.statistics())
     }
 
     fun report(session:String):JSONObject {
