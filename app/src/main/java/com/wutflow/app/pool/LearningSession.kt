@@ -163,6 +163,7 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
             }))
         when (action) {
             is LabAction.Rotate -> info.put("from",action.path.from.vector()).put("to",action.path.to.vector())
+                .put("pivot_px",action.path.sweep?.pivot?.vector()).put("goal_deg",action.path.sweep?.goal)
             is LabAction.Spin -> info.put("from",action.path.from.vector()).put("to",action.path.to.vector())
             is LabAction.Edit -> info.put("operation",action.kind.name).put("page",action.tools.page)
                 .put("from",action.path.from.vector()).put("to",action.path.to.vector())

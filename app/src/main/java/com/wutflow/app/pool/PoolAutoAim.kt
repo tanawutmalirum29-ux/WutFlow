@@ -2,9 +2,10 @@ package com.wutflow.app.pool
 
 import kotlin.math.*
 
-internal data class LabDrag(val from:V,val to:V,val retry:Int=0,val hold:Int=retry) {
+internal data class LabDrag(val from:V,val to:V,val retry:Int=0,val hold:Int=retry,val sweep:PracticeSweep?=null) {
     fun duration(screen:LabScreen):Long {
-        val travel=(screen.project(to)-screen.project(from)).length()
+        val travel=sweep?.points?.zipWithNext()?.sumOf { (a,b) -> (screen.project(b)-screen.project(a)).length() }
+            ?: (screen.project(to)-screen.project(from)).length()
         return when {
             from==to -> 65L
             hold>0 -> 160L+40L*hold
@@ -75,7 +76,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     }
     private data class Swipe(val before:Double,val turn:Double,val lane:Int,val hold:Int,val supported:Boolean)
     private var gain=profile?.gain()
-    private var pending:Swipe?=null
+    @Volatile private var pending:Swipe?=null
     val sensitivity get()=gain
     var fromMemory=gain!=null
         private set
@@ -89,6 +90,11 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     var unresponsive=false
         private set
     private var prior:Double?=null
+
+    // Optical feedback after UP must correspond to the last move only.
+    fun continued(part:PracticeSweep) {
+        pending=pending?.copy(before=part.before,turn=part.turn,supported=false)
+    }
 
     fun resetLock() {
         prior=null
@@ -177,6 +183,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         // taper back to small feedback corrections near the final angle.
         val limit=when {
             gain==null || stalled!=0 -> 24.0
+            practice && abs(diff)>12 -> 56.0
             abs(diff)>22 && abs(sensitivity)<.55 -> 56.0
             abs(diff)>12 && abs(sensitivity) in .1.. .4 -> 56.0
             abs(sensitivity)<.4 -> 42.0
@@ -201,7 +208,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         fun inside(p:V)=minOf(p.x,2-p.x,p.y,1-p.y)>.09
         // A completed Android gesture need not move the in-game cue.
         // Try a different clear patch and lever after a silent response.
-        val radii=when (retry) {
+        val radii=if (practice && retry==0 && abs(diff)>8) listOf(.31,.23,.16,.42,.51,.72) else when (retry) {
             1 -> listOf(.51,.35,.72,.23)
             3 -> listOf(.35,.51,.72,.23)
             else -> listOf(.72,.51,.35,.23)
@@ -220,11 +227,14 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             val to=cue.center+V.direction(actual+shift+turn)*radius
             // Keep the projected stroke under the accessibility service's
             // 40% screen-height bound, even for a long, slow correction.
-            if (!inside(from) || !inside(to)) continue
+            if (!inside(from) || !practice && !inside(to)) continue
             if (retry>0 && attempted.any { (from-it).length()<.16 }) continue
             val id=lane(radius,shift)
             val hold=if (retry==0) profile?.hold(id) ?: 0 else retry
-            val drag=LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry,hold)
+            val drag=if (practice) {
+                val sweep=PracticeSweep.make(d,cue.center,angle,actual,turn,actual+shift,radius) ?: continue
+                sweep.drag(retry,hold)
+            } else LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry,hold)
             if ((drag.to-drag.from).length() !in .5..b.b*.38) continue
             if (!clearTurn(d,drag,patch,practice)) continue
             attempted+=from

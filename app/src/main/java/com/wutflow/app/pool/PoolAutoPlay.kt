@@ -40,6 +40,21 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     private val shotLabel get()=if (settings.untimed) "ฝึก • ช็อต ${count+1}" else "${count+1}/${settings.limit}"
     private var computeNs=0L
     private var rotating=false
+    data class TurnFrame(val at:Long,val detection:Detection?)
+    @Volatile var turnFrame:TurnFrame?=null
+        private set
+
+    /** During a held turn the worker only publishes current optical feedback.
+     * The service owns this pointer until the final UP. */
+    fun continued(part:PracticeSweep,s:LabScreen,ended:Long,read:Long) {
+        if (!busy || !rotating || !running) return
+        trace?.delivered(ended,true)
+        trace?.response(read,PoolAutoAim.error(part.before,requireNotNull(lastPart).before),false)
+        aim.continued(part)
+        lastPart=part
+        trace?.rotate(read,count+1,s,part.drag(),aim,part.before,part.goal)
+    }
+    private var lastPart:PracticeSweep?=null
     @Volatile private var rotationEnd:Long?=null
     @Volatile var trace:PoolPlayTrace?=null
     private var silentAngle:Double?=null
@@ -169,6 +184,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (learning?.live(action.time,now)==false || !running || busy || !canAct || now-action.time !in 0..200 || !pending.compareAndSet(action,null)) return false
         busy=true
         rotating=action is LabAction.Rotate
+        lastPart=(action as? LabAction.Rotate)?.path?.sweep
+        turnFrame=null
         draggingSpin=(action as? LabAction.Spin)?.selection
         return running
     }
@@ -183,6 +200,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         }
         after=at+if (rotating) 80 else 140
         rotating=false
+        lastPart=null
+        turnFrame=null
         busy=false
     }
     private fun offer(action:LabAction,choice:LabChoice?=null,target:Int?=null,
@@ -509,6 +528,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             reference=null
         }
         last=at
+        if (busy && settings.untimed && stage==Stage.AIM)
+            turnFrame=TurnFrame(at,d?.takeIf { !moving && it.positionsOnly && !it.ui.placing })
         if (first==0L) first=at
         val felt=patch.takeIf { settings.untimed }
         val queuedTurn=pending.get() as? LabAction.Rotate

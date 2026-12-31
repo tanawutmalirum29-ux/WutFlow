@@ -98,6 +98,42 @@ class PoolSwipeMemoryTest {
         assertEquals(AimStep.Abort,plan(d))
     }
 
+    @Test fun heldPracticeSwipeChangesRadiusCrossesZeroAndTapersAtTheGoal() {
+        val cue=frame.balls.first().center
+        var part=requireNotNull(PracticeSweep.make(at(330.0),cue,60.0,330.0,24.0,.0,.31))
+        val turns=mutableListOf<Double>()
+        val radii=mutableListOf<Double>()
+        var angle=330.0
+        while (true) {
+            val points=part.points.map { frame.table.point(it.x,it.y)-cue }
+            val angleMoved=points.zipWithNext().sumOf { (a,b) -> PoolAutoAim.error(b.degrees(),a.degrees()) }
+            assertEquals(part.turn,angleMoved,1e-6)
+            assertTrue(points.zipWithNext().all { (a,b) -> PoolAutoAim.error(b.degrees(),a.degrees())>0 })
+            radii+=points.map { it.length() }
+            turns+=part.turn
+            angle=(angle+part.turn*.5)%360
+            val next=part.follow(at(angle)) ?: break
+            assertEquals(part.points.last(),next.points.first())
+            assertEquals(part.index+1,next.index)
+            part=next
+        }
+        assertTrue(radii.max()-radii.min()>.15)
+        assertTrue(turns.max()>=50 && turns.last()<3 && turns.size in 3..12)
+        assertEquals(60.0,angle,PoolAutoAim.TOLERANCE)
+    }
+
+    @Test fun heldSwipeNeedsFreshMovementOnTheOriginalBoard() {
+        val d=at(320.0)
+        val first=requireNotNull(PracticeSweep.make(d,d.balls.first().center,250.0,320.0,-24.0,.0,.31))
+        assertNotNull(first.follow(at(300.0)))
+        assertNull(first.follow(d))
+        assertNull(first.follow(at(249.0)))
+        assertNull(first.follow(at(300.0).copy(ui=Indicators())))
+        assertNull(first.follow(at(300.0).copy(balls=d.balls.dropLast(1))))
+        assertNull(first.follow(at(300.0).copy(table=Bounds(115,136,895,526))))
+        assertNull(first.follow(at(300.0).copy(balls=listOf(d.balls.first().copy(center=V(.9,.84)),d.balls.last()))))
+    }
+
     @Test fun measuredSwipesReduceTurnsAndKeepTheSameOpticalLock() {
         fun align(p:PoolSwipeMemory):Int {
             var angle=253.38

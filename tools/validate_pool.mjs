@@ -93,7 +93,12 @@ function controlLog(log,settings,role) {
     } else {
       check(e.kind==='ROTATE');
       fields(e,base+' before_deg goal_deg turn_deg retry memory drag_ms screen from_px to_px',
-        'gain delivered end_ms read_ms response_deg learned');
+        'gain delivered end_ms read_ms response_deg learned arc_part pivot_px');
+      if ('arc_part' in e || 'pivot_px' in e) {
+        check(settings.untimed===true);
+        int(e.arc_part,0,11);
+        array(e.pivot_px,2).forEach((x,i)=>num(x,0,e.screen[i]));
+      }
       num(e.before_deg,0,360);
       num(e.goal_deg,0,360);
       num(e.turn_deg,-56,56);

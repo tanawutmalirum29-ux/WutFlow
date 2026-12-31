@@ -40,6 +40,7 @@ internal class PoolPlayTrace(private val start:Long) {
         gesture=event(at,shot,"ROTATE").put("before_deg",angle).put("goal_deg",goal)
             .put("turn_deg",aim.command).put("retry",path.retry).put("gain",aim.sensitivity)
             .put("memory",aim.fromMemory).put("drag_ms",path.duration(screen))
+            .put("arc_part",path.sweep?.index).put("pivot_px",path.sweep?.let { screen.project(it.pivot).vector() })
             .put("screen",JSONArray(listOf(screen.sw,screen.sh)))
             .put("from_px",screen.project(path.from).vector()).put("to_px",screen.project(path.to).vector())
     }

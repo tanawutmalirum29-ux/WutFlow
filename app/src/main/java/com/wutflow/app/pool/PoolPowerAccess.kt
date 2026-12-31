@@ -82,7 +82,11 @@ class PoolPowerAccess : AccessibilityService() {
                 if (!lab.settings.untimed) return false
                 LabDrag(action.point,action.point)
             }
-            is LabAction.Rotate -> action.path
+            is LabAction.Rotate -> {
+                if (lab.settings.untimed && action.path.sweep?.hold==true)
+                    return HeldRotation(owner,lab,action,window,button,strip).start()
+                action.path
+            }
             is LabAction.Spin -> action.path
         }
         if (!lab.running) return false
@@ -154,16 +158,103 @@ class PoolPowerAccess : AccessibilityService() {
         }
     }
 
+    // Build the entire polar path on the same physical display. Check each
+    // short leg against overlays, including an arc that bends outside its chord.
+    private fun rotationPath(drag:LabDrag,s:LabScreen,window:Rect,button:Rect,strip:Rect):Path? {
+        val points=drag.sweep?.points ?: listOf(drag.from,drag.to)
+        val path=Path()
+        var previous=s.project(points.first())
+        path.moveTo(previous.x.toFloat(),previous.y.toFloat())
+        var distance=.0
+        for (point in points.drop(1)) {
+            val end=s.project(point)
+            distance+=(end-previous).length()
+            if (!clear(window,button,strip,previous,end) || distance>s.sh*.4) return null
+            if (previous!=end) path.lineTo(end.x.toFloat(),end.y.toFloat())
+            previous=end
+        }
+        return path
+    }
+
+    /** One DOWN and one UP. While Android holds the pointer at the last
+     * endpoint, wait briefly for a new observation. No blind continuation,
+     * second touch-down or power gesture is allowed during this interval. */
+    private inner class HeldRotation(val owner:PoolObserver,val lab:PoolAutoPlay,val action:LabAction.Rotate,
+                                     val window:Rect,val button:Rect,val strip:Rect) {
+        private val screen=action.screen
+        private val handler=android.os.Handler(mainLooper)
+        private var cancelled=false
+        private var closed=false
+        private fun now()=SystemClock.elapsedRealtime()
+        private fun owns()=!cancelled && !closed && lab.running && lab.learning?.expired()!=true &&
+            runCatching { foreground(owner,screen.sw,screen.sh)==window }.getOrDefault(false)
+        private fun finish(ok:Boolean) {
+            if (closed) return
+            val delivered=ok && owns()
+            closed=true
+            inFlight=null
+            lab.delivered(delivered,now())
+        }
+
+        private fun send(stroke:GestureDescription.StrokeDescription,complete:()->Unit)=runCatching {
+            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(),object:GestureResultCallback() {
+                override fun onCancelled(gestureDescription:GestureDescription?)=finish(false)
+                override fun onCompleted(gestureDescription:GestureDescription?) {
+                    if (!closed) complete()
+                }
+            },null)
+        }.getOrDefault(false)
+
+        fun start():Boolean {
+            val drag=action.path
+            val sweep=drag.sweep ?: return false
+            val path=rotationPath(drag,screen,window,button,strip) ?: return false
+            if (!owns() || now()-action.time !in 0..200 || lab.learning?.live(action.time)==false) return false
+            inFlight={ cancelled=true }
+            val stroke=GestureDescription.StrokeDescription(path,0,drag.duration(screen),true)
+            val sent=send(stroke) { advance(stroke,sweep,now()) }
+            lab.learning?.dispatched(sent,now())
+            if (!sent) finish(false)
+            return sent
+        }
+
+        private fun release(stroke:GestureDescription.StrokeDescription,part:PracticeSweep) {
+            val end=screen.project(part.points.last())
+            val up=Path().apply { moveTo(end.x.toFloat(),end.y.toFloat()) }
+            val last=runCatching { stroke.continueStroke(up,0,1,false) }.getOrNull()
+            if (last==null || !send(last) { finish(true) }) finish(false)
+        }
+
+        private fun advance(stroke:GestureDescription.StrokeDescription,part:PracticeSweep,ended:Long) {
+            if (closed) return
+            val tick=now()
+            if (!owns() || !part.hold || tick-action.time>3200 || tick-ended>260)
+                return release(stroke,part)
+            val sample=lab.turnFrame
+            if (sample==null || sample.at<ended) {
+                handler.postDelayed({ advance(stroke,part,ended) },20)
+                return
+            }
+            val next=sample.detection?.takeIf { tick-sample.at in 0..200 }?.let(part::follow)
+                ?: return release(stroke,part)
+            val drag=next.drag()
+            val path=rotationPath(drag,screen,window,button,strip) ?: return release(stroke,part)
+            val segment=runCatching { stroke.continueStroke(path,0,drag.duration(screen),true) }.getOrNull()
+            if (segment==null || !send(segment) { advance(segment,next,now()) }) {
+                cancelled=true
+                return release(stroke,part)
+            }
+            lab.continued(next,screen,ended,sample.at)
+        }
+    }
+
     private fun swipe(owner:PoolObserver,s:LabScreen,drag:LabDrag,time:Long,window:Rect,
                       button:Rect,strip:Rect,spin:Boolean,interrupt:()->Unit,done:(Boolean,Long)->Unit):Boolean {
         val a=s.project(drag.from)
         val b=s.project(drag.to)
-        if (owner.lab?.learning?.live(time)==false || inFlight!=null || !clear(window,button,strip,a,b) || (a-b).length()>s.sh*.4 ||
+        if (owner.lab?.learning?.live(time)==false || inFlight!=null ||
             SystemClock.elapsedRealtime()-time !in 0..200) return false
-        val path=Path().apply {
-            moveTo(a.x.toFloat(),a.y.toFloat())
-            if (a!=b) lineTo(b.x.toFloat(),b.y.toFloat())
-        }
+        val path=rotationPath(drag,s,window,button,strip) ?: return false
         val duration=when {
             a==b -> 65L
             spin -> 180L
