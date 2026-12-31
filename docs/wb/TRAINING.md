@@ -69,7 +69,8 @@ Environments:
 - observed: sample entire previously observed 3-shape batches from the split;
 - statistical: sample individually according to observed frequency; this is a distribution hypothesis, not actual game behavior. Held-out comparison of independent vs smoothed observed-batch likelihood is available:
        python -m tools.wb.training distribution --dataset corpus.json --out distribution.json
-- no conditional game distribution or RL is claimed. Future distributions need independently validated data; model selection remains a linear-heuristic CPU baseline, not a neural network.
+- solvable-conditioned: explicit owner-specified hypothesis that every issued three-piece set has at least one complete legal placement ordering. Draw candidate batches from observed three-piece sets and/or combinations of **confirmed exact orientations** only. A bounded exact DFS over all legal anchors and orderings must produce a witness before a set can be emitted. Proven impossible proposals are discarded; budget-exhausted unknown proposals are censored/discarded, not called impossible. If no proof is found within the proposal budget, episode ends as censored, not a game-over. Both policies get the same seeded proposal stream but accept different sets if their board states differ. Pairs censored by proposal exhaustion are excluded from optimizer deltas and comparative statistics, and reported separately. This is not verified game RNG. A candidate researched here still needs separate replay/observed heldout validation and actual-device benchmark before release.
+- Future conditional distributions need independently validated data; model selection remains a linear-heuristic CPU baseline, not a neural network or claimed RL model.
 
 Training saves checkpoint.json, hard-cases.json (simulation only, bounded recent trace), weights.json, model.json, benchmark.json, manifest.json with artifact checksums. Train and held-out groups are split by complete source game session hash, never mixed adjacent frames. Held-out seeds are separate from training. Reuse the same held-out inputs, seeds, search budget and evaluation mode to compare model candidates:
 
@@ -86,3 +87,26 @@ If a wider search finds a complete route, the recorded case demonstrates a simul
        python -m unittest discover -s tools/wb/training -p 'test_*.py' -v
 
 All test inputs are explicitly synthetic and isolated. Tests cover 1000 randomized matrix/bitboard placements including failures, simultaneous intersection, oriented mask legality, Kotlin feature parity vectors, complete-batch trace, unknown shapes, provenance and duplicate evidence rejection, session split, curation abstention, fixed seed comparative benchmark, resume and candidate artifact hashes. Filesystem tests require a writable temporary directory. No real-device behavior, observed batch distribution, field game-over UI, or long-run CPU throughput is established by these tests.
+
+
+## Solvable-conditioned research (owner specification, not verified generator)
+
+Use an explicit mode and budgets:
+
+    python -m tools.wb.training explore --dataset corpus.json --mode solvable-conditioned --games 10 --fair-proposals 32 --fair-node-budget 100000
+    python -m tools.wb.training train --dataset corpus.json --out conditioned-run --mode solvable-conditioned --games 1000 --fair-proposals 32 --fair-node-budget 100000
+
+Exploration is permitted from confirmed masks before rules are field-verified, never writes a candidate. Training still uses the real reviewed corpus gate. The conditioned generator uses a deterministic stream of candidate proposals per episode/step and checks at most the proposal budget. DFS memoizes definitive results only; it explores every legal anchor/order until either a concrete complete witness proves feasibility, all branches fail (proof of impossibility on the supplied stable board under the owner-specified clear rules), or the node budget is exhausted (unknown). It does not use a beam policy to decide whether an issued batch is possible. A policy that fails a proven-solvable batch has made a bounded-policy mistake, not demonstrated an unfair game batch. Configurable node budget 1..10,000,000 edges per proposal and proposal limit 1..1024; start small and monitor wall time/memory. Default 100,000/32. Matched common random proposal seeds are not identical future batch sequences in this board-dependent hypothesis; actual release validation remains replay/observed mode.
+
+Audit actual reviewed batch observations against this hypothesis:
+
+    python -m tools.wb.training audit-condition --dataset corpus.json --out observed-condition-audit.json --limit 2000
+
+The tool examines the actual stable board at receipt and exact observed three-piece set. Historical records without actual before-board evidence are censored; never reuse the previous board or infer user moves. Report proven feasible, proven impossible under the owner rule (requires evidence review), and budget-unknown separately. It reports an exact count of viable first geometry actions when complete, not just the number of immediately legal placements. Finite sample agreement does not prove the game's generator algorithm.
+
+Generate hard simulated cases, then inspect alternate paths:
+
+    python -m tools.wb.training generate-hardcases --dataset corpus.json --out counted-hard-cases.json --games 20 --max-batches 50 --max-cases 100
+    python -m tools.wb.training challenge --dataset corpus.json --hard-cases counted-hard-cases.json --out challenge.json --beam 128
+
+The generated case registry contains only proven-solvable boards with completed exact counts of 1–3 viable first actions. A first action is (exact oriented mask, x, y), feasible only if at least one complete continuation exists; identical piece slots have separate slot-action counts. Cases with incomplete counting are censored. Board progression uses legal witness placements, all masks are confirmed observed orientations, and results are simulation only. Zero qualifying cases is a valid result. Challenge reports a complete exact witness if found, exhaustive impossibility if proven, or unknown if budgeted out; a beam's failure is not proof of no route. No generated puzzle is added to real game evidence.

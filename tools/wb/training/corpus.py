@@ -214,6 +214,7 @@ def validate(dataset, fixture=False):
             raise ValueError("duplicate/missing session")
         names.add(name)
         initial = from_hex(s["initial_board"])
+        if any(initial&m==m for m in ROWS+COLS):raise ValueError("initial session board still has full line")
         batches = []
         for b in s.get("batches",[]):
             if not is_reviewed(b,1) or b.get("sequence") != len(batches):
@@ -222,6 +223,10 @@ def validate(dataset, fixture=False):
             if proof in batch_evidence:
                 raise ValueError("duplicate batch evidence")
             batch_evidence.add(proof)
+            if "board" in b:
+                actual_batch_board=from_hex(b["board"])
+                if any(actual_batch_board&m==m for m in ROWS+COLS) or (not batches and actual_batch_board!=initial):
+                    raise ValueError("observed batch board is inconsistent or not stable post-clear")
             shape_batch = b.get("masks")
             if not isinstance(shape_batch, list) or len(shape_batch)!=3 or any(m not in masks for m in shape_batch):
                 raise ValueError("observed batch must contain three confirmed masks")
