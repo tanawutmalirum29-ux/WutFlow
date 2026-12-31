@@ -8,8 +8,8 @@ import org.json.JSONObject
  * only. Sample times are elapsed offsets into the recording, not encoded
  * frame numbers, since one virtual display alternates its output surface. */
 internal class PoolSessionTrace(private val store:PoolStore,private val settings:JSONObject,private val model:Model?=null,
-                                private val study:LearningSession?=null) {
-    private val trace=PoolClipTrace(study?.loop!=null)
+                                private val study:LearningSession?=null,private val drill:AimDrill?=null) {
+    private val trace=PoolClipTrace(study?.loop!=null || drill!=null)
     private var item:JSONObject?=null
     private var start:Long?=null
     private var index=0L
@@ -45,6 +45,10 @@ internal class PoolSessionTrace(private val store:PoolStore,private val settings
     fun finish(stop:LabStop?=null,play:PoolPlayTrace?=null):String?=item?.let {
         val data=trace.finish(it,stop).put("encode_ms",0).put("lab_control",play?.finish())
             .put("report_sampling","shared surface recording; diagnostics sampled on elapsed clock")
+        drill?.let {
+            data.put("aim_drill",it.report(data.getString("session_id")))
+            AimDrill.verify(data)
+        }
         study?.recordingReport()?.let { report ->
             PracticeClip.verify(data.getString("session_id"),report)
             data.put("training",report)

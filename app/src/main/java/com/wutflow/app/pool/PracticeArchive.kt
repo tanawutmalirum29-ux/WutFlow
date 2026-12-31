@@ -33,8 +33,8 @@ internal class PracticeArchive(private val db:SQLiteDatabase,original:Model) {
         require(bytes<=64*1024)
         db.execSQL("INSERT INTO sl_practice(source,run,action,event,snapshot,digest,bytes) VALUES(?,?,?,?,?,?,?)",
             arrayOf<Any?>(source,run,action,event,raw,digest(run,event,raw),bytes))
-        if (event=="SHOT") db.execSQL("""DELETE FROM sl_practice WHERE source=? AND event='SHOT'
-            AND seq NOT IN (SELECT seq FROM sl_practice WHERE source=? AND event='SHOT' ORDER BY seq DESC LIMIT 2)""",
-            arrayOf(source,source))
+        if (event=="SHOT" || event=="SWIPE") db.execSQL("""DELETE FROM sl_practice WHERE source=? AND event=?
+            AND seq NOT IN (SELECT seq FROM sl_practice WHERE source=? AND event=? ORDER BY seq DESC LIMIT 2)""",
+            arrayOf(source,event,source,event))
     }
 }

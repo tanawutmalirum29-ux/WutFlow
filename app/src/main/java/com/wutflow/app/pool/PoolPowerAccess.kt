@@ -84,7 +84,7 @@ class PoolPowerAccess : AccessibilityService() {
             }
             is LabAction.Rotate -> {
                 if (lab.settings.untimed && action.path.sweep?.hold==true)
-                    return HeldRotation(owner,lab,action,window,button,strip).start()
+                    return HeldRotation(owner,action,window,button,strip).start()
                 action.path
             }
             is LabAction.Spin -> action.path
@@ -153,6 +153,8 @@ class PoolPowerAccess : AccessibilityService() {
         val s=turn.screen
         val window=foreground(owner,s.sw,s.sh) ?: return false
         if (turn.drag.from==turn.drag.to) return false
+        if (owner.drill!=null && turn.drag.sweep?.hold==true)
+            return HeldRotation(owner,LabAction.Rotate(s,turn.at,turn.drag),window,button,strip,turn).start()
         return swipe(owner,s,turn.drag,turn.at,window,button,strip,false,owner::cancelAssist) { ok,now ->
             owner.assistDelivered(turn,ok,now)
         }
@@ -179,21 +181,29 @@ class PoolPowerAccess : AccessibilityService() {
     /** One DOWN and one UP. While Android holds the pointer at the last
      * endpoint, wait briefly for a new observation. No blind continuation,
      * second touch-down or power gesture is allowed during this interval. */
-    private inner class HeldRotation(val owner:PoolObserver,val lab:PoolAutoPlay,val action:LabAction.Rotate,
-                                     val window:Rect,val button:Rect,val strip:Rect) {
+    private inner class HeldRotation(val owner:PoolObserver,val action:LabAction.Rotate,
+                                     val window:Rect,val button:Rect,val strip:Rect,val turn:AssistTurn?=null) {
+        private val lab=owner.lab
+        private val trace=lab?.trace ?: owner.drill?.trace
         private val screen=action.screen
         private val handler=android.os.Handler(mainLooper)
         private var cancelled=false
         private var closed=false
         private fun now()=SystemClock.elapsedRealtime()
-        private fun owns()=!cancelled && !closed && lab.running && lab.learning?.expired()!=true &&
-            runCatching { foreground(owner,screen.sw,screen.sh)==window }.getOrDefault(false)
+        private fun owns():Boolean {
+            if (cancelled || closed) return false
+            if (turn==null) {
+                if (lab==null || !lab.running || lab.learning?.expired()==true) return false
+            } else if (lab!=null || owner.drill==null || owner.assist?.owns(turn)!=true) return false
+            return runCatching { foreground(owner,screen.sw,screen.sh)==window }.getOrDefault(false)
+        }
         private fun finish(ok:Boolean) {
             if (closed) return
             val delivered=ok && owns()
             closed=true
             inFlight=null
-            lab.delivered(delivered,now())
+            if (turn!=null) owner.assistDelivered(turn,delivered,now())
+            else lab?.delivered(delivered,now())
         }
 
         private fun send(stroke:GestureDescription.StrokeDescription,complete:()->Unit)=runCatching {
@@ -209,11 +219,12 @@ class PoolPowerAccess : AccessibilityService() {
             val drag=action.path
             val sweep=drag.sweep ?: return false
             val path=rotationPath(drag,screen,window,button,strip) ?: return false
-            if (!owns() || now()-action.time !in 0..200 || lab.learning?.live(action.time)==false) return false
+            if (!owns() || now()-action.time !in 0..200 || lab?.learning?.live(action.time)==false) return false
             inFlight={ cancelled=true }
             val stroke=GestureDescription.StrokeDescription(path,0,drag.duration(screen),true)
             val sent=send(stroke) { advance(stroke,sweep,now()) }
-            lab.learning?.dispatched(sent,now())
+            if (sent) trace?.pressed(now())
+            lab?.learning?.dispatched(sent,now())
             if (!sent) finish(false)
             return sent
         }
@@ -230,7 +241,7 @@ class PoolPowerAccess : AccessibilityService() {
             val tick=now()
             if (!owns() || !part.hold || tick-action.time>3200 || tick-ended>260)
                 return release(stroke,part)
-            val sample=lab.turnFrame
+            val sample=if (turn==null) lab?.turnFrame else owner.assist?.turnFrame
             if (sample==null || sample.at<ended) {
                 handler.postDelayed({ advance(stroke,part,ended) },20)
                 return
@@ -244,7 +255,8 @@ class PoolPowerAccess : AccessibilityService() {
                 cancelled=true
                 return release(stroke,part)
             }
-            lab.continued(next,screen,ended,sample.at)
+            if (turn!=null) owner.assist?.continued(turn,next,ended,sample.at)
+            else lab?.continued(next,screen,ended,sample.at)
         }
     }
 
@@ -272,6 +284,7 @@ class PoolPowerAccess : AccessibilityService() {
             override fun onCompleted(gestureDescription:GestureDescription?)=finish(true)
             override fun onCancelled(gestureDescription:GestureDescription?)=finish(false)
         },null) }.getOrDefault(false)
+        if (sent && drag.sweep!=null) (owner.lab?.trace ?: owner.drill?.trace)?.pressed(SystemClock.elapsedRealtime())
         owner.lab?.learning?.dispatched(sent,SystemClock.elapsedRealtime())
         if (!sent) inFlight=null
         return sent
@@ -338,6 +351,7 @@ class PoolPowerAccess : AccessibilityService() {
         }
         /** Null means the one authorised attempt was dispatched. */
         internal fun trigger(owner:PoolObserver,button:Rect,strip:Rect):String? {
+            if (owner.drill!=null) return "ฝึกหันคิวเท่านั้น"
             if (owner.lab!=null) return "กำลังเล่นอัตโนมัติ"
             if (owner.assist?.blocksShot==true) return owner.assist.label
             val session=owner.practice

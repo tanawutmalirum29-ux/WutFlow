@@ -26,6 +26,7 @@ class PracticeLoopTest {
         override val loop=state
         override fun prepare(id:String,board:String,at:Long,hypothesis:JSONObject) {
             lock=JSONObject(hypothesis.toString())
+            if (lock.getString("kind")=="ROTATE") return
             assertEquals("SHOT",lock.getString("kind"))
             if (state.candidate!=null) assertTrue(lock.has("candidate_prediction"))
         }
@@ -57,13 +58,38 @@ class PracticeLoopTest {
         val frame=Detection(bounds,PoolPhysics.pockets,listOf(Reading(0,goal.cue,.03,.99)),
             Indicators(angle,angle,goal.target,spin=V.ZERO,meter=rest,pull=.0),positionsOnly=true)
         val shooter=state.shooter(true)
+        // Exercise both writable FIT and read-only comparison turns. Supply
+        // measured angles on a synthetic device with half sensitivity.
+        val turn=engine.trace!=null && (state.shots<4 || state.shots>=198)
+        val offset=if (state.shots>=200) 42.0 else 16.62
+        var observed=if (turn) (angle+360-offset)%360 else angle
+        val aligned=frame
+        fun current()=aligned.copy(ui=aligned.ui.copy(aimAngle=observed,cueAngle=observed))
         repeat(100) {
             at+=100
+            val frame=current()
             engine.sample(at,frame,listOf(1))
             power.frame(frame,gauge,true,false,at,at,1024,576,1024,576,PowerHistory(),null,null) { error("power") }
             val action=engine.frame(pixels,screen,at,frame,true,true,false,base,PullHistory(),PoolExpertModel())
             assertTrue("shot ${state.shots}: ${engine.label}",engine.running)
             if (action==null) return@repeat
+            if (action is LabAction.Rotate) {
+                assertTrue(turn && engine.claim(action,at))
+                session.dispatched(true,at)
+                engine.trace?.pressed(at)
+                var part=requireNotNull(action.path.sweep)
+                while (true) {
+                    observed=(observed+360+part.turn*.5)%360
+                    at+=130
+                    engine.sample(at,current(),listOf(1))
+                    engine.frame(pixels,screen,at,current(),true,true,false,base,PullHistory(),PoolExpertModel())
+                    val next=part.follow(current()) ?: break
+                    engine.continued(next,screen,at-10,at)
+                    part=next
+                }
+                engine.delivered(true,at+5)
+                return@repeat
+            }
             assertTrue("shot ${state.shots}: $action",action is LabAction.Shoot)
             assertTrue(engine.claim(action,at))
             assertEquals(shooter.id,lock.getString("shooter"))
@@ -124,6 +150,12 @@ class PracticeLoopTest {
             .put("capture_settings",settings).put("training",report)
         val log=requireNotNull(engine.trace).finish()
         assertTrue(log.getInt("omitted")>0)
+        val aim=log.getJSONObject("aim")
+        assertEquals(8,aim.getInt("locks"))
+        assertTrue(aim.getInt("parts")>aim.getInt("drags"))
+        assertTrue(aim.getInt("learned") in 4..aim.getInt("drags"))
+        assertEquals(.5,requireNotNull(PoolSwipeMemory(resumed.touch,screen,bounds.h).gain()),.0001)
+        assertTrue(log.getJSONArray("events").objects().any { it.has("path_px") && it.optInt("arc_part")>0 })
         val event=PoolClipTrace(true).finish(screenData).put("lab_control",log)
         val trace=PoolData.replayTrace(listOf(event)).decodeToString()
         assertTrue(trace.toByteArray().size<=220*1024)
@@ -199,6 +231,9 @@ class PracticeLoopTest {
         assertFalse(PracticeLoop.comparable(a,b))
         val exam=LearningSession(run.copy(role=StudyRole.TEST,drill=StudyDrill.GAME),journal) { at }
         assertNull(exam.loop)
+        assertNull(exam.swipeProfile(screen,390))
+        assertNull(LearningSession(run.copy(role=StudyRole.VALIDATION),journal) { at }.swipeProfile(screen,390))
+        assertFalse(requireNotNull(session.swipeProfile(screen,390)).record(31000,20.0,10.0,0,elapsed=250))
         assertFalse(exam.arranging)
         assertEquals(base,exam.controller)
         copy.advance(JSONObject().put("partition","PAIR").put("shooter",copy.candidate!!.id)

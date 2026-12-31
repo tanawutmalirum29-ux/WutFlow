@@ -38,6 +38,9 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
         val goal=StudyLayout.choose(mode,(loop?.lessons ?: trials)+skipped,spin,curriculum)
         return if (loop?.paired==true) goal.copy(tolerance=StudyLayout.TOLERANCE/2) else goal
     }
+    fun swipeProfile(screen:LabScreen,height:Int)=loop?.let {
+        PoolSwipeMemory(it.touch,screen,height,fit=it.part(run.editor)==PracticePart.FIT)
+    }
     fun comparable(d:Detection)=loop?.first?.let {
         PracticeLoop.comparable(it.getJSONObject("placement"),PracticeLoop.placement(d,run.cap))
     } ?: true

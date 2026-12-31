@@ -33,6 +33,7 @@ internal class PoolObserver(
     val practice:PowerPractice,
     val share:Boolean,
     val lab:PoolAutoPlay?=null,
+    val drill:AimDrill?=null,
     private val update: (Detection?,String)->Unit
 ) {
     private val main=Handler(Looper.getMainLooper())
@@ -77,7 +78,8 @@ internal class PoolObserver(
     val cadence=PoolCadence(if (lab==null) 2 else 1)
     private val guide=PoolGuideWindow(context)
     // A manual observer can only own the rotation-only controller.
-    val assist=if (lab==null) PoolAssistAim() else null
+    init { require(drill==null || lab==null) }
+    val assist=if (lab==null) PoolAssistAim(drill) else null
     var controls:(()->Pair<Rect,Rect>?)?=null
     var assistChanged:(()->Unit)?=null
     private var latest:AssistFrame?=null
@@ -104,7 +106,11 @@ internal class PoolObserver(
     fun toggleAssist() {
         val a=assist ?: return
         if (closed) return
-        if (a.active) return cancelAssist()
+        if (a.active && (drill==null || a.state!=PoolAssistAim.State.READY)) return cancelAssist()
+        if (a.active) {
+            a.reset()
+            main.removeCallbacks(assistWatch)
+        }
         main.removeCallbacks(clearAssist)
         val f=latest
         val boxes=controls?.invoke()
@@ -121,7 +127,7 @@ internal class PoolObserver(
                         (wells.maxOf { it.x }+pad+1).toInt(),(wells.maxOf { it.y }+pad+1).toInt())
                     if (!area.intersect(0,0,f.screen.sw,f.screen.sh) ||
                         Rect.intersects(area,boxes.second) || Rect.intersects(area,boxes.first)) {
-                        a.fail("ย้าย W และแถบ WP ให้พ้นโต๊ะ")
+                        a.fail(if (drill==null) "ย้าย W และแถบ WP ให้พ้นโต๊ะ" else "ย้ายแถบ WP พ้นโต๊ะ")
                     } else {
                         region=area
                         turnGuard=PoolTurnGuard()
@@ -222,8 +228,9 @@ internal class PoolObserver(
     private var tracker: PoolTracker?=null
     private val expertSession=java.util.UUID.randomUUID().toString()
     private var expert:PoolExpertModel?=if (study!=null) PoolExpertModel() else null
-    private val showRoutes=lab==null || lab.settings.mode==LabMode.PLAY
-    private var clips=if (share) PoolSessionTrace(store,model=study?.controller,study=study,settings=JSONObject()
+    private val showRoutes=drill==null && (lab==null || lab.settings.mode==LabMode.PLAY)
+    private var clips=if (share) PoolSessionTrace(store,model=study?.controller,study=study,drill=drill,settings=JSONObject()
+        .put("aim_lesson",drill?.lesson?.name)
         .put("learning_role",study?.run?.role?.name)
         .put("target_pct",practice.target).put("live_route",showRoutes && preferences.getBoolean("live-route",true))
         .put("lab",lab?.settings?.let { s -> JSONObject().put("mode",s.mode.name).put("cap",s.cap).put("fixed",s.fixed)
@@ -243,6 +250,7 @@ internal class PoolObserver(
     }
     private var lastStroke=""
     private fun save(record:JSONObject) {
+        if (drill!=null) return
         val train=lab?.complete(record) ?: true
         if (study!=null) {
             clips?.shot(record)
@@ -300,7 +308,7 @@ internal class PoolObserver(
                 val wall=capturedAt
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,study?.controller ?: store.model(),
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
-                    leftControlRestOnly=lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
+                    leftControlRestOnly=drill!=null || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
                     expert={ expert ?: store.physicsExpert().also { expert=it } }) { history }.also { tracker=it }
                 study?.let { t.practiceModel(it.controller) }
                 val stats=history ?: store.pulls().also { history=it }
@@ -327,19 +335,19 @@ internal class PoolObserver(
                 lab?.observeRings(image,d)
                 val routesOn=showRoutes && lab?.selectingSpin!=true && preferences.getBoolean("live-route",true)
                 val planned=if (routesOn && d!=null && !t.moving && item==null) lab?.preview(d) else null
-                val focus=planned ?: if (lab==null || routesOn) tracker?.preview(target,item) else null
-                val observed=if (clips!=null) tracker?.focus(item,estimate=false) else null
+                val focus=planned ?: if (drill==null && (lab==null || routesOn)) tracker?.preview(target,item) else null
+                val observed=if (clips!=null && drill==null) tracker?.focus(item,estimate=false) else null
                 val drawing=if (!routesOn || planned==null && d?.ui?.prohibited!=null) {
                     routes.reset()
                     null
                 } else routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
                 val signal=guard?.observe(image,d?.table,capturedTick) ?: PoolTurnGuard.Signal.UNKNOWN
                 val editor=guard!=null && signal==PoolTurnGuard.Signal.UNKNOWN && d!=null &&
-                    PoolPracticeToolbar.visible(image,d.table)
+                    (PoolPracticeToolbar.visible(image,d.table) || drill!=null && PoolPracticeToolbar.triangle(image,d.table)!=null)
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
-                val decision=if (clips!=null) tracker?.decision(us,item,observed,drawing?.board) else null
-                practice.let { session ->
+                val decision=if (clips!=null && drill==null) tracker?.decision(us,item,observed,drawing?.board) else null
+                if (drill==null) practice.let { session ->
                     val stats=powerHistory ?: store.powerHistory().also { powerHistory=it }
                     session.frame(d,t.gauge.takeIf { d!=null },t.confirmed!=null,t.moving,stamp,capturedTick,
                         w,h,screenW,screenH,stats,decision,item,::untracked)?.let(::save)
@@ -442,7 +450,9 @@ internal class PoolObserver(
     private var traceReady=false
     private val traceCallbacks=mutableListOf<(String?)->Unit>()
     fun recordingStarted(tick:Long,wall:Long,w:Int,h:Int) {
-        if(!closed)GameSession.poolWorker.execute {
+        if (closed) return
+        drill?.recording(tick)
+        GameSession.poolWorker.execute {
             clips?.started(tick,wall,w,h)
             if (clips!=null && lab!=null && lab.trace==null) lab.trace=PoolPlayTrace(tick)
         }
@@ -475,7 +485,7 @@ internal class PoolObserver(
                 }
                     .onFailure { failure="บันทึกไม่ครบ • ตรวจพื้นที่ว่างและเปิดจุดกู้คืนใหม่" }
             }
-            val finished=runCatching { clips?.finish(lab?.stopCode,lab?.trace) }.getOrNull()
+            val finished=runCatching { clips?.finish(lab?.stopCode,lab?.trace ?: drill?.trace) }.getOrNull()
             clips=null
             tracker=null
             main.post {
@@ -547,7 +557,7 @@ internal class PoolPanel(
     private val resumeAfterTap:()->Unit,
     private val requestCapture: ()->Unit
 ) {
-    private enum class Page { HOME, LEARNING, LAB_OPTIONS, LAB_STATS, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, MODEL }
+    private enum class Page { HOME, AIM_DRILL, LEARNING, LAB_OPTIONS, LAB_STATS, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, MODEL }
     private val main=Handler(Looper.getMainLooper())
     private val prefs=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
     private val auto=PoolAutoPanel(context,ui,prefs)
@@ -588,6 +598,7 @@ internal class PoolPanel(
         val a=observer?.assist
         val status=when {
             a==null -> compact
+            observer?.drill!=null -> a.label
             a.state!=PoolAssistAim.State.IDLE || PoolPowerAccess.connected && observer?.practice?.canTap()==true -> a.label
             else -> compact
         }
@@ -619,10 +630,13 @@ internal class PoolPanel(
                 if (observer===owner && !closed) observe()
             }
             stop
+        } ?: owner.drill?.let {
+            val stop:()->Unit={ if (observer===owner && !closed) observe() }
+            stop
         }
         if (owner.assist!=null) owner.controls={ shotWindow.obstacles(strip) }
-        shotWindow.attach(width,height,strip,emergency,owner.lab?.learning?.run?.editor==true) { button,bar ->
-            if (observer!==owner || closed || owner.assist?.blocksShot==true) return@attach
+        shotWindow.attach(width,height,strip,emergency,owner.drill!=null || owner.lab?.learning?.run?.editor==true) { button,bar ->
+            if (observer!==owner || closed || owner.drill!=null || owner.assist?.blocksShot==true) return@attach
             if (!PoolPowerAccess.connected) {
                 // Pause the projection before leaving for Android Settings.
                 page=Page.HOME
@@ -650,7 +664,7 @@ internal class PoolPanel(
         val owner=observer ?: return label
         val a=owner.assist ?: return label
         val dp=context.resources.displayMetrics.density
-        val showMini=prefs.getBoolean("focus-mini",false)
+        val showMini=owner.drill==null && prefs.getBoolean("focus-mini",false)
         label.setPadding(((if (showMini) 46 else 4)*dp).toInt(),0,(34*dp).toInt(),0)
         val crosshair=AssistButton(context,{ a.active }) {
             if (observer===owner && !closed) {
@@ -660,9 +674,17 @@ internal class PoolPanel(
                 owner.toggleAssist()
             }
         }
-        crosshair.update(a)
-        owner.assistChanged={
+        fun showAction() {
             crosshair.update(a)
+            if (owner.drill!=null) crosshair.contentDescription=when {
+                a.state==PoolAssistAim.State.READY -> "เลือกเป้าใหม่"
+                a.active -> "ยกเลิกการหันคิว"
+                else -> "เลือกลูกฝึกหันคิว"
+            }
+        }
+        showAction()
+        owner.assistChanged={
+            showAction()
             val text=stripText()
             if (label.text.toString()!=text) label.text=text
             shotWindow.refresh(!a.blocksShot && owner.practice.canTap())
@@ -826,7 +848,17 @@ internal class PoolPanel(
             main.postDelayed(runNext,if (warm) 4800L else 950L)
         }
     }
-    private fun observe(settings:LabSettings?=null,session:LearningSession?=null) {
+    private val aimPrefs=context.getSharedPreferences("wp-aim-training",Context.MODE_PRIVATE)
+    private fun aimMemory()=runCatching { JSONObject(aimPrefs.getString("profile",null) ?: "{}") }.getOrDefault(JSONObject())
+    private fun beginAim(lesson:AimLesson) {
+        if (closed || page!=Page.AIM_DRILL || observer!=null || training || finishingClip || updateBusy) return
+        auto.startProblem()?.let { message(it); redraw(); return }
+        val drill=AimDrill(lesson,aimPrefs.getInt("repeat",1),SystemClock.elapsedRealtime(),aimMemory()) { raw ->
+            aimPrefs.edit { putString("profile",raw) }
+        }
+        observe(drill=drill)
+    }
+    private fun observe(settings:LabSettings?=null,session:LearningSession?=null,drill:AimDrill?=null) {
         if(finishingClip)return
         if (observer!=null) {
             endObservation(observer?.lab?.label ?: "หยุดบันทึกแล้ว")
@@ -846,7 +878,7 @@ internal class PoolPanel(
         val practice=PowerPractice(settings?.cap ?: targetPct,settings?.cap)
         val lab=settings?.let { PoolAutoPlay(it,PoolLabStore(store),practice,session) }
         compact=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์"
-        observer=PoolObserver(context.applicationContext,store,practice,prefs.getBoolean("record_game",false),lab) { d,text ->
+        observer=PoolObserver(context.applicationContext,store,practice,prefs.getBoolean("record_game",false),lab,drill) { d,text ->
             if (d!=null) {
                 detection=d
                 origin="ภาพหน้าจอล่าสุด"
@@ -858,7 +890,7 @@ internal class PoolPanel(
             val sample=observer?.images?.current
             mini?.update(sample)
             shotWindow.refresh(observer?.assist?.blocksShot!=true && practice.canTap())
-            val line=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
+            val line=observer?.takeIf { drill!=null }?.assist?.label ?: lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
             if (compact!=line) {
                 compact=line
                 val status=stripText()
@@ -883,10 +915,14 @@ internal class PoolPanel(
         val willFinish=owner.share && (fromCapture || ScreenCaptureService.active)
         pendingMovie=owner.takeIf { willFinish }
         finishingClip=willFinish
-        page=if (owner.lab?.learning!=null) Page.LEARNING else Page.HOME
+        page=when {
+            owner.drill!=null -> Page.AIM_DRILL
+            owner.lab?.learning!=null -> Page.LEARNING
+            else -> Page.HOME
+        }
         message(if(willFinish) "กำลังบันทึกวิดีโอและรายงาน…" else reason)
         owner.close { if (owner.lab?.learning!=null && !closed) learning.load(owner.failure) }
-        if (owner.lab!=null) expand() else redraw()
+        if (owner.lab!=null || owner.drill!=null) expand() else redraw()
     }
     fun movieFinished(owner:PoolObserver,clip:com.wutflow.app.RecordedClip?):Boolean {
         if(closed || pendingMovie!==owner)return false
@@ -957,6 +993,24 @@ internal class PoolPanel(
         }
         when (page) {
             Page.LEARNING -> if (!finishingClip) add(learning.body())
+            Page.AIM_DRILL -> if (!finishingClip && observer==null) {
+                note("วางลูกเองในสนามฝึกฟรี แล้วเลือกขั้น แตะปุ่มเป้าบนแถบ WP เพื่อเลือกลูก บอทหันคิวอย่างเดียว กด ■ เพื่อจบ")
+                add(ui.recordingCheckbox(prefs) {})
+                val n=aimPrefs.getInt("repeat",1)
+                action("ฝึก $n รอบต่อเป้า • แตะเพื่อเปลี่ยน") {
+                    aimPrefs.edit { putInt("repeat",when (n) { 1 -> 5; 5 -> 10; else -> 1 }) }
+                    redraw()
+                }
+                if (n>1) note("แต่ละรอบถัดไป WP จะหมุนคิวออกแล้วเล็งกลับเป้าเดิมอัตโนมัติ แตะปุ่มเป้าเพื่อยกเลิก")
+                if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ควบคุม WP") { access() }
+                action("1   เลือกลูก • หันเข้ากลางลูก",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
+                action("2   เลือกลูกและหลุม • ฝึกแนวลง",PoolPowerAccess.connected) { beginAim(AimLesson.POCKET) }
+                note("ขั้น 2 ตรวจแนวด้วยแรงจำลอง $targetPct% ไม่มีการแทงจริง ถ้าเลือกอัด กดส่งคลิปพร้อมข้อมูลการหันได้เมื่อจบ")
+                aimMemory().optJSONObject("last")?.let { last ->
+                    val delta=if (last.has("error_deg")) "คลาด ${last.getDouble("error_deg")}°" else "ยังไม่ยืนยันมุม"
+                    note("ล่าสุด $delta • ${last.optInt("drags")} ลาก • ${last.optLong("elapsed_ms")} ms")
+                }
+            }
             Page.HOME -> {
                 val owner=observer
                 when {
@@ -967,8 +1021,13 @@ internal class PoolPanel(
                             if (!closed && page==Page.HOME && observer==null && !training && !updateBusy) observe(settings)
                         })
                         pair("เริ่ม WP • เล็งเอง",{ observe() },"เพิ่มเติม",{ show(Page.MORE) })
+                        action("ฝึกหันคิว • เลือกลูกเอง") { show(Page.AIM_DRILL) }
                         action("ห้องฝึก AI • ฝึกและตรวจหลักฐาน") { show(Page.LEARNING); learning.load() }
                         note("ปุ่มเป้าในโหมดเล็งเอง • แตะเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรีที่อนุญาตให้ช่วยเล็ง")
+                    }
+                    owner.drill!=null -> {
+                        pair("กลับไปฝึก",resume,"จบการฝึก",{ observe() },true)
+                        note("กลับไปแล้วแตะปุ่มเป้าเพื่อเลือกลูกใหม่ • หันคิวอย่างเดียว")
                     }
                     owner.lab!=null -> action("หยุดเล่นอัตโนมัติ") { observe() }
                     else -> {

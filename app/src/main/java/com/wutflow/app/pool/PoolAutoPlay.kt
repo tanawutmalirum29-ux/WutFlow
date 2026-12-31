@@ -489,10 +489,11 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         // callback. React promptly to a change but never queue blind drags.
         if (d.positionsOnly && at-after<500 && aim.unchanged(angle)) return AimStep.Wait
         val verified=rotationEnd?.let { at-it in 80..1_200 }==true
-        val step=aim.read(d,goal,target,kick,shortCut,verified,patch,practice=settings.untimed) { delta,learned ->
-            trace?.response(at,delta,learned)
+        val step=aim.read(d,goal,target,kick,shortCut,verified,patch,practice=settings.untimed,at=at) { delta,learned,command,observed ->
+            trace?.response(at,delta,learned,command,observed)
             rotationEnd=null
         }
+        if (step==AimStep.Locked) trace?.locked(at,PoolAutoAim.error(goal,angle))
         if (step is AimStep.Turn) {
             rotationEnd=null
             trace?.rotate(at,count+1,s,step.path,aim,angle,goal)
@@ -809,8 +810,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             first=at
             if (positional) {
                 if (!settings.untimed) turn.begin(at)
-                calibration=if (learning==null || learning.run.role==StudyRole.TRAIN)
-                    PoolSwipeMemory(memory.state,s,d.table.h) else null
+                calibration=if (learning==null) PoolSwipeMemory(memory.state,s,d.table.h)
+                    else learning.swipeProfile(s,d.table.h)
                 aim=PoolAutoAim(calibration)
             }
             if (opening!=null) {

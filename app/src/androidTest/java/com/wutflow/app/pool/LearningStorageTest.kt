@@ -207,6 +207,8 @@ class LearningStorageTest {
                 val repo=LearningStore(context,store)
                 val session=repo.start(StudyOptions(drill=StudyDrill.BANK,minutes=0)).first
                 run=session.run.id
+                val profile=requireNotNull(session.swipeProfile(screen,390))
+                repeat(3) { assertTrue(profile.record(31000,42.0,21.0,0,parts=3,gap=21.0,elapsed=700)) }
                 repeat(12) { assertTrue(fire(session,it).usable) }
                 trial=requireNotNull(session.loop?.candidate).id
                 assertEquals(12,session.trials)
@@ -220,6 +222,9 @@ class LearningStorageTest {
                 repo.recover()
                 val session=repo.start(StudyOptions(),run).first
                 assertEquals(12,session.loop?.shots)
+                val frozen=requireNotNull(session.swipeProfile(screen,390))
+                assertEquals(.5,requireNotNull(frozen.gain()),.00001)
+                assertFalse(frozen.record(31000,20.0,14.0,0,elapsed=200))
                 assertEquals(trial,session.loop?.candidate?.id)
                 val settings=JSONObject().put("learning_role","TRAIN").put("lab",JSONObject().put("untimed",true))
                 val movie=PoolSessionTrace(store,settings,session.controller,session)
@@ -243,6 +248,7 @@ class LearningStorageTest {
                 val fresh=repo.start(StudyOptions()).first
                 assertEquals(trial,fresh.loop?.candidate?.id)
                 assertEquals(16,fresh.loop?.shots)
+                assertEquals(.5,requireNotNull(fresh.swipeProfile(screen,390)?.gain()),.00001)
                 assertEquals(0,fresh.trials)
                 assertNotEquals(run,fresh.run.id)
                 fresh.close("STOPPED","test")

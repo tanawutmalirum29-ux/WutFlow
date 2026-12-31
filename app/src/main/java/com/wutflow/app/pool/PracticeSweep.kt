@@ -8,7 +8,7 @@ import kotlin.math.*
 internal class PracticeSweep private constructor(
     private val board:Detection,val cue:V,val goal:Double,val before:Double,
     val turn:Double,private val heading:Double,private val radius:Double,
-    val index:Int,val points:List<V>
+    val index:Int,val points:List<V>,private val expected:Double?
 ) {
     val pivot=GuideInk.pixel(board.table,cue)
     val hold get()=index<11 && abs(PoolAutoAim.error(goal,before))>1.2
@@ -41,13 +41,19 @@ internal class PracticeSweep private constructor(
             abs(left)>1 -> 8.0
             else -> 3.0
         }
-        val step=(left*(if (abs(left)>4) .93 else .8)/gain).coerceIn(-limit,limit)
-        return make(board,cue,goal,angle,step,heading,radius,index+1,points.last())
+        val confirmed=expected?.takeIf { abs(gain/it-1)<=.015 }
+        val fraction=when {
+            confirmed!=null -> .997
+            abs(left)>4 -> .93
+            else -> .8
+        }
+        val step=(left*fraction/gain).coerceIn(-limit,limit)
+        return make(board,cue,goal,angle,step,heading,radius,index+1,points.last(),confirmed)
     }
 
     companion object {
         fun make(board:Detection,cue:V,goal:Double,before:Double,turn:Double,heading:Double,
-                 radius:Double,index:Int=0,first:V?=null):PracticeSweep? {
+                 radius:Double,index:Int=0,first:V?=null,expected:Double?=null):PracticeSweep? {
             if (abs(turn) !in .02..56.0 || radius<=.08) return null
             val b=board.table
             val steps=ceil(abs(turn)/3).toInt()
@@ -76,7 +82,7 @@ internal class PracticeSweep private constructor(
                 points+=pixel
             }
             if (length !in .5..b.b*.38) return null
-            return PracticeSweep(board,cue,goal,before,turn,heading+turn,r,index,points)
+            return PracticeSweep(board,cue,goal,before,turn,heading+turn,r,index,points,expected)
         }
     }
 }

@@ -1,0 +1,143 @@
+package com.wutflow.app.pool
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.abs
+
+internal enum class AimLesson { BALL, POCKET }
+
+/** Selected by the player on a practice table. No access to a power plan,
+ * the table editor, automatic shot selection or the model repository.
+ * The two lessons share only a device response profile. */
+internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var origin:Long,
+                        private val memory:JSONObject=JSONObject(),private val save:(String)->Unit={}) {
+    init { require(repetitions in listOf(1,5,10)) }
+    var trace=PoolPlayTrace(origin)
+        private set
+    private val attempts=ArrayDeque<JSONObject>()
+    private var current:JSONObject?=null
+    private var start=0L
+    private var downs=0
+    private var parts=0
+    private var locked=0
+    private var aligned=0
+    private var cancelled=0
+    private var failed=0
+    private var rep=0
+    val number get()=locked+aligned+cancelled+failed+1
+    var resetting=false
+        private set
+    var targetAngle=.0
+        private set
+    var result=""
+        private set
+    val progress get()=if (resetting) "ตั้งมุม $rep/$repetitions" else "เล็ง $rep/$repetitions"
+    fun recording(at:Long) {
+        check(number==1 && current==null)
+        origin=at
+        trace=PoolPlayTrace(at)
+    }
+
+    fun select(f:AssistFrame,ball:Reading,pocket:V?,at:Long) {
+        require((lesson==AimLesson.POCKET)==(pocket!=null))
+        rep=1
+        begin(f,ball,pocket,at)
+    }
+    private fun begin(f:AssistFrame,ball:Reading,pocket:V?,at:Long) {
+        check(current==null)
+        resetting=false
+        start=at
+        downs=trace.drags
+        parts=trace.parts
+        current=JSONObject().put("round",number).put("repeat",rep).put("t_ms",(at-origin).coerceAtLeast(0))
+            .put("cue",f.d.balls.single { it.number==0 }.center.xy()).put("target",ball.center.xy())
+            .put("pocket",pocket?.xy()).put("before_deg",f.d.ui.aimAngle)
+    }
+
+    fun aim(f:AssistFrame,angle:Double):PoolAutoAim {
+        targetAngle=angle
+        current?.put("goal_deg",angle)
+        return PoolAutoAim(PoolSwipeMemory(memory,f.screen,f.d.table.h,fit=true))
+    }
+
+    fun feedback() { save(memory.toString()) }
+    fun miss(cancel:Boolean,at:Long) {
+        val row=current ?: return
+        if (cancel) cancelled++ else failed++
+        trace.abandon()
+        finish(row,if (cancel) "CANCELLED" else "FAILED",at)
+    }
+    private fun finish(row:JSONObject,status:String,at:Long) {
+        row.put("status",status).put("elapsed_ms",(at-start).coerceAtLeast(0))
+            .put("drags",trace.drags-downs).put("parts",trace.parts-parts)
+        if (attempts.size>=32) attempts.removeFirst()
+        attempts.addLast(row)
+        current=null
+        save(memory.put("last",row).put("lesson",lesson.name).toString())
+    }
+
+    /** A return angle is a separate, unscored setup. It cannot authorize
+     * a hit, change the nomination or contribute any calibration samples. */
+    fun verified(f:AssistFrame,at:Long):Double? {
+        val row=requireNotNull(current)
+        val actual=requireNotNull(f.d.ui.aimAngle)
+        val error=abs(PoolAutoAim.error(targetAngle,actual))
+        check(error<=PoolAutoAim.TOLERANCE)
+        val count=trace.drags-downs
+        if (count==0) aligned++ else locked++
+        trace.locked(at,error)
+        row.put("actual_deg",actual).put("error_deg",error.rounded())
+        finish(row,if (count==0) "ALIGNED" else "LOCKED",at)
+        result=String.format(Locale.ROOT,"%d/%d %.2f° %d ลาก %.1fวิ",rep,repetitions,error,count,(at-start)/1000.0)
+        if (rep>=repetitions) return null
+        val offset=doubleArrayOf(20.0,-35.0,55.0,-80.0,12.0,-25.0,40.0,-65.0,90.0)[rep-1]
+        rep++
+        resetting=true
+        return (targetAngle+offset+360)%360
+    }
+
+    fun repeatFrom(f:AssistFrame,ball:Reading,pocket:V?,at:Long):PoolAutoAim {
+        check(resetting)
+        begin(f,ball,pocket,at)
+        return aim(f,targetAngle)
+    }
+
+    fun report(session:String):JSONObject {
+        val total=number-1
+        return JSONObject().put("schema",1).put("session_id",session).put("game_id","pool")
+            .put("stage",lesson.name).put("repetitions",repetitions).put("rounds",total)
+            .put("locked",locked).put("aligned",aligned).put("failed",failed).put("cancelled",cancelled)
+            .put("attempts",JSONArray(attempts.toList())).put("omitted",total-attempts.size)
+            .put("swipes_v1",memory.optJSONObject("swipes_v1"))
+    }
+
+    companion object {
+        fun centre(d:Detection,index:Int):Double? {
+            val bodies=d.positionBodies()
+            val cue=bodies.singleOrNull { it.id==0 } ?: return null
+            val target=bodies.getOrNull(index)?.takeIf { it.id!=0 } ?: return null
+            val v=target.p-cue.p
+            val reach=v.length()-cue.radius-target.radius
+            if (!PoolAutoAim.shortRange(reach,d.table.h) ||
+                !PoolShotPlanner.clear(bodies,cue.p,cue.p+v.unit()*reach,cue.radius,target.id,true)) return null
+            return (v.degrees()+360)%360
+        }
+
+        fun verify(data:JSONObject) {
+            val id=data.getString("session_id")
+            val settings=data.getJSONObject("capture_settings")
+            val r=data.getJSONObject("aim_drill")
+            require(UUID.fromString(id).toString()==id && r.getString("session_id")==id &&
+                r.getString("game_id")=="pool" && r.getInt("schema")==1 &&
+                AimLesson.valueOf(r.getString("stage")).name==settings.getString("aim_lesson") &&
+                !data.has("training") && !settings.has("learning_role") && !settings.has("lab") &&
+                data.getInt("shot_count")==0 && data.getString("video_clock")=="surface_elapsed")
+            val n=r.getInt("rounds")
+            require(n>=0 && n==listOf("locked","aligned","failed","cancelled").sumOf { r.getInt(it) } &&
+                n==r.getJSONArray("attempts").length()+r.getInt("omitted") && r.getJSONArray("attempts").length()<=32)
+            require(data.getJSONObject("lab_control").getJSONArray("events").objects().all { it.getString("kind")=="ROTATE" })
+        }
+    }
+}

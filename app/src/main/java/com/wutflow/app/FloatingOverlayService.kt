@@ -199,6 +199,8 @@ class FloatingOverlayService : Service() {
         content.note(tr("บันทึกวิดีโอสำเร็จแล้ว","Video saved"),true)
         content.note(tr("ระยะเวลา ","Duration ")+plantingTime(clip.duration)+" • "+"%.1f".format(clip.bytes/1048576.0)+" MB")
         content.note(tr("ส่งคลิปนี้พร้อมการตั้งค่าและบันทึกการตรวจ/คำสั่ง AI ไปคลัง Cloudflare R2 ส่วนตัวหรือไม่? ไม่มีการส่งเอง","Send this clip, settings and AI decision log to the private Cloudflare R2 library? Nothing is sent automatically."))
+        if (clip.aimDrill) content.note(tr("รวมเป้าฝึก แนวลาก เวลาและผลการหันคิว • ไม่ส่งก็ฝึกต่อในเครื่องได้",
+            "Includes targets, swipe paths, timing and aim results. Practice can continue locally."))
         if (clip.training) content.note(tr("รวมผลฝึก WP น้ำหนักรุ่น และจุดฝึกต่อของรอบนี้ • ไม่ส่งก็ฝึกต่อในเครื่องได้",
             "Includes WP results, weights and a training checkpoint. Local practice continues if you decline."))
         content.line(ui.note(videoStatus()).also{videoProgress=it})

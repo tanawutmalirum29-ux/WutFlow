@@ -7,7 +7,8 @@ import kotlin.math.abs
 /** Local feedback only. A lane is an angle relative to the current cue,
  * never a reusable touch coordinate. Keep the last few observations so a
  * change in the game's sensitivity can displace the old calibration. */
-internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,height:Int) {
+internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,height:Int,
+                               private val fit:Boolean?=null) {
     private val key="${screen.sw}x${screen.sh}/${screen.w}x${screen.h}/${(height+8)/16}"
     private val profiles=state.optJSONObject("swipes_v1") ?: JSONObject()
     private val rows=profiles.optJSONArray(key) ?: JSONArray()
@@ -30,17 +31,30 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
         lanes.getOrPut(lane) { mutableListOf() }.add(retry)
     }
 
-    fun record(lane:Int,command:Double,response:Double,retry:Int):Boolean {
+    private fun band(gap:Double)=when {
+        abs(gap)<=8 -> 0
+        abs(gap)<=32 -> 1
+        else -> 2
+    }
+
+    // One row per completed DOWN..UP. A held gesture may cross zero or
+    // span several complete revolutions of a low sensitivity lever.
+    fun record(lane:Int,command:Double,response:Double,retry:Int,parts:Int=1,
+               gap:Double=.0,remaining:Double=.0,elapsed:Long=0):Boolean {
+        if (fit==false || parts !in 1..12 || fit==true && elapsed !in 1..6000) return false
         val gain=response/command
-        // Tiny changes, silent gestures and jumps are diagnostic only.
-        if (abs(command) !in 4.0..56.0 || abs(response) !in .35..90.0 || abs(gain) !in .01..2.0 || retry !in 0..3) return false
+        val maxResponse=if (parts==1) 90.0 else 180.0
+        if (abs(command) !in 4.0..56.0*parts || abs(response) !in .35..maxResponse ||
+            abs(gain) !in .01..2.0 || retry !in 0..3) return false
         if (rows.length()>=16) {
             val old=rows.getJSONArray(0).getInt(0)
             lanes[old]?.removeAt(0)
             rows.remove(0)
         }
         apply(lane,gain,retry)
-        rows.put(JSONArray().put(lane).put(gain.rounded()).put(retry))
+        val row=JSONArray().put(lane).put(gain.rounded()).put(retry)
+        if (fit==true) row.put(band(gap)).put(elapsed).put(if (abs(remaining)<=PoolAutoAim.TOLERANCE) 1 else 0)
+        rows.put(row)
         if (!profiles.has(key) && profiles.length()>=4) profiles.remove(profiles.keys().next())
         profiles.put(key,rows)
         state.put("swipes_v1",profiles)
@@ -59,6 +73,28 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
     }
 
     fun preference(lane:Int)=(lanes[lane]?.size ?: 0).takeIf { it>=2 } ?: 0
+
+    // Use a near-full first turn only on a stable TRAIN calibration.
+    // A single contrary sample immediately disables this shortcut.
+    fun precise(gain:Double)=fit!=null && gains.size>=3 && gains.takeLast(3).all { abs(it/gain-1)<=.015 }
+
+    // Within the same angular range, prefer reaching tolerance without
+    // another touch. For similar success rates prefer faster responses.
+    fun rank(lane:Int,gap:Double):Double {
+        if (fit==null) return preference(lane).toDouble()
+        var n=0
+        var hits=0
+        var ms=0
+        for (i in 0 until rows.length()) {
+            val row=rows.getJSONArray(i)
+            if (row.getInt(0)!=lane || row.optInt(3,-1)!=band(gap)) continue
+            n++
+            hits+=row.getInt(5)
+            ms+=row.getInt(4)
+        }
+        if (n<2) return .0
+        return (hits*2.0-n-ms/12000.0)/n
+    }
 
     // Carry over a longer hold only when it repeatedly worked here.
     fun hold(lane:Int):Int {

@@ -68,6 +68,9 @@ internal class PracticeLoop(var winner:PracticeVersion) {
         private set
     var comparison:JSONObject?=null
         private set
+    // Sensor calibration stays with this TRAIN checkpoint, across new
+    // optimizers and restarts. Never restore coordinates or queued actions.
+    val touch=JSONObject()
     private val rows=mutableListOf<JSONObject>()
     private var fresh=0
     private var shadowNext=true
@@ -89,6 +92,7 @@ internal class PracticeLoop(var winner:PracticeVersion) {
         .put("paired",paired).put("shots",shots).put("lessons",lessons).put("generation",generation)
         .put("rejected",rejected).put("decision",decision).put("comparison",comparison)
         .put("rows",JSONArray(rows)).put("fresh",fresh).put("shadow_next",shadowNext)
+        .put("swipes_v1",touch.optJSONObject("swipes_v1"))
         .put("criteria",PracticeGate.config())
 
     companion object {
@@ -107,6 +111,7 @@ internal class PracticeLoop(var winner:PracticeVersion) {
                 rejected=o.getInt("rejected")
                 decision=o.optJSONObject("decision")
                 comparison=o.optJSONObject("comparison")
+                o.optJSONObject("swipes_v1")?.let { touch.put("swipes_v1",it) }
                 rows.addAll(o.getJSONArray("rows").objects())
                 fresh=o.getInt("fresh")
                 shadowNext=o.getBoolean("shadow_next")

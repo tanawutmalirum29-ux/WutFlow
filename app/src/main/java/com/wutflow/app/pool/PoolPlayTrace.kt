@@ -8,6 +8,10 @@ import org.json.JSONObject
  * or settled angle must remain distinguishable from zero rotation. */
 internal class PoolPlayTrace(private val start:Long) {
     private val events=ArrayDeque<JSONObject>()
+    private val aiming=PracticeAimReport()
+    val drags get()=aiming.drags
+    val parts get()=aiming.parts
+    fun abandon()=aiming.abandon()
     private var total=0
     private var gesture:JSONObject?=null
     private fun event(at:Long,shot:Int,kind:String):JSONObject {
@@ -36,14 +40,29 @@ internal class PoolPlayTrace(private val start:Long) {
         if (gesture?.has("delivered")==true) gesture=null
     }
 
-    @Synchronized fun rotate(at:Long,shot:Int,screen:LabScreen,path:LabDrag,aim:PoolAutoAim,angle:Double,goal:Double) {
+    @Synchronized fun rotate(at:Long,shot:Int,screen:LabScreen,path:LabDrag,aim:PoolAutoAim,angle:Double,goal:Double,reset:Boolean=false) {
         gesture=event(at,shot,"ROTATE").put("before_deg",angle).put("goal_deg",goal)
             .put("turn_deg",aim.command).put("retry",path.retry).put("gain",aim.sensitivity)
             .put("memory",aim.fromMemory).put("drag_ms",path.duration(screen))
             .put("arc_part",path.sweep?.index).put("pivot_px",path.sweep?.let { screen.project(it.pivot).vector() })
+            .put("path_px",path.sweep?.let { JSONArray(it.points.map { p -> screen.project(p).vector() }) })
             .put("screen",JSONArray(listOf(screen.sw,screen.sh)))
             .put("from_px",screen.project(path.from).vector()).put("to_px",screen.project(path.to).vector())
+        if (reset) gesture?.put("reset",true)
+        if (!reset && path.sweep!=null && path.sweep.index>0 && aiming.drags>0) {
+            aiming.parts++
+            gesture?.put("drag_no",aiming.drags)
+        }
     }
+
+    @Synchronized fun pressed(at:Long) {
+        val row=gesture ?: return
+        if (row.optBoolean("reset") || row.optInt("arc_part",-1)!=0 || row.has("drag_no")) return
+        aiming.down(at)
+        row.put("drag_no",aiming.drags).put("accepted_ms",(at-start).coerceAtLeast(0))
+    }
+
+    @Synchronized fun locked(at:Long,error:Double)=aiming.lock(at,error)
 
     @Synchronized fun control(action:LabAction,shot:Int) {
         when (action) {
@@ -63,7 +82,10 @@ internal class PoolPlayTrace(private val start:Long) {
         if (!ok || gesture?.optString("kind")!="ROTATE") gesture=null
     }
 
-    @Synchronized fun response(at:Long,delta:Double,learned:Boolean) {
+    @Synchronized fun response(at:Long,delta:Double,learned:Boolean,command:Double?=null,observed:Double?=null) {
+        if (learned && gesture?.has("drag_no")==true) aiming.learned++
+        if ((gesture?.optInt("arc_part") ?: 0)>0 && command!=null && observed!=null)
+            gesture?.put("sweep_turn_deg",command)?.put("sweep_response_deg",observed.rounded())
         gesture?.put("read_ms",(at-start).coerceAtLeast(0))?.put("response_deg",delta.rounded())
             ?.put("learned",learned)
         gesture=null
@@ -80,5 +102,6 @@ internal class PoolPlayTrace(private val start:Long) {
             rows.addFirst(row)
         }
         return JSONObject().put("count",total).put("omitted",total-rows.size).put("events",JSONArray(rows))
+            .put("aim",aiming.json())
     }
 }

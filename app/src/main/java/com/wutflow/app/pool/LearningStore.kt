@@ -175,6 +175,7 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
     private inner class Journal(val run:StudyRun,val archive:PracticeArchive?,initial:PracticeLoop?):StudyJournal {
         override var loop=initial
             private set
+        private var savedTouch=initial?.touch?.toString()
         private val cpuStart=android.os.Process.getElapsedCpuTime()
         override fun telemetry(values:JSONObject) {
             if (Build.VERSION.SDK_INT>=29) values.put("thermal",context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus)
@@ -198,7 +199,7 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
         override fun finish(id:String,at:Long,result:EvidenceResult):EvidenceResult {
             var committed:PracticeLoop?=null
             val outcome=db.studyTransaction { persist(id,at,result) { committed=it } }
-            committed?.let { loop=it }
+            committed?.let { loop=it; savedTouch=it.touch.toString() }
             return outcome
         }
 
@@ -246,7 +247,13 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
             if (state=="RUNNING") check(available(run.quotaMb))
             db.execSQL("UPDATE sl_run SET board=?,active=?,state=?,reason=?,updated=? WHERE id=?",
                 arrayOf<Any?>(board,elapsed,state,reason,System.currentTimeMillis(),run.id))
-            if (state!="RUNNING" && archive!=null) archive.save(run.id,requireNotNull(loop),state)
+            if (archive!=null) {
+                val current=requireNotNull(loop)
+                val calibration=current.touch.toString()
+                if (state!="RUNNING") archive.save(run.id,current,state)
+                else if (savedTouch!=calibration) archive.save(run.id,current,"SWIPE")
+                savedTouch=calibration
+            }
             if (state!="RUNNING") db.execSQL("""UPDATE sl_action SET phase='INTERRUPTED',reason='INTERRUPTED'
                 WHERE run=? AND result IS NULL AND phase IN ('PREPARED','SENT','MOVING','SETTLED')""",arrayOf(run.id))
         }

@@ -74,7 +74,8 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         fun shortRange(range:Double,height:Int)=height>=260 && range*height>=60
         fun uncertainty(range:Double,height:Int)=max(TOLERANCE,Math.toDegrees(atan2(.5,range*height)))
     }
-    private data class Swipe(val before:Double,val turn:Double,val lane:Int,val hold:Int,val supported:Boolean)
+    private data class Swipe(val before:Double,val turn:Double,val lane:Int,val hold:Int,val supported:Boolean,
+                             val at:Long,val gap:Double,val parts:Int=1,val commanded:Double=.0,val observed:Double=.0)
     private var gain=profile?.gain()
     @Volatile private var pending:Swipe?=null
     val sensitivity get()=gain
@@ -93,7 +94,11 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
 
     // Optical feedback after UP must correspond to the last move only.
     fun continued(part:PracticeSweep) {
-        pending=pending?.copy(before=part.before,turn=part.turn,supported=false)
+        val p=pending ?: return
+        val moved=error(part.before,p.before)
+        pending=p.copy(before=part.before,turn=part.turn,parts=p.parts+1,
+            commanded=p.commanded+p.turn,observed=p.observed+moved,
+            supported=p.supported && part.index==p.parts && abs(moved/p.turn) in .01..2.0)
     }
 
     fun resetLock() {
@@ -108,7 +113,8 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     fun read(d:Detection,route:LabRoute)=read(d,route.angle,d.balls.indexOfFirst { it.number==route.ball },route.kick)
 
     fun read(d:Detection,angle:Double,target:Int,kick:Int?=null,shortCut:Boolean=false,
-             delivered:Boolean=false,patch:AimPatch?=null,practice:Boolean=d.positionsOnly,onResponse:((Double,Boolean)->Unit)?=null):AimStep {
+             delivered:Boolean=false,patch:AimPatch?=null,practice:Boolean=d.positionsOnly,at:Long=0,resetAngle:Boolean=false,
+             onResponse:((Double,Boolean,Double,Double)->Unit)?=null):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
         val change=prior?.let { abs(error(actual,it)) }
@@ -124,9 +130,16 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             // only after Android success and two agreeing optical frames.
             val silent=abs(response)<(if (abs(swipe.turn)>=6) .3 else .06) ||
                 abs(ratio)<.05 && abs(response)<=TOLERANCE
-            val learn=delivered && !silent && supported && swipe.supported && !d.ui.aimOnly &&
-                profile?.record(swipe.lane,swipe.turn,response,swipe.hold)==true
-            onResponse?.invoke(response,learn)
+            // All intermediate segments contribute to ONE measurement.
+            // Summing signed deltas avoids aliasing when crossing 0 degrees.
+            val command=swipe.commanded+swipe.turn
+            val observed=swipe.observed+response
+            val coherent=swipe.parts==1 || (abs(response)<=.35 ||
+                abs(response-swipe.turn*(swipe.observed/swipe.commanded))<=max(.35,abs(response)*.35))
+            val learn=delivered && coherent && (!silent || swipe.parts>1 && abs(diff)<=TOLERANCE) &&
+                supported && swipe.supported && !d.ui.aimOnly && !d.ui.placing && d.ui.prohibited==null &&
+                profile?.record(swipe.lane,command,observed,swipe.hold,swipe.parts,swipe.gap,diff,at-swipe.at)==true
+            onResponse?.invoke(response,learn,command,observed)
             if (silent && abs(diff)>TOLERANCE) {
                 if (++stalled>=(if (d.positionsOnly) 4 else 2)) {
                     unresponsive=true
@@ -150,6 +163,10 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             attempted.clear()
             if (target !in d.balls.indices || d.ui.cueAngle?.let { abs(error(it,actual))>2.0 }==true)
                 return AimStep.Abort
+            // The drill can turn away to prepare a new repetition. This
+            // lock is only an angle and cannot be used to fire a shot.
+            if (resetAngle && practice && supported)
+                return if (++quiet>=3) AimStep.Locked else AimStep.Wait
             val focus=PoolFocus.direction(d) ?: return AimStep.Abort
             if (kick!=null) {
                 // A kick has no painted object exit on its first leg.
@@ -189,7 +206,9 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             abs(sensitivity)<.4 -> 42.0
             else -> 24.0
         }
+        val precise=practice && fromMemory && stalled==0 && profile?.precise(sensitivity)==true
         val fraction=when {
+            precise -> .997
             gain==null || stalled!=0 || abs(diff)<=2.0 -> .85
             profile!=null && !fromMemory && abs(diff)<=6.0 -> .97
             else -> .94
@@ -220,7 +239,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         fun lane(radius:Double,shift:Int)=(radius*100).roundToInt()*1000+shift+180
         val paths=radii.flatMap { radius -> shifts.map { shift -> radius to shift } }
         val ordered=if (retry==0 && profile!=null) paths.sortedByDescending { (r,s) ->
-            profile.preference(lane(r,s))
+            profile.rank(lane(r,s),diff)
         } else paths
         for ((radius,shift) in ordered) {
             val from=cue.center+V.direction(actual+shift)*radius
@@ -232,14 +251,14 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             val id=lane(radius,shift)
             val hold=if (retry==0) profile?.hold(id) ?: 0 else retry
             val drag=if (practice) {
-                val sweep=PracticeSweep.make(d,cue.center,angle,actual,turn,actual+shift,radius) ?: continue
+                val sweep=PracticeSweep.make(d,cue.center,angle,actual,turn,actual+shift,radius,expected=sensitivity.takeIf { precise }) ?: continue
                 sweep.drag(retry,hold)
             } else LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry,hold)
             if ((drag.to-drag.from).length() !in .5..b.b*.38) continue
             if (!clearTurn(d,drag,patch,practice)) continue
             attempted+=from
             moves++
-            pending=Swipe(actual,turn,id,hold,supported && !d.ui.aimOnly)
+            pending=Swipe(actual,turn,id,hold,supported && !d.ui.aimOnly,at,diff)
             prior=null
             return AimStep.Turn(drag)
         }
