@@ -758,6 +758,13 @@ internal class PoolPanel(
                     action("ตั้งค่าเล่นอัตโนมัติ") { show(Page.LAB_OPTIONS) }
                     action("แรง $targetPct%") { show(Page.POWER) }
                     action("สนามจำลอง") { show(Page.PRACTICE) }
+                    action("Physics Research",!training && !finishingClip) {
+                        resume()
+                        runCatching {
+                            context.startActivity(Intent(context,com.wutflow.app.pool.research.ResearchActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure { message("เปิดหน้าวิจัยไม่ได้") }
+                    }
                 }
                 action("ผลการเรียนรู้") { show(Page.RESULTS) }
                 action("ตั้งค่า") { show(Page.MODEL) }

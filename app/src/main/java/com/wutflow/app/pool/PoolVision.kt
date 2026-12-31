@@ -328,7 +328,8 @@ internal object PoolVision {
             return distances
         }
     }
-    fun detect(f: Pixels,audit:FrameAudit,scratch:Scratch=Scratch(),positionsOnly:Boolean=false): Detection? {
+    fun detect(f: Pixels,audit:FrameAudit,scratch:Scratch=Scratch(),positionsOnly:Boolean=false,
+               opticalOnly:Boolean=false): Detection? {
         if (f.w<200 || f.h<100 || f.w>4096 || f.h>4096) return audit.reject(FrameIssue.SIZE)
         if (resultPanel(f)) return audit.reject(FrameIssue.OVERLAY)
         val hist = IntArray(4096)
@@ -406,7 +407,7 @@ internal object PoolVision {
         // adjacent balls across a real cloth channel.
         val gap=max(1,h/110)
         val bridge=max(1,(h*.005).roundToInt())
-        val recessedWells=PoolMouths.read(holes)?.recessed==true
+        val recessedWells=!opticalOnly && PoolMouths.read(holes)?.recessed==true
         val glossy=!pale && h>=190 && (seam!=outer || recessedWells)
         // Iterate only non-cloth pixels in the reverse and peak passes.
         // A dense overlay falls back to the full scan, with bounded memory.
@@ -500,7 +501,7 @@ internal object PoolVision {
             }
             val colour=classify(f,x,y,sampleRadius,p,h,rim,glossy,surface,positionsOnly) ?: continue
             if (glossy && (colour.number==null || colour.number==0) && caption(f,x,y,h)) continue
-            val reading=if (h<190) colour.copy(radius=(radius/h).coerceIn(.014,.04)) else colour
+            val reading=if (h<190 || opticalOnly) colour.copy(radius=(radius/h).coerceIn(.014,.04)) else colour
             if (reading.number==0 && radius/h<.0215) balls+=reading.copy(number=null,confidence=.35)
             else balls+=reading
         }
@@ -515,6 +516,16 @@ internal object PoolVision {
             balls.removeAll { it.radius<typical*.80 && (it.center.y<.05 || it.center.y>.95 ||
                 it.center.x<.05 || it.center.x>1.95) }
             if (balls.size>16) return audit.reject(FrameIssue.CLUTTER)
+        }
+        // Research stops at current-image evidence. No rack reconstruction,
+        // remembered balls, canonical pockets or guide-assisted identities.
+        if (opticalOnly) {
+            val visible=balls.map { disk ->
+                if (disk.number!=null && balls.count { it.number==disk.number }>1)
+                    disk.copy(number=null,confidence=.35) else disk
+            }
+            val ui=indicators(f,box,visible.singleOrNull { it.number==0 },null,surface)
+            return Detection(box,holes,visible,ui).also(audit::observed)
         }
         val surround=if (!pale && !positionsOnly) PoolSurround.read(f,box) else PoolSurround()
         val recessed=glossy && recessedWells

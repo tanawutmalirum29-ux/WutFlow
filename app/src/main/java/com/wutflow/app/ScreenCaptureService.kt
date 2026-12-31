@@ -27,6 +27,8 @@ import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.widget.Toast
+import com.wutflow.app.pool.research.ResearchActivity
+import com.wutflow.app.pool.research.ResearchCapture
 import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.min
@@ -39,6 +41,7 @@ class CaptureConsentActivity : Activity() {
         const val EXTRA_FROM_OVERLAY = "wutflow.capture.fromOverlay"
         const val EXTRA_TEACH = "wutflow.capture.teach"
         const val EXTRA_GARDENS = "wutflow.capture.gardens"
+        const val EXTRA_RESEARCH = "wutflow.capture.research"
         const val EXTRA_POOL = "wutflow.capture.pool"
         const val EXTRA_HARVEST = "wutflow.capture.harvest"
         const val EXTRA_DEBUG_CAPTURE = "wutflow.capture.debug"
@@ -80,6 +83,12 @@ class CaptureConsentActivity : Activity() {
         val teaching = intent.getBooleanExtra(EXTRA_TEACH,false)
         val pool=intent.getBooleanExtra(EXTRA_POOL,false)
         val gardens=intent.getBooleanExtra(EXTRA_GARDENS,false)
+        val research=intent.getBooleanExtra(EXTRA_RESEARCH,false)
+        if (research && (gardens || pool || debug || teaching || live || ResearchCapture.pending==null ||
+                Game.selected(this)!=Game.POOL || ScreenCaptureService.active || ResearchCapture.finalizing)) {
+            closeConsent()
+            return
+        }
         if(gardens && (pool || debug || teaching || live || !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) || FloatingOverlayService.wgRuntime()==null || ScreenCaptureService.active)){closeConsent();return}
         if (pool && (debug || teaching || live || !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) ||
                 FloatingOverlayService.poolObserver()==null || ScreenCaptureService.active)) {
@@ -102,6 +111,7 @@ class CaptureConsentActivity : Activity() {
             return
         }
         val mode = when {
+            research -> CaptureMode.RESEARCH
             gardens -> CaptureMode.GARDENS
             pool -> CaptureMode.POOL
             teaching -> CaptureMode.TEACH
@@ -109,7 +119,7 @@ class CaptureConsentActivity : Activity() {
             debug -> CaptureMode.DEBUG
             else -> CaptureMode.NORMAL
         }
-        if (!live && !pool && !gardens && ScreenCaptureService.requestShot(this,mode)) {
+        if (!research && !live && !pool && !gardens && ScreenCaptureService.requestShot(this,mode)) {
             closeConsent()
             return
         }
@@ -125,7 +135,7 @@ class CaptureConsentActivity : Activity() {
     private fun requestProjection() {
         try {
             val manager = requireNotNull(getSystemService(MediaProjectionManager::class.java))
-            val request = if (Build.VERSION.SDK_INT >= 34) {
+            val request = if (Build.VERSION.SDK_INT >= 34 && !intent.getBooleanExtra(EXTRA_RESEARCH,false)) {
                 manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
             } else manager.createScreenCaptureIntent()
             @Suppress("DEPRECATION")
@@ -157,6 +167,7 @@ class CaptureConsentActivity : Activity() {
             try {
                 startForegroundService(service)
                 accepted = true
+                if (intent.getBooleanExtra(EXTRA_RESEARCH,false)) moveTaskToBack(true)
                 ScreenCaptureService.expireUnclaimedConsent(applicationContext,leaseToken)
             } catch(e: Exception) {
                 CaptureStore.setStatus(this,"เปิดการแคปภาพไม่สำเร็จ")
@@ -188,7 +199,7 @@ class ScreenCaptureService : Service() {
         @Volatile private var sessionReady = false
         val active: Boolean get() = sessionReady
         fun requestShot(context: Context, mode: CaptureMode = CaptureMode.NORMAL): Boolean {
-            if (!sessionReady || mode == CaptureMode.HARVEST || mode == CaptureMode.POOL || mode == CaptureMode.GARDENS) return false
+            if (!sessionReady || mode==CaptureMode.RESEARCH || mode == CaptureMode.HARVEST || mode == CaptureMode.POOL || mode == CaptureMode.GARDENS) return false
             if (mode == CaptureMode.TEACH && FloatingOverlayService.liveTeacher() == null) return false
             val token = lease.reserve(mode)
             if (token == null) {
@@ -236,6 +247,7 @@ class ScreenCaptureService : Service() {
     private val writer = Executors.newSingleThreadExecutor()
     private var leaseToken = 0L
     private var captureMode = CaptureMode.NORMAL
+    private var research:ResearchCapture?=null
     private var runner: HarvestRunner? = null
     private var wgOwner:com.wutflow.app.gardens.WgRuntime?=null
     private var wgCaptureEpoch=0L
@@ -438,7 +450,15 @@ class ScreenCaptureService : Service() {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,null,null)
             check(display != null)
             sessionReady = true
-            if(mode==CaptureMode.GARDENS) {
+            if (mode==CaptureMode.RESEARCH) {
+                check(Game.selected(this)==Game.POOL && !ResearchCapture.finalizing)
+                val request=requireNotNull(ResearchCapture.pending)
+                ResearchCapture.pending=null
+                val owner=ResearchCapture(applicationContext,width,height,request,::fail)
+                research=owner
+                owner.start()
+                display?.surface=owner.surface
+            } else if(mode==CaptureMode.GARDENS) {
                 FloatingOverlayService.restoreAfterCapture(this)
                 main.postDelayed(wgFrame,500)
             } else if (mode==CaptureMode.POOL) {
@@ -519,6 +539,7 @@ class ScreenCaptureService : Service() {
         sourceWidth = d.widthPixels
         sourceHeight = d.heightPixels
         val limit = when (captureMode) {
+            CaptureMode.RESEARCH -> 960.0
             CaptureMode.HARVEST -> if(liveRequest?.mode==HarvestMode.SCAN)640.0 else 1024.0
             CaptureMode.POOL, CaptureMode.TEACH, CaptureMode.GARDENS -> 1024.0
             else -> 2560.0
@@ -526,7 +547,12 @@ class ScreenCaptureService : Service() {
         val ratio = min(1.0,limit/max(d.widthPixels,d.heightPixels))
         width = (d.widthPixels*ratio).roundToInt().coerceAtLeast(1)
         height = (d.heightPixels*ratio).roundToInt().coerceAtLeast(1)
-        if (liveRequest?.record == true || captureMode==CaptureMode.POOL && poolObserver?.share==true ||
+        if (captureMode==CaptureMode.RESEARCH && height>width) {
+            val portraitWidth=width
+            width=height
+            height=portraitWidth
+        }
+        if (captureMode==CaptureMode.RESEARCH || liveRequest?.record == true || captureMode==CaptureMode.POOL && poolObserver?.share==true ||
             captureMode==CaptureMode.GARDENS && wgOwner?.record==true) {
             // H.264 encoders on cloud Android commonly require macroblock alignment.
             width = (width / 16).coerceAtLeast(1) * 16
@@ -790,6 +816,7 @@ class ScreenCaptureService : Service() {
         val notification = Notification.Builder(this,CHANNEL)
             .setContentTitle("WutFlow • Screen Capture")
             .setContentText(when (captureMode) {
+                CaptureMode.RESEARCH -> "WP • Physics Research • แตะเพื่อดูสถานะ"
                 CaptureMode.GARDENS -> if(wgOwner?.record==true) "WG • อัดหน้าจอจริง • แตะหยุดเพื่อบันทึก" else "WG • อ่านภาพในเครื่อง • แตะหยุดเพื่อปิด"
                 CaptureMode.POOL -> if (poolObserver?.share==true) "WP • อัดหน้าจอพร้อมกรอบ AI • แตะหยุดเพื่อบันทึก"
                     else "WP • อ่านทั้งจอในเครื่อง • แตะหยุดเพื่อปิด"
@@ -798,6 +825,12 @@ class ScreenCaptureService : Service() {
                     else "กำลังตรวจภาพแปลง • แตะหยุดเพื่อปิด"
                 else -> "พร้อมแคปเมื่อสั่ง • หยุดเพื่อปิดสิทธิ์เซสชัน"
             })
+            .apply {
+                if (captureMode==CaptureMode.RESEARCH) setContentIntent(PendingIntent.getActivity(
+                    this@ScreenCaptureService,2,Intent(this@ScreenCaptureService,ResearchActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            }
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true).addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_menu_close_clear_cancel),"หยุด",stop).build())
             .build()
@@ -839,6 +872,8 @@ class ScreenCaptureService : Service() {
         val d = display; display = null
         val p = projection; projection = null
         runCatching { d?.release() }
+        research?.close(if (endStatus==null || endStatus=="หยุดเซสชันแคปภาพแล้ว") "STOP" else "PROJECTION_ENDED")
+        research=null
         finishMovie()
         runCatching { p?.unregisterCallback(callback) }
         runCatching { p?.stop() }
