@@ -44,7 +44,8 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
         if (fit==false || parts !in 1..12 || fit==true && elapsed !in 1..6000) return false
         val gain=response/command
         val maxResponse=if (parts==1) 90.0 else 180.0
-        if (abs(command) !in 4.0..56.0*parts || abs(response) !in .35..maxResponse ||
+        val maxPart=if(measuredDrillGeometry && lane==31270 && fit==true)72.0 else 56.0
+        if (abs(command) !in 4.0..maxPart*parts || abs(response) !in .35..maxResponse ||
             abs(gain) !in .01..2.0 || retry !in 0..3) return false
         if (rows.length()>=16) {
             val old=rows.getJSONArray(0).getInt(0)
@@ -94,10 +95,35 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
         // A weak prior from the real 1.1.6 clip, only the matching
         // screen geometry and only before any local lane observation.
         if(values.isNotEmpty() || !measuredDrillGeometry || gains.any{it<0}) return null
-        // Priors from actual samples in 1.1.6 drill: 4, 3, and 8
-        // observations respectively. A different local lane does not
+        // Lanes 31180/31090 retain 4/3 real earlier observations; lane
+        // 31270 now uses the recovered 12 long-range sample median.
+        // A different local lane does not
         // invalidate this one, but a reversed device direction does.
-        return when(lane) { 31180 -> .572255; 31090 -> 1.14662; 31270 -> .97414; else -> null }
+        return when(lane) { 31180 -> .572255; 31090 -> 1.14662; 31270 -> .95792; else -> null }
+    }
+
+    /** Recovered real profile: 12 long-range samples on lane 31270
+     * succeeded, median .95792, range .86865..1.03074. The wider arc
+     * requires matching local evidence; a default seed alone cannot enable it.
+     * Rows store gap-band, not the number of held segments. */
+    fun longDrillGain(lane:Int):Double? {
+        if(!measuredDrillGeometry || lane!=31270)return null
+        val values=(0 until rows.length()).mapNotNull{i->
+            val row=rows.getJSONArray(i)
+            row.optDouble(1).takeIf{row.optInt(0)==lane && row.optInt(3,-1)==2 && row.optInt(5)==1 && abs(it) in .01..2.0}
+        }
+        if(values.size<4)return null
+        val sorted=values.sorted()
+        val median=(sorted[(sorted.size-1)/2]+sorted[sorted.size/2])/2
+        if(median !in .75..1.20)return null
+        val close=values.count{abs(it/median-1)<=.18}
+        if(close*4<values.size*3 || values.takeLast(3).any{abs(it/median-1)>.18})return null
+        // An opposite or inconsistent new measurement immediately disables
+        // the long command even if older successful samples remain.
+        val latest=(0 until rows.length()).map{rows.getJSONArray(it)}.lastOrNull{it.optInt(0)==lane} ?: return null
+        val lastGain=latest.optDouble(1)
+        if(latest.optInt(5)!=1 || !lastGain.isFinite() || abs(lastGain/median-1)>.18)return null
+        return median
     }
 
     fun preference(lane:Int)=(lanes[lane]?.size ?: 0).takeIf { it>=2 } ?: 0
