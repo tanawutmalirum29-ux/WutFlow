@@ -7,7 +7,7 @@ internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection
     fun usable(ballDrill:Boolean=false):Boolean {
         val u=d.ui
         return screen.valid && d.table.h>=260 && !d.packed && !d.missingBlockers &&
-            (PoolMouths.read(d.pockets)!=null || ballDrill && editor && d.positionsOnly && pocketSlots(d.pockets)?.size==5) && d.balls.size in 2..16 &&
+            (PoolMouths.read(d.pockets)!=null || ballDrill && editor && d.positionsOnly && (pocketSlots(d.pockets)?.size ?: 0)>=4) && d.balls.size in 2..16 &&
             d.balls.singleOrNull { it.number==0 }?.confidence?.let { it>=.74 }==true &&
             d.balls.all { !it.remembered && it.radius in .014.. .04 &&
                 it.center.x in 0.0..2.0 && it.center.y in 0.0..1.0 } &&
@@ -16,8 +16,8 @@ internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection
             (u.spin ?: V.ZERO).length()<=1
     }
 
-    // A centre-only exercise does not target any pocket. An occluding
-    // guide may hide one rim; require five distinct real rim slots instead.
+    // A centre-only exercise does not target any pocket. Distinct slots
+    // establish the table; fluctuations in fitted rim centres are not motion.
     private fun pocketSlots(holes:List<V>):Map<Int,V>? {
         val slots=holes.associateBy { p -> PoolPhysics.pockets.indexOfFirst {
             abs(it.x-p.x)<.085 && abs(it.y-p.y)<.085
@@ -29,33 +29,43 @@ internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection
         val current=other.d
         val a=d.table
         val b=current.table
+        val centreOnly=ballDrill && editor && other.editor && d.positionsOnly && current.positionsOnly
         if (screen!=other.screen || maxOf(abs(a.l-b.l),abs(a.r-b.r),abs(a.t-b.t),abs(a.b-b.b))>3 ||
-            d.balls.size!=current.balls.size || ((d.ui.spin ?: V.ZERO)-(current.ui.spin ?: V.ZERO)).length()>.05)
+            d.balls.size!=current.balls.size || !centreOnly && ((d.ui.spin ?: V.ZERO)-(current.ui.spin ?: V.ZERO)).length()>.05)
             return false
-        // Five matching measured wells are sufficient ONLY for a rotation
-        // drill with no pocket nomination. Never invent a sixth well.
-        val allowRim=ballDrill && editor && other.editor && d.positionsOnly && current.positionsOnly
         val aSlots=pocketSlots(d.pockets) ?: return false
         val bSlots=pocketSlots(current.pockets) ?: return false
-        val common=aSlots.keys.intersect(bSlots.keys)
-        if (allowRim) {
-            if (aSlots.size !in 5..6 || bSlots.size !in 5..6 || common.size<5) return false
-        } else if (aSlots.size!=6 || bSlots.size!=6 || common.size!=6) return false
-        var shifted=false
-        for (slot in common) {
-            val delta=(requireNotNull(aSlots[slot])-requireNotNull(bSlots[slot])).length()
-            val limit=if (allowRim && !shifted) .025 else .012
-            if (delta>=limit) return false
-            if (delta>=.012) shifted=true
+        if(centreOnly) {
+            // Real replay: cue/guide crossed the lower and upper-right
+            // rims, displacing fitted well centres while all three disks
+            // stayed put. Neither rim centres nor spin determine BALL aim.
+            if(aSlots.size !in 4..6 || bSlots.size !in 4..6)return false
+        } else {
+            if(aSlots.size!=6 || bSlots.size!=6 || aSlots.keys!=bSlots.keys)return false
+            if(aSlots.any { (slot,p)->(p-requireNotNull(bSlots[slot])).length()>=.012 })return false
         }
         val seen=BooleanArray(d.balls.size)
         for (ball in d.balls) {
-            val i=matchingDisk(current,ball) ?: return false
+            val i=matchingDisk(current,ball,turningFrom=d.takeIf{centreOnly},recheckOnly=centreOnly) ?: return false
             val now=current.balls[i]
             if (seen[i] || ball.number!=null && now.number!=null && ball.number!=now.number) return false
             seen[i]=true
         }
         return true
+    }
+
+    /** A failed association is not proof of a new board. In BALL drill
+     * only, require positively seen replacement positions or a new table
+     * geometry, rather than missing/extra contours or pocket-centre jitter. */
+    fun positiveBoardChange(other:AssistFrame):Boolean {
+        val a=d.table;val b=other.d.table
+        if(screen!=other.screen || maxOf(abs(a.l-b.l),abs(a.r-b.r),abs(a.t-b.t),abs(a.b-b.b))>5)return true
+        if(d.balls.size!=other.d.balls.size || d.balls.any{it.remembered} || other.d.balls.any{it.remembered})return false
+        return d.balls.any { old ->
+            other.d.balls.none { fresh ->
+                (old.number==0)==(fresh.number==0) && (fresh.center-old.center).length()<=.75*old.radius
+            }
+        }
     }
 
     fun point(raw:V):V {
@@ -108,6 +118,9 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
     private var lastPart:PracticeSweep?=null
     private var deliveredAt:Long?=null
     private var readableTurnFrame=true
+    private var changedCandidate:AssistFrame?=null
+    private var changeFirst=0L
+    private var changeCount=0
     private var waitLabel="รอภาพแนวเล็ง"
     private var retryRound=false
     private val continuous get()=drill?.continuous==true
@@ -128,6 +141,8 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         hole=null
         pending=null
         readableTurnFrame=true
+        changedCandidate=null
+        changeCount=0
         retryRound=false
         work=null
         error=null
@@ -373,10 +388,33 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
                 readableTurnFrame=false
                 waitLabel="ตรวจตำแหน่งลูกเป้าใหม่"
                 aim.resetLock()
-                if (pending==null && frame.stable) fail("โต๊ะเปลี่ยน เลือกใหม่")
+                if(!ballDrill) {
+                    if(pending==null && frame.stable)fail("โต๊ะเปลี่ยน เลือกใหม่")
+                    return null
+                }
+                // No false board-change from a single contour. Do not emit
+                // commands with uncertain locations while reacquiring.
+                val previous=changedCandidate
+                if(previous==null || frame.at<=previous.at || frame.at-previous.at>500 ||
+                    !previous.sameBoard(frame,true)) {
+                    changeFirst=frame.at
+                    changeCount=1
+                } else changeCount++
+                changedCandidate=frame
+                if(pending==null && frame.stable && changeCount>=3 && frame.at-changeFirst>=250 &&
+                    ref.positiveBoardChange(frame)) fail("ตำแหน่งลูกเปลี่ยนจริง • เลือกใหม่")
                 return null
             }
+            val recovered=changedCandidate!=null
+            changedCandidate=null
+            changeCount=0
             if (frame.at<=last.at) return null
+            if(recovered && ballDrill && frame.at-last.at>800 && now<=until && !retryRound) {
+                live=frame
+                readableTurnFrame=true
+                aim.resetLock()
+                return null
+            }
             // A fresh observation after a gap replaces old coordinates.
             if (frame.at-last.at>800 || now>until || retryRound) {
                 live=frame
@@ -440,7 +478,13 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
             return null
         }
         control=current
-        val target=ball?.let { matchingDisk(d,it) }
+        val target=ball?.let { matchingDisk(d,it,turningFrom=ref.d.takeIf{ballDrill},recheckOnly=ballDrill) }
+        if(target==null && continuous && ballDrill && !selecting) {
+            readableTurnFrame=false
+            waitLabel="รอเห็นลูกเป้าชัด"
+            aim.resetLock()
+            return null
+        }
         val pocket=hole?.let { p -> d.pockets.indices.singleOrNull { (d.pockets[it]-p).length()<.012 } }
         if (target==null || pocket==null && drill?.lesson!=AimLesson.BALL ||
             d.ui.prohibited!=null && aligned && work?.verify!=false) {
