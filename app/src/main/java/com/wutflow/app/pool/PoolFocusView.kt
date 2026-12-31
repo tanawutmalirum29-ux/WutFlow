@@ -53,13 +53,18 @@ internal class FocusMini(context:Context):View(context) {
         val focus=frame.focus ?: return
         getLocationOnScreen(loc)
         if ((loc[1]+height+2)*frame.pixels.h>=frame.detection.table.t*screen.heightPixels) return
-        val unit=minOf(width/2f,height.toFloat())
+        val board=focus.board
+        val showPockets=board!=null && !board.contactOnly && board.lines.any { it.potted } &&
+            frame.guide?.rolls.isNullOrEmpty()
+        val margin=if (showPockets) .23f else 0f
+        val unit=minOf(width/(2+2*margin),height/(1+2*margin))
         fun x(p:V)=((width-unit*2)/2+p.x*unit).toFloat()
         fun y(p:V)=((height-unit)/2+p.y*unit).toFloat()
         pen.color=OverlayPanelViews.LINE
         pen.strokeWidth=unit*.05f
         pen.style=Paint.Style.STROKE
-        canvas.drawRect(1f,1f,width-1f,height-1f,pen)
+        canvas.drawRect(maxOf(1f,(width-2*unit)/2),maxOf(1f,(height-unit)/2),
+            minOf(width-1f,(width+2*unit)/2),minOf(height-1f,(height+unit)/2),pen)
         val width=maxOf(1.5f,unit*.07f)
         fun draw(points:List<V>,color:Int,stop:Boolean=false) {
             if (points.isEmpty()) return
@@ -74,14 +79,31 @@ internal class FocusMini(context:Context):View(context) {
             val number=frame.guide?.numbers?.getOrNull(index) ?: frame.detection.balls.getOrNull(index)?.displayNumber
             return GuideInk.colour(number,fallback)
         }
-        val board=focus.board
         if (board==null) {
             draw(focus.path,measured)
             draw(focus.cueTail,measured)
             focus.route?.let { draw(it.points,colour(focus.target,GuideInk.PREDICTED)) }
-        } else for (line in board.lines) {
-            val fallback=if (line.index==board.target) GuideInk.PREDICTED else predicted
-            draw(line.points,if (line.cue) measured else colour(line.index,fallback),!board.contactOnly)
+        } else {
+            fun lineColour(line:BoardLine):Int {
+                val fallback=if (line.index==board.target) GuideInk.PREDICTED else predicted
+                return if (line.cue) measured else colour(line.index,fallback)
+            }
+            for (line in board.lines)
+                draw(line.points,lineColour(line),!board.contactOnly && !line.potted)
+            if (showPockets) {
+                val marks=GuideInk.highlights(board,frame.detection.pockets,::lineColour)
+                val radius=unit*.09f
+                pen.strokeCap=Paint.Cap.BUTT
+                for ((well,inks) in marks) {
+                    val start=GuideInk.rimStart(well).toFloat()
+                    val sweep=GuideInk.RIM_SWEEP.toFloat()/inks.size
+                    for ((i,ink) in inks.withIndex()) pen.guideStroke(ink,width) {
+                        canvas.drawArc(x(well)-radius,y(well)-radius,x(well)+radius,y(well)+radius,
+                            start+i*sweep,sweep,false,pen)
+                    }
+                }
+                pen.strokeCap=Paint.Cap.ROUND
+            }
         }
         val target=focus.target?.let { frame.detection.balls[it] }
         if (target!=null) {
@@ -99,8 +121,12 @@ internal class FocusMini(context:Context):View(context) {
 @SuppressLint("ViewConstructor")
 internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
     private val table=sample.detection.table
-    private val image=Bitmap.createBitmap(sample.pixels.rgb,table.t*sample.pixels.w+table.l,
-        sample.pixels.w,table.w,table.h,Bitmap.Config.ARGB_8888)
+    // A highlighted well can sit outside the playable cloth. Include the
+    // rim in the photo, keeping all touch coordinates relative to the cloth.
+    private val area=sample.guide?.let { GuideInk.bounds(it) } ?: table
+    private val image=Bitmap.createBitmap(sample.pixels.rgb,area.t*sample.pixels.w+area.l,
+        sample.pixels.w,area.w,area.h,Bitmap.Config.ARGB_8888)
+    private val photo=RectF()
     private val rect=RectF()
     private val pen=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val painter=GuidePainter()
@@ -113,10 +139,12 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
     init { contentDescription="ภาพโต๊ะที่พักไว้ ตรวจตำแหน่ง WP" }
 
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
-        val scale=minOf(w.toFloat()/table.w,h.toFloat()/table.h)
-        val dx=(w-table.w*scale)/2
-        val dy=(h-table.h*scale)/2
-        rect.set(dx,dy,w-dx,h-dy)
+        val scale=minOf(w.toFloat()/area.w,h.toFloat()/area.h)
+        val dx=(w-area.w*scale)/2
+        val dy=(h-area.h*scale)/2
+        photo.set(dx,dy,w-dx,h-dy)
+        rect.set(dx+(table.l-area.l)*scale,dy+(table.t-area.t)*scale,
+            dx+(table.r-area.l)*scale,dy+(table.b-area.t)*scale)
     }
     fun tablePoint(x:Float,y:Float):V? {
         if (!rect.contains(x,y)) return null
@@ -134,7 +162,7 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
 
     override fun onDraw(canvas:Canvas) {
         if (rect.isEmpty) return
-        canvas.drawBitmap(image,null,rect,pen)
+        canvas.drawBitmap(image,null,photo,pen)
         val d=sample.detection
         val focus=sample.focus
         fun x(p:V)=rect.left+(p.x*rect.width()/2).toFloat()
@@ -168,19 +196,19 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
                     pen.pathEffect=DashPathEffect(floatArrayOf(6*u,5*u),0f)
                     stroke(color) { canvas.drawPath(line,pen) }
                     pen.pathEffect=null
-                    ring(focus.path.last(),cue.radius,color)
+                    if (focus.end!="POCKET") ring(focus.path.last(),cue.radius,color)
                     focus.target?.let { d.balls[it] }?.let { ring(it.center,it.radius*1.3,predicted) }
                     val guide=sample.guide
                     if (guide!=null) {
                         canvas.save()
-                        canvas.clipRect(rect)
+                        canvas.clipRect(photo)
                         canvas.translate(rect.left,rect.top)
                         canvas.scale(rect.width()/table.w,rect.height()/table.h)
                         canvas.translate(-table.l.toFloat(),-table.t.toFloat())
                         painter.draw(canvas,guide)
                         canvas.restore()
                     }
-                    focus.touch?.let { cross(it,predicted) }
+                    if (focus.end!="POCKET") focus.touch?.let { cross(it,predicted) }
                     d.ui.contact?.let { cross(it,measured) }
                 }
             }

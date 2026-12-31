@@ -123,7 +123,8 @@ internal class PoolGuideWindow(context:Context):View(context) {
         canvas.translate(-offset[0].toFloat(),-offset[1].toFloat())
         canvas.scale(metrics.widthPixels.toFloat()/d.width,metrics.heightPixels.toFloat()/d.height)
         val t=d.table
-        canvas.clipRect(t.l,t.t,t.r,t.b)
+        val area=GuideInk.bounds(d)
+        canvas.clipRect(area.l,area.t,area.r,area.b)
         // Keep the current disk faces visible even when the frozen line
         // or a measured trail runs straight through a moving ball.
         // Leave the fitted rim and the white highlight clear as well.

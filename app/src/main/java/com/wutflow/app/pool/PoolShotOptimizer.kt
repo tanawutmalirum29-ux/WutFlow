@@ -372,7 +372,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         val focus=planned ?: run {
             val speed=speed(c.percent)
             val trace=PoolPhysics.play(bodies,c.shot(),model.k,holes=d.pockets,previewSpeed=speed,expert=expert)
-            PoolFocus.fromTrace(bodies,trace,c.percent,speed!=null).copy(basis="AUTO").also { planned=it }
+            PoolFocus.fromTrace(bodies,trace,c.percent,speed!=null,d.pockets).copy(basis="AUTO").also { planned=it }
         }
         val board=focus.board ?: return null
         val target=focus.target?.let { map[it] }

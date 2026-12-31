@@ -96,7 +96,7 @@ internal class PoolForecast private constructor(
             val first=path.events.firstOrNull { it.kind==Impact.BALL && (it.id==0 || it.other==0) }
             val hit=first?.let { if (it.id==0) it.other else it.id }?.takeIf { it in ids }
             return PoolForecast(d,effective,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails,previousPocket,hit,
-                PoolFocus.fromTrace(balls,path),selectedSpin.takeIf { d.ui.spin==null })
+                PoolFocus.fromTrace(balls,path,pockets=holes),selectedSpin.takeIf { d.ui.spin==null })
         }
 
         /** Only display comparisons in WP, after the stroke. Distances use

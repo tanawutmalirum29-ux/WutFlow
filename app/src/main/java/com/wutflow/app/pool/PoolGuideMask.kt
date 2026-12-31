@@ -31,6 +31,73 @@ internal object GuideInk {
     fun width(table:Bounds,ink:Int=CUE)=max(2.5,table.h*.009)*(if (ink==OBSERVED) .65 else 1.0)
     fun pixel(table:Bounds,p:V)=V(table.l+p.x*table.w/2,table.t+p.y*table.h)
 
+    // A well sits behind the cushion. Keep the solver endpoint at the
+    // mouth, and centre the larger highlight on the well itself.
+    const val POCKET_RADIUS=.068
+    const val RIM_SWEEP=150.0
+    fun rimStart(well:V):Double {
+        // Point away from the cloth, diagonally for corners. Leave
+        // clearance even for the rounded caps and their contrasting edge.
+        val x=when { well.x<.5 -> -1.0; well.x>1.5 -> 1.0; else -> 0.0 }
+        return V(x,if (well.y<.5) -1.0 else 1.0).degrees()-RIM_SWEEP/2
+    }
+
+    private fun well(line:BoardLine,pockets:List<V>):V? {
+        val end=line.points.last()
+        return line.pocket ?: pockets.singleOrNull { (it-end).length()<.14 }
+    }
+
+    fun lineColour(d:RouteDrawing,line:BoardLine):Int {
+        if (line.cue) return CUE
+        val fallback=if (line.index==d.board?.target) PREDICTED else SECONDARY
+        return if (d.byBall) colour(d.numbers.getOrNull(line.index),fallback) else fallback
+    }
+
+    fun highlights(plan:BoardPlan?,pockets:List<V>,ink:(BoardLine)->Int):Map<V,List<Int>> {
+        if (plan==null || plan.contactOnly || plan.lines.none { it.potted }) return emptyMap()
+        // Split a shared pocket into stable colour arcs even if the next
+        // detection changes ball order. Repeated colours need only one arc.
+        val marks=linkedMapOf<V,MutableSet<Int>>()
+        for (line in plan.lines) if (line.potted) {
+            val center=well(line,pockets) ?: continue
+            marks.getOrPut(center) { mutableSetOf() }.add(ink(line))
+        }
+        return marks.mapValues { it.value.sorted() }
+    }
+
+    fun bounds(d:RouteDrawing):Bounds {
+        val t=d.table
+        val plan=d.board ?: return t
+        if (plan.contactOnly || d.rolls.isNotEmpty()) return t
+        val pad=t.h*POCKET_RADIUS+width(t)*OUTLINE_SCALE/2+1
+        var area=t
+        for (line in plan.lines) if (line.potted) {
+            val p=pixel(t,well(line,d.pockets) ?: continue)
+            area=Bounds(minOf(area.l,floor(p.x-pad).toInt()).coerceAtLeast(0),
+                minOf(area.t,floor(p.y-pad).toInt()).coerceAtLeast(0),
+                maxOf(area.r,ceil(p.x+pad).toInt()).coerceAtMost(d.width),
+                maxOf(area.b,ceil(p.y+pad).toInt()).coerceAtMost(d.height))
+        }
+        return area
+    }
+
+    inline fun pocketArcs(d:RouteDrawing,draw:(V,V,Int)->Unit) {
+        if (d.rolls.isNotEmpty()) return
+        val marks=highlights(d.board,d.pockets) { lineColour(d,it) }
+        val radius=POCKET_RADIUS*d.table.h
+        for ((well,colours) in marks) {
+            val center=pixel(d.table,well)
+            val start=rimStart(well)
+            val steps=30
+            var a=center+V.direction(start)*radius
+            for (i in 0 until steps) {
+                val b=center+V.direction(start+RIM_SWEEP*(i+1)/steps)*radius
+                draw(a,b,colours[i*colours.size/steps])
+                a=b
+            }
+        }
+    }
+
     inline fun segments(d:RouteDrawing,draw:(V,V,Int)->Unit) {
         val t=d.table
         val plan=d.board
@@ -56,9 +123,7 @@ internal object GuideInk {
             if(d.route.points!=d.aim)polyline(d.route.points,t,if (d.byBall) colour(d.primaryNumber,PREDICTED) else PREDICTED,draw)
             polyline(d.cueTail,t,CUE,draw)
         } else for (line in plan.lines) {
-            val number=if (d.byBall) d.numbers.getOrNull(line.index) else null
-            val fallback=if (line.index==plan.target) PREDICTED else SECONDARY
-            val color=if (line.cue) CUE else colour(number,fallback)
+            val color=lineColour(d,line)
             val ghost=d.guideCentre
             val points=if(line.cue && ghost!=null) {
                 val nearest=line.points.indices.minByOrNull{(line.points[it]-ghost).length()}
@@ -70,24 +135,13 @@ internal object GuideInk {
                 else line.points
             } else line.points
             polyline(points,t,color,draw)
+            if (plan.contactOnly || line.potted) continue
             val end=pixel(t,line.points.last())
             val r=t.h*line.radius
-            if (plan.contactOnly) continue
-            if (line.potted) {
-                // Mark the measured well rather than stopping the cross
-                // a ball radius inside the rail. Keep trace positions intact.
-                val at=line.points.last()
-                val well=d.pockets.singleOrNull { (it-at).length()<.14 }?.let { pixel(t,it) } ?: end
-                if (well!=end) draw(end,well,color)
-                val diagonal=V(r*.65,r*.65)
-                draw(well-diagonal,well+diagonal,color)
-                draw(well-diagonal.normal(),well+diagonal.normal(),color)
-            } else {
-                for (i in 1 until ring.size) draw(end+ring[i-1]*r,end+ring[i]*r,color)
-            }
+            for (i in 1 until ring.size) draw(end+ring[i-1]*r,end+ring[i]*r,color)
         }
         // A small diamond marks a contact, distinct from a full-sized
-        // destination circle or the cross marking a pocket.
+        // destination circle or an outer pocket arc.
         if (plan!=null && d.rolls.isEmpty()) for (event in plan.contacts) {
             val p=pixel(t,event.surface)
             val r=max(3.5,t.h*.014)
@@ -100,6 +154,7 @@ internal object GuideInk {
         }
         polyline(d.measured,t,OBSERVED,draw)
         for (path in d.others) polyline(path,t,OBSERVED,draw)
+        pocketArcs(d,draw)
     }
     val ring=(0..20).map { V.direction(it*18.0) }
     inline fun polyline(points:List<V>,table:Bounds,color:Int,draw:(V,V,Int)->Unit) {
@@ -127,6 +182,7 @@ internal class GuideMask {
         for (d in previous) {
             if (d.width!=image.w || d.height!=image.h) continue
             val t=d.table
+            val area=GuideInk.bounds(d)
             GuideInk.segments(d) { a,b,color ->
                 val core=GuideInk.width(t,color)*.5
                 val half=ceil(core*GuideInk.OUTLINE_SCALE+.5).toInt()
@@ -157,7 +213,7 @@ internal class GuideMask {
                     for (j in -half..half) {
                         val u=x+(j*n.x).roundToInt()
                         val w=y+(j*n.y).roundToInt()
-                        if (u !in t.l until t.r || w !in t.t until t.b) continue
+                        if (u !in area.l until area.r || w !in area.t until area.b) continue
                         if (u !in 0 until image.w || w !in 0 until image.h) continue
                         val k=w*image.w+u
                         val input=image.rgb[k]
