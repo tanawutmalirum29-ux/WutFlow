@@ -45,7 +45,7 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
     fun startProblem()=poolAutoStartProblem(PoolPowerAccess.connected,
         context.resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE)
 
-    fun launch(access:()->Unit,start:(LabSettings)->Unit):View {
+    fun launch(access:()->Unit,start:(LabSettings)->Unit,manual:()->Unit,enabled:Boolean):View {
         val config=settings()
         val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
         val gap=(4*context.resources.displayMetrics.density).toInt()
@@ -104,27 +104,35 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
         row(modes)
         // Only the current launch may opt into the untimed editor.
         val untimed=CheckBox(context).apply {
-            text="ออโต้สนามฝึก • เก็บทุกสี ดำสุดท้าย"
+            text="เก็บครบทุกสี • ดำท้าย"
+            textSize=14f
             setTextColor(Color.WHITE)
             isChecked=false
         }
         row(untimed)
-        row(ui.recordingCheckbox(prefs) {})
 
         val hint=ui.note("",true)
         val permission=ui.button("เปิดสิทธิ์ W",OverlayPanelViews.ACCENT,access)
-        val confirm=ui.button("เริ่มเล่นอัตโนมัติ",OverlayPanelViews.ACCENT) {
+        val confirm=ui.button("▶ อัตโนมัติ",OverlayPanelViews.ACCENT) {
             // The start button is the only consent for this run.
             val chosen=config.copy(cap=slider.progress,fixed=fixed)
             spin=false
             start(if (untimed.isChecked) chosen.forPracticeTable() else chosen)
         }
         untimed.setOnCheckedChangeListener { _,checked ->
-            confirm.text=if (checked) "เริ่มออโต้สนามฝึก" else "เริ่มเล่นอัตโนมัติ"
+            confirm.text=if (checked) "▶ ออโต้สนามฝึก" else "▶ อัตโนมัติ"
         }
-        row(hint)
-        row(permission)
-        row(confirm)
+        // Start buttons sit on top so no scrolling is needed to begin.
+        val starts=LinearLayout(context).apply {
+            addView(permission,LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=gap })
+            addView(confirm,LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=gap })
+            addView(ui.button("เล็งเอง",OverlayPanelViews.PRIMARY,manual).apply { isEnabled=enabled },
+                LinearLayout.LayoutParams(0,-2,1f))
+        }
+        // Keep the standard optional recording control before both Start actions.
+        body.addView(ui.recordingCheckbox(prefs) {},0,LinearLayout.LayoutParams(-1,-2))
+        body.addView(hint,1,LinearLayout.LayoutParams(-1,-2))
+        body.addView(starts,2,LinearLayout.LayoutParams(-1,-2).apply { topMargin=gap })
         val summary=if (config.group==LabGroup.OPEN && config.mode==LabMode.PLAY && !config.spin && config.limit==10) ""
             else config.mode.title+" • "+config.group.title+" • "+config.limit+" ช็อต"+
                 (if (config.spin) " • ปรับสปิน" else "")+"\n"
@@ -133,14 +141,16 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
         val check=object:Runnable {
             override fun run() {
                 val problem=startProblem()
-                val details=if (untimed.isChecked) "ใช้รุ่นฝึกที่ผ่านเกณฑ์ล่าสุดถ้ามี • เปิดให้เห็นปุ่มสามเหลี่ยม 15 ลูกเมื่อหมดโต๊ะ\n" else summary
-                val text=problem ?: details+"กดเริ่มเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรีที่อนุญาตให้เล่นอัตโนมัติ"
+                val details=if (untimed.isChecked) "ดำเก็บท้าย • เปิดปุ่มสามเหลี่ยมให้เห็น\n" else summary
+                val text=(if (problem!=null) problem+"\n" else details)+
+                    "เริ่ม = ยืนยันว่าเป็นสนามฝึกเดี่ยวฟรีที่อนุญาต"
                 if (hint.text!=text) hint.text=text
                 permission.visibility=if (PoolPowerAccess.connected) View.GONE else View.VISIBLE
                 confirm.visibility=if (PoolPowerAccess.connected) View.VISIBLE else View.GONE
-                if (confirm.isEnabled!=(problem==null)) {
-                    confirm.isEnabled=problem==null
-                    ui.recolor(confirm,if (problem==null) OverlayPanelViews.ACCENT else OverlayPanelViews.SURFACE)
+                val ready=enabled && problem==null
+                if (confirm.isEnabled!=ready) {
+                    confirm.isEnabled=ready
+                    ui.recolor(confirm,if (ready) OverlayPanelViews.ACCENT else OverlayPanelViews.SURFACE)
                 }
                 if (body.isAttachedToWindow) body.postDelayed(this,1000)
             }

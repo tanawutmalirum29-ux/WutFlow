@@ -190,7 +190,7 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                 if (options.role !in roles) options=options.copy(role=StudyRole.TRAIN)
                 if (roles.size>1) button("ชุดข้อมูล • ${options.role}") {
                     options=options.copy(role=roles[(roles.indexOf(options.role)+1)%roles.size]);redraw()
-                } else note("TRAIN • ฝึกต่อจากผู้ชนะในเครื่อง เปลี่ยนรุ่นเฉพาะสนามฝึก")
+                } else note("TRAIN • ต่อจากรุ่นที่ชนะ")
                 if (options.role!=StudyRole.TRAIN) options=options.copy(drill=StudyDrill.GAME,manualSolo=false,lockedPower=null)
                 else button("รูปแบบฝึก • ${options.drill.title}",options.drill!=StudyDrill.GAME) {
                     val modes=StudyDrill.entries
@@ -205,9 +205,9 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                     },if (options.manualSolo) "✓ กด W ยิงเอง" else "กด W ยิงเอง",{
                         options=options.copy(manualSolo=true,lockedPower=options.lockedPower ?: 10);redraw()
                     })
-                    if (options.manualSolo) note("คุณวางขาว หมุนไม้ และแตะ W สีเขียวครั้งละช็อต • AI ทายก่อนยิงและบันทึกผล • สปินกลาง",true)
-                    else if (options.lockedPower==null) note("เริ่ม 10% • AI ไล่แรงและทวนระยะที่พลาด • ลูกขาวเดียว สปินกลาง",true)
-                    else note("AI ยิงตามแรงที่ล็อกตั้งแต่ช็อตแรก • ลูกขาวเดียว สปินกลาง",true)
+                    if (options.manualSolo) note("วางขาว → หมุนไม้ → แตะ W เขียว • สปินกลาง",true)
+                    else if (options.lockedPower==null) note("เริ่ม 10% • ลูกขาวลูกเดียว • สปินกลาง",true)
+                    else note("ใช้แรงที่ล็อก • ลูกขาวลูกเดียว • สปินกลาง",true)
                 }
                 if (options.role==StudyRole.TRAIN && !options.manualSolo) {
                     row(if (options.lockedPower==null) "✓ แรงไม่เกิน" else "แรงไม่เกิน",{
@@ -253,10 +253,10 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                 },"โควตา ${options.quotaMb} MB",{
                     options=options.copy(quotaMb=if (options.quotaMb==2048) 256 else options.quotaMb*2);redraw()
                 })
-                if (options.drill==StudyDrill.GAME) note("เล่นตามโต๊ะจริง • เปิดให้เห็นปุ่มสามเหลี่ยม 15 ลูกตอนหมดโต๊ะ")
-                else if (options.manualSolo) note("วางขาวลูกเดียว • ไม่มีการจัดโต๊ะหรือยิงอัตโนมัติ • บันทึกทุกช็อตในเครื่องแม้ปิดอัดคลิป")
-                else if (options.drill==StudyDrill.SOLO) note("ตั้งมุมเอง • เปิดแถบจัดโต๊ะไว้เพื่อให้ AI ย้ายขาวเมื่อวิถีเสี่ยงหรือยิงคู่")
-                else note("บอทจัดลูกและตรวจจุดวางเองทุกช็อต • เปิดเครื่องมือจัดลูกค้างไว้ • โต๊ะเดิมอาจถูกล้าง • ใช้เฉพาะ TRAIN",true)
+                if (options.drill==StudyDrill.GAME) note("เปิดปุ่มสามเหลี่ยมให้เห็น")
+                else if (options.manualSolo) note("ไม่มีจัดโต๊ะหรือยิงเอง • บันทึกทุกช็อตแม้ไม่อัดคลิป")
+                else if (options.drill==StudyDrill.SOLO) note("ตั้งมุมเอง • เปิดแถบจัดโต๊ะไว้")
+                else note("บอทจัดลูกเอง โต๊ะเดิมอาจถูกล้าง • เปิดเครื่องมือจัดลูกไว้",true)
                 note("แตะแถบ WP เพื่อพัก • ใช้ ■ หยุดทันที")
                 add(ui.recordingCheckbox(prefs) {})
                 val consent=CheckBox(context).apply {
@@ -270,7 +270,7 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                 }
                 if (options.role==StudyRole.TRAIN && !options.manualSolo || s.pending!=null && !s.pendingManual) add(editConsent)
                 if (options.drill==StudyDrill.GAME && options.role==StudyRole.TRAIN)
-                    note("อนุญาตจัดลูกเพื่อสลับรุ่นยิงโจทย์ซ้ำเมื่อทำนายผ่าน • ถ้าไม่ติ๊กจะเล่นต่อโดยไม่จัดโจทย์")
+                    note("ติ๊ก = ให้บอทจัดลูกซ้ำเพื่อเทียบรุ่น")
                 fun confirmed(id:String?) {
                     val mode=if (id==null) options.drill else s.pendingDrill
                     val manual=if (id==null) options.manualSolo else s.pendingManual
@@ -328,7 +328,6 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                                 "\nCPU ${cpu ?: "–"} µs • น้ำหนัก ${fit.getInt("weight_bytes")} B • Δ ฮีป ${fit.getLong("heap_delta_bytes")} B")
                         }
                     }
-                    note("Δ ฮีปวัดทั้งโปรเซสก่อนและหลังฝึก อาจติดลบเมื่อระบบคืนหน่วยความจำ")
                 }
                 s.telemetry?.let { t ->
                     note("รอบล่าสุด • ${t.optLong("frames")} เฟรม • ภาพขาด ${t.optLong("gaps")} ช่วง\n"+
@@ -382,13 +381,13 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                 }
             }
             Tab.MODELS -> {
-                note("ชุดตรวจแยกจาก TRAIN อัตโนมัติ • ต้นทาง ${original.version} • ปรับเฉพาะความเร็วเริ่มต้น")
+                note("ต้นทาง ${original.version}")
                 button("ฝึกเป็นชุดจาก Original",true) { train(null) }
                 button("ย้อนรุ่นที่ใช้ในห้องฝึก") { work({ repo.shelf.rollback() }) { load("คืนค่าตัวเลือกรุ่นแล้ว") } }
                 button("สำรอง • คืนสำเนา • คิวส่วนตัว") {
                     context.startActivity(Intent(context,StudyTransferActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
-                if (cards.isEmpty()) note("ยังไม่มีรุ่นทดลอง • เก็บ TRAIN 12 ช็อตที่วัดความเร็วได้ จากอย่างน้อย 3 กลุ่ม")
+                if (cards.isEmpty()) note("ยังไม่มีรุ่น • ต้องมี TRAIN 12 ช็อต 3 กลุ่ม")
                 val order=listOf("ล่าสุด","เวลาฝึก","จำนวนช็อต")
                 if (cards.size>1) button("เรียงตาม ${order[sort]}") { sort=(sort+1)%order.size;redraw() }
                 val sorted=when (sort) {
@@ -412,7 +411,7 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                         note("ทดลองโมเดลเส้นโค้ง • ชุดพัฒนา TRAIN เท่านั้น\n"+
                             "ถึงค่าเฉลี่ยคลาด ≤ 0.05 H/s • เส้นตรง ${comparison.opt("linear_n") ?: "ยังไม่ถึง"} / โค้ง ${comparison.opt("curve_n") ?: "ยังไม่ถึง"} ช็อต\n"+
                             "คลาด ${step.opt("linear")} / ${step.opt("curve")} H/s • เวลาเพิ่ม ${step.opt("extra_fit_us")} µs")
-                    } else note("เทียบความเร็วในการเรียน • ต้องมี TRAIN อย่างน้อย 4 กลุ่มและแรงหลายระดับ")
+                    } else note("ต้องมี TRAIN 4 กลุ่ม หลายระดับแรง")
                     val pairs=card.validation?.optJSONArray("cases")?.objects()?.filter {
                         it.has("candidate_error_h") && it.has("curve_error_h")
                     }.orEmpty()
@@ -428,7 +427,7 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                                 "\nคุณภาพการเลือกช็อตยังประเมินไม่ได้")
                         }
                         else if (role==StudyRole.VALIDATION || card.validation?.optString("status")=="PASS") {
-                            note("รอ $role • เลือกรุ่นและชุดก่อนเริ่ม เก็บอย่างน้อย 12 ช็อต 3 กลุ่ม การเปิดผลจะล็อกชุด")
+                            note("รอ $role • ต้องมี 12 ช็อต 3 กลุ่ม • เปิดผลแล้วชุดจะล็อก")
                             button("ตรวจ $role ที่เก็บไว้") {
                                 work({ repo.shelf.judge(id,role) }) { result -> load(verdict(result)) }
                             }
