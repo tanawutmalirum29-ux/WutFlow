@@ -129,7 +129,7 @@ internal class FocusMini(context:Context):View(context) {
             val end=line.points.last()
             if (!board.contactOnly && !line.potted) canvas.drawCircle(x(end),y(end),unit*.046f,pen)
         }
-        if (showPockets && board!=null) {
+        if (showPockets) {
             val marks=GuideInk.highlights(board,frame.detection.pockets) { line ->
                 val fallback=if (line.index==board.target) GuideInk.PREDICTED else predicted
                 val number=frame.guide?.numbers?.getOrNull(line.index) ?: frame.detection.balls.getOrNull(line.index)?.displayNumber
