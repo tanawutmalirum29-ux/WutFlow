@@ -85,7 +85,10 @@ class PoolPowerAccess : AccessibilityService() {
             moveTo(a.x.toFloat(),a.y.toFloat())
             if (a!=b) lineTo(b.x.toFloat(),b.y.toFloat())
         }
-        val stroke=GestureDescription.StrokeDescription(path,0,if (a==b) 65L else 160L)
+        // Keep the full duration for long swipes. Short corrections
+        // need less travel time, but still wait for fresh optical feedback.
+        val duration=if (a==b) 65L else (90+190*(a-b).length()/s.sh).toLong().coerceAtMost(160L)
+        val stroke=GestureDescription.StrokeDescription(path,0,duration)
         val gesture=GestureDescription.Builder().addStroke(stroke).build()
         inFlight={ lab.stop("คำสั่งถูกยกเลิก",LabStop.CONTROL) }
         val sent=runCatching { dispatchGesture(gesture,object:GestureResultCallback() {

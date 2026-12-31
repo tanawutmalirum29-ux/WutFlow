@@ -416,6 +416,9 @@ class PoolAutoPlayTest {
         repeat(4) { assertNull(arm(100L+it*80,mark)) }
         repeat(3) { assertNull(arm(500L+it*80,d)) }
         val plan=requireNotNull(arm(740L,d))
+        val close=d.copy(ui=d.ui.copy(aimOnly=true))
+        assertNull(arm(780L,close))
+        assertFalse(PoolAutoStroke.valid(plan.copy(frame=close),screen,50,270.0,740L,settings))
         assertNull(arm(820L,mark))
         assertFalse(PoolAutoStroke.valid(plan.copy(frame=mark),screen,50,270.0,740L,settings))
         repeat(3) { assertNull(arm(900L+it*80,d)) }
@@ -510,6 +513,50 @@ class PoolAutoPlayTest {
         assertEquals(AimStep.Locked,aim.read(frame,route))
         assertFalse(PoolAutoAim.resolved(.08,390))
         assertNull(PoolAutoStroke.selector(pixels,V.ZERO))
+    }
+
+    @Test fun longRotationOnASlowTableTapersAndVerifiesTheFinalLine() {
+        val aim=PoolAutoAim()
+        var angle=137.22 // 132.78 degrees to go
+        var longest=0.0
+        var last=0.0
+        repeat(80) {
+            val d=frame.copy(ui=frame.ui.copy(aimAngle=angle,cueAngle=angle))
+            when (val step=aim.read(d,route)) {
+                is AimStep.Turn -> {
+                    val command=requireNotNull(aim.command)
+                    assertTrue((step.path.to-step.path.from).length() in .5..screen.sh*.4)
+                    last=kotlin.math.abs(command)
+                    longest=maxOf(longest,last)
+                    angle+=command*.16
+                }
+                AimStep.Locked -> {
+                    assertTrue(aim.moves in 2..19)
+                    assertTrue(longest>42 && last<10)
+                    assertEquals(270.0,angle,PoolAutoAim.TOLERANCE)
+                    return
+                }
+                AimStep.Abort -> fail("gave up at $angle after ${aim.moves} turns")
+                AimStep.Wait -> Unit
+            }
+        }
+        fail("no lock")
+    }
+
+    @Test fun manualPlacementCancelsQueuedRotationBeforeStartingOver() {
+        val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=250.0,cueAngle=250.0))
+        val queued=requireNotNull((1..60).firstNotNullOfOrNull { step(d) })
+        assertTrue(queued is LabAction.Rotate)
+        assertNull(step(d.copy(ui=d.ui.copy(placing=true)),moving=true))
+        assertFalse(lab.claim(queued,time))
+        assertTrue(lab.running)
+        val reset=frame.copy(positionsOnly=true,balls=listOf(
+            frame.balls.first().copy(center=V(1.0,.74)),frame.balls.last()))
+        repeat(3) { assertNull(step(reset)) }
+        assertEquals("WAIT",lab.stageName)
+        assertNull(step(reset))
+        assertEquals("SEARCH",lab.stageName)
+        assertTrue((1..60).firstNotNullOfOrNull { step(reset) } is LabAction.Shoot)
     }
 
     @Test fun slowAimLearnsTheResponseAndStillRequiresOpticalLock() {

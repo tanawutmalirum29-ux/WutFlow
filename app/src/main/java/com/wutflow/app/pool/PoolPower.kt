@@ -88,7 +88,7 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
         val cue=d?.balls?.singleOrNull { it.number==0 && it.confidence>=.74 }
         val sx=w.toDouble()/sw
         val sy=h.toDouble()/sh
-        if (d==null || d.ui.placing || d.ui.prohibited!=null || gauge?.idle!=true || gauge.rest!=d.ui.meter || angle==null ||
+        if (d==null || d.ui.placing || d.ui.aimOnly || d.ui.prohibited!=null || gauge?.idle!=true || gauge.rest!=d.ui.meter || angle==null ||
             angle !in 0.0..360.0 || cue==null || d.pockets.size<4 || (d.ui.pull ?: 1.0)>.015 ||
             sw<=sh || sh<1 || w<=h || h<1 || abs(sx/sy-1)>.05) {
             reset()
@@ -119,7 +119,7 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
      * export a guessed heading or a default cadence as a measurement. */
     fun manual(d:Detection?,gauge:GaugeSample?,now:Long,w:Int,h:Int,sw:Int,sh:Int,
                history:PowerHistory):PowerPlan? {
-        if (cap!=null || d==null || d.ui.prohibited!=null || gauge?.confirmsRest(d.ui)!=true ||
+        if (cap!=null || d==null || d.ui.aimOnly || d.ui.prohibited!=null || gauge?.confirmsRest(d.ui)!=true ||
             sw<=sh || sh<1 || w<=h || h<1 || abs(w.toDouble()*sh/(sw.toDouble()*h)-1)>.05) return null
         return plan(d,gauge,null,periods.sorted().let { it.getOrNull(it.size/2) } ?: 100,
             now,w,h,sw,sh,history)
@@ -315,6 +315,7 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
                 d.balls.count { it.number==0 && it.confidence>=.74 }!=1 -> "รอลูกขาว"
                 d.ui.prohibited!=null -> "วงแดงห้ามแทง • เล็งลูกอื่น"
                 bar!=null -> bar
+                d.ui.aimOnly -> "วงเล็งชิดลูกขาว • ปรับแนวไม้"
                 d.ui.aimAngle==null && d.ui.cueAngle==null -> "รอแนวเล็ง"
                 else -> "เล็งให้นิ่ง"
             }

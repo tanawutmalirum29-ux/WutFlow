@@ -16,11 +16,30 @@ internal object PoolUncertainty {
         it.kind==Impact.POCKET && it.id==route.ball && it.other==route.pocket
     }
 
+    // A nominated bank must actually be a first hit, a single
+    // object-ball rebound and a pot at that opening. A cue kick, a
+    // carom or a lucky pot in a different well cannot substitute.
+    fun bankPot(trace:Trace,route:LabRoute):Boolean {
+        val first=trace.events.firstOrNull() ?: return false
+        if (first.kind!=Impact.BALL || !(first.id==0 && first.other==route.ball ||
+                first.id==route.ball && first.other==0)) return false
+        var rails=0
+        for (i in 1 until trace.events.size) {
+            val e=trace.events[i]
+            when (e.kind) {
+                Impact.BALL -> if (e.id==route.ball || e.other==route.ball) return false
+                Impact.CUSHION -> if (e.id==route.ball) rails++
+                Impact.POCKET -> if (e.id==route.ball) return rails==1 && e.other==route.pocket
+            }
+        }
+        return false
+    }
+
     fun next(trace:Trace,holes:List<V>,group:LabGroup,obstacles:Set<Int>?=null):Double {
         val end=trace.end.filterNot { it.id in trace.potted }
         val cue=end.single { it.id==0 }
         val danger=holes.minOf { (it-cue.p).length() }
-        val best=PoolShotPlanner.routes(end,holes,group,obstacles).firstOrNull()
+        val best=PoolShotPlanner.routes(end,holes,group,obstacles,includeBanks=false).firstOrNull()
         val ease=if (best==null) 0.0 else 1.0/(1+best.difficulty)
         return ease*20-12*(1-danger/.18).coerceIn(0.0,1.0)
     }

@@ -4,7 +4,8 @@ package com.wutflow.app.pool
  * may associate two observations, never create pixels or supply a number. */
 internal class PoolTracks {
     private data class Track(val key:Int,val reading:Reading,val at:Long,val velocity:V,
-                             val anchor:V=reading.center)
+                             val anchor:V=reading.center,
+                             val paintedAt:Long=at,val hidden:Boolean=false)
     private var tracks=emptyList<Track>()
     private var next=0
     var keys=emptyList<Int>()
@@ -22,7 +23,8 @@ internal class PoolTracks {
     }
 
     fun update(frame:Detection,ms:Long,moving:Boolean=false):Detection {
-        val old=tracks.filter { ms-it.at in 1..350 }
+        val aiming=!moving && !frame.ui.placing && frame.ui.meter!=null && frame.positionsOnly
+        val old=tracks.filter { ms-it.at in 1..350 && (!it.hidden || aiming) }
         // Use the same identity threshold as the trajectory recorder.
         // A weak outline remains visible but cannot label a track or the UI.
         val input=frame.balls.map { b ->
@@ -42,6 +44,7 @@ internal class PoolTracks {
                 val isCue=b.number==0
                 val radiusError=kotlin.math.abs(track.reading.radius-b.radius)
                 when {
+                    track.hidden && distance>noise*2 -> Double.POSITIVE_INFINITY
                     distance>10*dt+noise || wasCue!=isCue -> Double.POSITIVE_INFINITY
                     isCue -> minOf(distance,residual)
                     radiusError>maxOf(noise,track.reading.radius*.45) -> Double.POSITIVE_INFINITY
@@ -96,13 +99,33 @@ internal class PoolTracks {
                 val conflict=distance<=noise*2 && b.number!=null && prior.reading.number!=null &&
                     b.number!=prior.reading.number
                 if (conflict && (b.number==0 || prior.reading.number==0)) incomplete=true
-                Track(prior.key,if (conflict) b.copy(number=null,confidence=.35) else b,ms,
+                if (prior.hidden) incomplete=true
+                // A white patch or guide can briefly obscure the colour. The
+                // original timestamp is never refreshed by a borrowed tint.
+                val reuse=b.tint==null && b.number==null && !b.darkDisk && !conflict &&
+                    prior.reading.tint!=null && ms-prior.paintedAt in 1..350 &&
+                    !frame.ui.placing && (moving || distance<=noise*2)
+                val measured=when {
+                    conflict -> b.copy(number=null,confidence=.35,tint=null)
+                    reuse -> b.copy(tint=prior.reading.tint)
+                    else -> b
+                }
+                Track(prior.key,measured,ms,
                     if (distance>noise) shift*(1000.0/(ms-prior.at)) else V.ZERO,
-                    if (advanced || !accumulate) b.center else prior.anchor)
+                    if (advanced || !accumulate) b.center else prior.anchor,
+                    if (reuse) prior.paintedAt else ms)
             }
         }
         keys=current.map { it.key }
-        tracks=current
+        // A stationary outline can disappear behind a guide. Hold only a
+        // private association, never add a missing disk to the observations
+        // or confirm a new shot until the gap has been resolved.
+        val hidden=if (aiming && !moved && !incomplete && current.size<old.size) old.filter { prior ->
+            prior.key !in keys && prior.velocity==V.ZERO &&
+                input.none { (it.center-prior.reading.center).length()<prior.reading.radius }
+        }.map { it.copy(hidden=true) } else emptyList()
+        if (hidden.isNotEmpty()) incomplete=true
+        tracks=if (hidden.isEmpty()) current else current+hidden
         return frame.copy(balls=current.map { it.reading })
     }
 }

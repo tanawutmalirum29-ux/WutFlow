@@ -83,26 +83,44 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         if (base<0) return null
         return matchingDisk(frame,d.balls[base])?.takeIf { frame.balls.size==2 || !frame.balls[it].darkDisk }
     }
-    fun safe(trace:Trace,c:LabChoice)=c.route.ball !in denied && PoolUncertainty.safe(trace,c.route,settings.group,obstacles)
+    private fun legal(trace:Trace,c:LabChoice)=c.route.ball !in denied &&
+        PoolUncertainty.safe(trace,c.route,settings.group,obstacles)
+
+    fun safe(trace:Trace,c:LabChoice)=legal(trace,c) &&
+        (!play || !c.route.bank || PoolUncertainty.bankPot(trace,c.route))
 
     private val exploring=memory.explore(settings)
     private val candidates=ArrayDeque<LabChoice>()
-    private val ranked=mutableListOf<LabChoice>()
-    private val finalists=ArrayDeque<LabChoice>()
+    private data class Evaluated(val choice:LabChoice,val trace:Trace)
+    private val ranked=mutableListOf<Evaluated>()
+    private val finalists=ArrayDeque<Evaluated>()
+    private var banks=emptyList<LabRoute>()
+    private val speeds=mutableMapOf<Int,Double?>()
     private var refining=false
     private val play=settings.mode==LabMode.PLAY && d.positionsOnly
     private var contactOnly=false
+    private var directPot=false
     var winner:LabChoice?=null
         private set
     var done=false
         private set
 
-    fun speed(pct:Int)=memory.curve.at(pct.toDouble())?.speed ?: history.previewSpeed(pct,model.k.speed)
+    fun speed(pct:Int):Double? {
+        if (pct !in speeds) speeds[pct]=memory.curve.at(pct.toDouble())?.speed ?: history.previewSpeed(pct,model.k.speed)
+        return speeds[pct]
+    }
 
     init {
         require(!d.packed && bodies.size in 2..16 && bodies.count { it.id==0 }==1)
-        val routes=PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles)
-            .filter { (!play || !it.bank) && allowed(it) }
+        val ratio=when {
+            !play -> 1.0
+            PoolMouths.read(d.pockets)?.recessed==true -> PoolPhysics.RAIL_TANGENT/PoolPhysics.RAIL_NORMAL
+            else -> 1.0/model.k.cushion
+        }
+        val available=PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles,bankRatio=ratio)
+            .filter(::allowed)
+        val routes=if (play) available.filterNot { it.bank } else available
+        if (play) banks=available.filter { it.bank }.take(8)
         // Cover distinct targets before taking alternate routes.
         val shortlist=(routes.distinctBy { it.ball }+routes.take(4)+routes.filter { it.bank }.take(2)).distinct()
         enqueue(shortlist)
@@ -119,7 +137,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
                 val desired=(.55+.42*r.distance+.2*r.cut).coerceAtMost(2.5)
                 val mid=(memory.curve.at(desired,true)?.percent?.roundToInt()
                     ?: (100*desired/model.k.speed).roundToInt()).coerceAtLeast(15).coerceAtMost(settings.cap)
-                if (contactOnly) listOf(mid,(mid+settings.cap)/2,settings.cap).distinct()
+                if (contactOnly || play && r.bank) listOf(mid,(mid+settings.cap)/2,settings.cap).distinct()
                 else listOf((mid*.7).roundToInt(),mid,settings.cap).distinct()
             }
             for (power in levels) for (s in spins) {
@@ -139,28 +157,43 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         if (!safe(trace,c)) return
         val made=PoolUncertainty.pot(trace,c.route)
         val novelty=memory.uncertainty(c.key)
+        val turn=if (play) abs(PoolAutoAim.error(c.route.angle,d.ui.aimAngle ?: c.route.angle)) else 0.0
         val score=(if (made) (if (exploring) 18.0 else 70.0) else 0.0)+
-            PoolUncertainty.next(trace,d.pockets,settings.group,obstacles)-c.route.difficulty-c.percent*.035+
+            PoolUncertainty.next(trace,d.pockets,settings.group,obstacles)-c.route.difficulty-c.percent*.035-turn*.045+
             if (exploring) 45*novelty+min(6,trace.events.size) else -3*novelty
-        ranked+=c.copy(score=score)
+        // Only five finalists survive. Keep those simulations without
+        // retaining full paths or replaying the nominal shot in refine().
+        val at=ranked.indexOfFirst { it.choice.score<score }.let { if (it<0) ranked.size else it }
+        if (at<5) {
+            ranked.add(at,Evaluated(c.copy(score=score),trace))
+            if (ranked.size>5) ranked.removeAt(5)
+        }
     }
 
     // Greedy continuations are planning estimates only. Every actual next
     // stroke starts a new search using the observed positions.
-    private fun refine(c:LabChoice) {
-        var trace=simulate(c)
-        var pots=if (PoolUncertainty.pot(trace,c.route)) 1 else 0
+    private fun refine(entry:Evaluated) {
+        val c=entry.choice
+        var trace=entry.trace
+        val made=PoolUncertainty.pot(trace,c.route)
+        val bank=play && c.route.bank
+        var pots=if (made) 1 else 0
         for (sign in listOf(-1,1)) {
             val test=simulate(c,sign*2,sign*.2)
-            if (!safe(test,c)) return
-            if (PoolUncertainty.pot(test,c.route)) pots++
+            if (!legal(test,c)) return
+            if (if (bank) PoolUncertainty.bankPot(test,c.route) else PoolUncertainty.pot(test,c.route)) pots++
         }
+        // A bank must pot on the nominal shot and at least one side of
+        // the tolerance band. Both sides must stay legal. The final
+        // measured angle must independently pot via exactly one rail.
+        if (bank && pots<2) return
+        if (!c.route.bank && made) directPot=true
         var depth=1
         while (depth<settings.depth && trace.potted.isNotEmpty()) {
             val balls=trace.end.filterNot { it.id in trace.potted }
             val r=PoolShotPlanner.routes(balls,d.pockets,settings.group,obstacles).firstOrNull() ?: break
             val shot=Shot(r.angle,c.percent*.01)
-            val next=PoolPhysics.play(balls,shot,model.k,holes=d.pockets,previewSpeed=speed(c.percent),expert=expert)
+            val next=PoolPhysics.play(balls,shot,model.k,holes=d.pockets,previewSpeed=speed(c.percent),expert=expert,recordPath=false)
             if (!PoolUncertainty.safe(next,r,settings.group,obstacles) || !PoolUncertainty.pot(next,r)) break
             depth++
             trace=next
@@ -177,10 +210,19 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         }
         if (!refining) {
             refining=true
-            finalists.addAll(ranked.sortedByDescending { it.score }.take(5))
+            finalists.addAll(ranked)
+            ranked.clear()
         }
         if (finalists.isNotEmpty()) refine(finalists.removeFirst())
         if (finalists.isNotEmpty()) return
+        // Prefer a direct pot. Spend the bank budget only when the
+        // short list did not yield one, before settling for contact.
+        if (banks.isNotEmpty() && !directPot) {
+            refining=false
+            enqueue(banks)
+            banks=emptyList()
+            return
+        }
         if (play && winner==null && !contactOnly) {
             // Try a bounded set of direct hits only after the pocket search
             // fails. Use the same power, perturbation and final shot gates.
@@ -196,7 +238,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     }
 
     fun freeze(frame:Detection,c:LabChoice):Trace? {
-        if (frame.ui.prohibited!=null || c.route.ball in denied) return null
+        if (frame.ui.placing || frame.ui.aimOnly || frame.ui.prohibited!=null || c.route.ball in denied) return null
         val shot=Shot(requireNotNull(frame.ui.aimAngle),c.percent*.01,requireNotNull(frame.ui.spin))
         val aligned=arrayOfNulls<Ball>(bodies.size)
         if (frame.balls.size!=bodies.size) return null
@@ -206,6 +248,11 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             if (aligned[j]!=null || !byPosition && b.number!=bodies[i].id) return null
             aligned[j]=Ball(bodies[i].id,b.center,b.radius)
         }
-        return PoolForecast.lab(frame,aligned.requireNoNulls().toList(),model,shot,speed(c.percent),expert,true)
+        // Bank nominations use the original pocket order, even if a
+        // re-detected well now appears last. Use fresh coordinates only.
+        val current=if (play && c.route.bank) frame.copy(pockets=d.pockets.map { hole ->
+            frame.pockets.singleOrNull { (it-hole).length()<.018 } ?: return null
+        }) else frame
+        return PoolForecast.lab(current,aligned.requireNoNulls().toList(),model,shot,speed(c.percent),expert,true)
     }
 }

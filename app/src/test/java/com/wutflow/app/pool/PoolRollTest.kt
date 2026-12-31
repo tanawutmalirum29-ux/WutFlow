@@ -131,6 +131,77 @@ class PoolRollTest {
         assertFalse(checked.getValue(91).has("actual"))
     }
 
+    @Test fun glancingCueKeepsAlongRailSpeedButSquareBanksAndObjectsKeepTheirFit() {
+        val from=V(1.60,.90)
+        val roll=PoolPhysics.Roll(V(-.8,.6)*.27)
+        fun path(cue:Boolean,ratio:Double,velocity:PoolPhysics.Roll=roll)=requireNotNull(
+            PoolPhysics.rollPath(from,.0295,velocity,.45,PoolPhysics.pockets,emptyList(),.008,ratio,cue))
+        val previous=path(false,.84)
+        val guide=path(true,.84)
+        assertEquals(listOf(3),guide.rails)
+        assertEquals(.94,guide.tangents.single(),1e-8)
+        assertTrue(guide.points.last().x<previous.points.last().x-.02)
+        assertEquals(.96,path(true,.96).tangents.single(),1e-8)
+        assertEquals(.84,path(true,.84,PoolPhysics.Roll(V(.0,.27))).tangents.single(),1e-8)
+        assertEquals(.84,previous.tangents.single(),1e-8)
+        val twice=requireNotNull(PoolPhysics.rollPath(V(.355,.072),.029,
+            PoolPhysics.Roll(V(-.866,-.5).unit()*.36),.45,PoolPhysics.pockets,emptyList(),.008,.835,true))
+        assertEquals(listOf(2,0),twice.rails)
+        assertEquals(.94,twice.tangents[0],1e-8)
+        assertEquals(.835,twice.tangents[1],1e-8)
+    }
+
+    @Test fun midFrameDeflectionRetiresTheLineAndRefitsWithoutScoringTheOldRun() {
+        val r=PoolRoll()
+        val samples=timed(V(.45,.5),.23)
+        samples.forEach { r.observe(it.ms,frame(it.p.x),listOf(7)) }
+        val row=r.result().getJSONObject(0)
+        val frozen=row.getJSONArray("end").toString()
+        val turn=samples.last().p.x
+        // Discard the reversal frame itself, then supply eight clean samples.
+        for (i in 1..9) {
+            val seconds=i*.08
+            r.observe(640+i*80,frame(turn-.24*seconds+a*seconds*seconds*.5),listOf(7))
+            if (i<9) assertFalse(r.waiting)
+        }
+        assertEquals("CONTACT_OR_POCKET",row.getString("status"))
+        val path=r.guides.single().path
+        assertTrue(path.last().x<path.first().x)
+        repeat(8) { r.observe(1440+it*80,frame(path.first().x),listOf(7)) }
+        assertFalse(r.waiting)
+        assertEquals(1,r.result().length())
+        assertFalse(row.has("error"))
+        assertEquals(frozen,row.getJSONArray("end").toString())
+    }
+
+    @Test fun repeatedFrameAtImpactCannotHideAReversalAwayFromTheRail() {
+        val r=PoolRoll()
+        val samples=timed(V(.45,.5),.23)
+        samples.forEach { r.observe(it.ms,frame(it.p.x),listOf(7)) }
+        val last=samples.last().p.x
+        r.observe(820,frame(last+.001),listOf(7))
+        assertTrue(r.waiting)
+        r.observe(960,frame(last-.04),listOf(7))
+        assertFalse(r.waiting)
+        assertEquals("CONTACT_OR_POCKET",r.result().getJSONObject(0).getString("status"))
+    }
+
+    @Test fun movingBlockerCrossesThePathBetweenTwoClearFrames() {
+        val r=PoolRoll()
+        val samples=timed(V(.45,.5),.23)
+        val x=samples.last().p.x
+        fun observe(ms:Int,cue:Double,y:Double) {
+            val first=frame(cue)
+            val other=Reading(null,V(x+.008,y),.025,.4)
+            r.observe(ms,first.copy(balls=first.balls+other),listOf(7,8))
+        }
+        samples.forEach { observe(it.ms,it.p.x,.39) }
+        assertTrue(r.waiting)
+        observe(740,x+.017,.61)
+        assertFalse(r.waiting)
+        assertEquals("CONTACT_OR_POCKET",r.result().getJSONObject(0).getString("status"))
+    }
+
     @Test fun lateSampleNeedsACoherentPathAndCannotBridgeLongLoss() {
         fun roll(extra:Int,jump:Double):PoolPhysics.Roll? {
             val points=List(9) { i ->

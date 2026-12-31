@@ -3,7 +3,7 @@ package com.wutflow.app.pool
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class RollGuide(val ball:Int,val radius:Double,val path:List<V>,val track:Int?=null)
+internal data class RollGuide(val ball:Int,val radius:Double,val path:List<V>,val track:Int?=null,val tint:Int?=null)
 
 /** First clean prediction per ball, compared only with independently observed
  * stationary positions. Keep interrupted/uncertain predictions in the report
@@ -58,6 +58,27 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
         val height=frame.table.h
         val margin=maxOf(.008,3.0/height)
         val recessed=PoolMouths.read(frame.pockets)?.recessed==true
+        // Freeze the previous frame before any key advances. Two disks can
+        // cross a contact in a single sample and already be apart at both ends.
+        val prior=keys.map { tracks[it]?.positions?.lastOrNull() }
+        fun sweptContact(i:Int):Boolean {
+            val a=prior[i] ?: return false
+            if (ms-a.ms !in 10..PoolPhysics.ROLL_GAP_MS) return false
+            val ball=frame.balls[i]
+            for (j in frame.balls.indices) {
+                if (i==j) continue
+                val b=prior[j] ?: continue
+                if (a.ms!=b.ms) continue
+                val other=frame.balls[j]
+                val offset=a.p-b.p
+                val step=ball.center-other.center-offset
+                val square=step dot step
+                if (square<1e-10) continue
+                val t=-(offset dot step)/square
+                if (t>0 && t<1 && (offset+step*t).length()<ball.radius+other.radius+margin) return true
+            }
+            return false
+        }
         val seen=mutableSetOf<Int>()
         for ((index,b) in frame.balls.withIndex()) {
             if (b.radius<.02) continue
@@ -74,7 +95,23 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
             }
             // A later contact or pocket traversal invalidates the free-roll
             // continuation, while a rail approach alone must not invalidate a bank.
-            if (others.any { (it.p-p).length()<b.radius+it.radius+margin } ||
+            // A head-on impact can reverse a track between samples
+            // without the two centre segments crossing. Require motion
+            // on both sides of the turn, well clear of any possible bank.
+            val reversed=if (old?.guide!=null && old.positions.size>=2) {
+                val prev=old.positions.last()
+                val after=p-prev.p
+                val reach=(ms-prev.ms)*PoolPhysics.SLOW_CUE_LIMIT/1000.0+margin
+                // A repeated frame at impact has no useful direction.
+                // Look back only as far as the last distinct centre.
+                val origin=old.positions.lastOrNull {
+                    prev.ms-it.ms<=2*PoolPhysics.ROLL_GAP_MS && (prev.p-it.p).length()>margin*1.5
+                }
+                origin!=null && ((prev.p-origin.p).unit() dot after)< -margin*1.5 &&
+                    minOf(prev.p.x,2-prev.p.x,prev.p.y,1-prev.p.y)>b.radius+reach
+            } else false
+            if (reversed || (old?.guide!=null && sweptContact(index)) ||
+                others.any { (it.p-p).length()<b.radius+it.radius+margin } ||
                 frame.pockets.any { (it-p).length()<b.radius*2.6+margin }) {
                 tracks.remove(key)?.let { interrupt(it,"CONTACT_OR_POCKET") }
                 continue
@@ -86,12 +123,11 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
             samples.addLast(PoolPhysics.Position(ms,p))
             while (ms-samples.first().ms>1100) samples.removeFirst()
             val predicted=track.prediction
-            if (predicted!=null) {
-                if (track.guide==null) continue
+            if (track.guide!=null) {
                 val recent=samples.takeLastWhile { ms-it.ms<=450 }
                 if (recent.size>=4 && ms-recent.first().ms>=300 &&
                     recent.all { (it.p-p).length()<=maxOf(.004,2.1/height) }) {
-                    predicted.put("stop_ms",ms).put("actual",p.xy())
+                    if (predicted!=null) predicted.put("stop_ms",ms).put("actual",p.xy())
                         .put("error",(requireNotNull(track.frozenEnd)-p).length().rounded()).put("status","MEASURED")
                     track.guide=null
                     continue
@@ -99,7 +135,11 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
                 track.advance(p,margin)
                 if (ms-track.refitAt<120) continue
                 track.refitAt=ms
-            } else if (key in issued || issued.size>=16) continue
+            } else {
+                val first=issued[key]
+                if (first!=null && first.optString("status")!="CONTACT_OR_POCKET") continue
+                if (first==null && issued.size>=16) continue
+            }
             if (samples.size<8 || !samples.all { inside(it.p) }) continue
             // The expert separates cue and object physics only. A number
             // is optional metadata for legacy records, never a track key.
@@ -123,12 +163,16 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
                 else expert.predict(ExpertKind.NORMAL,id,roll.speed,incidence,cushion)
             val tangent=if (objectRoll && !learnedTangent) PoolPhysics.RAIL_TANGENT
                 else expert.predict(ExpertKind.TANGENT,id,roll.speed,incidence,cushion)
-            val path=PoolPhysics.rollPath(p,b.radius,roll,normal,frame.pockets,others,margin,tangent) ?: continue
+            val path=PoolPhysics.rollPath(p,b.radius,roll,normal,frame.pockets,others,margin,tangent,
+                recessedCue=recessed && id==0) ?: continue
             if(path.points.size<2) continue
             // A fresh fit can move the live endpoint without improving
             // the recorded score retrospectively.
-            if (predicted!=null) {
-                track.guide=RollGuide(track.label,b.radius,path.points,key)
+            // A fresh run after impact can restore the overlay. Never
+            // replace the original forecast or score a different run.
+            if (key in issued) {
+                track.refitAt=ms
+                track.guide=RollGuide(track.label,b.radius,path.points,key,b.tint)
                 continue
             }
             if (id>=0 && issued.values.any { it.getInt("ball")==id }) track.unlabel()
@@ -136,7 +180,8 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
                 .put("samples",samples.size).put("span_ms",ms-samples.first().ms)
                 .put("speed",roll.speed.rounded()).put("drag",roll.drag.rounded())
                 .put("distance",path.distance.rounded()).put("path",JSONArray(path.points.map { it.xy() }))
-                .put("rails",JSONArray(path.rails)).put("cushion",normal).put("tangent",tangent)
+                .put("rails",JSONArray(path.rails)).put("cushion",normal).put("tangent",path.tangents.firstOrNull() ?: tangent)
+                .put("rail_tangents",JSONArray(path.tangents))
                 .put("rail_profile",when {
                     learnedNormal || learnedTangent -> "learned-real"
                     objectRoll -> "object-screen-fit"
@@ -147,7 +192,7 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
             track.prediction=row
             track.refitAt=ms
             track.frozenEnd=path.points.last()
-            track.guide=RollGuide(track.label,b.radius,path.points,key)
+            track.guide=RollGuide(track.label,b.radius,path.points,key,b.tint)
         }
         for(id in tracks.keys.toList()) if(id !in seen) tracks.remove(id)?.let { interrupt(it,"GAP") }
     }

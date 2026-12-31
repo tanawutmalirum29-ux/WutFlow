@@ -21,6 +21,27 @@ class PoolContactTest {
                      hz:Int=360,drag:Double?=null)=PoolPhysics.play(balls,Shot(0.0,.5),k,
         hz,holes,MeasuredLaunch(speed,6,drag),guide)
 
+    @Test fun measuredFullPowerLimitsFollowOnlyOnAnEarlySquareHit() {
+        fun run(gap:Double,preview:Boolean,hz:Int):Trace {
+            val balls=listOf(cue,Ball(4,cue.p+V(gap+2*r,0.0),r))
+            return PoolPhysics.play(balls,Shot(.0,1.0),k,hz,holes,
+                launch=if (preview) null else MeasuredLaunch(5.09,5),
+                previewSpeed=if (preview) 5.09 else null)
+        }
+        for (hz in listOf(360,720)) {
+            val close=run(.22,false,hz)
+            val far=run(.65,false,hz)
+            fun follow(t:Trace):Double {
+                val hit=t.events.first()
+                assertEquals(Impact.BALL,hit.kind)
+                return t.path.first { it.id==0 && it.ms>=hit.ms+150 }.v.length()
+            }
+            assertTrue(follow(close)<.11)
+            assertTrue(follow(far)>.20)
+            assertEquals(close,run(.22,true,hz))
+        }
+    }
+
     @Test fun observedGrazingCutTransfersNormalVelocityOnceAtTheRingInEitherOrder() {
         for (hz in listOf(240,360,1200)) for (balls in listOf(listOf(cue,thin),listOf(thin,cue))) {
             val trace=play(hint,balls=balls,hz=hz)
