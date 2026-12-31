@@ -45,6 +45,28 @@ internal object PoolPracticeToolbar {
         return blue in 240..390 && white in 28..165
     }
 
+    /** The practice control outside the cloth remains available when its
+     * editor palette is closed. Check the blue tile, dark well and both red
+     * rails from the real practice HUD, not just a fixed screen coordinate. */
+    fun controlVisible(image:Pixels,table:Bounds):Boolean {
+        if (table.h<260) return false
+        val scale=table.h/389.0
+        fun pixel(dx:Int,dy:Int):Int {
+            val x=(table.l+dx*scale).roundToInt()
+            val y=(table.t+dy*scale).roundToInt()
+            return if (x in 0 until image.w && y in 0 until image.h) image[x,y] else 0
+        }
+        fun blue(c:Int)=c shr 16<75 && (c and 255)>(c shr 8 and 255)+27 &&
+            (c shr 8 and 255)>=65
+        fun red(c:Int)=c shr 16>=75 && (c shr 16)>(c shr 8 and 255)+35 &&
+            (c shr 16)>(c and 255)+30
+        val top=listOf(-100,-94,-88,-82,-76,-70).count { blue(pixel(it,-48)) }
+        val dark=pixel(-84,-36)
+        return top>=5 && maxOf(dark shr 16,dark shr 8 and 255,dark and 255)<55 &&
+            red(pixel(-96,-30)) && red(pixel(-66,-30)) &&
+            blue(pixel(-84,-12))
+    }
+
     fun visible(image:Pixels,table:Bounds):Boolean {
         if (table.h<260) return false
         // Relative to the centre of the top cushion in a 390-high cloth.

@@ -404,8 +404,10 @@ internal class PoolObserver(
                     null
                 } else routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
                 val signal=guard?.observe(image,d?.table,capturedTick) ?: PoolTurnGuard.Signal.UNKNOWN
+                val drillRest=drill!=null && d!=null && t.gauge?.confirmsRest(d.ui)==true
                 val editor=guard!=null && signal==PoolTurnGuard.Signal.UNKNOWN && d!=null &&
-                    (PoolPracticeToolbar.visible(image,d.table) || drill!=null && PoolPracticeToolbar.triangle(image,d.table)!=null)
+                    (PoolPracticeToolbar.visible(image,d.table) || drill!=null &&
+                        (PoolPracticeToolbar.triangle(image,d.table)!=null || PoolPracticeToolbar.controlVisible(image,d.table)))
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null && drill==null) tracker?.decision(us,item,observed,drawing?.board) else null
@@ -438,9 +440,9 @@ internal class PoolObserver(
                     else if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
                 ObservedFrame(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),
                     t.moving,evidence.issue,action,
-                    if (lab!=null || d==null || t.moving || item!=null || evidence.issue==FrameIssue.OVERLAY) null
+                    if (lab!=null || d==null || drill==null && (t.moving || item!=null) || evidence.issue==FrameIssue.OVERLAY) null
                     else AssistFrame(LabScreen(w,h,screenW,screenH),capturedTick,d,
-                        t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,editor),signal,patch)
+                        t.gauge?.confirmsRest(d.ui)==true,if(drill!=null) drillRest else t.confirmed!=null,editor),signal,patch)
             }
             frame.recycle()
             main.post {
