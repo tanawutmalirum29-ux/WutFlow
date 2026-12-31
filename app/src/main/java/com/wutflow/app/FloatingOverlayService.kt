@@ -287,7 +287,10 @@ class FloatingOverlayService : Service() {
                 emergencyStop()
                 return
             }
-            if (!captureHidden) performanceHud.refresh(harvest)
+            if (!captureHidden) {
+                performanceHud.refresh(harvest)
+                if(pool && !expanded && !captureGate.isSuspended())wp?.ensurePassive()
+            }
             handler.postDelayed(this, 2000)
         }
     }
@@ -711,13 +714,15 @@ class FloatingOverlayService : Service() {
         val strip=watching && !expanded
         // Leave the spin marker, rack button and editor's left palette clear.
         val autoStrip=strip && wp?.observer?.lab!=null
-        val width = if (autoStrip) min(dp(148),screenWidth/5)
+        val recordOnWp=pool && !expanded && wp?.recordButtonVisible==true
+        val baseWidth = if (autoStrip) min(dp(148),screenWidth/5)
             else if (strip) min(dp(186),screenWidth*27/100) else
             min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
+        val width=if(recordOnWp) min(screenWidth,baseWidth+dp(45)) else baseWidth
         val homeHeight=if(videoOffer==null)wp?.homeHeightDp else null
         val height = min(screenHeight,dp(when {
             expanded -> homeHeight ?: listOf(382,416,456)[scale]
-            strip -> if (autoStrip) 24 else if (wp?.quickPowerVisible==true) 52 else 28
+            strip -> if (autoStrip) 24 else if (recordOnWp) 42 else 28
             else -> bubble
         }))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
@@ -743,7 +748,7 @@ class FloatingOverlayService : Service() {
         // Only capture and teardown remove the window.
         val panel=wp
         val view = when {
-            !expanded -> buildBubble()
+            !expanded -> buildBubble().let { if(recordOnWp)panel?.bindRecorder(it) ?: it else it }
             gardens -> ui.panel("WG • Gardenscapes",emptyList(),OverlayTopic.AI,
                 { expanded=false; showOverlay() },::emergencyStop,::dragHandle,{},videoOffer?.let { clip -> column().also { videoPanel(it,clip) } } ?: requireNotNull(wg).body(),0,
                 closeText="ปิด WG") { }
@@ -1497,6 +1502,14 @@ class FloatingOverlayService : Service() {
             if(service.wp?.movieFinished(owner,clip)!=true)return
             service.offerVideo(clip)
             service.expanded=true
+            service.showOverlay()
+        }
+        internal fun poolManualMovieFinished(owner:PoolObserver,clip:RecordedClip?,stream:Boolean) {
+            val service=active?.takeUnless{it.stopping} ?: return
+            if(service.wp?.manualMovieFinished(owner,clip,stream)!=true)return
+            // Legacy recording keeps its existing explicit send offer.
+            // Automatic GitHub shot upload does not open a modal or stop W.
+            if(clip!=null)service.offerVideo(clip)
             service.showOverlay()
         }
         internal fun poolStripBusy() = active?.let {

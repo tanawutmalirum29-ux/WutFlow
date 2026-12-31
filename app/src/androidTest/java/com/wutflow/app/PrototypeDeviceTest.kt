@@ -360,11 +360,24 @@ class PrototypeDeviceTest {
             wpFind("อัดหน้าจอเมื่อเริ่มฟังก์ชัน").let { if(it.isChecked) it.click() }
             panelHandle().click()
             val recordButton=requireNotNull(device.wait(Until.findObject(By.desc("เริ่มอัดคลิป WP")),10_000))
-            recordButton.click()
+            val idleShot=By.descStartsWith("W ยิงหนึ่งครั้ง")
+            val idleW=requireNotNull(device.wait(Until.findObject(idleShot),5000))
+            val idleWp=wpBubble().visibleBounds
+            assertTrue("Recorder floats with idle WP",recordButton.visibleBounds.left>=idleWp.right-1)
+            val idle75=requireNotNull(device.wait(Until.findObject(By.desc("แรงแทง 75 เปอร์เซ็นต์")),5000))
+            assertTrue("Power floats next to idle W",idle75.visibleBounds.left>=idleW.visibleBounds.right-1)
+            idle75.click()
+            assertTrue(idle75.isSelected)
+            assertFalse("Power setting does not implicitly record",ScreenCaptureService.active)
+            idleW.click()
             consent()
-            assertTrue("Android projection starts",eventually { ScreenCaptureService.active })
+            assertTrue("Android projection starts without recording",eventually { ScreenCaptureService.active })
             val owner=java.lang.ref.WeakReference(requireNotNull(FloatingOverlayService.poolObserver()))
-            assertTrue(owner.get()?.share==true)
+            assertFalse(owner.get()?.share ?: true)
+            requireNotNull(device.wait(Until.findObject(By.desc("เริ่มอัดคลิป WP")),5000)).click()
+            assertTrue("Starts recording on the same consent and observer",eventually {
+                owner.get()?.share==true && ScreenCaptureService.active && FloatingOverlayService.poolObserver()===owner.get()
+            })
             val wpPrefs=context.getSharedPreferences("pool-settings",android.content.Context.MODE_PRIVATE)
             assertFalse(wpPrefs.getBoolean("live-route",false))
             wpBubble().click()
@@ -388,11 +401,17 @@ class PrototypeDeviceTest {
             val w=requireNotNull(device.wait(Until.findObject(shotSelector),10_000))
             val start=w.visibleCenter
             val bar=wpBubble().visibleBounds
+            val recorderSelector=By.desc("หยุดอัดคลิป WP")
+            val recordBefore=requireNotNull(device.wait(Until.findObject(recorderSelector),5000)).visibleBounds
+            val powerBefore=requireNotNull(device.wait(Until.findObject(By.desc("แรงแทง 75 เปอร์เซ็นต์")),5000)).visibleBounds
             assertFalse("W must be separate from status",Rect.intersects(bar,w.visibleBounds))
+            assertTrue(recordBefore.left>=bar.right-1)
             assertTrue(device.swipe(start.x,start.y,start.x,device.displayHeight/2,24))
             assertTrue("W moves independently",eventually {
                 val y=device.findObject(shotSelector)?.visibleCenter?.y ?: return@eventually false
-                y>start.y+device.displayHeight/5 && wpBubble().visibleBounds==bar
+                y>start.y+device.displayHeight/5 && wpBubble().visibleBounds==bar &&
+                    device.findObject(recorderSelector)?.visibleBounds==recordBefore &&
+                    (device.findObject(By.desc("แรงแทง 75 เปอร์เซ็นต์"))?.visibleBounds?.top ?: 0)>powerBefore.top+device.displayHeight/5
             })
             assertTrue(ScreenCaptureService.active)
             assertFalse(FloatingOverlayService.poolPaused())
@@ -423,8 +442,9 @@ class PrototypeDeviceTest {
             for (pct in listOf(25,100,75,50)) {
                 val preset=By.desc("แรงแทง $pct เปอร์เซ็นต์")
                 val control=requireNotNull(device.wait(Until.findObject(preset),5000))
-                val status=wpBubble().visibleBounds
-                assertTrue("Power preset below status",control.visibleBounds.top>=status.bottom-1)
+                val shotBounds=requireNotNull(device.findObject(shotSelector)).visibleBounds
+                assertTrue("Power preset attached beside W",control.visibleBounds.left>=shotBounds.right-1 &&
+                    abs(control.visibleBounds.centerY()-shotBounds.centerY())<shotBounds.height())
                 control.click()
                 assertTrue("Quick preset retains capture and changes next shot only",eventually {
                     val current=FloatingOverlayService.poolObserver()
@@ -457,8 +477,9 @@ class PrototypeDeviceTest {
                 resumedShot.visibleCenter.y>start.y+device.displayHeight/5)
             requireNotNull(device.wait(Until.findObject(By.desc("หยุดอัดคลิป WP")),5000)).click()
             assertTrue(device.wait(Until.gone(By.desc("หยุดอัดคลิป WP")),5000))
-            assertTrue("Projection stops",eventually { !ScreenCaptureService.active })
-            assertNull(FloatingOverlayService.poolObserver())
+            assertTrue("Stopping recording leaves observation and W projection alive",eventually {
+                ScreenCaptureService.active && FloatingOverlayService.poolObserver()===owner.get() && owner.get()?.share==false
+            })
             assertNull(VisionBrain.state)
             assertTrue("Same WF send offer after verified recording",eventually(20_000) {
                 if(android.os.Build.VERSION.SDK_INT>=34)instrumentation.uiAutomation.clearCache()
@@ -471,6 +492,12 @@ class PrototypeDeviceTest {
             shot("wp-shared-video-offer")
             click("ไม่ส่ง")
             PoolStore(context).use { assertEquals(0,it.count("queued"));assertNull(it.nextBatch()) }
+            // Close the send offer while keeping the original projection;
+            // deliberately stop the manual observer only now.
+            assertTrue(ScreenCaptureService.active)
+            if(device.hasObject(By.descContains("WP เปิดแผงควบคุม")))wpBubble().click()
+            wpClick("หยุด")
+            assertTrue("Explicit stop ends projection",eventually { !ScreenCaptureService.active })
             assertTrue("WP observation session released",eventually {
                 Runtime.getRuntime().gc();owner.get()==null
             })
