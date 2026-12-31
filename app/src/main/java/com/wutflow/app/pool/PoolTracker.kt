@@ -11,6 +11,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
                            private val leftControlRestOnly:Boolean=false,
                            private val soloTraining:Boolean=false,
                            private val aimDrill:Boolean=false,
+                           private val centrePractice:Boolean=false,
                            private val calibration:()->PullHistory?={ null }) {
     private var preview=PoolPreview(model)
     fun practiceModel(next:Model) {
@@ -92,7 +93,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
             }
             else -> {
                 audit=FrameAudit()
-                PoolVision.detect(f,audit,workspace,positionsOnly,soloStroke=armedSolo).also {
+                PoolVision.detect(f,audit,workspace,positionsOnly,soloStroke=armedSolo,centrePractice=centrePractice).also {
                     cached=it; cachedSolo=armedSolo; cachedAudit=audit; lastPixels=f; evaluations++
                 }
             }
@@ -127,7 +128,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
         // the previous matches privately, never draw them on this frame.
         if (!same || moving) turn.reset()
         val layout=if (raw==null || raw.balls.isEmpty() || moving || !raw.positionsOnly) raw
-            else turn.project(raw,optics.takeIf { idle })
+            else turn.project(raw,optics.takeIf { idle },centrePractice=centrePractice)
         val measured=if (layout==null || layout.balls.isEmpty()) layout else tracks.update(layout,ms,moving)
         if (tracks.moved) turn.reset()
         // Never carry a solved aim across a gap, motion or a new outline.

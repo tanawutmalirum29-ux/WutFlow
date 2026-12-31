@@ -391,7 +391,7 @@ internal class PoolObserver(
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,activeModel,
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
                     leftControlRestOnly=drill!=null || lab?.soloTraining==true || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
-                    soloTraining=lab?.soloTraining==true,aimDrill=drill!=null,expert={ activeExpert() }) { history }.also { tracker=it }
+                    soloTraining=lab?.soloTraining==true,aimDrill=drill!=null,centrePractice=drill?.queue!=null,expert={ activeExpert() }) { history }.also { tracker=it }
                 study?.let { t.practiceModel(it.controller) }
                 val stats=history ?: store.pulls().also { history=it }
                 val target=practice.target
@@ -1342,7 +1342,7 @@ internal class PoolPanel(
                 action("1   เลือกคิวลูก • ฝึกหันเข้ากลาง",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
                 action("2   เลือกลูกและหลุม • ฝึกแนวลง",PoolPowerAccess.connected) { beginAim(AimLesson.POCKET) }
                 note("สนามฝึกฟรี • หันคิวอย่างเดียว ไม่แทงจริง • ขั้น 2 เลือกแรงตามผลทำนาย")
-                note("เลือกได้ทุกลูก • แตะลูกเดิมเอาออก • ผ่านแล้วไปลูกถัดไป • ลูกที่บังไว้จะวนกลับ")
+                note("เลือกได้ทุกลูกที่วางบนโต๊ะฝึก • แตะลูกเดิมเอาออก • ผ่านแล้วไปลูกถัดไป")
                 val aimProfile=aimMemory()
                 note("เลือกลูก: "+AimCoverage(aimProfile,AimLesson.BALL).summary())
                 note("เลือกหลุม: "+AimCoverage(aimProfile,AimLesson.POCKET).summary())
