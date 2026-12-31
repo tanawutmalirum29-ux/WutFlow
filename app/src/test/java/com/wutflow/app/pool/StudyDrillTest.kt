@@ -159,7 +159,7 @@ class StudyDrillTest {
     @Test fun everyPlannedPatternHasTheRequiredRouteAndNoUnrelatedFallback() {
         val plan=JSONObject()
         val topics=mutableSetOf<StudyDrill>()
-        for (i in 0..14) {
+        for (i in 0..19) {
             val layout=StudyLayout.choose(StudyDrill.AUTO,i,true,plan)
             topics+=layout.drill
             val table=d.copy(balls=listOfNotNull(white.copy(center=layout.cue),red.copy(center=layout.target).takeUnless { layout.cueOnly }))

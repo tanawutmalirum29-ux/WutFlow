@@ -200,12 +200,12 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                 note("แตะแถบ WP เพื่อพัก • ใช้ ■ หยุดทันที")
                 add(ui.recordingCheckbox(prefs) {})
                 val consent=CheckBox(context).apply {
-                    text="ยืนยันว่าเป็นสนามฝึกเดี่ยวฟรีที่อนุญาตให้ควบคุมอัตโนมัติ"
+                    setText(com.wutflow.app.R.string.wp_practice_consent)
                     setTextColor(Color.WHITE)
                 }
                 add(consent)
                 val editConsent=CheckBox(context).apply {
-                    text="อนุญาตบอทล้างสนามฝึกด้วย Clean Table เพิ่มและย้ายลูกเองในรอบจัดโจทย์"
+                    setText(com.wutflow.app.R.string.wp_drill_consent)
                     setTextColor(Color.WHITE)
                 }
                 if (options.drill!=StudyDrill.GAME || s.pendingDrill!=StudyDrill.GAME) add(editConsent)
