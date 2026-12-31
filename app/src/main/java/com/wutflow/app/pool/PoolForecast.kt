@@ -64,7 +64,8 @@ internal class PoolForecast private constructor(
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
             val pull=d.ui.pull ?: return null
             val holes=d.pockets+listOfNotNull(previousPocket)
-            if (d.packed || d.missingBlockers || PoolMouths.read(holes)==null || d.balls.size !in 1..16 || pull<.035) return null
+            if (d.packed || d.missingBlockers || d.balls.size !in 1..16 || pull<.035) return null
+            val mouths=PoolMouths.read(holes) ?: return null
             val known=d.balls.filter { it.number!=null && it.confidence>=.74 }
             val ids=known.map { requireNotNull(it.number) }.toSet()
             if (0 !in ids || ids.size!=known.size) return null
@@ -78,14 +79,23 @@ internal class PoolForecast private constructor(
             // Match the preview's active-gauge fraction. Keep raw shaft
             // travel for history lookup and the recorded observation.
             val power=(pull/GaugeSample.ACTIVE_FRACTION).coerceAtMost(1.0)
-            val path=PoolPhysics.play(balls,Shot(angle,power,d.ui.spin ?: selectedSpin ?: V.ZERO),model.k,
-                holes=holes,launch=launch,white=white)
+            val spin=d.ui.spin ?: selectedSpin ?: V.ZERO
+            // A soft stroke can already be rolling by the first clear
+            // interval. Its fitted roll deceleration is not a constant
+            // launch-to-stop drag. Use the preview's slide + roll model
+            // for this band and report only the override actually used.
+            val drag=launch.drag
+            val effective=if (mouths.recessed && spin==V.ZERO && power in .09.. .26 &&
+                launch.speed<=.8 && drag!=null && drag/PoolPhysics.ROLL_DRAG in .75..1.30)
+                launch.copy(drag=null) else launch
+            val path=PoolPhysics.play(balls,Shot(angle,power,spin),model.k,
+                holes=holes,launch=effective,white=white)
             if (!path.stopped) return null
             val rails=mutableMapOf<Int,Int>()
             for (e in path.events) if (e.kind==Impact.CUSHION && e.id in ids) rails.putIfAbsent(e.id,e.other)
             val first=path.events.firstOrNull { it.kind==Impact.BALL && (it.id==0 || it.other==0) }
             val hit=first?.let { if (it.id==0) it.other else it.id }?.takeIf { it in ids }
-            return PoolForecast(d,launch,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails,previousPocket,hit,
+            return PoolForecast(d,effective,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails,previousPocket,hit,
                 PoolFocus.fromTrace(balls,path),selectedSpin.takeIf { d.ui.spin==null })
         }
 

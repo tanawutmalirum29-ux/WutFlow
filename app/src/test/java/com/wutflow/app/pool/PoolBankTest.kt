@@ -12,6 +12,33 @@ class PoolBankTest {
     private val launch=MeasuredLaunch(1.45,6)
     private val radius=.03
 
+    @Test fun lateSoftIntervalsDoNotApplyRollingDragFromTheTip() {
+        val d=Detection(Bounds(0,0,780,390),holes,listOf(Reading(0,V(.12,.48),radius,.98)),
+            Indicators(aimAngle=0.0,pull=.23656))
+        val model=Model("wp",k)
+        fun predict(frame:Detection,read:MeasuredLaunch,spin:V?=null)=
+            requireNotNull(PoolForecast.make(frame,model,read,selectedSpin=spin)).json(100)
+        val read=MeasuredLaunch(.39767,7,.10758)
+        for ((pull,interval,distance) in listOf(Triple(.13978,MeasuredLaunch(.19067,3,.07760),.53),
+            Triple(.23656,read,1.58))) {
+            val frame=d.copy(ui=d.ui.copy(pull=pull))
+            val prediction=predict(frame,interval)
+            assertFalse(prediction.has("drag"))
+            assertEquals(interval.speed,prediction.getDouble("speed"),1e-6)
+            val stop=prediction.getJSONArray("end").getJSONArray(0).getDouble(1)*2
+            assertEquals(distance,stop-.12,.025)
+            val preview=PoolPhysics.play(frame.known,Shot(0.0,pull/GaugeSample.ACTIVE_FRACTION),k,
+                holes=holes,previewSpeed=interval.speed)
+            assertEquals(preview.end.single().p.x,stop,.00002)
+        }
+        assertEquals(.10758,requireNotNull(read.drag),1e-8)
+        assertTrue(predict(d,read,V(.1,0.0)).has("drag"))
+        assertTrue(predict(d.copy(ui=d.ui.copy(spin=V(.0,.2))),read).has("drag"))
+        assertTrue(predict(d.copy(pockets=PoolPhysics.pockets),read).has("drag"))
+        assertTrue(predict(d.copy(ui=d.ui.copy(pull=.46)),read).has("drag"))
+        assertTrue(predict(d,read.copy(drag=.55)).has("drag"))
+    }
+
     @Test fun calibratedSoftCentreRunsEndBeforeTheFarRail() {
         val ball=Ball(0,V(.12,.48),radius)
         // Measured distances in cloth heights, independent of screen size.
@@ -32,6 +59,47 @@ class PoolBankTest {
         assertEquals(read.speed,initial(shot.copy(spin=V(.1,.0)),read),1e-8)
         assertEquals(read.speed,initial(shot,read.copy(drag=.55)),1e-8)
         assertEquals(read.speed,initial(shot,read,PoolPhysics.pockets),1e-8)
+    }
+
+    @Test fun halfGaugeLateIntervalNeedsRoomToRollBeforeTheBank() {
+        val shot=Shot(332.285,.487)
+        val cue=Ball(0,V(.90886,.37018),.0295)
+        val late=MeasuredLaunch(1.21788,5)
+        for (hz in listOf(240,360,1200)) {
+            val run=PoolPhysics.play(listOf(cue),shot,k,hz,holes,late)
+            assertEquals(listOf(2,1),run.events.map { it.other })
+            assertTrue((run.end.single().p-V(.947,.740)).length()<.06)
+            assertEquals(run,PoolPhysics.play(listOf(cue),shot,k,hz,holes,previewSpeed=late.speed))
+            val close=listOf(cue.copy(p=V(.91,.06)))
+            val early=PoolPhysics.play(close,shot,k,hz,holes,late)
+            assertEquals(PoolPhysics.play(close,shot.copy(power=.46),k,hz,holes,late),early)
+        }
+    }
+
+    @Test fun fastAdjacentBanksReachTheObjectBeyondTheSecondRail() {
+        val model=Coefficients(2.24,.64,.82,.95,.12)
+        for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            val balls=listOf(Ball(1,point(.55198,.08997),.0295),Ball(0,point(1.00128,.49871),.0295))
+            val shot=Shot(if (mirror) 41.772 else 138.228,.734)
+            val run=PoolPhysics.play(balls,shot,model,holes=holes,launch=MeasuredLaunch(2.58628,4))
+            assertEquals(listOf(3,if (mirror) 1 else 0),run.events.take(2).map { it.other })
+            assertEquals(Impact.BALL,run.events[2].kind)
+            assertTrue(run.stopped && run.potted.isEmpty())
+            assertTrue((run.end.single { it.id==0 }.p-point(.544,.067)).length()<.20)
+        }
+    }
+
+    @Test fun shallowFullGaugeBankClearsTheCornerOnTheReturn() {
+        for (mirror in listOf(false,true)) {
+            val cue=Ball(0,V(if (mirror) 1.2914 else .7086,.15424),.0295)
+            val shot=Shot(if (mirror) 210.297 else 329.703,1.0)
+            val run=PoolPhysics.play(listOf(cue),shot,k,holes=holes,launch=MeasuredLaunch(4.67907,5))
+            assertEquals(listOf(2,if (mirror) 0 else 1,3,if (mirror) 1 else 0),run.events.take(4).map { it.other })
+            assertTrue(run.stopped && run.potted.isEmpty())
+            assertTrue(run.events.all { it.outgoing.length()<=it.incoming.length() })
+            assertTrue(run.events[1].contact.y in .55.. .64)
+        }
     }
 
     @Test fun directReturnAndShortAdjacentBanksPreserveTheExitOnBothSides() {
