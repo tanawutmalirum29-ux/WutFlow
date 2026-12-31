@@ -98,6 +98,45 @@ class AimTargetQueueTest {
         assertTrue(drill.mastered)
         assertEquals(PoolAssistAim.State.READY,controller.state)
     }
+    @Test fun transientPermissionsOverlayAndTurnSignalsPauseInsteadOfEndingQueue() {
+        val drill=AimDrill(AimLesson.BALL,10,now,continuous=true,queued=true)
+        val controller=PoolAssistAim(drill)
+        controller.start(frame(),75,now)
+        listOf(a,b).forEach{controller.tap(screen.project(GuideInk.pixel(d.table,it.center)),now)}
+        assertTrue(controller.confirmQueue(now))
+        assertTrue(controller.recoverInput("รอเกมอยู่ด้านหน้า"))
+        assertTrue(controller.active)
+        assertNull(controller.turnFrame)
+        now+=150
+        assertNull(controller.observe(frame(),PoolTurnGuard.Signal.RIGHT,now))
+        assertTrue(controller.active)
+        assertEquals(a,controller.ball)
+        now+=150
+        assertNull(controller.observe(null,PoolTurnGuard.Signal.UNKNOWN,now))
+        assertTrue(controller.active)
+        repeat(5){now+=120;controller.observe(frame(),PoolTurnGuard.Signal.UNKNOWN,now)}
+        assertEquals(a,controller.ball)
+        assertTrue(controller.active)
+        assertFalse(drill.mastered)
+        controller.reset(PoolAssistAim.State.CANCELLED)
+        assertFalse(controller.active)
+        assertEquals(PoolAssistAim.State.CANCELLED,controller.state)
+    }
+    @Test fun internalFailureDefersUncompletedQueueRatherThanCancellingItsSession() {
+        val drill=AimDrill(AimLesson.BALL,10,now,continuous=true,queued=true)
+        val controller=PoolAssistAim(drill)
+        controller.start(frame(),75,now)
+        listOf(a,b).forEach{controller.tap(screen.project(GuideInk.pixel(d.table,it.center)),now)}
+        assertTrue(controller.confirmQueue(now))
+        controller.fail("ตรวจตัวควบคุม")
+        assertTrue(controller.active)
+        assertEquals(PoolAssistAim.State.WAIT_TARGET,controller.state)
+        now+=120
+        assertNull(controller.observe(frame(),PoolTurnGuard.Signal.UNKNOWN,now))
+        assertEquals(b,controller.ball)
+        assertFalse(drill.mastered)
+        assertEquals(1,drill.queue!!.targets[0].failed)
+    }
     @Test fun centreBehindAnotherBallUsesHeadingOnlyWithoutClaimingContact() {
         assertNull(AimDrill.centre(d,3))
         assertEquals(270.0,requireNotNull(AimDrill.centre(d,3,allowBlocked=true)),.001)
