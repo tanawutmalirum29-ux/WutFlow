@@ -781,6 +781,8 @@ internal class PoolPanel(
         }
         return levels
     }
+    fun resetShotPositions() { shotWindow.resetPositions();manualWindow.resetPositions() }
+    fun repositionShot() { shotWindow.reposition();manualWindow.reposition() }
     fun mountShot(width:Int,height:Int,strip:View) {
         val owner=observer
         if(owner==null) {
