@@ -17,6 +17,7 @@ internal class AimMastery {
     val progress get()="ผ่าน $streak/3 ชุด • มุม ${block.size}/36"
 
     fun restart() { block.clear();proofs.clear() }
+    fun restartBlock() { if(block.any{!accurate(it)})proofs.clear();block.clear() }
 
     fun record(planned:Int?,extra:Boolean,row:JSONObject,pixels:Double) {
         if(complete || planned==null) return

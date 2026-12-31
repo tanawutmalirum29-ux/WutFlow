@@ -13,7 +13,7 @@ internal enum class AimLesson { BALL, POCKET }
  * the table editor, automatic shot selection or the model repository.
  * The two lessons share only a device response profile. */
 internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var origin:Long,
-                        private val memory:JSONObject=JSONObject(),val continuous:Boolean=false,private val save:(String)->Unit={}) {
+                        private val memory:JSONObject=JSONObject(),val continuous:Boolean=false,val queued:Boolean=false,private val save:(String)->Unit={}) {
     init { require(repetitions in listOf(1,5,10)) }
     var trace=PoolPlayTrace(origin)
         private set
@@ -21,13 +21,15 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     private var current:JSONObject?=null
     private var start=0L
     private val coverage=AimCoverage(memory,lesson)
-    private val mastery=AimMastery()
+    private var mastery=AimMastery()
+    val queue=if(queued && lesson==AimLesson.BALL && continuous)AimTargetQueue() else null
+    val targetMastered get()=continuous && mastery.complete
     private var plannedBand:Int?=null
     private var extra=false
     private var plannedPower:Int?=null
     private var routeKind:String?=null
     fun plannedPocket(percent:Int,kind:String) { if(lesson==AimLesson.POCKET){ plannedPower=percent;routeKind=kind } }
-    val mastered get()=continuous && mastery.complete
+    val mastered get()=continuous && (queue?.complete ?: mastery.complete)
     private val reportId=UUID.randomUUID().toString()
     private var profileKey:String?=null
     private val dragCounts=mutableMapOf<Pair<String,Int>,Int>()
@@ -63,7 +65,8 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         require((lesson==AimLesson.POCKET)==(pocket!=null))
         rep=1
         coverage.restart()
-        mastery.restart()
+        val entry=queue?.let{q->q.active?.let{q.targets[it]}}
+        if(entry!=null) { mastery=entry.mastery;mastery.restartBlock() } else mastery.restart()
         plannedBand=null
         extra=false
         plannedPower=null
@@ -124,6 +127,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         dragCounts[key]=(dragCounts[key] ?: 0)+1
         val travel=(trace.turnTravelPx-startTravel).coerceAtLeast(0.0)
         if(continuous) mastery.record(plannedBand,extra,row,travel)
+        queue?.let{q->q.active?.let{q.targets[it].record(status)}}
         if(continuous && row.has("before_deg") && row.has("goal_deg")) {
             coverage.record(row.getDouble("before_deg"),row.getDouble("goal_deg"),status,
                 row.getLong("elapsed_ms"),row.getInt("drags"),travel,
@@ -150,8 +154,8 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         finish(row,if (count==0) "ALIGNED" else "LOCKED",at)
         result=if (continuous) String.format(Locale.ROOT,"รอบ %d %.2f° %d ลาก",number-1,error,count)
             else String.format(Locale.ROOT,"%d/%d %.2f° %d ลาก %.1fวิ",rep,repetitions,error,count,(at-start)/1000.0)
-        if(mastered) {
-            result="ฝึกสำเร็จ • 108 มุมทดสอบผ่าน 3 ชุด"
+        if(targetMastered) {
+            result=if(queue==null)"ฝึกสำเร็จ • 108 มุมทดสอบผ่าน 3 ชุด" else "ฝึกสำเร็จ • "+queue.label
             return null
         }
         return nextAngle()
@@ -189,8 +193,8 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         JSONObject().put("schema",1).put("game_id","pool").put("kind","aim_mastery")
             .put("session_id",reportId).put("app_version",version).put("model_version",model.optString("version","unknown"))
             .put("stage",lesson.name).put("rounds",number-1).put("locked",locked).put("aligned",aligned)
-            .put("failed",failed).put("cancelled",cancelled).put("evaluated_blocks",mastery.evaluated)
-            .put("proofs",mastery.evidence()).put("bands",mastery.statistics())
+            .put("failed",failed).put("cancelled",cancelled).put("evaluated_blocks",queue?.targets?.sumOf{it.mastery.evaluated} ?: mastery.evaluated)
+            .put("proofs",if(queue!=null && !mastered)JSONArray() else mastery.evidence()).put("bands",queue?.bands() ?: mastery.statistics())
             .put("power_pct",plannedPower).put("route_kind",routeKind)
 
     fun masteryReport(version:String,model:JSONObject):JSONObject {
@@ -213,6 +217,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         return summaryReport(version,model).put("kind","aim_session")
             .put("outcome",if(mastered)"MASTERED" else "STOPPED")
             .put("recent",recent).put("drag_histogram",histogram).put("lane_gain",lanes)
+            .apply{queue?.let{put("targets",it.json())}}
     }
 
     fun report(session:String):JSONObject {
@@ -231,7 +236,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         fun ballRange(reach:Double,height:Int,radius:Double)=
             height>=260 && radius>0 && reach.isFinite() && reach*height>=2
 
-        fun centre(d:Detection,index:Int,rejected:(String)->Unit={}):Double? {
+        fun centre(d:Detection,index:Int,allowBlocked:Boolean=false,rejected:(String)->Unit={}):Double? {
             val bodies=d.positionBodies()
             val cue=bodies.singleOrNull { it.id==0 } ?: return null
             val target=bodies.getOrNull(index)?.takeIf { it.id!=0 } ?: return null
@@ -245,7 +250,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
                 return null
             }
             val readableReach=maxOf(reach,.002)
-            if (!PoolShotPlanner.clear(bodies,cue.p,cue.p+v.unit()*readableReach,cue.radius,target.id,true)) {
+            if (!allowBlocked && !PoolShotPlanner.clear(bodies,cue.p,cue.p+v.unit()*readableReach,cue.radius,target.id,true)) {
                 rejected("มีลูกขวางแนวเล็ง")
                 return null
             }

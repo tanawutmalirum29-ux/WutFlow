@@ -131,7 +131,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
 
     fun read(d:Detection,angle:Double,target:Int,kick:Int?=null,shortCut:Boolean=false,
              delivered:Boolean=false,patch:AimPatch?=null,practice:Boolean=d.positionsOnly,at:Long=0,resetAngle:Boolean=false,
-             recoverOversteer:Boolean=false,ballDrill:Boolean=false,unrestrictedDrill:Boolean=false,
+             recoverOversteer:Boolean=false,ballDrill:Boolean=false,unrestrictedDrill:Boolean=false,centreQueue:Boolean=false,
              onResponse:((Double,Boolean,Double,Double)->Unit)?=null):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
@@ -190,7 +190,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             }
         }
         if (abs(diff)<=TOLERANCE) {
-            if (d.ui.aimOnly || d.ui.prohibited!=null) { resetLock();return AimStep.Wait }
+            if (d.ui.aimOnly || d.ui.prohibited!=null && !centreQueue) { resetLock();return AimStep.Wait }
             pending=null
             stalled=0
             attempted.clear()
@@ -200,6 +200,17 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             // lock is only an angle and cannot be used to fire a shot.
             if (resetAngle && practice && supported)
                 return if (++quiet>=3) AimStep.Locked else AimStep.Wait
+            // Rotation-only queued centre practice may aim towards a
+            // visible disk behind another disk. A confirmed independent
+            // cue and measured centre heading suffice; no pot is claimed.
+            if(centreQueue && ballDrill && practice && supported && d.positionsOnly) {
+                val selected=d.balls[target]
+                val ray=selected.center-cue.center
+                if(!selected.remembered && selected.number!=0 &&
+                    ray.length()>=max(2.0/d.table.h,.65*(cue.radius+selected.radius)) &&
+                    abs(error(ray.degrees(),actual))<=TOLERANCE)
+                    return if(++quiet>=3) AimStep.Locked else AimStep.Wait
+            }
             val focus=PoolFocus.direction(d) ?: return AimStep.Abort
             if (kick!=null) {
                 // A kick has no painted object exit on its first leg.

@@ -74,3 +74,18 @@ test('write-only intake, idempotent retry, private review and acknowledgement',a
   assert.equal((await (await call('/review/v1/wp-aim/list','GET',undefined,true)).json()).items.length,0);
   assert.equal((await call('/v1/wp-aim/submit','POST',body,false,digest)).status,200);
 });
+
+test('queued stop report validates per-target totals and refuses partial graduation',()=>{
+  const r=report();
+  r.kind='aim_session';r.outcome='STOPPED';r.rounds=2;r.locked=1;r.failed=1;r.evaluated_blocks=0;r.proofs=[];
+  r.bands=Array.from({length:36},(_,i)=>i===0?[1,0,1000,1]:[0,0,0,0]);
+  r.recent=[{round:1,before_deg:170,goal_deg:180,actual_deg:180.05,error_deg:.05,elapsed_ms:1000,drags:1,parts:1,status:'LOCKED'},
+    {round:2,before_deg:100,goal_deg:180,elapsed_ms:4000,drags:0,parts:0,status:'FAILED'}];
+  r.drag_histogram=[['LOCKED',1,1],['FAILED',0,1]];r.lane_gain=[];
+  r.targets=[{slot:1,rounds:1,locked:1,aligned:0,failed:0,cancelled:0,deferred:0,proof_sets:0,mastered:false},
+    {slot:2,rounds:1,locked:0,aligned:0,failed:1,cancelled:0,deferred:1,proof_sets:0,mastered:false}];
+  assert.equal(validAimMastery(r),true);
+  r.targets[1].rounds=2;assert.equal(validAimMastery(r),false);
+  r.targets[1].rounds=1;r.targets[0].mastered=true;assert.equal(validAimMastery(r),false);
+  r.targets[0].mastered=false;r.outcome='MASTERED';assert.equal(validAimMastery(r),false);
+});

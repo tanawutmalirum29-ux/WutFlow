@@ -114,6 +114,11 @@ internal class PoolObserver(
     fun toggleAssist() {
         val a=assist ?: return
         if (closed) return
+        if(a.selecting && drill?.queue?.targets?.isNotEmpty()==true) {
+            a.confirmQueue(SystemClock.elapsedRealtime())
+            refreshAssist()
+            return
+        }
         if (a.active && (drill==null || a.state!=PoolAssistAim.State.READY)) return cancelAssist()
         if (a.active) {
             a.reset()
@@ -195,7 +200,7 @@ internal class PoolObserver(
                 ?: d.balls.singleOrNull { it.number==0 }?.center
             from?.let { (it-ball.center).unit() }
         }
-        return guide.update(shown.copy(selected=a.ball,selectedPocket=a.hole,selectionAxis=axis),
+        return guide.update(shown.copy(selected=a.ball.takeUnless{a.selecting && drill?.queue!=null},selectedPocket=a.hole,selectionAxis=axis,queuedDisks=drill?.queue?.targets?.map{it.reading}.orEmpty().takeIf{a.selecting}.orEmpty()),
             region.takeIf { a.selecting },if (a.selecting) ::pick else null)
     }
 
@@ -886,6 +891,7 @@ internal class PoolPanel(
         fun showAction() {
             crosshair.update(a)
             if (owner.drill!=null) crosshair.contentDescription=when {
+                a.selecting && owner.drill?.queue!=null -> "เริ่มฝึกตามคิว"
                 a.state==PoolAssistAim.State.READY -> "เลือกเป้าใหม่"
                 a.active -> "ยกเลิกการหันคิว"
                 else -> "เลือกลูกฝึกหันคิว"
@@ -1050,7 +1056,7 @@ internal class PoolPanel(
     private fun beginAim(lesson:AimLesson) {
         if (closed || page!=Page.AIM_DRILL || observer?.let{ it.lab!=null || it.drill!=null || it.share }==true || finishingClip || updateBusy) return
         auto.startProblem()?.let { message(it); redraw(); return }
-        val drill=AimDrill(lesson,10,SystemClock.elapsedRealtime(),aimMemory(),continuous=true) { raw ->
+        val drill=AimDrill(lesson,10,SystemClock.elapsedRealtime(),aimMemory(),continuous=true,queued=lesson==AimLesson.BALL) { raw ->
             aimPrefs.edit { putString("profile",raw) }
         }
         observe(drill=drill)
@@ -1303,17 +1309,17 @@ internal class PoolPanel(
         }
         when (page) {
             Page.AIM_DRILL -> if (!finishingClip && observer?.let{it.lab!=null || it.drill!=null || it.share}!=true) {
-                note("วางลูก → เลือกขั้น → แตะปุ่มเป้า • ■ จบ")
+                note("วางลูก → เลือกขั้น → แตะเป้าเลือกลูกตามลำดับ → แตะเป้าอีกครั้งเพื่อเริ่ม")
                 add(ui.recordingCheckbox(prefs) {})
                 shotUploadOption()
                 note("ฝึก 36 มุม ทุก 10° • ผ่าน 3 ชุดติดกันแล้วจบเอง")
                 note("ส่ง Log เมื่อหยุดหรือฝึกสำเร็จ และส่งสถิติเดิมครั้งเดียว แม้ไม่อัดคลิป")
                 WpAimReportInbox.status(context).takeIf{it.isNotBlank()}?.let{note(it)}
                 if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ควบคุม WP") { access() }
-                action("1   เลือกลูก • หันเข้ากลางลูก",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
+                action("1   เลือกคิวลูก • ฝึกหันเข้ากลาง",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
                 action("2   เลือกลูกและหลุม • ฝึกแนวลง",PoolPowerAccess.connected) { beginAim(AimLesson.POCKET) }
                 note("สนามฝึกฟรี • หันคิวอย่างเดียว ไม่แทงจริง • ขั้น 2 เลือกแรงตามผลทำนาย")
-                note("หมุนคิวกลับหาเป้าเดิมอัตโนมัติ • แตะปุ่มเป้าเพื่อยกเลิก")
+                note("เลือกได้ทุกลูก • แตะลูกเดิมเอาออก • ผ่านแล้วไปลูกถัดไป • ลูกที่บังไว้จะวนกลับ")
                 val aimProfile=aimMemory()
                 note("เลือกลูก: "+AimCoverage(aimProfile,AimLesson.BALL).summary())
                 note("เลือกหลุม: "+AimCoverage(aimProfile,AimLesson.POCKET).summary())
@@ -1342,7 +1348,7 @@ internal class PoolPanel(
                     }
                     owner.drill!=null -> {
                         pair("กลับไปฝึก",resume,"จบการฝึก",{ observe() },true)
-                        note("แตะปุ่มเป้าเพื่อเลือกลูกใหม่")
+                        note("แตะเป้าเพื่อเลือกคิว/เริ่มฝึก หรือหยุดหมุนชั่วคราว")
                     }
                     owner.lab!=null -> action("หยุดเล่นอัตโนมัติ") { observe() }
                     else -> {

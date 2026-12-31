@@ -18,6 +18,8 @@ export function validAimMastery(o){
   const session=o?.kind==='aim_session';
   if(plan)keys.push('power_pct','route_kind');
   if(session)keys.push('outcome','recent','drag_histogram','lane_gain');
+  const queued=session&&Object.hasOwn(o,'targets');
+  if(queued)keys.push('targets');
   if(!only(o,keys)|| (plan&&(o.stage!=='POCKET'||!count(o.power_pct)||o.power_pct<1||o.power_pct>100||!['direct','cut','bank','kick','kick+bank'].includes(o.route_kind)))||
     o.schema!==1||o.game_id!=='pool'||(!session&&o.kind!=='aim_mastery')||typeof o.session_id!=='string'||!uuid.test(o.session_id)||
     typeof o.app_version!=='string'||typeof o.model_version!=='string'||!version.test(o.app_version)||!version.test(o.model_version)||!['BALL','POCKET'].includes(o.stage)||
@@ -26,7 +28,7 @@ export function validAimMastery(o){
     !Array.isArray(o.bands)||o.bands.length!==36||!o.bands.every(r=>Array.isArray(r)&&r.length===4&&r.every(count)&&r[1]<=r[0])||
     o.bands.reduce((n,r)=>n+r[0],0)>o.rounds||!Array.isArray(o.proofs)||o.proofs.length>3)return false;
   if(session){
-    if(!['STOPPED','MASTERED'].includes(o.outcome)|| !sessionDetails(o) ||
+    if(!['STOPPED','MASTERED'].includes(o.outcome)|| !sessionDetails(o) || (queued&&!targetDetails(o)) ||
        (o.outcome==='MASTERED'?o.proofs.length!==3:o.proofs.length===3))return false;
   }else if(o.proofs.length!==3)return false;
   if(o.locked<36*o.proofs.length||o.evaluated_blocks<o.proofs.length)return false;
@@ -49,6 +51,22 @@ export function validAimMastery(o){
     if(fast<35||one<33)return false;
   }
   return o.bands.every(r=>r[0]>=o.proofs.length);
+}
+
+// A queued session cannot graduate because only one target passed. The
+// headline counts must exactly equal the sums from all nominated targets.
+function targetDetails(o){
+  if(o.stage!=='BALL'||!Array.isArray(o.targets)||o.targets.length<1||o.targets.length>15)return false;
+  const counts=['rounds','locked','aligned','failed','cancelled'];
+  for(const [i,t] of o.targets.entries()){
+    if(!only(t,'slot rounds locked aligned failed cancelled deferred proof_sets mastered'.split(' '))||
+      t.slot!==i+1||![...counts,'deferred','proof_sets'].every(k=>count(t[k]))||
+      t.rounds!==t.locked+t.aligned+t.failed+t.cancelled||t.proof_sets>3||
+      t.locked<36*t.proof_sets||typeof t.mastered!=='boolean'||t.mastered!==(t.proof_sets===3))return false;
+  }
+  return counts.every(k=>o.targets.reduce((n,t)=>n+t[k],0)===o[k])&&
+    o.targets.every(t=>t.mastered)===(o.outcome==='MASTERED')&&
+    o.targets.reduce((n,t)=>n+t.proof_sets,0)<=o.evaluated_blocks;
 }
 
 // STOPPED reports are not a graduation claim. They retain all aggregate
