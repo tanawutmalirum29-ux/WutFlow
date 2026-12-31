@@ -89,6 +89,7 @@ class PracticeLoopTest {
     @Test fun sameEngineUsesAThenBThenCAndRejectsD() {
         assertNull(session.recordingReport())
         session.recordingStarted(sessionId,at)
+        engine.trace=PoolPlayTrace(at)
         val ids=mutableListOf("original")
         repeat(2) { i ->
             while (state.generation==i && state.shots<200) shoot()
@@ -121,7 +122,11 @@ class PracticeLoopTest {
             .put("part",0).put("session_ms",0).put("first_frame",0).put("video_clock","surface_elapsed")
             .put("usable",false).put("failed_cases","uncertain").put("encode_ms",0)
             .put("capture_settings",settings).put("training",report)
-        val trace=PoolData.replayTrace(listOf(PoolClipTrace(true).finish(screenData))).decodeToString()
+        val log=requireNotNull(engine.trace).finish()
+        assertTrue(log.getInt("omitted")>0)
+        val event=PoolClipTrace(true).finish(screenData).put("lab_control",log)
+        val trace=PoolData.replayTrace(listOf(event)).decodeToString()
+        assertTrue(trace.toByteArray().size<=220*1024)
         assertEquals(trace.studyHash(),VideoInbox.trainingKey(trace))
         assertTrue(runCatching { PracticeClip.verify(studyId(),report) }.isFailure)
         assertTrue(runCatching { PracticeClip.verify(sessionId,report.put("checkpoint","{}")) }.isFailure)
@@ -165,6 +170,12 @@ class PracticeLoopTest {
             assertEquals(1,result.getInt("groups"))
             assertEquals(3,result.getJSONArray("fits").length())
         }
+        val rolling=rows.map { row ->
+            JSONObject(row.toString()).put("signals",JSONObject().put("DRAG",JSONArray(listOf(.2,.10))))
+        }
+        val roll=requireNotNull(PracticeFit.build(state.winner,rolling)).first
+        assertTrue(requireNotNull(roll.model.practice).friction>1.0)
+        assertEquals(base.k.drag,roll.model.k.drag,.0)
         assertNull(PracticeFit.build(state.winner,rows.take(11)))
         for (role in listOf("VALIDATION","TEST")) {
             rows.first().put("role",role)

@@ -87,14 +87,20 @@ internal class PracticeClip(private val sessionId:String,private val run:StudyRu
             require(UUID.fromString(session).toString()==session && training.getInt("schema")==1 &&
                 training.getString("session_id")==session && training.getString("game_id")=="pool" &&
                 training.getString("role")=="TRAIN")
+            require(training.toString().toByteArray().size<=94*1024 && training.getInt("checkpoint_bytes") in 1..72*1024)
             val raw=training.getString("checkpoint")
             require(raw.toByteArray().size==training.getInt("checkpoint_bytes") &&
                 raw.studyHash()==training.getString("checkpoint_sha256"))
             val checkpoint=JSONObject(raw)
-            require(checkpoint.getString("session_id")==session)
+            require(checkpoint.getString("session_id")==session && checkpoint.has("curriculum"))
+            parseModel(checkpoint.getJSONObject("original"))
+            for (k in listOf("run","group")) UUID.fromString(checkpoint.getString(k))
             val state=PracticeLoop.read(checkpoint)
             require(state.winner.id==training.getString("winner") && state.generation==training.getInt("generation"))
-            require(training.getJSONArray("examples").length()+training.getInt("omitted_examples")==training.getInt("shots"))
+            val shots=training.getInt("shots")
+            require(shots in 0..state.shots && training.getInt("usable") in 0..shots)
+            require(training.getJSONArray("controllers").length() in (if (shots>0) 1 else 0)..16)
+            require(training.getJSONArray("examples").length()+training.getInt("omitted_examples")==shots)
             require(training.getJSONArray("history").length()+training.getInt("omitted_history")==training.getInt("transitions"))
             return state
         }
