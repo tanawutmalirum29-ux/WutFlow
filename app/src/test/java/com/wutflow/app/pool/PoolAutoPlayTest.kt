@@ -1213,6 +1213,27 @@ class PoolAutoPlayTest {
         assertTrue(saved.isEmpty())
     }
 
+    @Test fun continuousPracticeReacquiresAfterAnOversizedFineCorrection() {
+        fun at(angle:Double)=frame.copy(positionsOnly=true,
+            ui=frame.ui.copy(aimAngle=angle,cueAngle=angle))
+        val aim=PoolAutoAim()
+        val near=at(269.7)
+        assertEquals(AimStep.Wait,aim.read(near,270.0,1,recoverOversteer=true))
+        assertTrue(aim.read(near,270.0,1,recoverOversteer=true) is AimStep.Turn)
+        val command=requireNotNull(aim.command)
+        assertTrue(kotlin.math.abs(command)<2.0)
+        val overshot=at(245.3)
+        assertEquals(AimStep.Wait,aim.read(overshot,270.0,1,recoverOversteer=true))
+        var rejected=false
+        assertEquals(AimStep.Wait,aim.read(overshot,270.0,1,delivered=true,recoverOversteer=true,
+            onResponse={ _,learned,_,_ -> rejected=!learned }))
+        assertTrue(rejected)
+        assertNull(aim.sensitivity)
+        assertEquals(AimStep.Wait,aim.read(overshot,270.0,1,recoverOversteer=true))
+        assertTrue(aim.read(overshot,270.0,1,recoverOversteer=true) is AimStep.Turn)
+        assertTrue(requireNotNull(aim.command)>0)
+    }
+
     @Test fun quietFineCorrectionDoesNotJumpSixDegreesOnFirstRetry() {
         val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=269.1,cueAngle=269.1))
         val aim=PoolAutoAim()

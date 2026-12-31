@@ -114,6 +114,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
 
     fun read(d:Detection,angle:Double,target:Int,kick:Int?=null,shortCut:Boolean=false,
              delivered:Boolean=false,patch:AimPatch?=null,practice:Boolean=d.positionsOnly,at:Long=0,resetAngle:Boolean=false,
+             recoverOversteer:Boolean=false,
              onResponse:((Double,Boolean,Double,Double)->Unit)?=null):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
@@ -136,7 +137,9 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             val observed=swipe.observed+response
             val coherent=swipe.parts==1 || (abs(response)<=.35 ||
                 abs(response-swipe.turn*(swipe.observed/swipe.commanded))<=max(.35,abs(response)*.35))
-            val learn=delivered && coherent && (!silent || swipe.parts>1 && abs(diff)<=TOLERANCE) &&
+            val plausible=abs(ratio) in .01..8.0
+            val learn=delivered && coherent && (!recoverOversteer || plausible) &&
+                (!silent || swipe.parts>1 && abs(diff)<=TOLERANCE) &&
                 supported && swipe.supported && !d.ui.aimOnly && !d.ui.placing && d.ui.prohibited==null &&
                 profile?.record(swipe.lane,command,observed,swipe.hold,swipe.parts,swipe.gap,diff,at-swipe.at)==true
             onResponse?.invoke(response,learn,command,observed)
@@ -146,7 +149,20 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
                     return AimStep.Abort
                 }
             } else if (!silent && abs(diff)>TOLERANCE) {
-                if (abs(ratio) !in .01..8.0) return AimStep.Abort
+                if (!plausible) {
+                    if (!recoverOversteer) return AimStep.Abort
+                    // A tiny final segment can receive the delayed response
+                    // to an earlier segment. Do not train on that ratio, and
+                    // do not terminate a continuous practice session. Discard
+                    // the uncertain gain and reacquire the actual angle before
+                    // a fresh, bounded probe; the normal move cap still applies.
+                    gain=null
+                    fromMemory=false
+                    stalled=0
+                    attempted.clear()
+                    resetLock()
+                    return AimStep.Wait
+                }
                 val old=gain
                 // A new device setting takes precedence over stored history.
                 gain=if (old==null || old*ratio<=0 || fromMemory && abs(ratio/old-1)>.45) ratio

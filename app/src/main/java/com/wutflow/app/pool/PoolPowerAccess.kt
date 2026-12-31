@@ -242,11 +242,16 @@ class PoolPowerAccess : AccessibilityService() {
             if (!owns() || !part.hold || tick-action.time>3200 || tick-ended>260)
                 return release(stroke,part)
             val sample=if (turn==null) lab?.turnFrame else owner.assist?.turnFrame
-            if (sample==null || sample.at<ended) {
+            val settle=turn==null && lab?.continuousPractice==true
+            // The first captured frame after the segment callback can still
+            // contain a partially applied turn. Require a newer sample in
+            // continuous play; on timeout release rather than chaining.
+            if (sample==null || sample.at<ended+(if (settle) 120L else 0L)) {
                 handler.postDelayed({ advance(stroke,part,ended) },20)
                 return
             }
-            val next=sample.detection?.takeIf { tick-sample.at in 0..200 }?.let(part::follow)
+            val next=sample.detection?.takeIf { tick-sample.at in 0..200 }
+                ?.let { part.follow(it,releaseNearGoal=settle) }
                 ?: return release(stroke,part)
             val drag=next.drag()
             val path=rotationPath(drag,screen,window,button,strip) ?: return release(stroke,part)

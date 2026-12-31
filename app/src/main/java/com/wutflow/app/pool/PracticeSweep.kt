@@ -16,7 +16,7 @@ internal class PracticeSweep private constructor(
 
     /** Read a fresh image after completion, never extrapolate an unseen
      * response. End the hold on a changed board, silence or overshoot. */
-    fun follow(d:Detection):PracticeSweep? {
+    fun follow(d:Detection,releaseNearGoal:Boolean=false):PracticeSweep? {
         if (!hold || d.ui.placing || d.ui.aimOnly || d.ui.prohibited!=null || !d.positionsOnly ||
             d.balls.size!=board.balls.size || d.balls.any { it.remembered } ||
             abs(d.table.l-board.table.l)>2 || abs(d.table.t-board.table.t)>2 ||
@@ -31,6 +31,10 @@ internal class PracticeSweep private constructor(
         val prior=PoolAutoAim.error(goal,before)
         val left=PoolAutoAim.error(goal,angle)
         val gain=moved/turn
+        // Continuous play releases before the last tiny correction. A fresh
+        // optical read after UP is more trustworthy than a near-target sample
+        // from a still-held finger.
+        if (releaseNearGoal && abs(left)<=1.2) return null
         if (abs(moved)<.12 || abs(gain) !in .01..2.0 || abs(left)<=PoolAutoAim.TOLERANCE ||
             left*prior<=0 || abs(left)>=abs(prior)) return null
         // One large sweep at a time while far away. Taper even on devices

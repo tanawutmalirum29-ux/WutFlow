@@ -1213,6 +1213,14 @@ class FloatingOverlayService : Service() {
     }
 
     private fun closeEditor() {
+        // Dismiss the IME while the editor still owns its window token. Merely
+        // replacing the child and setting NOT_FOCUSABLE can leave a pending
+        // keyboard/insets transition when the user immediately minimizes W.
+        titleField?.let { field ->
+            overlayContext.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(field.windowToken, 0)
+            field.clearFocus()
+        }
         menu.dismissEditor()
         showOverlay()
     }
