@@ -321,7 +321,10 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             val id=lane(radius,shift)
             val laneGain=if(unrestrictedDrill && practice && fromMemory && moves==0 && retry==0)
                 profile?.drillLaneGain(id) else null
-            val candidateTurn=if(laneGain!=null) (turn*sensitivity/laneGain).coerceIn(-limit,limit) else turn
+            val normalTurn=if(laneGain!=null) (turn*sensitivity/laneGain).coerceIn(-limit,limit) else turn
+            val wideGain=if(ballDrill && unrestrictedDrill && practice && fromMemory && moves==0 && retry==0 && abs(diff)>=85)
+                profile?.longDrillGain(id) else null
+            val candidateTurn=wideGain?.let{(diff*.94/it).coerceIn(-72.0,72.0)} ?: normalTurn
             val from=cue.center+V.direction(actual+shift)*radius
             val to=cue.center+V.direction(actual+shift+candidateTurn)*radius
             // Keep the projected stroke under the accessibility service's
@@ -330,8 +333,11 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             if (retry>0 && attempted.any { (from-it).length()<.16 }) continue
             val hold=if (retry==0) profile?.hold(id) ?: 0 else retry
             val drag=if (practice) {
+                val preciseGain=(laneGain ?: sensitivity).takeIf { precise && (laneGain==null || abs(laneGain/sensitivity-1)<=.015) }
                 val sweep=PracticeSweep.make(d,cue.center,angle,actual,candidateTurn,actual+shift,radius,
-                    expected=(laneGain ?: sensitivity).takeIf { precise && (laneGain==null || abs(laneGain/sensitivity-1)<=.015) },fineDrill=unrestrictedDrill) ?: continue
+                    expected=preciseGain,fineDrill=unrestrictedDrill,wideGain=wideGain)
+                    ?: if(wideGain!=null)PracticeSweep.make(d,cue.center,angle,actual,normalTurn,actual+shift,radius,
+                        expected=preciseGain,fineDrill=unrestrictedDrill) ?: continue else continue
                 sweep.drag(retry,hold)
             } else LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry,hold)
             val minimum=if(unrestrictedDrill && abs(candidateTurn)<=1.5) .12 else .5
@@ -339,8 +345,9 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             if (!clearTurn(d,drag,patch,practice,unrestrictedDrill)) continue
             attempted+=from
             moves++
-            if(laneGain!=null) gain=laneGain
-            pending=Swipe(actual,candidateTurn,id,hold,supported && !d.ui.aimOnly,at,diff)
+            val sentTurn=drag.sweep?.turn ?: candidateTurn
+            if(wideGain!=null && abs(sentTurn)>56.0)gain=wideGain else if(laneGain!=null) gain=laneGain
+            pending=Swipe(actual,sentTurn,id,hold,supported && !d.ui.aimOnly,at,diff)
             prior=null
             return AimStep.Turn(drag)
         }
