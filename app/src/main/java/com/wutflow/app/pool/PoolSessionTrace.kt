@@ -11,6 +11,7 @@ internal class PoolSessionTrace(private val store:PoolStore,private val settings
                                 private val study:LearningSession?=null,private val drill:AimDrill?=null) {
     private val trace=PoolClipTrace(study?.loop!=null || drill!=null)
     private var item:JSONObject?=null
+    val isStarted get()=item!=null
     private var start:Long?=null
     private var index=0L
     private var last=0L

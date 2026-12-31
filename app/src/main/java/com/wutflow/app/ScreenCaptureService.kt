@@ -197,6 +197,11 @@ class ScreenCaptureService : Service() {
         const val EXTRA_LEASE = "projection-lease"
         private val lease = CaptureLease()
         @Volatile private var sessionReady = false
+        private var currentPoolService:java.lang.ref.WeakReference<ScreenCaptureService>?=null
+        internal fun toggleManualPoolRecording(owner:com.wutflow.app.pool.PoolObserver,record:Boolean,stream:Boolean):Boolean {
+            check(Looper.myLooper()==Looper.getMainLooper())
+            return currentPoolService?.get()?.changeManualPoolRecording(owner,record,stream)==true
+        }
         val active: Boolean get() = sessionReady
         fun requestShot(context: Context, mode: CaptureMode = CaptureMode.NORMAL): Boolean {
             if (!sessionReady || mode==CaptureMode.RESEARCH || mode == CaptureMode.HARVEST || mode == CaptureMode.POOL || mode == CaptureMode.GARDENS) return false
@@ -320,6 +325,7 @@ class ScreenCaptureService : Service() {
     private var display: VirtualDisplay? = null
     private var recording: CaptureMovie? = null
     private var poolMovieFinalizing=false
+    private var manualMovieFinalizing=false
     private var wgMovieFinalizing=false
     private val movieGuard = object : Runnable {
         override fun run() {
@@ -455,6 +461,7 @@ class ScreenCaptureService : Service() {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,null,null)
             check(display != null)
             sessionReady = true
+            if(mode==CaptureMode.POOL)currentPoolService=java.lang.ref.WeakReference(this)
             if (mode==CaptureMode.RESEARCH) {
                 check(Game.selected(this)==Game.POOL && !ResearchCapture.finalizing)
                 val request=requireNotNull(ResearchCapture.pending)
@@ -557,7 +564,7 @@ class ScreenCaptureService : Service() {
             width=height
             height=portraitWidth
         }
-        if (captureMode==CaptureMode.RESEARCH || liveRequest?.record == true || captureMode==CaptureMode.POOL && poolObserver?.share==true ||
+        if (captureMode==CaptureMode.RESEARCH || liveRequest?.record == true || captureMode==CaptureMode.POOL ||
             captureMode==CaptureMode.GARDENS && wgOwner?.record==true) {
             // H.264 encoders on cloud Android commonly require macroblock alignment.
             width = (width / 16).coerceAtLeast(1) * 16
@@ -669,7 +676,8 @@ class ScreenCaptureService : Service() {
                 // Remember which frame owns the timer even across cancellation.
                 val capacity=if (observer.assist?.blocksShot==true) 1 else observer.cadence.capacity
                 val waitForResult=poolPending+1>=capacity
-                if (observer.share) {
+                val recordingFrame=observer.share
+                if (recordingFrame) {
                     poolPending++
                     poolDue=android.os.SystemClock.uptimeMillis()+observer.cadence.recordDelay(warm,poolPending)
                     if (!waitForResult) main.postAtTime(poolFrame,poolDue)
@@ -677,7 +685,7 @@ class ScreenCaptureService : Service() {
                 observer.receive(frame,stamp,blank,sourceWidth,sourceHeight) { delay ->
                     if (!cancelled && !destroyed && observer===poolObserver) {
                         if (delay<0) fail(observer.failure ?: "บันทึกภาพ WP ไม่สำเร็จ")
-                        else if (observer.share) {
+                        else if (recordingFrame) {
                             // Only the transition out of backpressure needs
                             // to resume capture. Never queue two timers.
                             poolPending--
@@ -783,6 +791,41 @@ class ScreenCaptureService : Service() {
             fail("อัดวิดีโอไม่ได้ • ตรวจพื้นที่ว่างแล้วลองใหม่")
             false
         }
+    }
+
+    /** The existing consent authorizes the one display. Switching recorder
+     * on/off does not stop the manual observer or request a new grant. */
+    private fun changeManualPoolRecording(owner:com.wutflow.app.pool.PoolObserver,start:Boolean,stream:Boolean):Boolean {
+        if(cancelled || destroyed || !sessionReady || captureMode!=CaptureMode.POOL ||
+            owner!==poolObserver || owner!==FloatingOverlayService.poolObserver() ||
+            owner.lab!=null || owner.drill!=null || manualMovieFinalizing)return false
+        if(start) {
+            if(owner.share || recording!=null)return false
+            // The first new frame will attach the encoder and start the
+            // report on the serial pool worker, as for ordinary recording.
+            return owner.beginManualRecording(stream)
+        }
+        if(!owner.share)return false
+        val movie=recording
+        val automatic=owner.autoShotUpload
+        recording=null
+        main.removeCallbacks(movieGuard)
+        if(reader==null)runCatching{display?.surface=null}
+        manualMovieFinalizing=true
+        owner.endManualRecording { trace ->
+            Thread {
+                val clip=runCatching {
+                    val uri=movie?.finish()
+                    if(uri!=null)GameRecording.remember(applicationContext,uri)
+                    if(trace!=null && uri!=null)RecordedClip.inspect(applicationContext,uri,trace) else null
+                }.getOrNull()
+                Handler(Looper.getMainLooper()).post {
+                    manualMovieFinalizing=false
+                    FloatingOverlayService.poolManualMovieFinished(owner,clip,automatic)
+                }
+            }.start()
+        }
+        return true
     }
 
     private fun finishMovie() {
@@ -912,6 +955,7 @@ class ScreenCaptureService : Service() {
     override fun onDestroy() {
         destroyed = true
         cancelled = true
+        if(currentPoolService?.get()===this)currentPoolService=null
         runner?.close()
         sessionReady = false
         if (lease.cancelPending()) FloatingOverlayService.restoreAfterCapture(this)
