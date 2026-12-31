@@ -10,9 +10,10 @@ internal class PoolForecast private constructor(
     val frame:Detection, private val launch:MeasuredLaunch,
     private val angle:Double, private val end:List<Ball>, private val down:Set<Int>,
     private val rails:Map<Int,Int>, private val previousPocket:V?, private val firstHit:Int?,
-    val focus:PoolFocus
+    val focus:PoolFocus,private val selectedSpin:V?
 ) {
     fun json(lead:Long)=JSONObject().put("angle_deg",angle).put("speed",launch.speed.rounded())
+        .put("selected_spin",selectedSpin?.vector())
         .put("samples",launch.samples).put("drag",launch.drag?.rounded()).put("lead_ms",lead)
         .put("end",JSONArray(end.map { it.json() })).put("potted",JSONArray(down.toList()))
         .put("previous_pocket",previousPocket?.xy())
@@ -59,7 +60,7 @@ internal class PoolForecast private constructor(
                 previewSpeed=speed,expert=expert,recordPath=aligned)
         }
 
-        fun make(d:Detection,model:Model,launch:MeasuredLaunch,previousPocket:V?=null):PoolForecast? {
+        fun make(d:Detection,model:Model,launch:MeasuredLaunch,previousPocket:V?=null,selectedSpin:V?=null):PoolForecast? {
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
             val pull=d.ui.pull ?: return null
             val holes=d.pockets+listOfNotNull(previousPocket)
@@ -74,7 +75,7 @@ internal class PoolForecast private constructor(
             // Pull selects a bin of *earlier* observations. Speed never
             // comes from multiplying the current pull by a simulator scale.
             val white=d.ui.guide?.let { g->balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) } }
-            val path=PoolPhysics.play(balls,Shot(angle,pull,d.ui.spin ?: V.ZERO),model.k,
+            val path=PoolPhysics.play(balls,Shot(angle,pull,d.ui.spin ?: selectedSpin ?: V.ZERO),model.k,
                 holes=holes,launch=launch,white=white)
             if (!path.stopped) return null
             val rails=mutableMapOf<Int,Int>()
@@ -82,7 +83,7 @@ internal class PoolForecast private constructor(
             val first=path.events.firstOrNull { it.kind==Impact.BALL && (it.id==0 || it.other==0) }
             val hit=first?.let { if (it.id==0) it.other else it.id }?.takeIf { it in ids }
             return PoolForecast(d,launch,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails,previousPocket,hit,
-                PoolFocus.fromTrace(balls,path))
+                PoolFocus.fromTrace(balls,path),selectedSpin.takeIf { d.ui.spin==null })
         }
 
         /** Only display comparisons in WP, after the stroke. Distances use
@@ -123,7 +124,8 @@ internal class PoolForecast private constructor(
             val lines=mutableListOf("คำทายล่าสุดก่อนแทง • ระยะดึงไม้ $pull%$gauge • อิงความเร็วจาก ${f.getInt("samples")} ครั้ง",
                 "$drag • ตำแหน่งวัดจากซ้ายและบน")
             if (f.has("previous_pocket")) lines+="อิง 1 หลุมจากภาพก่อนหน้า"
-            if (!obs.has("spin")) lines+="อ่านสปินไม่ได้ • คำนวณโดยสมมติว่าตีกลาง"
+            if (f.has("selected_spin")) lines+="ใช้สปินที่เลือกตอนปล่อยนิ้ว"
+            else if (!obs.has("spin")) lines+="อ่านสปินไม่ได้ • คำนวณโดยสมมติว่าตีกลาง"
             val motion=f.optJSONObject("motion")
             val starts=obs.getJSONArray("balls")
             val first=motion?.optInt("target_index",-1) ?: -1

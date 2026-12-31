@@ -30,15 +30,48 @@ class PoolContactTest {
         }
         for (hz in listOf(360,720)) {
             val close=run(.22,false,hz)
-            val far=run(.65,false,hz)
+            val middle=run(.65,false,hz)
+            val far=run(1.1,false,hz)
             fun follow(t:Trace):Double {
                 val hit=t.events.first()
                 assertEquals(Impact.BALL,hit.kind)
                 return t.path.first { it.id==0 && it.ms>=hit.ms+150 }.v.length()
             }
             assertTrue(follow(close)<.11)
+            assertTrue(follow(middle)<.15)
             assertTrue(follow(far)>.20)
+            assertEquals(middle,run(.65,true,hz))
             assertEquals(close,run(.22,true,hz))
+        }
+    }
+
+    @Test fun fastSlidingContactConservesMomentumAndNeverAddsEnergy() {
+        val target=Ball(4,cue.p+V(.28,0.0),r)
+        for (hz in listOf(360,720)) {
+            val trace=play(null,5.09,listOf(cue,target),hz)
+            val hit=trace.events.first()
+            val sent=trace.path.first { it.id==4 && it.ms==hit.ms }.v
+            assertEquals(0.0,(hit.incoming-hit.outgoing-sent).length(),1e-8)
+            assertTrue((sent dot sent)+(hit.outgoing dot hit.outgoing)<(hit.incoming dot hit.incoming))
+            assertEquals(.975,(sent.x-hit.outgoing.x)/hit.incoming.x,1e-6)
+        }
+    }
+
+    @Test fun fullPowerGrazePreservesTheTangentOnTheAdjacentSlidingRail() {
+        val start=Ball(0,V(1.32,.89),r)
+        val ghost=start.p+V.direction(333.0)*.455
+        val axis=V.direction(55.0)
+        val target=Ball(4,ghost+axis*(2*r),r)
+        val guide=FirstWhiteContact(4,ghost,null,axis)
+        for (hz in listOf(360,720,1200)) {
+            val trace=PoolPhysics.play(listOf(start,target),Shot(333.0,1.0),k.copy(cushion=.82),
+                hz,holes,MeasuredLaunch(5.09,5),guide)
+            val rails=trace.events.filter { it.kind==Impact.CUSHION && it.id==0 }
+            assertEquals(listOf(1,2,0),rails.take(3).map { it.other })
+            val adjacent=rails[1]
+            assertEquals(.98,adjacent.outgoing.x/adjacent.incoming.x,.001)
+            assertEquals(-.78,adjacent.outgoing.y/adjacent.incoming.y,.001)
+            assertTrue(rails.all { it.outgoing.length()<=it.incoming.length()+1e-8 })
         }
     }
 

@@ -61,8 +61,9 @@ internal class PoolObserver(
     private var tracker: PoolTracker?=null
     private val expertSession=java.util.UUID.randomUUID().toString()
     private var expert:PoolExpertModel?=null
+    private val showRoutes=lab==null || lab.settings.mode==LabMode.PLAY
     private var clips=if (share) PoolSessionTrace(store,settings=JSONObject()
-        .put("target_pct",practice.target).put("live_route",lab==null && preferences.getBoolean("live-route",true))
+        .put("target_pct",practice.target).put("live_route",showRoutes && preferences.getBoolean("live-route",true))
         .put("lab",lab?.settings?.let { s -> JSONObject().put("mode",s.mode.name).put("cap",s.cap).put("fixed",s.fixed)
             .put("explore",s.explore).put("limit",s.limit).put("group",s.group.name)
             .put("spin",s.spin).put("depth",s.depth) })) else null
@@ -135,6 +136,7 @@ internal class PoolObserver(
                 val begin=System.nanoTime()
                 ink.clean(image,visible)
                 val audit=try {
+                    t.selectedSpin=lab?.selectedSpin
                     item=t.feed(image,stamp,wall,blank)
                     t.audit
                 } catch (e:Exception) {
@@ -145,12 +147,18 @@ internal class PoolObserver(
                 }
                 val d=if (blank || tracker==null) null else t.latest
                 val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
-                if (tracker==null || evidence.issue==FrameIssue.OVERLAY) lab?.stop(evidence.issue.label,LabStop.VISION)
+                if (tracker==null || evidence.issue==FrameIssue.OVERLAY && lab?.selectingSpin!=true)
+                    lab?.stop(evidence.issue.label,LabStop.VISION)
                 lab?.sample(capturedTick,d,t.trackKeys)
-                val focus=if (lab==null) tracker?.preview(target,item) else null
+                lab?.observeRings(image,d)
+                val routesOn=showRoutes && lab?.selectingSpin!=true && preferences.getBoolean("live-route",true)
+                val planned=if (routesOn && d!=null && !t.moving && item==null) lab?.preview(d) else null
+                val focus=planned ?: if (lab==null || routesOn) tracker?.preview(target,item) else null
                 val observed=if (clips!=null) tracker?.focus(item,estimate=false) else null
-                if (d?.ui?.prohibited!=null) routes.reset()
-                val drawing=if (lab!=null || d?.ui?.prohibited!=null) null else routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
+                val drawing=if (!routesOn || planned==null && d?.ui?.prohibited!=null) {
+                    routes.reset()
+                    null
+                } else routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null) tracker?.decision(us,item,observed,drawing?.board) else null
@@ -159,7 +167,7 @@ internal class PoolObserver(
                     session.frame(d,t.gauge.takeIf { d!=null },t.confirmed!=null,t.moving,stamp,capturedTick,
                         w,h,screenW,screenH,stats,decision,item,::untracked)?.let(::save)
                 }
-                if (decision!=null) lab?.report(decision)
+                if (decision!=null) lab?.report(decision,d)
                 clips?.append(image,capturedTick,d,evidence,decision)
                 val display=drawing?.copy(byBall=preferences.getBoolean("route-by-ball",true),
                     disks=d?.balls.orEmpty())

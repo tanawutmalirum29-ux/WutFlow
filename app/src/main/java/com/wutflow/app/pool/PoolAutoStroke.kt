@@ -14,7 +14,8 @@ internal data class LabScreen(val w:Int,val h:Int,val sw:Int,val sh:Int) {
 
 internal sealed class LabAction(val screen:LabScreen,val time:Long) {
     class Rotate(s:LabScreen,t:Long,val path:LabDrag):LabAction(s,t)
-    class Spin(s:LabScreen,t:Long,val point:V):LabAction(s,t)
+    // Opening the selector is a tap. Only the drag carries a selection.
+    class Spin(s:LabScreen,t:Long,val path:LabDrag,val selection:V?=null):LabAction(s,t)
     class Shoot(s:LabScreen,t:Long,val plan:PowerPlan):LabAction(s,t)
 }
 
@@ -29,8 +30,8 @@ internal object PoolAutoStroke {
     /** Recognise a large ivory selector only after opening a measured spin
      * icon. Require a dark surround and a compact red indicator inside.
      * A timeout simply stops the session, without a dismissal tap. */
-    fun selector(f:Pixels,desired:V):V? {
-        if (desired.length()>.5 || f.h<300 || f.w<=f.h) return null
+    fun selector(f:Pixels,desired:V):LabDrag? {
+        if (desired.length() !in .0.. .85 || f.h<300 || f.w<=f.h) return null
         val x=f.w/2
         val y=f.h/2
         fun ivory(c:Int):Boolean {
@@ -58,15 +59,34 @@ internal object PoolAutoStroke {
         var sy=0L
         val step=max(1,r/60)
         for (j in -r..r step step) for (i in -r..r step step) {
-            if (i*i+j*j>r*r*.64) continue
+            // The handle can reach the rim. Inspect the whole circle for
+            // red, but measure ivory only inside its shaded outer edge.
+            val distance=i*i+j*j
+            if (distance>r*r) continue
             val c=f[x+i,y+j]
-            n++
-            if (ivory(c)) face++
-            else if (c shr 16>160 && (c shr 8 and 255)<96 && (c and 255)<96) {
+            if (distance<=r*r*.64) {
+                n++
+                if (ivory(c)) face++
+            }
+            if (c shr 16>160 && (c shr 8 and 255)<96 && (c and 255)<96) {
                 red++;sx+=i;sy+=j
             }
         }
-        if (face<n*.88 || red.toDouble() !in n*.002..n*.08 || hypot(sx.toDouble(),sy.toDouble())>red*r*.65) return null
-        return V(x+desired.x*r,y-desired.y*r)
+        if (face<n*.88 || red.toDouble() !in n*.002..n*.08 || hypot(sx.toDouble(),sy.toDouble())>red*r*.90) return null
+        // Start on the actual red handle. Its centre can be a few pixels
+        // above the sphere centre. The game commits on pointer up.
+        val from=V(x+sx.toDouble()/red,y+sy.toDouble()/red)
+        fun marker(p:V):Boolean {
+            val c=f[p.x.roundToInt(),p.y.roundToInt()]
+            return c shr 16>160 && (c shr 8 and 255)<96 && (c and 255)<96
+        }
+        if (marker(from)) return null
+        val arcs=(0 until 16).count { i ->
+            val axis=V.direction(i*22.5)
+            (9..18).any { marker(from+axis*(it*.01*r)) }
+        }
+        if (arcs<12) return null
+        // Returning to neutral is a drag back to the centre as well.
+        return LabDrag(from,V(x+desired.x*r,y-desired.y*r))
     }
 }

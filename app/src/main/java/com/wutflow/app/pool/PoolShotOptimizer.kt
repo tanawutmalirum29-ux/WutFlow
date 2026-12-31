@@ -55,7 +55,8 @@ internal fun matchingDisk(frame:Detection,base:Reading,turningFrom:Detection?=nu
  * fresh frames can veto the entire search before any device action. */
 internal class PoolShotOptimizer(private val d:Detection,private val settings:LabSettings,
     val model:Model,private val history:PullHistory,private val expert:PoolExpertModel,
-    private val memory:PoolExperiment,prohibited:List<Reading> = emptyList()) {
+    private val memory:PoolExperiment,prohibited:List<Reading> = emptyList(),
+    highlighted:List<Reading> = emptyList()) {
     // The solver needs distinct keys for contacts. In position mode each
     // object gets a temporary slot, unrelated to its printed number. Do
     // not export those slots as labels or pass them to the learner.
@@ -64,9 +65,16 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         var slot=0
         d.balls.map { Ball(if (it.number==0) 0 else ++slot,it.center,it.radius) }
     } else d.known
+    private val play=settings.mode==LabMode.PLAY && d.positionsOnly
+    // Reserve legal first contacts and continuations by observed location.
+    // Unlit bodies still block paths and participate in every collision.
+    private val lit=if (play && highlighted.isNotEmpty()) bodies.filter { b ->
+        b.id!=0 && highlighted.any { (it.center-b.p).length()<it.radius*.75 }
+    }.mapTo(mutableSetOf()) { it.id } else null
     private val obstacles=if (byPosition) bodies.indices.filter { i ->
         val b=d.balls[i]
-        if (b.darkDisk || b.number==8) d.balls.any { it!==b && it.number!=0 }
+        if (lit!=null && bodies[i].id!=0 && bodies[i].id !in lit) true
+        else if (b.darkDisk || b.number==8) d.balls.any { it!==b && it.number!=0 }
         else settings.group!=LabGroup.OPEN && b.number?.let { settings.group.accepts(it) }!=true
     }.mapTo(mutableSetOf()) { bodies[it].id } else null
 
@@ -75,6 +83,9 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     private val denied=bodies.indices.filter { i ->
         bodies[i].id!=0 && prohibited.any { (it.center-bodies[i].p).length()<it.radius*.75 }
     }.mapTo(mutableSetOf()) { bodies[it].id }
+    fun excludes(b:Reading)=bodies.any {
+        (it.id in denied || obstacles?.contains(it.id)==true) && (it.p-b.center).length()<b.radius*.75
+    }
     private fun allowed(r:LabRoute)=r.ball !in denied && PoolAutoAim.resolved(r.approach,d.table.h)
 
     fun target(frame:Detection,c:LabChoice):Int? {
@@ -99,7 +110,6 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     private var banks=emptyList<LabRoute>()
     private val speeds=mutableMapOf<Int,Double?>()
     private var refining=false
-    private val play=settings.mode==LabMode.PLAY && d.positionsOnly
     private var contactOnly=false
     private var directPot=false
     var winner:LabChoice?=null
@@ -160,8 +170,11 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         val made=PoolUncertainty.pot(trace,c.route)
         val novelty=memory.uncertainty(c.key)
         val turn=if (play) abs(PoolAutoAim.error(c.route.angle,d.ui.aimAngle ?: c.route.angle)) else 0.0
+        // At stream latency a long turn costs several feedback cycles.
+        // Prefer a short rotation between otherwise comparable pot lines.
+        val turnCost=.10*turn+.08*max(0.0,turn-45)
         val score=(if (made) (if (exploring) 18.0 else 70.0) else 0.0)+
-            PoolUncertainty.next(trace,d.pockets,settings.group,obstacles)-c.route.difficulty-c.percent*.035-turn*.045+
+            PoolUncertainty.next(trace,d.pockets,settings.group,obstacles)-c.route.difficulty-c.percent*.035-turnCost+
             if (exploring) 45*novelty+min(6,trace.events.size) else -3*novelty
         // Only five finalists survive. Keep those simulations without
         // retaining full paths or replaying the nominal shot in refine().
@@ -206,16 +219,27 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     }
     fun step() {
         if (done) return
+        val start=System.nanoTime()
         if (candidates.isNotEmpty()) {
-            repeat(min(4,candidates.size)) { assess(candidates.removeFirst()) }
-            return
+            repeat(min(if (play) 8 else 4,candidates.size)) {
+                assess(candidates.removeFirst())
+                // Extend the regular four-candidate batch only if there
+                // is time left for more work on this capture.
+                if (play && it>=3 && System.nanoTime()-start>=35_000_000L) return
+            }
+            if (lit==null || candidates.isNotEmpty() || System.nanoTime()-start>=35_000_000L) return
         }
         if (!refining) {
             refining=true
             finalists.addAll(ranked)
             ranked.clear()
         }
-        if (finalists.isNotEmpty()) refine(finalists.removeFirst())
+        // Do not spend another capture interval just entering refinement.
+        // Finish each perturbation pair together, then yield to fresh frames.
+        repeat(min(if (play) 2 else 1,finalists.size)) {
+            refine(finalists.removeFirst())
+            if (play && finalists.isNotEmpty() && System.nanoTime()-start>=35_000_000L) return
+        }
         if (finalists.isNotEmpty()) return
         // Prefer a direct pot. Spend the bank budget only when the
         // short list did not yield one, before settling for contact.
@@ -237,6 +261,25 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             if (candidates.isNotEmpty()) return
         }
         done=true
+    }
+
+    // Draw the selected route during rotation. Its nominal simulation has
+    // no measured white guide and must never stand in for freeze().
+    private var planned:PoolFocus?=null
+    fun preview(frame:Detection):PoolFocus? {
+        val c=winner ?: return null
+        if (!done || !play || frame.ui.placing || frame.balls.size!=bodies.size) return null
+        val map=IntArray(bodies.size) { i -> matchingDisk(frame,d.balls[i],d) ?: return null }
+        if (map.toSet().size!=bodies.size) return null
+        val focus=planned ?: run {
+            val speed=speed(c.percent)
+            val trace=PoolPhysics.play(bodies,c.shot(),model.k,holes=d.pockets,previewSpeed=speed,expert=expert)
+            PoolFocus.fromTrace(bodies,trace,c.percent,speed!=null).copy(basis="AUTO").also { planned=it }
+        }
+        val board=focus.board ?: return null
+        val target=focus.target?.let { map[it] }
+        return focus.copy(target=target,board=board.copy(target=target,
+            lines=board.lines.map { it.copy(index=map[it.index]) }))
     }
 
     fun freeze(frame:Detection,c:LabChoice):Trace? {

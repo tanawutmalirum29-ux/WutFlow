@@ -10,6 +10,8 @@ internal class PoolTracker(private val app: String, private val model: Model,
                            private val positionsOnly:Boolean=false,
                            private val calibration:()->PullHistory?={ null }) {
     private val preview=PoolPreview(model)
+    // Committed input is a fallback for computation, never a measurement.
+    var selectedSpin:V?=null
     private var draft:PoolForecast?=null
     private var forecast:PoolForecast?=null
     private var drawnMs=0L
@@ -225,7 +227,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
                 drawnMs=ms
                 if (d.pockets.size<6 && previousPocket==null) draft=null
                 else if (draft?.frame!=d) draft=calibration()?.launch(pull)?.let {
-                    PoolForecast.make(d,model,it,previousPocket)
+                    PoolForecast.make(d,model,it,previousPocket,selectedSpin)
                 }
             }
         }
@@ -308,7 +310,8 @@ internal class PoolTracker(private val app: String, private val model: Model,
             preview.reset()
             return null
         }
-        return preview.update(d,percent,previousPocket,calibration(),lastPixels)
+        val plan=if (d.ui.spin==null && selectedSpin!=null) d.copy(ui=d.ui.copy(spin=selectedSpin)) else d
+        return preview.update(plan,percent,previousPocket,calibration(),lastPixels)
     }
 
     fun focus(finished:JSONObject?=null,estimate:Boolean=true):PoolFocus? {

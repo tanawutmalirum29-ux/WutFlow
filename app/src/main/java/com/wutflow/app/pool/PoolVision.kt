@@ -1022,6 +1022,15 @@ internal object PoolVision {
                 if (ink(i,j+offset)) right++
             }
             if (left+right>=202 && max(left,right)>=129) return true
+            // Fading turn banners leave round glyphs near their ends.
+            // Require a second broad run of lettering well outside the
+            // candidate. An isolated stripe or a thin guide cannot pass.
+            if (centre>=56 && left+right>=178 && max(left,right)>=120) {
+                val side=if (left>right) -1 else 1
+                var extended=0
+                for (i in 33..56) for (j in -5..5) if (ink(side*i,j+offset)) extended++
+                if (extended>=100) return true
+            }
         }
         return false
     }

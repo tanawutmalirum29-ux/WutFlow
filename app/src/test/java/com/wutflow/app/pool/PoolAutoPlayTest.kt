@@ -440,6 +440,29 @@ class PoolAutoPlayTest {
         assertFalse(solver.safe(wrong,c.copy(route=c.route.copy(ball=1))))
     }
 
+    @Test fun aHiddenSpinButtonUsesTheUntouchedCentreThroughSearchAndRelease() {
+        val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(spin=null))
+        val decision=JSONObject()
+        lab.report(decision,d)
+        assertEquals("DEFAULT_CENTER",decision.getString("lab_spin_basis"))
+        val shot=(1..40).firstNotNullOfOrNull { step(d) } as LabAction.Shoot
+        assertSame(d,shot.plan.frame)
+        assertNull(shot.plan.frame.ui.spin)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun aBriefSpinReadFailureAfterAnObservedOffsetWaitsForANewLock() {
+        val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(spin=V(0.0,.15)))
+        repeat(40) { if (lab.stageName!="AIM") assertNull(step(d)) }
+        assertEquals("AIM",lab.stageName)
+        repeat(2) { assertNull(step(d)) }
+        assertNull(step(d.copy(ui=d.ui.copy(spin=null))))
+        assertTrue(lab.running)
+        assertTrue(lab.label.contains("สปิน"))
+        repeat(3) { assertNull(step(d)) }
+        assertTrue((1..15).firstNotNullOfOrNull { step(d) } is LabAction.Shoot)
+    }
+
     @Test fun prohibitionAppearingDuringLockCannotShootEvenThroughAFlicker() {
         val d=frame.copy(positionsOnly=true)
         repeat(35) { if (lab.stageName!="AIM") assertNull(step(d)) }

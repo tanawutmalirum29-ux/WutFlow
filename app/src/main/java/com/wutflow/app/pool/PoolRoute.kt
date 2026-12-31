@@ -120,7 +120,7 @@ internal class RouteHistory {
             // Even a red impact ring can have a clearly visible white
             // incoming shaft but no painted exit branches. Avoid tinting
             // that shaft cyan in the next capture. Keep the cue tail.
-            val guide=d.ui.guide?.centre ?: focus.path.last().takeIf {
+            val guide=if (focus.basis=="AUTO") d.ui.contact else d.ui.guide?.centre ?: focus.path.last().takeIf {
                 board?.previewPct!=null && focus.end=="BALL" && d.ui.aimAngle!=null
             }
             pending=RouteDrawing(d.table,w,h,route,board=board,aim=focus.path,cueTail=focus.cueTail,
