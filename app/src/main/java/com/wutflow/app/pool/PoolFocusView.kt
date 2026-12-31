@@ -22,15 +22,57 @@ private val measured=0xff48f3ff.toInt()
 private val predicted=0xffffc342.toInt()
 private val marked=0xffff70bc.toInt()
 
+/** A sibling of the draggable label. A cancel press takes effect on DOWN
+ * and consumes its own UP even if the controller has already stopped. */
+@SuppressLint("ViewConstructor","ClickableViewAccessibility")
+internal class AssistButton(context:Context,private val active:()->Boolean,click:()->Unit):View(context) {
+    private val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style=Paint.Style.STROKE
+        strokeCap=Paint.Cap.ROUND
+    }
+    private var cancelling=false
+    init {
+        contentDescription="WP ช่วยเล็ง"
+        setOnClickListener { click() }
+    }
+    fun update(aim:PoolAssistAim) {
+        val tint=when {
+            aim.state==PoolAssistAim.State.READY -> 0xff70f2b1.toInt()
+            aim.active -> measured
+            else -> Color.WHITE
+        }
+        if (tint!=pen.color) {
+            pen.color=tint
+            contentDescription=if (aim.active) "WP ช่วยเล็ง • ยกเลิก" else "WP ช่วยเล็ง"
+            invalidate()
+        }
+    }
+    override fun onTouchEvent(event:MotionEvent):Boolean {
+        if (event.actionMasked==MotionEvent.ACTION_DOWN) {
+            cancelling=active()
+            if (cancelling) performClick()
+        }
+        return cancelling || super.onTouchEvent(event)
+    }
+    override fun onDraw(canvas:Canvas) {
+        val x=width*.5f
+        val y=height*.5f
+        val r=minOf(x,y)*.45f
+        pen.strokeWidth=r*.21f
+        canvas.drawCircle(x,y,r,pen)
+        canvas.drawPoint(x,y,pen)
+        for (sign in listOf(-1,1)) {
+            canvas.drawLine(x+sign*r*.65f,y,x+sign*r*1.4f,y,pen)
+            canvas.drawLine(x,y+sign*r*.65f,x,y+sign*r*1.4f,pen)
+        }
+    }
+}
+
 /** Stays in the existing status strip. Never project graphics onto the
  * captured playing surface, including after the user drags the strip. */
 @SuppressLint("ViewConstructor")
 internal class FocusMini(context:Context):View(context) {
-    private val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        strokeCap=Paint.Cap.ROUND
-        strokeJoin=Paint.Join.ROUND
-    }
-    private val path=Path()
+    private val pen=Paint(Paint.ANTI_ALIAS_FLAG)
     private val loc=IntArray(2)
     private var sample:FocusFrame?=null
     private val expire=Runnable { sample=null; invalidate() }
@@ -66,48 +108,48 @@ internal class FocusMini(context:Context):View(context) {
         canvas.drawRect(maxOf(1f,(width-2*unit)/2),maxOf(1f,(height-unit)/2),
             minOf(width-1f,(width+2*unit)/2),minOf(height-1f,(height+unit)/2),pen)
         val width=maxOf(1.5f,unit*.07f)
-        fun draw(points:List<V>,color:Int,stop:Boolean=false) {
-            if (points.isEmpty()) return
-            path.rewind()
-            path.moveTo(x(points.first()),y(points.first()))
-            for (i in 1 until points.size) path.lineTo(x(points[i]),y(points[i]))
-            if (stop) path.addCircle(x(points.last()),y(points.last()),unit*.046f,Path.Direction.CW)
-            pen.guideStroke(color,width) { canvas.drawPath(path,pen) }
+        fun draw(points:List<V>,color:Int) {
+            pen.color=color
+            for (i in 1 until points.size) {
+                val a=points[i-1]; val b=points[i]
+                canvas.drawLine(x(a),y(a),x(b),y(b),pen)
+            }
         }
-        fun colour(index:Int?,fallback:Int):Int {
-            if (index==null || frame.guide?.byBall==false) return fallback
-            val number=frame.guide?.numbers?.getOrNull(index) ?: frame.detection.balls.getOrNull(index)?.displayNumber
-            return GuideInk.colour(number,fallback)
-        }
+        pen.strokeWidth=unit*.055f
         if (board==null) {
             draw(focus.path,measured)
             draw(focus.cueTail,measured)
-            focus.route?.let { draw(it.points,colour(focus.target,GuideInk.PREDICTED)) }
-        } else {
-            fun lineColour(line:BoardLine):Int {
+            focus.route?.let { draw(it.points,GuideInk.PREDICTED) }
+        } else for (line in board.lines) {
+            draw(line.points,when {
+                line.cue -> measured
+                line.index==board.target -> GuideInk.PREDICTED
+                else -> predicted
+            })
+            val end=line.points.last()
+            if (!board.contactOnly && !line.potted) canvas.drawCircle(x(end),y(end),unit*.046f,pen)
+        }
+        if (showPockets && board!=null) {
+            val marks=GuideInk.highlights(board,frame.detection.pockets) { line ->
                 val fallback=if (line.index==board.target) GuideInk.PREDICTED else predicted
-                return if (line.cue) measured else colour(line.index,fallback)
+                val number=frame.guide?.numbers?.getOrNull(line.index) ?: frame.detection.balls.getOrNull(line.index)?.displayNumber
+                if (line.cue) measured else if (frame.guide?.byBall==false) fallback else GuideInk.colour(number,fallback)
             }
-            for (line in board.lines)
-                draw(line.points,lineColour(line),!board.contactOnly && !line.potted)
-            if (showPockets) {
-                val marks=GuideInk.highlights(board,frame.detection.pockets,::lineColour)
-                val radius=unit*.09f
-                pen.strokeCap=Paint.Cap.BUTT
-                for ((well,inks) in marks) {
-                    val start=GuideInk.rimStart(well).toFloat()
-                    val sweep=GuideInk.RIM_SWEEP.toFloat()/inks.size
-                    for ((i,ink) in inks.withIndex()) pen.guideStroke(ink,width) {
-                        canvas.drawArc(x(well)-radius,y(well)-radius,x(well)+radius,y(well)+radius,
-                            start+i*sweep,sweep,false,pen)
-                    }
+            val radius=unit*.09f
+            for ((well,inks) in marks) {
+                val start=GuideInk.rimStart(well).toFloat()
+                val sweep=GuideInk.RIM_SWEEP.toFloat()/inks.size
+                for ((i,ink) in inks.withIndex()) pen.guideStroke(ink,width) {
+                    canvas.drawArc(x(well)-radius,y(well)-radius,x(well)+radius,y(well)+radius,
+                        start+i*sweep,sweep,false,pen)
                 }
-                pen.strokeCap=Paint.Cap.ROUND
             }
+            pen.strokeWidth=unit*.055f
         }
         val target=focus.target?.let { frame.detection.balls[it] }
         if (target!=null) {
-            pen.guideStroke(predicted,width) { canvas.drawCircle(x(target.center),y(target.center),unit*.09f,pen) }
+            pen.color=predicted
+            canvas.drawCircle(x(target.center),y(target.center),unit*.09f,pen)
         }
         val start=focus.path.first()
         pen.style=Paint.Style.FILL
@@ -171,7 +213,12 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
         pen.style=Paint.Style.STROKE
         pen.strokeCap=Paint.Cap.ROUND
         fun stroke(color:Int,draw:()->Unit) {
-            pen.guideStroke(color,2.2f*u,draw)
+            pen.color=0xd9191933.toInt()
+            pen.strokeWidth=3.8f*u
+            draw()
+            pen.color=color
+            pen.strokeWidth=1.8f*u
+            draw()
         }
         fun ring(center:V,r:Double,color:Int) {
             stroke(color) { canvas.drawCircle(x(center),y(center),r.toFloat()*rect.height(),pen) }

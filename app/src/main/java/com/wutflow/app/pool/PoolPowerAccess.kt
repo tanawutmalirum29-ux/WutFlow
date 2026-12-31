@@ -23,6 +23,7 @@ class PoolPowerAccess : AccessibilityService() {
     override fun onServiceConnected() { service=WeakReference(this) }
     override fun onAccessibilityEvent(event:AccessibilityEvent?) = Unit
     override fun onInterrupt() {
+        FloatingOverlayService.poolObserver()?.cancelAssist()
         FloatingOverlayService.poolObserver()?.lab?.stop("สิทธิ์ควบคุมหยุดทำงาน",LabStop.CONTROL)
         inFlight?.invoke()
     }
@@ -54,21 +55,22 @@ class PoolPowerAccess : AccessibilityService() {
         it.contains(p.x,p.y) && it.contains(p.x,p.endY)
     }==true
 
+    private fun clear(window:Rect,button:Rect,strip:Rect,a:V,b:V):Boolean {
+        val r=Rect(minOf(a.x,b.x).toInt()-3,minOf(a.y,b.y).toInt()-3,
+            maxOf(a.x,b.x).toInt()+4,maxOf(a.y,b.y).toInt()+4)
+        return window.contains(r) && !Rect.intersects(r,button) && !Rect.intersects(r,strip)
+    }
+
     private fun act(owner:PoolObserver,action:LabAction,button:Rect,strip:Rect):Boolean {
         val lab=owner.lab ?: return false
         val s=action.screen
         if (inFlight!=null || !lab.claim(action,SystemClock.elapsedRealtime())) return false
         val window=foreground(owner,s.sw,s.sh) ?: return false
-        fun clear(a:V,b:V):Boolean {
-            val r=Rect(minOf(a.x,b.x).toInt()-3,minOf(a.y,b.y).toInt()-3,
-                maxOf(a.x,b.x).toInt()+4,maxOf(a.y,b.y).toInt()+4)
-            return window.contains(r) && !Rect.intersects(r,button) && !Rect.intersects(r,strip)
-        }
         val drag=when (action) {
             is LabAction.Shoot -> {
                 val p=action.plan
                 if (!lab.settings.allowsPower(p.target) || p.endY-p.y>p.spanPx*lab.settings.cap/100 ||
-                    !clear(V(p.x.toDouble(),p.y.toDouble()),V(p.x.toDouble(),p.endY.toDouble())) ||
+                    !clear(window,button,strip,V(p.x.toDouble(),p.y.toDouble()),V(p.x.toDouble(),p.endY.toDouble())) ||
                     owner.practice.currentPlan()!==p || owner.practice.begin(SystemClock.elapsedRealtime())!==p) return false
                 if (pull(owner,owner.practice,p)) return true
                 owner.practice.released(p,SystemClock.elapsedRealtime(),false)
@@ -77,28 +79,44 @@ class PoolPowerAccess : AccessibilityService() {
             is LabAction.Rotate -> action.path
             is LabAction.Spin -> action.path
         }
+        if (!lab.running) return false
+        return swipe(owner,s,drag,action.time,window,button,strip,action is LabAction.Spin,
+            { lab.stop("คำสั่งถูกยกเลิก",LabStop.CONTROL) },lab::delivered)
+    }
+
+    private fun assist(owner:PoolObserver,turn:AssistTurn,button:Rect,strip:Rect):Boolean {
+        if (owner.lab!=null || owner.assist?.owns(turn)!=true || inFlight!=null || owner.practice.shotInProgress())
+            return false
+        val s=turn.screen
+        val window=foreground(owner,s.sw,s.sh) ?: return false
+        if (turn.drag.from==turn.drag.to) return false
+        return swipe(owner,s,turn.drag,turn.at,window,button,strip,false,owner::cancelAssist) { ok,now ->
+            owner.assistDelivered(turn,ok,now)
+        }
+    }
+
+    private fun swipe(owner:PoolObserver,s:LabScreen,drag:LabDrag,time:Long,window:Rect,
+                      button:Rect,strip:Rect,spin:Boolean,interrupt:()->Unit,done:(Boolean,Long)->Unit):Boolean {
         val a=s.project(drag.from)
         val b=s.project(drag.to)
-        if (!clear(a,b) || (a-b).length()>s.sh*.4 || !lab.running ||
-            SystemClock.elapsedRealtime()-action.time !in 0..200) return false
+        if (inFlight!=null || !clear(window,button,strip,a,b) || (a-b).length()>s.sh*.4 ||
+            SystemClock.elapsedRealtime()-time !in 0..200) return false
         val path=Path().apply {
             moveTo(a.x.toFloat(),a.y.toFloat())
             if (a!=b) lineTo(b.x.toFloat(),b.y.toFloat())
         }
-        // Keep the full duration for long swipes. Short corrections
-        // need less travel time, but still wait for fresh optical feedback.
         val duration=when {
             a==b -> 65L
-            action is LabAction.Spin -> 180L
+            spin -> 180L
             else -> drag.duration(s)
         }
         val stroke=GestureDescription.StrokeDescription(path,0,duration)
         val gesture=GestureDescription.Builder().addStroke(stroke).build()
-        inFlight={ lab.stop("คำสั่งถูกยกเลิก",LabStop.CONTROL) }
+        inFlight=interrupt
         val sent=runCatching { dispatchGesture(gesture,object:GestureResultCallback() {
             private fun finish(ok:Boolean) {
                 inFlight=null
-                lab.delivered(ok && runCatching { foreground(owner,s.sw,s.sh)!=null }.getOrDefault(false),
+                done(ok && runCatching { foreground(owner,s.sw,s.sh)!=null }.getOrDefault(false),
                     SystemClock.elapsedRealtime())
             }
             override fun onCompleted(gestureDescription:GestureDescription?)=finish(true)
@@ -154,6 +172,14 @@ class PoolPowerAccess : AccessibilityService() {
                 active.packageName?.toString()==Game.POOL.packageName
             }.getOrDefault(false)
         }
+        internal fun assistAllowed(owner:PoolObserver,s:LabScreen,starting:Boolean=false):Boolean {
+            val access=service.get() ?: return false
+            return owner.lab==null && (!starting || access.inFlight==null && !owner.practice.shotInProgress()) &&
+                runCatching { access.foreground(owner,s.sw,s.sh)!=null }.getOrDefault(false)
+        }
+        internal fun rotate(owner:PoolObserver,turn:AssistTurn,button:Rect,strip:Rect):Boolean =
+            runCatching { service.get()?.assist(owner,turn,button,strip)==true }.getOrDefault(false)
+
         internal fun perform(owner:PoolObserver,action:LabAction,button:Rect,strip:Rect) {
             if (!runCatching { service.get()?.act(owner,action,button,strip)==true }.getOrDefault(false))
                 owner.lab?.stop("ตรวจจอ สิทธิ์ หรือมีแถบบัง",LabStop.CONTROL)
@@ -161,6 +187,7 @@ class PoolPowerAccess : AccessibilityService() {
         /** Null means the one authorised attempt was dispatched. */
         internal fun trigger(owner:PoolObserver,button:Rect,strip:Rect):String? {
             if (owner.lab!=null) return "กำลังเล่นอัตโนมัติ"
+            if (owner.assist?.blocksShot==true) return owner.assist.label
             val session=owner.practice
             val current=service.get() ?: return "เปิดสิทธิ์ WutFlow • WP ฝึกแรง"
             if (current.inFlight!=null) return "รอช็อตนี้จบก่อน"

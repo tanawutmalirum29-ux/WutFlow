@@ -5,6 +5,8 @@ import kotlin.math.*
 /** Share one mapping between the on-screen guide and the detector. The
  * detector may see the preceding overlay via a full display projection. */
 internal object GuideInk {
+    const val SELECTED=0xffffe32b.toInt()
+    const val SELECTED_POCKET=0xff31ff68.toInt()
     const val PREDICTED=0xfffe20df.toInt()
     const val CUE=0xff13eeff.toInt()
     const val SECONDARY=0xffffb724.toInt()
@@ -18,22 +20,31 @@ internal object GuideInk {
         number in 9..15 -> palette[number-8]
         else -> fallback
     }
-    // The two sides of an outlined stroke stay distinct even on cloth
-    // matching the centre. Keep the light edge outside the game's white
-    // guide range. The window opacity also applies to the edge.
-    const val OPACITY=.76f
+    // v1.0.9 single-pass colours and opacity. Keep the detector's mask
+    // on the same stroke widths and stripe gaps as the live surface.
+    const val OPACITY=.65f
+    // Retain v1.0.10's two-layer rim on the same overlay. Only the
+    // trajectory paint needs attenuation to reach 65% after composition.
+    const val WINDOW_OPACITY=.76f
     const val OUTLINE_SCALE=1.8f
     const val FACE_CLEARANCE=1.55
+    fun rimWidth(table:Bounds)=max(2.5,table.h*.009)
     fun outline(ink:Int)=when (ink) {
         palette[2],palette[7],palette[8] -> 0xff94efff.toInt()
         else -> 0xff03050b.toInt()
     }
-    fun width(table:Bounds,ink:Int=CUE)=max(2.5,table.h*.009)*(if (ink==OBSERVED) .65 else 1.0)
+    fun width(table:Bounds)=max(1.5,table.h*.006)
+    fun strokeWidth(t:Bounds,ink:Int)=width(t)*when (ink) {
+        SELECTED,SELECTED_POCKET -> 1.5
+        PREDICTED -> 1.0
+        else -> .72
+    }
     fun pixel(table:Bounds,p:V)=V(table.l+p.x*table.w/2,table.t+p.y*table.h)
 
     // A well sits behind the cushion. Keep the solver endpoint at the
     // mouth, and centre the larger highlight on the well itself.
     const val POCKET_RADIUS=.068
+    const val PICK_RING=.086
     const val RIM_SWEEP=150.0
     fun rimStart(well:V):Double {
         // Point away from the cloth, diagonally for corners. Leave
@@ -67,9 +78,13 @@ internal object GuideInk {
 
     fun bounds(d:RouteDrawing):Bounds {
         val t=d.table
+        if (d.selected!=null) {
+            val pad=ceil(t.h*.17).toInt()
+            return Bounds(max(0,t.l-pad),max(0,t.t-pad),min(d.width,t.r+pad),min(d.height,t.b+pad))
+        }
         val plan=d.board ?: return t
         if (plan.contactOnly || d.rolls.isNotEmpty()) return t
-        val pad=t.h*POCKET_RADIUS+width(t)*OUTLINE_SCALE/2+1
+        val pad=t.h*POCKET_RADIUS+rimWidth(t)*OUTLINE_SCALE/2+1
         var area=t
         for (line in plan.lines) if (line.potted) {
             val p=pixel(t,well(line,d.pockets) ?: continue)
@@ -99,6 +114,11 @@ internal object GuideInk {
     }
 
     inline fun segments(d:RouteDrawing,draw:(V,V,Int)->Unit) {
+        lines(d,draw)
+        pocketArcs(d,draw)
+    }
+
+    inline fun lines(d:RouteDrawing,draw:(V,V,Int)->Unit) {
         val t=d.table
         val plan=d.board
         if (d.rolls.isNotEmpty()) {
@@ -111,7 +131,7 @@ internal object GuideInk {
                 // outline in full-display captures. Keep the prediction in
                 // the report even when its final few pixels are hidden.
                 val overlap=(line.path.last()-line.path.first()).length()<=2*line.radius+width(t)/t.h
-                if (!overlap || line.path.size>2) polyline(line.path,t,color,draw)
+                if (!overlap || line.path.size>2) polyline(line.path,t,color,draw,d.byBall && number in 9..15)
                 if (overlap) continue
                 val end=pixel(t,line.path.last())
                 val r=t.h*line.radius
@@ -120,7 +140,8 @@ internal object GuideInk {
         } else if (plan==null) {
             // The game's white incoming line is already visible.
             if(d.guideCentre==null)polyline(d.aim,t,CUE,draw)
-            if(d.route.points!=d.aim)polyline(d.route.points,t,if (d.byBall) colour(d.primaryNumber,PREDICTED) else PREDICTED,draw)
+            if(d.route.points!=d.aim)polyline(d.route.points,t,if (d.byBall) colour(d.primaryNumber,PREDICTED) else PREDICTED,draw,
+                d.byBall && d.primaryNumber!=null && d.primaryNumber in 9..15)
             polyline(d.cueTail,t,CUE,draw)
         } else for (line in plan.lines) {
             val color=lineColour(d,line)
@@ -134,7 +155,7 @@ internal object GuideInk {
                     emptyList() // endpoint marker still shows a short stop
                 else line.points
             } else line.points
-            polyline(points,t,color,draw)
+            polyline(points,t,color,draw,d.byBall && d.numbers.getOrNull(line.index)?.let { it in 9..15 }==true)
             if (plan.contactOnly || line.potted) continue
             val end=pixel(t,line.points.last())
             val r=t.h*line.radius
@@ -144,7 +165,7 @@ internal object GuideInk {
         // destination circle or an outer pocket arc.
         if (plan!=null && d.rolls.isEmpty()) for (event in plan.contacts) {
             val p=pixel(t,event.surface)
-            val r=max(3.5,t.h*.014)
+            val r=max(2.5,t.h*.01)
             val dx=V(r,0.0)
             val dy=V(0.0,r)
             draw(p-dy,p+dx,SECONDARY)
@@ -154,17 +175,35 @@ internal object GuideInk {
         }
         polyline(d.measured,t,OBSERVED,draw)
         for (path in d.others) polyline(path,t,OBSERVED,draw)
-        pocketArcs(d,draw)
+        d.selected?.let { disk ->
+            val center=pixel(t,disk.center)
+            val radius=t.h*disk.radius*FACE_CLEARANCE+width(t)
+            for (i in 1 until ring.size) draw(center+ring[i-1]*radius,center+ring[i]*radius,SELECTED)
+        }
+        d.selectedPocket?.let { well ->
+            val center=pixel(t,well)
+            val radius=t.h*PICK_RING
+            for (i in 1 until ring.size) draw(center+ring[i-1]*radius,center+ring[i]*radius,SELECTED_POCKET)
+        }
     }
     val ring=(0..20).map { V.direction(it*18.0) }
-    inline fun polyline(points:List<V>,table:Bounds,color:Int,draw:(V,V,Int)->Unit) {
+    inline fun polyline(points:List<V>,table:Bounds,color:Int,draw:(V,V,Int)->Unit,striped:Boolean=false) {
         for (i in 1 until points.size) {
             val a=pixel(table,points[i-1])
             val b=pixel(table,points[i])
             val axis=(b-a).unit()
             // Leave the ball and the game's short contact guide uncovered.
             val start=if (i==1 && color!=OBSERVED) a+axis*min(table.h*.038,(b-a).length()*.5) else a
-            draw(start,b,color)
+            if (!striped) draw(start,b,color) else {
+                // The mask and both displays must see the same gaps.
+                val length=(b-start).length()
+                val unit=width(table)
+                var offset=0.0
+                while (offset<length) {
+                    draw(start+axis*offset,start+axis*min(length,offset+4*unit),color)
+                    offset+=6*unit
+                }
+            }
         }
     }
 }
@@ -183,9 +222,9 @@ internal class GuideMask {
             if (d.width!=image.w || d.height!=image.h) continue
             val t=d.table
             val area=GuideInk.bounds(d)
-            GuideInk.segments(d) { a,b,color ->
-                val core=GuideInk.width(t,color)*.5
-                val half=ceil(core*GuideInk.OUTLINE_SCALE+.5).toInt()
+            fun stroke(a:V,b:V,color:Int,outlined:Boolean) {
+                val core=(if (outlined) GuideInk.rimWidth(t) else GuideInk.strokeWidth(t,color))*.5
+                val half=ceil(core*(if (outlined) GuideInk.OUTLINE_SCALE else 1.0)+.5).toInt()
                 val edge=GuideInk.outline(color)
                 val delta=b-a
                 val count=ceil(delta.length()).toInt()
@@ -208,8 +247,8 @@ internal class GuideMask {
                     // On blue felt a blue line alone can look like a small
                     // change in the cloth. Require the other layer as
                     // independent evidence before accepting low contrast.
-                    val hasEdge=blended(image.rgb[pos+rim],bg,edge) || blended(image.rgb[pos-rim],bg,edge)
-                    val hasCore=blended(image.rgb[pos],bg,color)
+                    val hasEdge=outlined && (blended(image.rgb[pos+rim],bg,edge) || blended(image.rgb[pos-rim],bg,edge))
+                    val hasCore=outlined && blended(image.rgb[pos],bg,color)
                     for (j in -half..half) {
                         val u=x+(j*n.x).roundToInt()
                         val w=y+(j*n.y).roundToInt()
@@ -219,7 +258,7 @@ internal class GuideMask {
                         val input=image.rgb[k]
                         val offset=abs(j)
                         if (offset<=core+1 && blended(input,bg,color,hasEdge) ||
-                            offset>=core-1 && blended(input,bg,edge,hasCore) ||
+                            outlined && offset>=core-1 && blended(input,bg,edge,hasCore) ||
                             (hasEdge || hasCore) && abs(offset-core)<=1 && seam(input,bg,color,edge)) {
                             // Match the window's cut-outs. A real highlight
                             // or rim inside one of them cannot be our ink.
@@ -237,6 +276,8 @@ internal class GuideMask {
                     }
                 }
             }
+            GuideInk.lines(d) { a,b,color -> stroke(a,b,color,false) }
+            GuideInk.pocketArcs(d) { a,b,color -> stroke(a,b,color,true) }
         }
     }
     private fun diff(a:Int,b:Int)=abs((a and 255)-(b and 255))+
@@ -265,12 +306,12 @@ internal class GuideMask {
             val base=bg shr shift and 255
             val border=edge shr shift and 255
             val axis=(ink shr shift and 255)-border
-            val delta=(c shr shift and 255)-base-GuideInk.OPACITY*(border-base)
+            val delta=(c shr shift and 255)-base-GuideInk.WINDOW_OPACITY*(border-base)
             dot+=axis*delta
             length2+=axis*axis
             distance2+=delta*delta
         }
-        return dot>0 && dot<GuideInk.OPACITY*length2 && distance2-dot*dot/length2<=16*16
+        return dot>0 && dot<GuideInk.WINDOW_OPACITY*length2 && distance2-dot*dot/length2<=16*16
     }
     fun restore(image:Pixels) {
         while (size>0) { size--; image.rgb[indices[size]]=colors[size] }

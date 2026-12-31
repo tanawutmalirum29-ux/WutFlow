@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -54,6 +55,145 @@ internal class PoolObserver(
     // Only one in-flight Lab frame, so recording cannot replace a pending power plan.
     val cadence=PoolCadence(if (lab==null) 2 else 1)
     private val guide=PoolGuideWindow(context)
+    // A manual observer can only own the rotation-only controller.
+    val assist=if (lab==null) PoolAssistAim() else null
+    var controls:(()->Pair<Rect,Rect>?)?=null
+    var assistChanged:(()->Unit)?=null
+    private var latest:AssistFrame?=null
+    private var region:Rect?=null
+    @Volatile private var turnGuard:PoolTurnGuard?=null
+    @Volatile private var scheduled:DirectShot?=null
+    private val clearAssist=Runnable {
+        if (assist?.active==false) {
+            assist.reset()
+            assistChanged?.invoke()
+        }
+    }
+    private val assistWatch=object:Runnable {
+        override fun run() {
+            val a=assist ?: return
+            if (closed || !a.active) return
+            a.checkTime(SystemClock.elapsedRealtime())
+            if (a.active && latest?.let { PoolPowerAccess.assistAllowed(this@PoolObserver,it.screen) }!=true)
+                a.reset(PoolAssistAim.State.CANCELLED)
+            if (a.active) main.postDelayed(this,180) else refreshAssist()
+        }
+    }
+
+    fun toggleAssist() {
+        val a=assist ?: return
+        if (closed) return
+        if (a.active) return cancelAssist()
+        main.removeCallbacks(clearAssist)
+        val f=latest
+        val boxes=controls?.invoke()
+        when {
+            !PoolPowerAccess.connected -> a.fail("แตะ W เปิดสิทธิ์")
+            f==null || boxes==null || !PoolPowerAccess.assistAllowed(this,f.screen,starting=true) -> a.fail()
+            else -> {
+                a.start(f,practice.target,SystemClock.elapsedRealtime())
+                if (a.active) {
+                    val t=f.d.table
+                    val wells=f.d.pockets.map { f.screen.project(GuideInk.pixel(t,it)) }
+                    val pad=GuideInk.POCKET_RADIUS*t.h*maxOf(f.screen.sw.toDouble()/f.screen.w,f.screen.sh.toDouble()/f.screen.h)
+                    val area=Rect((wells.minOf { it.x }-pad).toInt(),(wells.minOf { it.y }-pad).toInt(),
+                        (wells.maxOf { it.x }+pad+1).toInt(),(wells.maxOf { it.y }+pad+1).toInt())
+                    if (!area.intersect(0,0,f.screen.sw,f.screen.sh) ||
+                        Rect.intersects(area,boxes.second) || Rect.intersects(area,boxes.first)) {
+                        a.fail("ย้าย W และแถบ WP ให้พ้นโต๊ะ")
+                    } else {
+                        region=area
+                        turnGuard=PoolTurnGuard()
+                        main.postDelayed(assistWatch,180)
+                    }
+                }
+            }
+        }
+        refreshAssist()
+    }
+
+    fun cancelAssist() {
+        if (assist?.active!=true) return
+        assist.reset(PoolAssistAim.State.CANCELLED)
+        refreshAssist()
+    }
+
+    fun manualShot() {
+        latest=null
+        if (assist?.active!=true) return
+        assist.reset()
+        refreshAssist()
+    }
+
+    fun assistDelivered(turn:AssistTurn,ok:Boolean,now:Long) {
+        if (closed || assist?.owns(turn)!=true) return
+        assist.delivered(turn,ok,now)
+        refreshAssist()
+    }
+
+    private fun pick(raw:V) {
+        val a=assist ?: return
+        if (closed || !a.selecting) return
+        if (latest?.let { PoolPowerAccess.assistAllowed(this,it.screen) }!=true) return cancelAssist()
+        a.tap(raw,SystemClock.elapsedRealtime())
+        refreshAssist()
+    }
+
+    private fun drawGuide(sample:FocusFrame?):Boolean {
+        val drawing=sample?.guide?.takeIf { preferences.getBoolean("live-route",true) }
+        val a=assist
+        if (sample==null || a==null || !a.active) return guide.update(drawing)
+        val d=sample.detection
+        val shown=drawing ?: RouteDrawing(d.table,sample.pixels.w,sample.pixels.h,
+            PoolRoute(emptyList(),"PICK"),disks=d.balls)
+        return guide.update(shown.copy(selected=a.ball,selectedPocket=a.hole),
+            region.takeIf { a.selecting },if (a.selecting) ::pick else null)
+    }
+
+    private fun refreshAssist():Boolean {
+        val a=assist ?: return drawGuide(images.current)
+        val ok=drawGuide(images.current)
+        if (!ok && a.active) a.fail()
+        if (!a.active) {
+            turnGuard=null
+            scheduled=null
+            region=null
+            main.removeCallbacks(assistWatch)
+            if (a.state!=PoolAssistAim.State.IDLE) main.postDelayed(clearAssist,2000)
+        }
+        assistChanged?.invoke()
+        val job=a.work ?: return ok
+        if (job===scheduled) return ok
+        scheduled=job
+        GameSession.poolWorker.execute {
+            if (closed || scheduled!==job) return@execute
+            val angle=runCatching {
+                job.solve(labModel ?: store.model().also { labModel=it },history ?: store.pulls(),
+                    expert ?: store.physicsExpert().also { expert=it })
+            }
+            main.post {
+                if (closed || scheduled!==job || a.work!==job) return@post
+                scheduled=null
+                if (angle.isFailure) a.fail()
+                else a.solved(job,angle.getOrNull(),SystemClock.elapsedRealtime())
+                refreshAssist()
+            }
+        }
+        return ok
+    }
+
+    private fun assistFrame(f:AssistFrame?,signal:PoolTurnGuard.Signal,sample:FocusFrame?):Boolean {
+        latest=f
+        val a=assist
+        if (a==null || !a.active) return drawGuide(sample)
+        val turn=a.observe(f,signal,SystemClock.elapsedRealtime())
+        if (turn!=null) {
+            val boxes=controls?.invoke()
+            if (boxes==null || !PoolPowerAccess.rotate(this,turn,boxes.first,boxes.second)) a.fail()
+        }
+        return refreshAssist()
+    }
+
     private val routes=RouteHistory()
     private val ink=GuideMask()
     private val preferences=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
@@ -90,7 +230,8 @@ internal class PoolObserver(
         }
     }
     @Volatile private var closed=false
-    private data class ObservedFrame(val sample:FocusFrame?,val status:String,val moving:Boolean,val issue:FrameIssue,val action:LabAction?)
+    private data class ObservedFrame(val sample:FocusFrame?,val status:String,val moving:Boolean,val issue:FrameIssue,val action:LabAction?,
+        val live:AssistFrame?,val signal:PoolTurnGuard.Signal)
     var frameIssue=FrameIssue.OK
         private set
     // Expose the same observed status already shown in the panel for the
@@ -119,6 +260,7 @@ internal class PoolObserver(
         }
         val epoch=generation
         val visible=guide.recent
+        val guard=turnGuard
         GameSession.poolWorker.execute {
             val result=runCatching {
                 val w=frame.width
@@ -159,6 +301,7 @@ internal class PoolObserver(
                     routes.reset()
                     null
                 } else routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
+                val signal=guard?.observe(image,d?.table,capturedTick) ?: PoolTurnGuard.Signal.UNKNOWN
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null) tracker?.decision(us,item,observed,drawing?.board) else null
@@ -185,14 +328,18 @@ internal class PoolObserver(
                 val detail=if (evidence.issue==FrameIssue.OVERLAY) "หน้าผลเกม • รอโต๊ะ"
                     else if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
                 ObservedFrame(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),
-                    t.moving,evidence.issue,action)
+                    t.moving,evidence.issue,action,
+                    if (lab!=null || d==null || t.moving || item!=null || evidence.issue==FrameIssue.OVERLAY) null
+                    else AssistFrame(LabScreen(w,h,screenW,screenH),capturedTick,d,
+                        t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null),signal)
             }
             frame.recycle()
             main.post {
                 if (closed) return@post
-                result.fold({ (sample,status,moving,issue,action) ->
+                result.fold({ (sample,status,moving,issue,action,live,signal) ->
                     if (epoch!=generation || com.wutflow.app.FloatingOverlayService.poolPaused()) {
                         lab?.stop("พักการอ่านภาพ")
+                        cancelAssist()
                         guide.hide()
                         next(200L)
                         return@post
@@ -203,7 +350,7 @@ internal class PoolObserver(
                         moving || sample?.focus!=null || sample?.detection?.ui?.meter!=null)
                     images.update(sample,moving)
                     val show=preferences.getBoolean("live-route",true)
-                    val drawn=guide.update(sample?.guide?.takeIf { show })
+                    val drawn=assistFrame(live,signal,sample)
                     val d=sample?.detection
                     observationStatus=if (drawn) status else "แสดงวิถีบนจอไม่ได้ • ตรวจขนาดภาพและสิทธิ์หน้าต่างลอย"
                     update(d,observationStatus)
@@ -217,6 +364,7 @@ internal class PoolObserver(
                         else -> 120L
                     })
                 }, {
+                    cancelAssist()
                     lab?.stop("บันทึกไม่ได้")
                     failure="อ่านหรือบันทึกภาพไม่ได้ • ตรวจพื้นที่ว่างและตัวเข้ารหัส"
                     next(-1L)
@@ -234,6 +382,8 @@ internal class PoolObserver(
         if (closed) return
         lab?.stop("เปิดเมนู",LabStop.USER)
         generation++
+        cancelAssist()
+        latest=null
         guide.hide()
         images.pause()
         GameSession.poolWorker.execute {
@@ -257,6 +407,14 @@ internal class PoolObserver(
         traceCallbacks+=done
         if (closed) return
         closed=true
+        assist?.reset()
+        main.removeCallbacks(assistWatch)
+        main.removeCallbacks(clearAssist)
+        scheduled=null
+        turnGuard=null
+        controls=null
+        assistChanged=null
+        latest=null
         lab?.stop("จบการอ่านภาพ")
         main.removeCallbacks(watchdog)
         onLabAction=null
@@ -334,6 +492,7 @@ private class Diagram(context: Context,private val balls: List<Ball>,private val
 internal class PoolPanel(
     private val context: Context,private val ui: OverlayPanelViews,
     private val redraw: ()->Unit,private val expand:()->Unit,private val resume:()->Unit,
+    private val resumeAfterTap:()->Unit,
     private val requestCapture: ()->Unit
 ) {
     private enum class Page { HOME, LAB_OPTIONS, LAB_STATS, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, MODEL }
@@ -370,7 +529,14 @@ internal class PoolPanel(
     }
     private fun stripText():String {
         val line=if(observer?.share==true) "● อัดคลิปอยู่" else "ในเครื่อง"
-        return "${shotHint ?: compact}\n$line • $detail"
+        val a=observer?.assist
+        val status=when {
+            a==null -> compact
+            a.state!=PoolAssistAim.State.IDLE -> "${a.label} • เป้า $targetPct%"
+            PoolPowerAccess.connected && observer?.practice?.canTap()==true -> "${a.label} • $compact"
+            else -> compact
+        }
+        return "${shotHint ?: status}\n$line • $detail"
     }
 
     private fun access() {
@@ -399,8 +565,9 @@ internal class PoolPanel(
             }
             stop
         }
+        if (owner.assist!=null) owner.controls={ shotWindow.obstacles(strip) }
         shotWindow.attach(width,height,strip,emergency) { button,bar ->
-            if (observer!==owner || closed) return@attach
+            if (observer!==owner || closed || owner.assist?.blocksShot==true) return@attach
             if (!PoolPowerAccess.connected) {
                 // Pause the projection before leaving for Android Settings.
                 page=Page.HOME
@@ -409,6 +576,7 @@ internal class PoolPanel(
                 return@attach
             }
             val reason=PoolPowerAccess.trigger(owner,button,bar)
+            if (reason==null) owner.manualShot()
             // A bottom toast covers the middle pocket long enough to
             // invalidate a stationary preview. Use the existing strip.
             main.removeCallbacks(clearShotHint)
@@ -424,18 +592,37 @@ internal class PoolPanel(
     fun bindMonitor(label:TextView):View {
         monitor=label
         label.text=stripText()
-        if (observer?.lab!=null || !prefs.getBoolean("focus-mini",true)) return label
-        // Keep the existing input and drag target across the whole strip.
+        val owner=observer ?: return label
+        val a=owner.assist ?: return label
         val dp=context.resources.displayMetrics.density
-        label.setPadding((46*dp).toInt(),0,(4*dp).toInt(),0)
+        val showMini=prefs.getBoolean("focus-mini",true)
+        label.setPadding(((if (showMini) 46 else 4)*dp).toInt(),0,(34*dp).toInt(),0)
+        val crosshair=AssistButton(context,{ a.active }) {
+            if (observer===owner && !closed) {
+                resumeAfterTap()
+                main.removeCallbacks(clearShotHint)
+                shotHint=null
+                owner.toggleAssist()
+            }
+        }
+        crosshair.update(a)
+        owner.assistChanged={
+            crosshair.update(a)
+            val text=stripText()
+            if (label.text.toString()!=text) label.text=text
+            shotWindow.refresh(!a.blocksShot && owner.practice.canTap())
+        }
         return android.widget.FrameLayout(context).apply {
             addView(label,android.widget.FrameLayout.LayoutParams(-1,-1))
-            val preview=FocusMini(context)
-            mini=preview
-            addView(preview,android.widget.FrameLayout.LayoutParams((38*dp).toInt(),(19*dp).toInt(),
-                android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START).apply {
-                marginStart=(5*dp).toInt()
-            })
+            if (showMini) {
+                val preview=FocusMini(context)
+                mini=preview
+                addView(preview,android.widget.FrameLayout.LayoutParams((38*dp).toInt(),(19*dp).toInt(),
+                    android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START).apply {
+                    marginStart=(5*dp).toInt()
+                })
+            }
+            addView(crosshair,android.widget.FrameLayout.LayoutParams((34*dp).toInt(),-1,android.view.Gravity.END))
         }
     }
     private var training=false
@@ -616,7 +803,7 @@ internal class PoolPanel(
             }
             val sample=observer?.images?.current
             mini?.update(sample)
-            shotWindow.refresh(practice.canTap())
+            shotWindow.refresh(observer?.assist?.blocksShot!=true && practice.canTap())
             val line=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
             val plan=sample?.focus?.board?.takeIf { prefs.getBoolean("live-route",true) }
             val info=when {
@@ -666,6 +853,11 @@ internal class PoolPanel(
     }
     fun uploadStatus(value:String) { message(value) }
     fun detach() {
+        observer?.apply {
+            controls=null
+            assistChanged=null
+            cancelAssist()
+        }
         main.removeCallbacks(clearShotHint)
         shotHint=null
         statusLabel=null
@@ -728,6 +920,7 @@ internal class PoolPanel(
                             if (!closed && page==Page.HOME && observer==null && !training && !updateBusy) observe(settings)
                         })
                         pair("เริ่ม WP • เล็งเอง",{ observe() },"เพิ่มเติม",{ show(Page.MORE) })
+                        note("ปุ่มเป้าในโหมดเล็งเอง • แตะเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรีที่อนุญาตให้ช่วยเล็ง")
                     }
                     owner.lab!=null -> action("หยุดเล่นอัตโนมัติ") { observe() }
                     else -> {
@@ -899,7 +1092,7 @@ internal class PoolPanel(
                     prefs.edit().putBoolean("route-by-ball",!byBall).apply()
                     redraw()
                 }
-                if (byBall) note("ลูกขาวใช้เส้นฟ้า • ลูกเต็มกับลูกลายสีเดียวกันใช้เส้นเหมือนกัน • ขอบเส้นช่วยให้เห็นบนผ้าสีใกล้กัน")
+                if (byBall) note("แผนตามแรง • ลูกเต็มเส้นทึบ ลูกลายเส้นประ ขาวใช้ฟ้า สีไม่ชัดใช้สีเดิม")
                 note("เล็งแล้วทายตามแรงเป้าทันที • ข้าวหลามตัด = จุดชน • วงเล็ก = จุดหยุด • แถบสีที่ขอบนอกหลุม = คาดว่าลง • ถ้าหลักฐานไม่พอจะแสดงเฉพาะทิศหรือซ่อนเส้น")
                 val showMini=prefs.getBoolean("focus-mini",true)
                 action(if (showMini) "ซ่อนแนวในแถบ WP" else "แสดงแนวในแถบ WP") {

@@ -1,0 +1,199 @@
+package com.wutflow.app.pool
+
+import com.wutflow.app.pool.PoolAssistAim.State
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.math.abs
+
+class PoolAssistAimTest {
+    private val screen=LabScreen(1024,576,1920,1080)
+    private val cue=Reading(0,V(1.0,.84),.03,.97)
+    private val target=Reading(null,V(1.0,.25),.03,.35)
+    private val rest=Bounds(39,195,43,474)
+    private val d=Detection(Bounds(122,136,902,526),PoolPhysics.pockets,listOf(cue,target),
+        Indicators(270.0,270.0,V(1.0,.31),spin=V.ZERO,meter=rest,pull=0.0),positionsOnly=true)
+    private val a=PoolAssistAim()
+    private var now=1000L
+    private fun frame(board:Detection=d)=AssistFrame(screen,now,board,true,true)
+    private fun tap(point:V)=a.tap(screen.project(GuideInk.pixel(d.table,point)),now)
+    private fun start(board:Detection=d) {
+        a.start(frame(board),75,now)
+        assertEquals(State.SELECT_BALL,a.state)
+    }
+    private fun choose(board:Detection=d) {
+        start(board)
+        tap(target.center)
+        tap(d.pockets[1])
+        assertEquals(State.CALCULATING,a.state)
+        assertFalse(a.selecting)
+    }
+    private fun solve() {
+        val job=requireNotNull(a.work)
+        assertEquals(75,job.percent)
+        a.solved(job,job.solve(PoolCourse.baseline,PullHistory(),PoolExpertModel()),now)
+    }
+    private fun observe(board:Detection=d,delay:Long=100,signal:PoolTurnGuard.Signal=PoolTurnGuard.Signal.LEFT):AssistTurn? {
+        now+=delay
+        return a.observe(frame(board),signal,now)
+    }
+    private fun rotated(angle:Double)=d.copy(ui=d.ui.copy(aimAngle=angle,cueAngle=angle,contact=null))
+    private fun turn():AssistTurn {
+        val board=rotated(250.0)
+        choose(board)
+        solve()
+        assertEquals(State.AIMING,a.state)
+        assertNull(observe(board))
+        return requireNotNull(observe(board))
+    }
+
+    @Test fun ignoresWhiteAndEmptyAllowsChangingUnnumberedBallAndAllSixPockets() {
+        val other=target.copy(center=V(.4,.6))
+        val board=d.copy(balls=d.balls+other)
+        for (i in d.pockets.indices) {
+            start(board)
+            tap(cue.center)
+            tap(V(.5,.5))
+            tap(d.pockets[i])
+            assertEquals(State.SELECT_BALL,a.state)
+            tap(other.center)
+            assertEquals(other,a.ball)
+            tap(target.center)
+            assertEquals(target,a.ball)
+            assertEquals(State.SELECT_POCKET,a.state)
+            tap(V(.5,.5))
+            assertTrue(a.selecting)
+            tap(d.pockets[i])
+            assertEquals(i,a.work?.pocket)
+            assertEquals(1,a.work?.target)
+            assertTrue(a.blocksShot)
+            a.reset()
+        }
+    }
+
+    @Test fun blockedOrWrongPocketCannotFallBackToAnOpenRouteOrChangePower() {
+        for (y in listOf(.55,.12)) {
+            val blocked=d.copy(balls=d.balls+target.copy(center=V(1.0,y)))
+            choose(blocked)
+            solve()
+            assertEquals("ไม่พบวิถียิงตรง",a.label)
+            assertFalse(a.active)
+            assertNull(a.hole)
+        }
+        for (i in listOf(3,4,5))
+            assertNull(DirectShot(d,1,i,75).solve(PoolCourse.baseline,PullHistory(),PoolExpertModel()))
+        assertNull(DirectShot(d,1,1,1).solve(PoolCourse.baseline,PullHistory(),PoolExpertModel()))
+    }
+
+    @Test fun lateFramesAndOvershootRequireFreshOpticalLockBeforeHandingBackToW() {
+        val first=turn()
+        assertTrue(a.owns(first))
+        repeat(2) { assertNull(observe(rotated(250.0))) }
+        a.delivered(first,true,now)
+        assertEquals(State.VERIFYING,a.state)
+        repeat(3) { assertNull(observe(rotated(250.0))) }
+        assertNull(observe(rotated(271.0)))
+        val correction=requireNotNull(observe(rotated(271.0)))
+        val centre=GuideInk.pixel(d.table,cue.center)
+        fun angle(path:LabDrag)=PoolAutoAim.error((path.to-centre).degrees(),(path.from-centre).degrees())
+        assertTrue(angle(first.drag)>0 && angle(correction.drag)<0)
+        assertTrue(abs(angle(correction.drag))<abs(angle(first.drag)))
+        a.delivered(correction,true,now)
+        repeat(3) {
+            assertNull(observe())
+            assertTrue(a.blocksShot)
+            assertNull(a.work)
+        }
+        assertNull(observe())
+        assertTrue(requireNotNull(a.work).verify)
+        solve()
+        assertEquals(State.READY,a.state)
+        assertFalse(a.blocksShot)
+        repeat(5) { assertNull(observe()) }
+        assertNull(observe(d.copy(ui=d.ui.copy(pull=.25))))
+        assertEquals(State.IDLE,a.state)
+        repeat(8) { assertNull(observe()) }
+        assertNull(a.ball)
+        assertNull(a.work)
+    }
+
+    @Test fun selectionAndPendingWorkCanBeCancelledAndCallbacksCannotRestart() {
+        start()
+        a.start(frame(),75,now)
+        assertEquals(State.CANCELLED,a.state)
+        choose()
+        val old=requireNotNull(a.work)
+        a.reset(State.CANCELLED)
+        val moving=turn()
+        a.solved(old,90.0,now)
+        a.reset(State.CANCELLED)
+        a.delivered(moving,true,now)
+        repeat(4) { assertNull(observe()) }
+        assertFalse(a.owns(moving))
+        assertEquals(State.CANCELLED,a.state)
+        assertFalse(a.blocksShot)
+    }
+
+    @Test fun reordersByGeometryAndRejectsNewOrRememberedDisksPocketMotionAndMissingCue() {
+        choose()
+        solve()
+        val reverse=d.copy(balls=d.balls.reversed(),pockets=d.pockets.reversed())
+        repeat(4) { assertNull(observe(reverse)) }
+        assertEquals(0,a.work?.target)
+        assertEquals(4,a.work?.pocket)
+        solve()
+        assertEquals(State.READY,a.state)
+        a.reset()
+        for (change in listOf(
+            d.copy(balls=listOf(cue,target.copy(center=V(1.04,.25)))),
+            d.copy(balls=listOf(cue,target.copy(remembered=true))),
+            d.copy(balls=d.balls+target.copy(center=V(1.5,.6))),
+            d.copy(pockets=d.pockets.map { if (it==d.pockets[1]) it+V(.025,0.0) else it }),
+            d.copy(ui=d.ui.copy(cueAngle=null)),d.copy(ui=d.ui.copy(aimAngle=null)),
+            d.copy(ui=d.ui.copy(placing=true)),d.copy(ui=d.ui.copy(spin=V(.4,0.0)))
+        )) {
+            val pending=turn()
+            assertNull(observe(change))
+            assertFalse(a.active)
+            a.delivered(pending,true,now)
+            assertNull(a.ball)
+        }
+    }
+
+    @Test fun lostFramesSilentSwipesAndTurnChangesNeverQueueADrag() {
+        var cmd=turn()
+        a.delivered(cmd,true,now)
+        repeat(7) { assertNull(observe(rotated(250.0))) }
+        assertEquals(State.FAILED,a.state)
+        cmd=turn()
+        a.checkTime(now+1001)
+        assertFalse(a.owns(cmd))
+        start()
+        assertNull(a.observe(null,PoolTurnGuard.Signal.UNKNOWN,now))
+        assertFalse(a.active)
+        choose()
+        solve()
+        assertNull(observe(signal=PoolTurnGuard.Signal.RIGHT))
+        assertFalse(a.active)
+        choose()
+        solve()
+        assertNull(observe(delay=801))
+        assertFalse(a.active)
+        choose()
+        solve()
+        repeat(185) { assertNull(observe(d.copy(ui=d.ui.copy(contact=null)))) }
+        assertFalse(a.active)
+    }
+
+    @Test fun markersRespectPixelMappingAndShareExistingGuideInk() {
+        val drawing=RouteDrawing(d.table,screen.w,screen.h,PoolRoute(emptyList(),"PICK"),
+            disks=d.balls,selected=target,selectedPocket=d.pockets[1])
+        val colors=mutableSetOf<Int>()
+        GuideInk.segments(drawing) { p,_,ink ->
+            colors+=ink
+            val point=frame().point(screen.project(p))
+            if (ink==GuideInk.SELECTED) assertTrue((point-target.center).length()>target.radius)
+            else assertEquals(GuideInk.PICK_RING,(point-d.pockets[1]).length(),.00001)
+        }
+        assertEquals(setOf(GuideInk.SELECTED,GuideInk.SELECTED_POCKET),colors)
+    }
+}

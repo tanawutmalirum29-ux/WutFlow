@@ -166,7 +166,7 @@ class PoolRouteTest {
         assertArrayEquals(original,data)
     }
 
-    @Test fun colourModeUsesTheSameUnbrokenPathForEachColourPair() {
+    @Test fun colourModeUsesMatchingColoursButGapsForStripesAsIn109() {
         val path=listOf(V(.3,.5),V(1.3,.5))
         val plan=BoardPlan(listOf(BoardLine(0,false,.03,path,false)),0,true,emptyList())
         val d=RouteDrawing(box,800,400,PoolRoute(path,"STOP"),board=plan)
@@ -186,7 +186,11 @@ class PoolRouteTest {
             for (number in 1..7) {
                 val lines=strokes(number,board)
                 assertEquals(GuideInk.pixel(box,path.last()),lines.first().second)
-                assertEquals(lines,strokes(number+8,board))
+                val stripe=strokes(number+8,board)
+                assertTrue(stripe.size>lines.size)
+                assertEquals(lines.first().third,stripe.first().third)
+                assertEquals(lines.first().first,stripe.first().first)
+                assertTrue(stripe[1].first.x>stripe[0].second.x)
             }
         }
     }

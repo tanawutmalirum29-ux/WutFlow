@@ -65,6 +65,28 @@ internal object PoolShotPlanner {
         }
     }
 
+    /** Only this pair. Do not enumerate legal groups, other pockets or banks. */
+    fun direct(balls:List<Ball>,holes:List<V>,index:Int,pocket:Int):LabRoute? {
+        val cue=balls.singleOrNull { it.id==0 } ?: return null
+        val target=balls.getOrNull(index)?.takeUnless { it.id==0 } ?: return null
+        val hole=holes.getOrNull(pocket) ?: return null
+        return line(balls,cue,target,pocket,hole,hole,false,null)
+    }
+
+    private fun line(balls:List<Ball>,cue:Ball,b:Ball,i:Int,hole:V,aim:V,bank:Boolean,rail:Int?):LabRoute? {
+        val r=b.radius
+        if (!clear(balls,b.p,aim,r,b.id)) return null
+        if (bank && !clear(balls,aim,hole,r,b.id)) return null
+        val ghost=PoolPhysics.ghost(cue,b,aim)
+        if (minOf(ghost.x,2-ghost.x,ghost.y,1-ghost.y)<cue.radius ||
+            !clear(balls,cue.p,ghost,cue.radius,b.id,leavingCue=true)) return null
+        val ray=ghost-cue.p
+        val cos=ray.unit() dot (aim-b.p).unit()
+        if (cos<.30) return null
+        return LabRoute(b.id,i,(ray.degrees()+360)%360,acos(cos.coerceIn(.0,1.0)),
+            ray.length()+(aim-b.p).length()+(aim-hole).length(),ray.length(),bank,bankRail=rail)
+    }
+
     fun routes(balls:List<Ball>,holes:List<V>,group:LabGroup,obstacles:Set<Int>?=null,
                contactOnly:Boolean=false,bankRatio:Double=1.0,includeBanks:Boolean=true):List<LabRoute> {
         val cue=balls.singleOrNull { it.id==0 } ?: return emptyList()
@@ -93,16 +115,7 @@ internal object PoolShotPlanner {
         for (b in candidates) for ((i,hole) in holes.withIndex()) {
             val r=b.radius
             fun add(aim:V,bank:Boolean,rail:Int?=null) {
-                if (!clear(balls,b.p,aim,r,b.id)) return
-                if (bank && !clear(balls,aim,hole,r,b.id)) return
-                val ghost=PoolPhysics.ghost(cue,b,aim)
-                if (minOf(ghost.x,2-ghost.x,ghost.y,1-ghost.y)<cue.radius ||
-                    !clear(balls,cue.p,ghost,cue.radius,b.id,leavingCue=true)) return
-                val ray=ghost-cue.p
-                val cos=ray.unit() dot (aim-b.p).unit()
-                if (cos<.30) return
-                routes+=LabRoute(b.id,i,(ray.degrees()+360)%360,acos(cos.coerceIn(.0,1.0)),
-                    ray.length()+(aim-b.p).length()+(aim-hole).length(),ray.length(),bank,bankRail=rail)
+                line(balls,cue,b,i,hole,aim,bank,rail)?.let(routes::add)
             }
             add(hole,false)
             if (!includeBanks) continue
