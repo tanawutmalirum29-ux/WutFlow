@@ -57,6 +57,20 @@ class PoolSwipeMemoryTest {
         assertTrue((start(blocked).from-drag.from).length()>20)
     }
 
+    @Test fun practiceMayCrossOrEndOnABallButNeverStartOnIt() {
+        val d=at(250.0)
+        val start=GuideInk.pixel(d.table,V(.80,.25))
+        val ball=GuideInk.pixel(d.table,d.balls.last().center)
+        val end=GuideInk.pixel(d.table,V(1.20,.25))
+        val pixels=Pixels(screen.w,screen.h,IntArray(screen.w*screen.h) { 0x137f8a })
+        pixels.rgb[ball.y.toInt()*screen.w+ball.x.toInt()]=0xffffff
+        val patch=AimPatch(pixels,PoolVision.Cloth()::matches)
+        assertTrue(PoolAutoAim.clearTurn(d,LabDrag(start,end),patch))
+        assertTrue(PoolAutoAim.clearTurn(d,LabDrag(start,ball),patch))
+        assertFalse(PoolAutoAim.clearTurn(d,LabDrag(ball,end),patch))
+        assertFalse(PoolAutoAim.clearTurn(d,LabDrag(start,end),patch,practice=false))
+    }
+
     @Test fun practiceRotationsRequireEmptyClothEvenWhenADiskWasMissed() {
         val d=at(264.0)
         val framePixels=Pixels(screen.w,screen.h,IntArray(screen.w*screen.h) { 0x137f8a })
@@ -69,7 +83,7 @@ class PoolSwipeMemoryTest {
         val first=(plan(d) as AimStep.Turn).path
         val point=d.table.point(first.from.x,first.from.y)
         // Even a small, uncertain outline next to the proposed start is reserved.
-        val near=d.copy(balls=d.balls+Reading(null,point+V(.07,.0),.02,.35,remembered=true))
+        val near=d.copy(balls=d.balls+Reading(null,point+V(.025,.0),.02,.35,remembered=true))
         assertFalse(PoolAutoAim.clearTurn(near,first,patch))
         assertNotEquals(first.from,(plan(near) as AimStep.Turn).path.from)
         // A bright disk on the cloth, absent from the tracked balls.

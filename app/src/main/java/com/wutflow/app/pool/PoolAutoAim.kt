@@ -18,7 +18,7 @@ internal class AimPatch(private val pixels:Pixels,private val felt:(Int)->Boolea
     fun clear(from:V,table:Bounds):Boolean {
         val x=from.x.roundToInt()
         val y=from.y.roundToInt()
-        val r=max(4,(table.h*.032).roundToInt())
+        val r=max(3,(table.h*.012).roundToInt())
         if (x-r<0 || y-r<0 || x+r>=pixels.w || y+r>=pixels.h || !felt(pixels[x,y])) return false
         val step=max(1,r/6)
         var count=0
@@ -43,7 +43,7 @@ internal sealed interface AimStep {
 internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     companion object {
         const val TOLERANCE=.2
-        fun clearTurn(d:Detection,drag:LabDrag,patch:AimPatch?=null):Boolean {
+        fun clearTurn(d:Detection,drag:LabDrag,patch:AimPatch?=null,practice:Boolean=d.positionsOnly):Boolean {
             val b=d.table
             if (b.h<=0 || b.w<=0 || d.ui.placing || d.balls.isEmpty()) return false
             val from=b.point(drag.from.x,drag.from.y)
@@ -55,7 +55,12 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             // unnumbered, uncertain and briefly occluded balls.
             for (ball in d.balls) {
                 val offset=ball.center-from
-                if (d.positionsOnly && offset.length()<=max(.085,3*ball.radius)+2.0/b.h) return false
+                if (practice) {
+                    // The editor picks a ball only on pointer-down. Crossing
+                    // one later, or lifting over it, does not change the drag.
+                    if (offset.length()<=ball.radius*1.35+2.0/b.h) return false
+                    continue
+                }
                 val fraction=((offset dot chord)/square).coerceIn(.0,1.0)
                 if ((offset-chord*fraction).length()<=2*ball.radius) return false
             }
@@ -97,7 +102,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     fun read(d:Detection,route:LabRoute)=read(d,route.angle,d.balls.indexOfFirst { it.number==route.ball },route.kick)
 
     fun read(d:Detection,angle:Double,target:Int,kick:Int?=null,shortCut:Boolean=false,
-             delivered:Boolean=false,patch:AimPatch?=null,onResponse:((Double,Boolean)->Unit)?=null):AimStep {
+             delivered:Boolean=false,patch:AimPatch?=null,practice:Boolean=d.positionsOnly,onResponse:((Double,Boolean)->Unit)?=null):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
         val change=prior?.let { abs(error(actual,it)) }
@@ -204,7 +209,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         val shifts=if (retry==0) listOf(180,0,90,-90,135,-135,45,-45)
             else listOf(180,0,135,-135,45,-45,90,-90)
         // Reuse a successful lever and direction only if the current
-        // geometry still permits its entire chord. Retries must move off it.
+        // geometry still permits its touch-down. Retries must move off it.
         fun lane(radius:Double,shift:Int)=(radius*100).roundToInt()*1000+shift+180
         val paths=radii.flatMap { radius -> shifts.map { shift -> radius to shift } }
         val ordered=if (retry==0 && profile!=null) paths.sortedByDescending { (r,s) ->
@@ -221,7 +226,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             val hold=if (retry==0) profile?.hold(id) ?: 0 else retry
             val drag=LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry,hold)
             if ((drag.to-drag.from).length() !in .5..b.b*.38) continue
-            if (!clearTurn(d,drag,patch)) continue
+            if (!clearTurn(d,drag,patch,practice)) continue
             attempted+=from
             moves++
             pending=Swipe(actual,turn,id,hold,supported && !d.ui.aimOnly)

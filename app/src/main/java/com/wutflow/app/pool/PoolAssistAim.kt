@@ -217,7 +217,7 @@ internal class PoolAssistAim {
             fail()
             return null
         }
-        when (val step=aim.read(d,goal,target,shortCut=true,patch=patch.takeIf { frame.editor })) {
+        when (val step=aim.read(d,goal,target,shortCut=true,patch=patch.takeIf { frame.editor },practice=frame.editor)) {
             AimStep.Abort -> fail()
             AimStep.Wait -> if (aligned) state=State.VERIFYING
             AimStep.Locked -> work=DirectShot(d,target,pocket,power,verify=true)

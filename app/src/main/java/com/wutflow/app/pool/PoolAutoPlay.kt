@@ -470,7 +470,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         // callback. React promptly to a change but never queue blind drags.
         if (d.positionsOnly && at-after<500 && aim.unchanged(angle)) return AimStep.Wait
         val verified=rotationEnd?.let { at-it in 80..1_200 }==true
-        val step=aim.read(d,goal,target,kick,shortCut,verified,patch) { delta,learned ->
+        val step=aim.read(d,goal,target,kick,shortCut,verified,patch,practice=settings.untimed) { delta,learned ->
             trace?.response(at,delta,learned)
             rotationEnd=null
         }
