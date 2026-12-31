@@ -154,6 +154,29 @@ class PoolSwipeMemoryTest {
         assertTrue(inverted.turn<0)
     }
 
+    @Test fun realRound71QuantizedMicroOvershootUsesSmallerHeldArc() {
+        val before=207.91292155940874
+        val goal=208.64140956922475
+        val after=before+1.14830
+        val d=at(before)
+        val first=requireNotNull(PracticeSweep.make(d,d.balls.first().center,goal,before,.338,-90.0,.31,
+            fineDrill=true,feedbackGain=.9149542857142857))
+        val next=requireNotNull(first.follow(at(after),true))
+        assertTrue(next.turn<0)
+        assertTrue("use measured micro gain, not prior 0.285-degree floor",abs(next.turn)<.15)
+        assertTrue((next.points.last()-next.points.first()).length()<.5)
+        assertEquals(first.points.last(),next.points.first())
+    }
+
+    @Test fun drillLaneCalibrationKeepsSlowLeverSeparateFromFastLever() {
+        val p=PoolSwipeMemory(state,screen,389,fit=true,drillSeed=true)
+        assertEquals(.60,requireNotNull(p.drillLaneGain(31180)),.001)
+        repeat(3){p.record(31180,20.0,11.4,0,1,40.0,.1,1000)}
+        repeat(3){p.record(31270,20.0,19.6,0,1,40.0,.1,1000)}
+        assertEquals(.57,requireNotNull(p.drillLaneGain(31180)),.001)
+        assertEquals(.98,requireNotNull(p.drillLaneGain(31270)),.001)
+    }
+
     @Test fun inconsistentIntermediateResponseCannotTrainTheNextDrag() {
         val p=PoolSwipeMemory(state,screen,390,fit=true)
         val aim=PoolAutoAim(p)

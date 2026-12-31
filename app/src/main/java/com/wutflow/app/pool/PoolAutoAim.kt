@@ -214,7 +214,25 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
                 if (ring==null && d.ui.cueAngle==null) { quiet=0;return AimStep.Wait }
                 if (ring!=null && (rim-ring).length()>cue.radius*.7) return AimStep.Abort
             } else {
-                val ghost=d.ui.contact ?: run { quiet=0;return AimStep.Wait }
+                val ghost=d.ui.contact
+                if(ghost==null) {
+                    // Real round 46: target near the cushion, long white
+                    // shaft and independent cue visible, ghost ring reading
+                    // dropped. For centre-only rotation, not a pocket shot,
+                    // confirm by the observed heading and unambiguous ray.
+                    val selected=d.balls[target]
+                    val delta=selected.center-cue.center
+                    val reach=delta.length()-cue.radius-selected.radius
+                    fun edge(p:V)=minOf(p.x,2-p.x,p.y,1-p.y)
+                    val nearEdge=edge(selected.center)<=2*selected.radius || edge(cue.center)<=2*cue.radius
+                    val heading=(delta.degrees()+360)%360
+                    if (ballDrill && practice && supported && d.positionsOnly && nearEdge &&
+                        !selected.remembered && selected.number!=0 && focus.target==target && focus.end=="BALL" &&
+                        resolved(reach,d.table.h) && abs(error(heading,actual))<=.45)
+                        return if(++quiet>=3) AimStep.Locked else AimStep.Wait
+                    quiet=0
+                    return AimStep.Wait
+                }
                 val ray=ghost-cue.center
                 val guide=d.ui.guide
                 val inRange=if (ballDrill && practice && supported)
@@ -222,6 +240,17 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
                 val confirmedContact=shortCut && d.positionsOnly && inRange &&
                     guide?.target==target && (guide.centre-ghost).length()*d.table.h<=1.0 &&
                     (guide.objectExit!=null || d.ui.cueAngle!=null)
+                // Touching centres have a real heading, but a co-located
+                // ghost is too short for a ray angle. Only a positively
+                // identified game-painted target and independent stick can
+                // attest a centre-only drill lock, never a pocket shot.
+                val selected=d.balls[target]
+                val centreRay=selected.center-cue.center
+                if(ballDrill && practice && supported && d.positionsOnly && ray.length()*d.table.h<2.0 &&
+                    guide?.target==target && !selected.remembered && centreRay.length()>=.65*(cue.radius+selected.radius) &&
+                    (guide.centre-ghost).length()*d.table.h<=1.0 &&
+                    abs(error(centreRay.degrees(),actual))<=.45)
+                    return if(++quiet>=3) AimStep.Locked else AimStep.Wait
                 if (!resolved(ray.length(),d.table.h) && !confirmedContact ||
                     abs(error(ray.degrees(),actual))>.25 || focus.target!=target) return AimStep.Abort
             }
@@ -259,7 +288,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             else -> request
         }
         val b=d.table
-        fun inside(p:V)=minOf(p.x,2-p.x,p.y,1-p.y)>.09
+        fun inside(p:V)=minOf(p.x,2-p.x,p.y,1-p.y)>(if(unrestrictedDrill) .025 else .09)
         // A completed Android gesture need not move the in-game cue.
         // Try a different clear patch and lever after a silent response.
         val radii=if (practice && retry==0 && abs(diff)>8) listOf(.31,.23,.16,.42,.51,.72) else when (retry) {
@@ -267,33 +296,40 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             3 -> listOf(.35,.51,.72,.23)
             else -> listOf(.72,.51,.35,.23)
         }
+        val availableRadii=if(unrestrictedDrill) radii+listOf(.11,.075) else radii
         val shifts=if (retry==0) listOf(180,0,90,-90,135,-135,45,-45)
             else listOf(180,0,135,-135,45,-45,90,-90)
         // Reuse a successful lever and direction only if the current
         // geometry still permits its touch-down. Retries must move off it.
         fun lane(radius:Double,shift:Int)=(radius*100).roundToInt()*1000+shift+180
-        val paths=radii.flatMap { radius -> shifts.map { shift -> radius to shift } }
+        val paths=availableRadii.flatMap { radius -> shifts.map { shift -> radius to shift } }
         val ordered=if (retry==0 && profile!=null) paths.sortedByDescending { (r,s) ->
             profile.rank(lane(r,s),diff)
         } else paths
         for ((radius,shift) in ordered) {
+            val id=lane(radius,shift)
+            val laneGain=if(unrestrictedDrill && practice && fromMemory && moves==0 && retry==0)
+                profile?.drillLaneGain(id) else null
+            val candidateTurn=if(laneGain!=null) (turn*sensitivity/laneGain).coerceIn(-limit,limit) else turn
             val from=cue.center+V.direction(actual+shift)*radius
-            val to=cue.center+V.direction(actual+shift+turn)*radius
+            val to=cue.center+V.direction(actual+shift+candidateTurn)*radius
             // Keep the projected stroke under the accessibility service's
             // 40% screen-height bound, even for a long, slow correction.
             if (!inside(from) || !practice && !inside(to)) continue
             if (retry>0 && attempted.any { (from-it).length()<.16 }) continue
-            val id=lane(radius,shift)
             val hold=if (retry==0) profile?.hold(id) ?: 0 else retry
             val drag=if (practice) {
-                val sweep=PracticeSweep.make(d,cue.center,angle,actual,turn,actual+shift,radius,expected=sensitivity.takeIf { precise }) ?: continue
+                val sweep=PracticeSweep.make(d,cue.center,angle,actual,candidateTurn,actual+shift,radius,
+                    expected=(laneGain ?: sensitivity).takeIf { precise && (laneGain==null || abs(laneGain/sensitivity-1)<=.015) },fineDrill=unrestrictedDrill) ?: continue
                 sweep.drag(retry,hold)
             } else LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry,hold)
-            if ((drag.to-drag.from).length() !in .5..b.b*.38) continue
+            val minimum=if(unrestrictedDrill && abs(candidateTurn)<=1.5) .12 else .5
+            if ((drag.to-drag.from).length() !in minimum..b.b*.38) continue
             if (!clearTurn(d,drag,patch,practice,unrestrictedDrill)) continue
             attempted+=from
             moves++
-            pending=Swipe(actual,turn,id,hold,supported && !d.ui.aimOnly,at,diff)
+            if(laneGain!=null) gain=laneGain
+            pending=Swipe(actual,candidateTurn,id,hold,supported && !d.ui.aimOnly,at,diff)
             prior=null
             return AimStep.Turn(drag)
         }
