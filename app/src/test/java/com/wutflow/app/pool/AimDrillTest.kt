@@ -250,7 +250,7 @@ class AimDrillTest {
         assertEquals(0,drill.report(studyId()).getInt("rounds"))
     }
 
-    @Test fun centreTurnToleratesOnePartlyCoveredRimButNeverAnotherBoard() {
+    @Test fun centreTurnIgnoresRimFitJitterButNeverAnotherBoard() {
         val base=frame()
         fun shifted(vararg offsets:Pair<Int,Double>):AssistFrame {
             val holes=d.pockets.toMutableList()
@@ -262,14 +262,15 @@ class AimDrillTest {
         assertFalse(base.sameBoard(rim))
         assertTrue(base.sameBoard(rim,ballDrill=true))
         assertFalse(base.sameBoard(rim.copy(editor=false),ballDrill=true))
-        assertFalse(base.sameBoard(shifted(1 to 5.0,5 to 6.1),true))
-        assertFalse(base.sameBoard(shifted(4 to 11.0),true))
+        assertTrue(base.sameBoard(shifted(1 to 5.0,5 to 6.1),true))
+        assertTrue(base.sameBoard(shifted(4 to 11.0),true))
         val covered=base.copy(d=base.d.copy(pockets=d.pockets.filterIndexed { i,_ -> i!=1 }))
         assertTrue(covered.usable(ballDrill=true))
         assertFalse(covered.usable())
         assertTrue(base.sameBoard(covered,true))
         assertFalse(base.sameBoard(covered))
-        assertFalse(base.sameBoard(covered.copy(d=covered.d.copy(pockets=covered.d.pockets.dropLast(1))),true))
+        assertTrue(base.sameBoard(covered.copy(d=covered.d.copy(pockets=covered.d.pockets.dropLast(1))),true))
+        assertFalse(base.sameBoard(covered.copy(d=covered.d.copy(pockets=covered.d.pockets.dropLast(2))),true))
         assertFalse(covered.copy(idle=false).usable(ballDrill=true))
         assertFalse(base.sameBoard(rim.copy(d=rim.d.copy(balls=listOf(cue,target.copy(center=V(1.0,.27))))),true))
         assertFalse(base.sameBoard(rim.copy(d=rim.d.copy(table=d.table.copy(l=126))),true))
@@ -281,6 +282,44 @@ class AimDrillTest {
             if (it==1) assertNotNull(turn)
         }
         assertTrue(a.active && a.blocksShot)
+    }
+
+    @Test fun realRimShiftCannotCancelCentreDrillAndOneNoisyPositionMustRecover() {
+        val a=PoolAssistAim(AimDrill(AimLesson.BALL,10,tick,continuous=true))
+        select(a,AimLesson.BALL)
+        val old=frame()
+        val movedRims=old.d.pockets.toMutableList().apply {
+            this[4]+=V(-.02002,.00888) // observed lower-middle rim in WP 1.1.8
+            this[2]+=V(-.01174,.00524) // upper-right rim while cue/guide rotate
+        }
+        val rim=old.copy(d=old.d.copy(pockets=movedRims))
+        assertTrue(old.sameBoard(rim,true))
+        assertFalse(old.sameBoard(rim))
+        assertFalse(old.positiveBoardChange(rim))
+        tick+=120
+        val noise=old.copy(at=tick,d=old.d.copy(balls=listOf(cue,target.copy(center=target.center+V(.02,.0)))))
+        assertNull(a.observe(noise,PoolTurnGuard.Signal.UNKNOWN,tick))
+        assertTrue(a.active)
+        tick+=120
+        assertNull(a.observe(rim.copy(at=tick),PoolTurnGuard.Signal.UNKNOWN,tick))
+        tick+=120
+        val action=a.observe(rim.copy(at=tick),PoolTurnGuard.Signal.UNKNOWN,tick)
+        assertNotNull(action)
+        assertTrue(a.active)
+    }
+
+    @Test fun actualNewBallPositionNeedsThreeIndependentStillFrames() {
+        val a=PoolAssistAim(AimDrill(AimLesson.BALL,10,tick,continuous=true))
+        select(a,AimLesson.BALL)
+        repeat(3) { i ->
+            tick+=150
+            val f=frame()
+            val moved=f.copy(d=f.d.copy(balls=listOf(cue,target.copy(center=target.center+V(.10,.0)))))
+            assertNull(a.observe(moved,PoolTurnGuard.Signal.UNKNOWN,tick))
+            if(i<2)assertTrue(a.active)
+        }
+        assertFalse(a.active)
+        assertTrue(a.label.contains("เปลี่ยนจริง"))
     }
 
     @Test fun centreDrillContinuesWhenGuideHidesOnePocketAtRest() {

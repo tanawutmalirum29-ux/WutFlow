@@ -7,8 +7,8 @@ import argparse, json, math, statistics
 
 def band(delta):
     magnitude=abs(delta)
-    return ('CW' if delta>=0 else 'CCW')+'/'+next(label for limit,label in
-        [(40,'0-40'),(80,'40-80'),(120,'80-120'),(160,'120-160'),(181,'160-180')] if magnitude<limit)
+    index=min(18,max(1,int((magnitude+5)//10)))
+    return ('CW' if delta>=0 else 'CCW')+'/'+f'{min(179,index*10):03d}deg'
 
 def summarize(data):
     drill=data['aim_drill'];log=data['lab_control']

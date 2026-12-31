@@ -1243,7 +1243,7 @@ internal class PoolPanel(
                 note("วางลูก → เลือกขั้น → แตะปุ่มเป้า • ■ จบ")
                 add(ui.recordingCheckbox(prefs) {})
                 shotUploadOption()
-                note("ฝึก 360° ต่อเนื่องจนกด ■ • เพิ่มรอบมุมที่ยังอ่อน")
+                note("ฝึก 36 มุม ทุก 10° • เพิ่มรอบมุมที่ยังอ่อน")
                 if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ควบคุม WP") { access() }
                 action("1   เลือกลูก • หันเข้ากลางลูก",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
                 action("2   เลือกลูกและหลุม • ฝึกแนวลง",PoolPowerAccess.connected) { beginAim(AimLesson.POCKET) }
