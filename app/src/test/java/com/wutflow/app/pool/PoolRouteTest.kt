@@ -166,23 +166,28 @@ class PoolRouteTest {
         assertArrayEquals(original,data)
     }
 
-    @Test fun colourModeKeepsThePlanAndUsesGapsForStripesOnly() {
+    @Test fun colourModeUsesTheSameUnbrokenPathForEachColourPair() {
         val path=listOf(V(.3,.5),V(1.3,.5))
         val plan=BoardPlan(listOf(BoardLine(0,false,.03,path,false)),0,true,emptyList())
         val d=RouteDrawing(box,800,400,PoolRoute(path,"STOP"),board=plan)
-        fun count(number:Int?,enabled:Boolean):Int {
-            var lines=0
-            val view=d.copy(numbers=listOf(number),byBall=enabled)
-            GuideInk.segments(view) { _,_,ink ->
+        fun strokes(number:Int?,board:BoardPlan?,enabled:Boolean=true):List<Triple<V,V,Int>> {
+            val lines=mutableListOf<Triple<V,V,Int>>()
+            val view=d.copy(board=board,numbers=listOf(number),primaryNumber=number,byBall=enabled)
+            GuideInk.segments(view) { a,b,ink ->
                 assertEquals(if (enabled) GuideInk.colour(number,GuideInk.PREDICTED) else GuideInk.PREDICTED,ink)
-                lines++
+                lines+=Triple(a,b,ink)
             }
-            assertSame(plan,view.board)
+            assertSame(board,view.board)
             return lines
         }
-        assertEquals(GuideInk.colour(2,0),GuideInk.colour(10,0))
-        assertEquals(GuideInk.CUE,GuideInk.colour(0,0))
-        assertEquals(count(null,true),count(10,false))
-        assertTrue(count(10,true)>count(2,true))
+        assertEquals(0xff13eeff.toInt(),GuideInk.colour(0,0))
+        for (board in listOf(null,plan)) {
+            assertEquals(strokes(null,board),strokes(10,board,false))
+            for (number in 1..7) {
+                val lines=strokes(number,board)
+                assertEquals(GuideInk.pixel(box,path.last()),lines.first().second)
+                assertEquals(lines,strokes(number+8,board))
+            }
+        }
     }
 }
