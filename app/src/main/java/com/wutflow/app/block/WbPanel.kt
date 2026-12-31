@@ -1,6 +1,8 @@
 package com.wutflow.app.block
 
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.view.Gravity
@@ -160,15 +162,31 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                     else "เปิดคลังรูปร่างไม่ได้ • ไม่บันทึกทับข้อมูลเดิม"))
                 addView(WbCloudQueue.controls(context,ui,refresh))
                 addView(ui.note("สมอง: "+(owner.activeModelVersion?.let{"รุ่น $it"}?:"รอข้อมูลและการตรวจสอบ")+" • "+owner.controlStatus.message))
+                addView(ui.note("Cloud ยืนยัน "+owner.cloudShapeCount+" แบบ • "+owner.knowledgeStatus))
+                addView(ui.button("ซิงก์ชุดข้อมูล / สมอง",OverlayPanelViews.SURFACE){owner.refreshKnowledge()})
+                addView(ui.button("นำเข้าชุดข้อมูลที่ลงนาม",OverlayPanelViews.SURFACE){
+                    if(!owner.importKnowledge(false)){summary="เปิดไฟล์ไม่ได้";refresh()}
+                })
+                if(owner.corpusReady)addView(ui.button("นำเข้าใบอนุญาต Auto",OverlayPanelViews.SURFACE){
+                    if(!owner.importKnowledge(true)){summary="ต้องยืนยันหน้าต่างเกมก่อน";refresh()}
+                })
+                owner.latestSearchTrace()?.let{trace->
+                    addView(ui.button("คัดลอกแผนที่คิดจริง",OverlayPanelViews.SURFACE){
+                        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                            .setPrimaryClip(ClipData.newPlainText("WB search trace",trace))
+                        status?.text="คัดลอกผลค้นหาจริงแล้ว • เปิดใน WB Research Center"
+                    })
+                }
+
                 owner.controlStatus.suggestion?.let { a->
                     addView(ui.note("แนะนำบล็อก "+(a.slot+1)+" ไปคอลัมน์ "+(a.x+1)+" แถว "+(a.y+1)))
                 }
-                if(owner.fieldGateReady && !owner.record){
+                if(owner.corpusReady && !owner.record){
                     addView(ui.button("ช่วยแนะนำ",OverlayPanelViews.SURFACE){
                         if(owner.resume() && owner.startAssist()) { detailsOpen=false;collapse() }
                         else { summary="ข้อมูลยังไม่พร้อม • อ่านภาพต่อ";refresh() }
                     })
-                    addView(ui.button("เริ่มเล่นอัตโนมัติ",OverlayPanelViews.ACCENT){
+                    if(owner.fieldGateReady)addView(ui.button("เริ่มเล่นอัตโนมัติ",OverlayPanelViews.ACCENT){
                         if(owner.resume()) {detailsOpen=false;collapse();owner.startAuto()}
                         else {summary="กลับเข้าเกมก่อน";refresh()}
                     })

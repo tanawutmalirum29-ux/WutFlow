@@ -137,10 +137,42 @@ class WbControlTest {
     }
     @Test fun gameOverNoTemplateNoEvidence(){
         val records=mutableListOf<JSONObject>()
-        val e=WbGameOverEvidence("fixture",emptySet(),{true}){records.add(it)}
+        val e=WbGameOverEvidence("fixture",emptySet(),{true}){r,_->records.add(r)}
         val f=frame(1000,-1, surface=WbSurface.GAME_OVER)
         assertFalse(e.observe(f,null,1000))
         assertFalse(e.observe(f,WbGameOverTemplateMatch(hash,hash,hash),1000))
         assertTrue(records.isEmpty())
+    }
+    @Test fun croppedImageEvidenceIsPngAndEscrowHashesMatch(){
+        val w=240;val h=320
+        val gray=IntArray(w*h){250}
+        val b=WbRect(.1,.1,.9,.6);val t=WbRect(.1,.7,.9,.9)
+        for(r in listOf(b,t)){
+            for(y in kotlin.math.ceil(r.top*h).toInt() until kotlin.math.floor(r.bottom*h).toInt())
+                for(x in kotlin.math.ceil(r.left*w).toInt() until kotlin.math.floor(r.right*w).toInt())gray[y*w+x]=40
+        }
+        val image=WbEvidenceImage.capture(w,h,gray,b,t,0)!!
+        val png=image.png()!!
+        assertTrue(png.size<=65536)
+        val decoded=javax.imageio.ImageIO.read(png.inputStream())
+        assertNotNull(decoded)
+        // Pixel source outside board/tray is 250; it must not enter montage.
+        for(y in 0 until decoded.height)for(x in 0 until decoded.width)assertTrue(decoded.raster.getSample(x,y,0)<=40)
+        val dir=java.nio.file.Files.createTempDirectory("wb-event-fixture").toFile()
+        try {
+            val store=WbTransitionStore(dir)
+            val old=frame(1000).copy(evidenceImage=image)
+            val new=frame(1500,1,listOf(WbObservedSlot.Empty,two,three)).copy(evidenceImage=image)
+            val result=WbControlRule.apply(0,WbControlShape.parse("1")!!,0,0)!!
+            assertTrue(store.append(WbTransition("fixture",old,new,0,"1",0,0,result,false,includeEvidence=true)))
+            val pending=store.pending().single()
+            val payload=JSONObject(pending.payload.toString(Charsets.UTF_8))
+            assertEquals(WbModelFormat.sha256(png),payload.getString("before_evidence_sha256"))
+            assertEquals(setOf("before","after"),pending.images.keys)
+            assertFalse(store.acknowledge(pending.evidenceSha256,"bad"))
+            assertTrue(store.acknowledge(pending.evidenceSha256,pending.evidenceSha256))
+            assertTrue(store.pending().isEmpty())
+            assertEquals(3,java.io.File(dir,"acknowledged").listFiles()?.size)
+        }finally{dir.deleteRecursively()}
     }
 }

@@ -2,6 +2,8 @@ package com.wutflow.app.block.control
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import com.wutflow.app.block.WbCloudQueue
 import com.wutflow.app.block.WbFullTray
 import com.wutflow.app.block.WbRect
@@ -35,10 +37,14 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         require(der.size in 32..2048)
         KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(der))
     }.getOrNull()
+    private val main=Handler(Looper.getMainLooper())
+    private val signedCorpus=WbCorpusStore(File(root,"corpus.bin"),WbCorpusVerifier(key))
     private val models=WbModelRegistry(File(root,"model-state.bin"),WbModelVerifier(key))
     private val gates=WbFieldGateStore(File(root,"field-gate.bin"),key)
-    private val store=WbTransitionStore(File(root,"observations"))
-    private val worker=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(32))
+    private val templates=WbGameOverTemplateStore(File(root,"game-over-template.bin"),key,profileId,gamePackage)
+    @Volatile private var gameOverTemplate:WbGameOverTemplate?=templates.load()
+    private val store=WbTransitionStore(File(root,"observations"),onEvidenceBudget={evidenceWarning("พื้นที่ภาพหลักฐานเต็ม • เก็บข้อมูลโครงสร้างเท่านั้น")})
+    private val worker=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(8))
     private val session=UUID.randomUUID().toString()
     private val installationId=app.getSharedPreferences("wb-installation-v1",Context.MODE_PRIVATE).let{p->
         p.getString("id",null)?:UUID.randomUUID().toString().also{p.edit().putString("id",it).commit()}
@@ -46,7 +52,13 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     fun fieldScope(compat:WbModelCompatibility):WbPlayExpectations?=WbAndroidGesturePort(gamePackage).currentTarget()?.let{
         WbPlayExpectations(compat,installationId,gamePackage,it.geometrySha256)
     }
-    @Volatile private var confirmed=emptySet<String>()
+    @Volatile private var localConfirmed=emptySet<String>()
+    @Volatile private var signedConfirmed=emptySet<String>()
+    private val confirmed get()=localConfirmed+signedConfirmed
+    @Volatile private var lastTrace:String?=null
+    private val refreshTicket=java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile var knowledgeStatus:String="ยังไม่มีชุดข้อมูลที่ยืนยัน"
+        private set
     @Volatile private var corpus:VerifiedCorpus?=null
     @Volatile private var compatibility:WbModelCompatibility?=null
     @Volatile private var installedGate:WbInstalledGate?=null
@@ -55,11 +67,11 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     private val vision=WbVisionControlBridge(profileId)
     private val transitionRecorder=WbObserveTransitions(session,{it in confirmed},WbTransitionSink{t->
         store.append(t).also{if(!it)evidenceWarning("พื้นที่ข้อมูล WB เต็มหรือบันทึกไม่สำเร็จ")}
-    })
-    private val batches=WbObservedBatches(session,{it in confirmed}){r->
-        store.appendRecord(r).also{if(!it)evidenceWarning("พื้นที่ข้อมูล WB เต็มหรือบันทึกไม่สำเร็จ")}
+    },{r,images->store.appendRecord(r,images)})
+    private val batches=WbObservedBatches(session,{it in confirmed}){r,images->
+        store.appendRecord(r,images).also{if(!it)evidenceWarning("พื้นที่ข้อมูล WB เต็มหรือบันทึกไม่สำเร็จ")}
     }
-    @Volatile private var gameOver=WbGameOverEvidence(session,emptySet(),{it in confirmed},store::appendRecord)
+    @Volatile private var gameOver=WbGameOverEvidence(session,gameOverTemplate?.let{setOf(it.templateSha256)}.orEmpty(),{it in confirmed},{r,images->store.appendRecord(r,images)})
     private val planner=WbControlPlanner{input->
         val verified=corpus ?:return@WbControlPlanner null
         val byMask=verified.shapes.associateBy{it.mask}
@@ -67,35 +79,86 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         val options=SearchOptions(timeBudgetMs=minOf(120L,(input.deadlineMs-WbAndroidControlClock.elapsedMs()).coerceAtLeast(1)),
             nodeBudget=80_000,weights=EvalWeights(model?.weights?.let{w->EvalWeights.FEATURE_NAMES.map{w.getValue(it)}}?:EvalWeights.DEFAULT))
         val result=WbSolver.plan(SimBoard(input.board),input.pieces.map{(slot,mask)->SimPiece(slot,byMask.getValue(mask))},options,verified.shapes)
+        lastTrace=result.toTraceJson().takeIf{it.toByteArray(Charsets.UTF_8).size<=32_768}
         val step=result.steps.firstOrNull()?:return@WbControlPlanner null
         WbControlAction(step.action.slot,step.action.x,step.action.y,step.result.board.bits)
     }
-    private val controller=WbLiveController(WbAndroidControlClock,WbAndroidGesturePort(gamePackage),planner,{it in confirmed},onStatus=onStatus)
+    private val controller=WbLiveController(WbAndroidControlClock,WbAndroidGesturePort(gamePackage),planner,{it in confirmed},onStatus={status->if(Looper.myLooper()==Looper.getMainLooper())onStatus(status)else main.post{onStatus(status)}})
     val controlStatus get()=controller.status
-    val fieldGateReady get()=installedGate!=null && corpus!=null
+    val corpusReady get()=corpus!=null && compatibility!=null
+    val fieldGateReady get()=installedGate!=null && corpusReady
+    fun latestSearchTrace():String?=lastTrace
+    fun confirmedFromSignedCorpus(mask:String)=mask in signedConfirmed
+    fun currentFieldScope():WbPlayExpectations?=compatibility?.let(::fieldScope)
     val activeModelVersion get()=model?.manifest?.version
 
     /** Main runtime supplies status from the actual local shape ledger. */
     fun updateConfirmedMasks(masks:Set<String>){
-        confirmed=masks.filter{WbControlShape.parse(it)!=null}.toSet()
+        localConfirmed=masks.filter{WbControlShape.parse(it)!=null}.toSet()
         if(corpus?.shapes?.map{it.mask}?.toSet()?.let{it!=confirmed}==true){
-            corpus=null;compatibility=null;model=null;installedGate=null
+            corpus=null;compatibility=null;model=null;installedGate=null;lastTrace=null
+            knowledgeStatus="คลังใหม่ยังไม่ผ่านการยืนยัน"
             controller.invalidate("คลังรูปร่างเปลี่ยน • ต้องยืนยันกติกาใหม่")
         }
     }
-    /** Only local reviewed corpus/rule validation may call this. Never pass
-     * candidate/inferred cloud records to WbRuleGate as if independently reviewed.
-     */
-    fun setVerifiedCorpus(result:CorpusGateResult,compat:WbModelCompatibility,scope:WbPlayExpectations?=null):Boolean{
-        val verified=result.corpus
-        if(!result.report.ready || verified==null || verified.profileId!=profileId || compat.profileId!=profileId ||
-            verified.shapes.any{it.mask !in confirmed}){
-            corpus=null;compatibility=null;model=null;installedGate=null
-            controller.invalidate("กติกาหรือคลังที่ตรวจแล้วไม่พร้อม");return false
-        }
+    /** There is no unsigned caller-visible rule/corpus activation path. */
+    private fun applySignedCorpus(value:WbVerifiedCorpus):Boolean{
+        val verified=value.result.corpus
+        val compat=value.compatibility
+        if(!value.result.report.ready || verified==null || verified.profileId!=profileId ||
+            compat.profileId!=profileId || !localConfirmed.all{it in value.masks})return false
+        signedConfirmed=value.masks
         corpus=verified;compatibility=compat;model=models.active(compat)
-        val exactScope=fieldScope(compat)
-        installedGate=exactScope?.takeIf{scope==null || scope==it}?.let{gates.open(it,System.currentTimeMillis())}
+        installedGate=fieldScope(compat)?.let{gates.open(it,System.currentTimeMillis())}
+        knowledgeStatus="กติกาและคลังผ่านการยืนยัน • พร้อมแนะนำ"
+        // Refresh never auto-starts or changes an active move plan.
+        controller.beginObserve(false)
+        return true
+    }
+    /** Restore exact cached signed proof while offline. Recheck after local
+     * registry changes, not just because a previous status said ready. */
+    fun restoreKnowledge(){enqueue{
+        val value=signedCorpus.load(profileId,localConfirmed)?:return@enqueue
+        main.post{if(!closed)applySignedCorpus(value)}
+    }}
+    /** Authenticated immutable corpus/model refresh. Scope tokens stay inside
+     * existing cloud queue callbacks; no UI/log/remote key or executable. */
+    fun refreshKnowledge(notify:(String)->Unit={}){
+        val ticket=refreshTicket.incrementAndGet()
+        knowledgeStatus="กำลังตรวจชุดข้อมูลที่ลงนาม"
+        notify(knowledgeStatus)
+        main.postDelayed({
+            if(!closed && refreshTicket.compareAndSet(ticket,ticket+1) && knowledgeStatus=="กำลังตรวจชุดข้อมูลที่ลงนาม"){
+                knowledgeStatus="ยังไม่เชื่อมสิทธิ์ชุดข้อมูลหรือหมดเวลาติดต่อคลาวด์";notify(knowledgeStatus)
+            }
+        },25_000L)
+        WbCloudQueue.withDatasetAccess(app){token->
+            val result=runCatching{
+                val p=WbHttpsModelSource(CLOUD_ORIGIN){token}.fetchCorpus(profileId)
+                signedCorpus.install(p,profileId,localConfirmed)?:error("ไม่ผ่านลายเซ็น/กติกา/คลัง")
+            }
+            main.post{
+                if(closed || refreshTicket.get()!=ticket)return@post
+                refreshTicket.incrementAndGet()
+                val value=result.getOrNull()
+                if(value==null || !applySignedCorpus(value)){
+                    knowledgeStatus="ยังไม่มีชุดข้อมูลที่ยืนยันหรือดาวน์โหลดไม่ได้"
+                    notify(knowledgeStatus);return@post
+                }
+                notify(knowledgeStatus)
+                WbCloudQueue.withModelAccess(app){modelToken->
+                    val loaded=refreshModel(CLOUD_ORIGIN){modelToken}
+                    main.post{if(!closed)notify(if(loaded is WbModelRegistry.InstallResult.Installed)"อัปเดตสมองที่ลงนามแล้ว" else "ใช้สมองเดิม/สูตรพื้นฐาน")}
+                }
+            }
+        }
+    }
+    /** User/authorized operator selects inert signed ZIP via document picker. */
+    fun importCorpus(uri:Uri):Boolean{
+        if(uri.scheme!="content")return false
+        val p=runCatching{app.contentResolver.openInputStream(uri)?.use{WbCorpusPackage.readZip(it)}}.getOrNull()?:return false
+        val value=signedCorpus.install(p,profileId,localConfirmed)?:return false
+        main.post{if(!closed)applySignedCorpus(value)}
         return true
     }
     /** Data-only verified import; never changes gameplay mode. */
@@ -129,15 +192,20 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
             scope.installationId!=installationId || scope.gamePackage!=gamePackage)return false
         // The document picker may temporarily own foreground; certificate still
         // binds the pre-picker exact saved scope and is rechecked at beginAuto.
-        val p=runCatching{app.contentResolver.openInputStream(uri)?.use(WbFieldGatePackage::readZip)}.getOrNull()?:return false
+        val p=runCatching{app.contentResolver.openInputStream(uri)?.use{WbFieldGatePackage.readZip(it)}}.getOrNull()?:return false
         installedGate=gates.install(p,scope,System.currentTimeMillis())?:return false
         return true
     }
-    /** Configure only reviewed, positively observed UI template digests
-     * from the verified local field report. None bundled; abstain by default. */
-    fun configureGameOverTemplates(approved:Set<String>){
-        gameOver=WbGameOverEvidence(session,approved.filter(WbModelFormat.hashPattern::matches).toSet(),
-            {it in confirmed},store::appendRecord)
+    /** A real signed positive UI template can be imported BEFORE corpus
+     * validation to collect actual game-over evidence. No unsigned allowlist.
+     */
+    fun importGameOverTemplate(uri:Uri):Boolean{
+        if(uri.scheme!="content")return false
+        val p=runCatching{app.contentResolver.openInputStream(uri)?.use{WbGameOverTemplatePackage.readZip(it)}}.getOrNull()?:return false
+        val template=templates.install(p)?:return false
+        gameOverTemplate=template
+        gameOver=WbGameOverEvidence(session,setOf(template.templateSha256),{it in confirmed},{r,images->store.appendRecord(r,images)})
+        return true
     }
     /** Always explicit fresh local tap; rejected if field gate absent. */
     fun beginAuto():Boolean{
@@ -157,7 +225,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         board:WbRect,tray:WbTrayProposal.Candidate?,full:WbFullTray?,bubble:WbRect):WbLiveFrame?{
         if(closed)return null
         val at=WbAndroidControlClock.captureElapsedMs(originalStampMs)?:return null
-        return vision.capture(target,viewport,at,w,h,gray,board,tray,full,bubble,installedGate?.guard)
+        return vision.capture(target,viewport,at,w,h,gray,board,tray,full,bubble,installedGate?.guard,gameOverTemplate)
     }
     fun resetVision(){vision.reset()} // worker thread, before new epoch
     /** Main-side call, only after WbRuntime final foreground validation. */
@@ -166,7 +234,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         val acceptedAt=WbAndroidControlClock.elapsedMs()
         if(!frame.validCapture(acceptedAt))return
         enqueue{
-            if(frame.surface==WbSurface.GAME_OVER)gameOver.observe(frame,gameOverMatch,acceptedAt)
+            if(frame.surface==WbSurface.GAME_OVER)gameOver.observe(frame,gameOverMatch?:frame.gameOverMatch,acceptedAt)
             else{transitionRecorder.observe(frame,acceptedAt);batches.observe(frame,acceptedAt)}
             reconcile()
         }
@@ -178,11 +246,24 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         enqueue{transitionRecorder.invalidate();batches.invalidate()}
     }
     fun reconcilePending(){enqueue{reconcile()}}
+    private var reconcileOffset=0
     private fun reconcile(){
-        for(record in store.pending(32)){
-            if(WbCloudQueue.observationAcknowledged(app,record.evidenceSha256))
-                store.acknowledge(record.evidenceSha256,record.evidenceSha256)
-            else WbCloudQueue.enqueueObservation(app,record.evidenceSha256,record.payload)
+        var page=store.pending(32,reconcileOffset)
+        if(page.isEmpty()){reconcileOffset=0;page=store.pending(32)}
+        reconcileOffset+=page.size
+        for(record in page){
+            val id=record.evidenceSha256
+            if(!WbCloudQueue.observationAcknowledged(app,id)){
+                WbCloudQueue.enqueueObservation(app,id,record.payload);continue
+            }
+            var imagesDone=true
+            for((part,bytes) in record.images){
+                val sha=WbModelFormat.sha256(bytes)
+                if(!WbCloudQueue.observationEvidenceAcknowledged(app,id,part,sha)){
+                    imagesDone=false;WbCloudQueue.enqueueObservationEvidence(app,id,part,bytes)
+                }
+            }
+            if(imagesDone)store.acknowledge(id,id)
         }
     }
     private fun enqueue(action:()->Unit){
@@ -190,5 +271,6 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         try{worker.execute{runCatching(action).onFailure{evidenceWarning("เก็บหรือส่งข้อมูล WB ไม่สำเร็จ")}}}
         catch(_:java.util.concurrent.RejectedExecutionException){evidenceWarning("คิว WB เต็ม • ไม่บันทึกข้อมูลที่ไม่ครบ")}
     }
-    fun close(){closed=true;controller.stop();worker.shutdown()} // drain accepted metadata; no more input
+    fun close(){closed=true;controller.stop();worker.shutdown()}
+    private companion object{const val CLOUD_ORIGIN="https://wutflow-learning-inbox.tanawutmalirum29.workers.dev"} // drain accepted metadata; no more input
 }

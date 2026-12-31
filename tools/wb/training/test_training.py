@@ -14,6 +14,7 @@ from tools.wb.training.__main__ import model_weights, distribution_report
 from tools.wb.training.curation import curate
 from tools.wb.training.corpus import canonical
 import json
+import base64
 
 
 SOURCE="synthetic_test"
@@ -146,9 +147,12 @@ class CoreTests(unittest.TestCase):
 
     def test_curator_no_automatic_promotion(self):
         capture=proof("real-looking-test-capture")
+        # Explicit synthetic 1x1 PNG only; not a live reviewed screenshot.
+        png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+l2q0AAAAASUVORK5CYII="
+        event_sha=sha256(base64.b64decode(png)).hexdigest()
         payload={"schema":1,"source":"real","game_id":"wb","profile_id":"fixture_only",
                  "session_id":"session","review_status":"needs_validation","provenance":"observed_full_tray",
-                 "capture_sha256":capture,"sequence":0,"stamp_ms":1,"board":"0000000000000000",
+                 "capture_sha256":capture,"capture_evidence_sha256":event_sha,"sequence":0,"stamp_ms":1,"board":"0000000000000000",
                  "continuity":True,"masks":["1","11/11","1"]}
         raw_text=canonical(payload).decode()
         ident=sha256(raw_text.encode()).hexdigest()
@@ -159,7 +163,9 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(empty["sessions"],[])
         self.assertEqual(empty["unreviewed_observations"],1)
         decisions["decisions"]=[{"id":ident,"decision":"verified","attestation":"actual_visible_evidence_reviewed",
-                                "reviewer":"synthetic_test_fixture_not_real","capture_sha256":[capture]}]
+                                "reviewer":"synthetic_test_fixture_not_real","capture_sha256":[capture],"evidence_sha256":[event_sha]}]
+        with self.assertRaisesRegex(ValueError,"PNG bytes missing"):curate(raw,decisions,"fixture_only")
+        decisions["evidence_png"]={event_sha:png}
         reviewed=curate(raw,decisions,"fixture_only")
         self.assertEqual(len(reviewed["sessions"]),1)
         self.assertNotEqual(reviewed["rule_profile"]["status"],"verified")

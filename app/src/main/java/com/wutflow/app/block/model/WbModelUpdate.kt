@@ -14,7 +14,7 @@ internal class WbHttpsModelSource(origin:String,private val bearer:()->String?){
             it.rawQuery==null && it.rawFragment==null && it.path in listOf("","/"))
     }
     private fun get(path:String,max:Int):ByteArray{
-        require(path.startsWith("/v1/wb/models/") && !path.contains(".."))
+        require((path.startsWith("/v1/wb/models/") || path.startsWith("/v1/wb/datasets/")) && !path.contains(".."))
         val token=bearer()?.takeIf{it.length in 20..512 && it.matches(Regex("[A-Za-z0-9._~-]+"))}
             ?:error("WB sync is not authorized")
         val uri=URI(base.scheme,null,base.host,base.port,path,null,null)
@@ -37,6 +37,15 @@ internal class WbHttpsModelSource(origin:String,private val bearer:()->String?){
     /** Version is a simple checked pointer only, not a URL and not authority.
      * The independently verified manifest must match it before installation.
      */
+    fun fetchCorpus(profile:String):WbCorpusPackage{
+        require(WbModelFormat.identifier.matches(profile) && profile!="." && profile!="..")
+        val route="/v1/wb/datasets/$profile"
+        val digest=get("$route/latest",64).toString(Charsets.UTF_8)
+        require(WbModelFormat.hashPattern.matches(digest))
+        val p=WbCorpusPackage(get("$route/$digest/manifest.json",262_144),get("$route/$digest/manifest.sig",1024))
+        require(WbModelFormat.digest(WbModelFormat.objectOf(p.manifest),"dataset_sha256")==digest)
+        return p
+    }
     fun fetch(profile:String):WbModelPackage{
         require(WbModelFormat.identifier.matches(profile) && profile!="." && profile!="..")
         val route="/v1/wb/models/$profile"

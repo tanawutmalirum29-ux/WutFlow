@@ -4,11 +4,11 @@ export function wbDashboardUI(core){
   const text=(el,v)=>el.textContent=String(v);
   const element=(tag,value,cls)=>{const n=document.createElement(tag);if(value!==undefined)text(n,value);if(cls)n.className=cls;return n;};
   const status=(id,v,kind='')=>{const el=$(id);text(el,v);el.className='notice '+kind;};
-  let observations=[],observationLoaded=false,reviewDecisions=new Map(),registry=[],owner=null,token='',clock=0,selected=null,artifact=null,currentTrace=null,traceIndex=0,tracePlanIndex=0;
+  let observations=[],observationLoaded=false,reviewDecisions=new Map(),reviewDecisionPng=new Map(),reviewGeneration=0,reviewRetrieved=new Map(),reviewPng=new Map(),registry=[],owner=null,token='',clock=0,selected=null,artifact=null,currentTrace=null,traceIndex=0,tracePlanIndex=0;
   let board=Array.from({length:8},()=>Array(8).fill(0)),history=[],paint=true,last=null;
   const controller=()=>new AbortController();
   let abort=controller();
-  const reset=()=>{clock++;abort.abort();abort=controller();registry=[];observations=[];observationLoaded=false;reviewDecisions.clear();owner=null;token='';selected=null;renderLibrary();renderObservations();$('artifact-latest').replaceChildren();status('export-message','');status('observations-message','ยังไม่ได้โหลดประวัติ');};
+  const reset=()=>{clock++;abort.abort();abort=controller();registry=[];observations=[];observationLoaded=false;reviewDecisions.clear();reviewDecisionPng.clear();owner=null;token='';selected=null;renderLibrary();renderObservations();$('artifact-latest').replaceChildren();status('export-message','');status('observations-message','ยังไม่ได้โหลดประวัติ');};
   async function get(path,bearer,signal,plain=false){
     const response=await fetch(path,{headers:{Authorization:'Bearer '+bearer,Accept:'application/json'},cache:'no-store',credentials:'omit',redirect:'error',signal});
     if(!response.ok)throw new Error(response.status===401||response.status===403?'สิทธิ์ WB ไม่ถูกต้อง':response.status===503?'บริการ WB ยังไม่พร้อม':'HTTP '+response.status);
@@ -24,7 +24,7 @@ export function wbDashboardUI(core){
   }
   function drawMask(m){
     const spec=core.mask(m),g=element('div',undefined,'mask');
-    g.style.gridTemplateColumns='repeat('+spec.w+',1fr)';
+    g.style.gridTemplateColumns='repeat('+spec.w+',minmax(0,1fr))';g.style.setProperty('--mask-size',(spec.w*18+(spec.w-1)*2)+'px');
     m.split('/').join('').split('').forEach(bit=>g.append(element('span',undefined,bit==='1'?'on':'off')));
     g.setAttribute('role','img');g.setAttribute('aria-label',m);return g;
   }
@@ -131,28 +131,52 @@ export function wbDashboardUI(core){
     renderReview();
   }
   function renderReview(){
-    const host=$('review-detail');host.replaceChildren();$('review-attest').checked=false;$('review-accept').disabled=true;
+    const host=$('review-detail');host.replaceChildren();$('review-evidence').replaceChildren();$('review-attest').checked=false;$('review-accept').disabled=true;$('review-load').disabled=true;reviewGeneration++;reviewRetrieved=new Map();reviewPng=new Map();
     const profile=$('sim-profile').value,o=observations.find(o=>o.id===$('review-select').value&&o.profile===profile);
     const count=[...reviewDecisions.values()].filter(d=>observations.some(o=>o.id===d.id&&o.profile===profile)).length;
     text($('review-count'),count);$('export-decisions').disabled=count===0;
     if(!o)return;
+    try{core.expectedEvidence(o);$('review-load').disabled=false;}catch(e){$('review-evidence').append(element('p','ไม่มีตัวอ้างอิงภาพหลักฐานจริงของรายการนี้ • ไม่อนุญาตให้ยืนยัน','bad'));}
     try{
       const r=core.reviewCandidate(o);host.append(element('p','ตรวจความสอดคล้องของกติกาจำลองเบื้องต้นผ่าน • ยังไม่ยืนยันหลักฐานจากภาพจริง'),element('div'));boardView(host.lastChild,r.board,null,null);
-      const pieces=element('div',undefined,'row');r.masks.forEach(m=>pieces.append(drawMask(m)));host.append(pieces,element('p','ภาพอ้างอิง SHA-256: '+r.capture.join(' / ')));
+      const pieces=element('div',undefined,'row');r.masks.forEach(m=>pieces.append(drawMask(m)));host.append(pieces,element('p','ลายนิ้วมือการจับภาพ (ไม่ใช่ hash ของ PNG): '+r.capture.join(' / ')));
       if(r.transition){host.append(element('h3','หลังวาง / แนวที่คาดว่าแตก'),element('div'));boardView(host.lastChild,r.transition.placed,null,r.transition);host.append(element('h3','หลังแตกตามข้อมูล candidate'),element('div'));boardView(host.lastChild,r.transition.after,null,null);}
-      if(reviewDecisions.has(o.id)){const remove=element('button','ยกเลิกการยืนยัน');remove.type='button';remove.addEventListener('click',()=>{reviewDecisions.delete(o.id);refreshReview();});host.append(remove);}
-      $('review-accept').disabled=false;
+      if(reviewDecisions.has(o.id)){const remove=element('button','ยกเลิกการยืนยัน');remove.type='button';remove.addEventListener('click',()=>{reviewDecisions.delete(o.id);reviewDecisionPng.delete(o.id);refreshReview();});host.append(remove);}
     }catch(e){host.append(element('p','ยังยืนยันรายการนี้ไม่ได้: '+e.message,'bad'));}
+  }
+  async function loadReviewEvidence(){
+    const o=observations.find(o=>o.id===$('review-select').value&&o.profile===$('sim-profile').value);
+    const epoch=clock,generation=reviewGeneration,signal=abort.signal,host=$('review-evidence');
+    host.replaceChildren();reviewRetrieved=new Map();reviewPng=new Map();$('review-attest').checked=false;$('review-accept').disabled=true;$('review-load').disabled=true;
+    try{
+      const refs=core.expectedEvidence(o);host.append(element('p','กำลังตรวจ SHA-256 ภาพหลักฐานจริง…'));
+      const verified=new Map(),pngs=new Map(),nodes=[];
+      for(const ref of refs){
+        const e=await get('/v1/wb/observations/'+o.id+'/evidence/'+ref.role,token,signal),bytes=core.observationCrop(e,o,ref.role);
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+        if(hash!==ref.hash)throw Error('SHA-256 ภาพไม่ตรงหลักฐาน');
+        const image=element('img');image.src='data:image/png;base64,'+e.crop_png;image.alt='ภาพ candidate จริง '+ref.role;image.className='crop';
+        await image.decode();if(image.naturalWidth!==e.width||image.naturalHeight!==e.height)throw Error('ขนาดภาพหลัง decode ไม่ตรง');
+        verified.set(ref.role,hash);pngs.set(hash,e.crop_png);const box=element('div',undefined,'evidence');box.append(element('h3',ref.role+' · ตรวจ hash ตรงกับ candidate'),image,element('code',hash));nodes.push(box);
+      }
+      if(clock!==epoch||reviewGeneration!==generation)return;host.replaceChildren(...nodes,element('p','ตรวจ byte และ SHA-256 ครบแล้ว • ต้องตรวจด้วยสายตาว่าตรงกับข้อมูลเกมก่อนกดยืนยัน','good'));reviewRetrieved=verified;reviewPng=pngs;
+      try{core.reviewCandidate(o);$('review-accept').disabled=false;}catch(e){host.append(element('p','ดูหลักฐานได้ แต่ยังยืนยันกติกาไม่ได้: '+e.message,'bad'));}
+    }catch(e){if(clock===epoch&&reviewGeneration===generation){host.replaceChildren(element('p','โหลดหลักฐานไม่ครบหรือไม่ถูกต้อง: '+e.message+' • ยังยืนยันไม่ได้','bad'));reviewRetrieved=new Map();reviewPng=new Map();}}
+    finally{if(clock===epoch&&reviewGeneration===generation)$('review-load').disabled=false;}
   }
   function acceptReview(){
     const o=observations.find(o=>o.id===$('review-select').value&&o.profile===$('sim-profile').value);
-    try{const d=core.decision(o,$('reviewer').value,$('review-attest').checked);reviewDecisions.set(d.id,d);status('review-message','บันทึกการตรวจไว้ในหน้านี้ • Curator จะตรวจหลักฐานอีกครั้ง','good');refreshReview();}
+    try{const d=core.decision(o,$('reviewer').value,$('review-attest').checked,reviewRetrieved);if(d.evidence_sha256.some(h=>!reviewPng.has(h)))throw Error('PNG missing');reviewDecisions.set(d.id,d);reviewDecisionPng.set(d.id,new Map(reviewPng));status('review-message','บันทึกการตรวจไว้ในหน้านี้ • Curator จะตรวจหลักฐานอีกครั้ง','good');refreshReview();}
     catch(e){status('review-message','ต้องระบุผู้ตรวจและยืนยันว่าได้ตรวจภาพจริงก่อน','bad');}
   }
   function exportDecisions(){
     const profile=$('sim-profile').value;
     const ids=new Set(observations.filter(o=>o.profile===profile).map(o=>o.id)),decisions=[...reviewDecisions.values()].filter(d=>ids.has(d.id));
-    if(decisions.length)download('decisions.json',JSON.stringify({schema:1,profile_id:profile,decisions,reviewed_game_over:[]},null,2));
+    if(decisions.length){
+      const evidence_png=Object.create(null);
+      for(const d of decisions)for(const h of d.evidence_sha256){const png=reviewDecisionPng.get(d.id)?.get(h);if(!png){status('review-message','ภาพหลักฐานไม่ครบ • ไม่ส่งออก','bad');return;}evidence_png[h]=png;}
+      download('decisions.json',JSON.stringify({schema:1,profile_id:profile,decisions,evidence_png,reviewed_game_over:[]},null,2));
+    }
   }
   async function loadObservations(){
     if(owner===null)return;const epoch=clock,signal=abort.signal,button=$('load-observations');
@@ -171,7 +195,7 @@ export function wbDashboardUI(core){
         }
         cursor=p.next;if(items.length>4096||bytes>48*1024*1024||seen.size>128)throw Error('เกินขนาดการโหลดประวัติ');
       }while(cursor!==null);
-      if(epoch!==clock)return;observations=items;observationLoaded=true;reviewDecisions.clear();renderObservations();status('observations-message','โหลด '+items.length+' หลักฐาน candidate • ยังไม่ใช้ฝึก','good');
+      if(epoch!==clock)return;observations=items;observationLoaded=true;reviewDecisions.clear();reviewDecisionPng.clear();renderObservations();status('observations-message','โหลด '+items.length+' หลักฐาน candidate • ยังไม่ใช้ฝึก','good');
     }catch(e){if(epoch===clock){observations=[];observationLoaded=false;renderObservations();status('observations-message','อ่านประวัติไม่ได้: '+e.message,'bad');}}
     finally{if(epoch===clock)button.disabled=false;}
   }
@@ -184,7 +208,7 @@ export function wbDashboardUI(core){
         const base='/v1/wb/'+kind+'/'+encodeURIComponent(profile);
         let version;
         if(kind==='models'){version=await get(base+'/latest',token,signal,true);if(!/^[1-9][0-9]{0,17}$/.test(version))throw Error('model pointer schema');}
-        else{const p=await get(base+'/latest',token,signal);if(p.schema!==1||p.owner!==owner||p.kind!==kind||p.profile!==profile||typeof p.version!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(p.version)||p.version==='.'||p.version==='..')throw Error('dataset pointer schema');version=p.version;}
+        else{version=await get(base+'/latest',token,signal,true);if(!/^[a-f0-9]{64}$/.test(version))throw Error('dataset pointer schema');}
         const m=await get(base+'/'+encodeURIComponent(version)+'/manifest.json',token,signal);
         if(epoch!==clock)return;
         const d=element('details');d.open=true;d.append(element('summary',kind+' · '+version),element('p','ข้อมูลจาก pointer บน Cloudflare • หน้านี้ยังไม่ได้ตรวจลายเซ็น'),element('pre',JSON.stringify(m,null,2).slice(0,150000)));host.append(d);
@@ -290,7 +314,7 @@ export function wbDashboardUI(core){
   }});
   $('load-artifacts').addEventListener('click',loadLatest);
   $('review-select').addEventListener('change',renderReview);
-  $('review-accept').addEventListener('click',acceptReview);
+  $('review-load').addEventListener('click',loadReviewEvidence);$('review-accept').addEventListener('click',acceptReview);
   $('export-decisions').addEventListener('click',exportDecisions);
   $('search').addEventListener('input',renderFilters);$('profile').addEventListener('change',renderFilters);$('export-registry').addEventListener('click',exportRegistry);
   $('sim-profile').addEventListener('change',refreshPlayShapes);

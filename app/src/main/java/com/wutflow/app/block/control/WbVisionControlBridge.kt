@@ -29,7 +29,7 @@ internal class WbVisionControlBridge(private val profileId:String) {
 
     fun capture(target:WbLiveTarget,viewport:WbRect,stampElapsedMs:Long,w:Int,h:Int,gray:IntArray,
         board:WbRect,tray:WbTrayProposal.Candidate?,full:WbFullTray?,bubble:WbRect,
-        sceneGuard:WbSceneGuard?=null):WbLiveFrame? {
+        sceneGuard:WbSceneGuard?=null,gameOverTemplate:WbGameOverTemplate?=null):WbLiveFrame? {
         if(w !in 160..768 || h !in 160..768 || gray.size!=w*h || !board.valid ||
             !target.geometry.viewport.contains(viewport) || stampElapsedMs<=0 || viewport.within(board).overlaps(bubble))return null
         val identity=target.geometrySha256+":"+target.generation+":"+w+":"+h
@@ -58,9 +58,10 @@ internal class WbVisionControlBridge(private val profileId:String) {
         val captureDigest=regionHash(w,h,gray,listOf(board,r.tray))
         val guardHash=sceneGuard?.takeIf{it.matches(w,h,gray,board,r.tray)}?.digest
         val screenSlots=slots.map{slot->if(slot is WbObservedSlot.Piece)slot.copy(bounds=viewport.within(slot.bounds))else slot}
-        return WbLiveFrame(target,profileId,stampElapsedMs,WbSurface.PLAYABLE,true,occupancy,
+        val end=gameOverTemplate?.match(w,h,gray,captureDigest,target.geometrySha256)
+        return WbLiveFrame(target,profileId,stampElapsedMs,if(end!=null)WbSurface.GAME_OVER else WbSurface.PLAYABLE,true,occupancy,
             viewport.within(board),viewport.within(r.tray),screenSlots,r.rotation,captureDigest,
-            WbFrameOrigin.REAL_SCREEN,guardHash)
+            WbFrameOrigin.REAL_SCREEN,guardHash,WbEvidenceImage.capture(w,h,gray,board,r.tray,r.rotation),end)
     }
     private fun iou(a:WbRect,b:WbRect):Double{
         val i=max(0.0,min(a.right,b.right)-max(a.left,b.left))*max(0.0,min(a.bottom,b.bottom)-max(a.top,b.top))

@@ -239,6 +239,7 @@ internal object WbCloudQueue {
     }
     /** Artifact reader runs off the UI thread and only with opted-in,
      * currently bound owner scope. Do not persist/log the callback token. */
+    fun canRefreshKnowledge(c:Context)=prefs(c).getBoolean("enabled",false)&&prefs(c).getBoolean("datasets_read",false)
     fun withModelAccess(c:Context,action:(String)->Unit)=withArtifactAccess(c,"models_read",action)
     fun withDatasetAccess(c:Context,action:(String)->Unit)=withArtifactAccess(c,"datasets_read",action)
     private fun withArtifactAccess(c:Context,scope:String,action:(String)->Unit){
@@ -387,6 +388,28 @@ internal object WbCloudQueue {
         }
         if(authorized(c,a))prefs(c).edit().putString("evidence_status",status).apply()
     }
+    private fun registryMask(item:JSONObject,profile:String?=null):String?=runCatching{
+        val p=item.getString("profile")
+        require(WbGeometry.packageAllowed(p))
+        if(profile!=null && p!=profile)return null
+        val mask=item.getString("mask")
+        require(WbShapeMask.parse(mask.split('/'))?.serial==mask)
+        require(item.getString("id")==sha((p+"\u0000"+mask).toByteArray()))
+        require(item.getString("status")=="confirmed" && !item.getBoolean("verified") &&
+            item.getString("provenance")=="owner_confirmed" && hash.matches(item.getString("crop_sha256")))
+        mask
+    }.getOrNull()
+    /** Read only owner-scoped, verified-identity metadata already downloaded
+     * from Cloudflare. It is recognition knowledge, not a local evidence crop or
+     * field-verified rule; never manufacture a local confirmation. */
+    fun knownConfirmedMasks(c:Context,profile:String):Set<String> = runCatching{
+        val a=access(c)?:return emptySet()
+        val bytes=AtomicFile(File(dir(c,a.owner),"registry.json")).readFully()
+        require(bytes.size in 2..512_000)
+        val all=org.json.JSONArray(bytes.decodeToString())
+        require(all.length()<=256)
+        (0 until all.length()).mapNotNull{registryMask(all.getJSONObject(it),profile)}.toSet()
+    }.getOrDefault(emptySet())
     private fun download(c:Context,a:Access,folder:File){
         var after="";val all=org.json.JSONArray()
         repeat(9){
@@ -396,7 +419,7 @@ internal object WbCloudQueue {
             check(data.getString("owner")==a.owner&&data.getInt("schema")==1)
             val part=data.getJSONArray("items")
             for(i in 0 until part.length()){val item=part.getJSONObject(i)
-                require(item.getString("status")=="confirmed"&&!item.getBoolean("verified"))
+                require(registryMask(item)!=null)
                 all.put(item)}
             if(data.isNull("next")){
                 if(authorized(c,a))write(File(folder,"registry.json"),all.toString().toByteArray())

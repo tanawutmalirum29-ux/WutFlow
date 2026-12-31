@@ -94,6 +94,7 @@ def build_dataset(registry, observations, profile):
         "shapes": sorted(shapes,key=lambda r:r["mask"]),
         "rule_profile":observations.get("rule_profile",{}),
         "sessions": observations.get("sessions",[]),
+        "evidence_png": observations.get("evidence_png",{}),
         "source_registry_sha256":digest(registry),
         "source_observations_sha256":digest(observations),
     }
@@ -163,12 +164,20 @@ def validate(dataset, fixture=False):
     if rule.get("status") != "verified" or rule.get("clear") != "simultaneous_full_lines" or \
        rule.get("width") != 8 or rule.get("height") != 8 or rule.get("tray_size") != 3:
         blockers.append("Rule profile not verified from real transitions: 8x8, tray size 3, simultaneous full-line clear.")
-    def is_reviewed(t):
-        return t.get("source")==source and t.get("review_status")=="verified" and (fixture or
-            t.get("review_attestation")=="actual_visible_evidence_reviewed" and bool(t.get("reviewer")))
+    evidence_png=dataset.get("evidence_png",{})
+    if not isinstance(evidence_png,dict):raise ValueError("event PNG evidence map must be an object")
+    def is_reviewed(t,proof_count):
+        if t.get("source")!=source or t.get("review_status")!="verified":return False
+        if fixture:return True
+        refs=t.get("event_evidence_sha256")
+        if t.get("review_attestation")!="actual_visible_evidence_reviewed" or not t.get("reviewer") or \
+           not isinstance(refs,list) or len(refs)!=proof_count or any(not valid_sha(v) or v not in evidence_png for v in refs):
+            return False
+        for v in refs:evidence({"evidence_sha256":v,"evidence_base64":evidence_png[v]},"reviewed event PNG",require_bytes=True)
+        return True
     coverage, seen_evidence, verified = set(),set(),[]
     for t in rule.get("evidence", []):
-        if not is_reviewed(t):
+        if not is_reviewed(t,2):
             raise ValueError("rule evidence has unverified provenance")
         proof = evidence(t,"rule transition")
         if proof in seen_evidence:
@@ -207,7 +216,7 @@ def validate(dataset, fixture=False):
         initial = from_hex(s["initial_board"])
         batches = []
         for b in s.get("batches",[]):
-            if not is_reviewed(b) or b.get("sequence") != len(batches):
+            if not is_reviewed(b,1) or b.get("sequence") != len(batches):
                 raise ValueError("batch provenance/order not verified")
             proof = evidence(b,"observed batch")
             if proof in batch_evidence:
@@ -224,7 +233,7 @@ def validate(dataset, fixture=False):
         blockers.append("Collect actual consecutive three-piece refills with verified order.")
     refill = []
     for t in rule.get("refill_evidence",[]):
-        if not is_reviewed(t) or t.get("session_id") not in names or \
+        if not is_reviewed(t,2) or t.get("session_id") not in names or \
            t.get("before_remaining")!=[] or not isinstance(t.get("after_masks"),list) or len(t["after_masks"])!=3 or \
            any(m not in masks for m in t["after_masks"]):
             raise ValueError("invalid refill evidence")
@@ -236,7 +245,7 @@ def validate(dataset, fixture=False):
         blockers.append("Verify the refill rule from real before/after tray observations.")
     ends=[]
     for t in rule.get("game_over_evidence",[]):
-        if not is_reviewed(t) or t.get("session_id") not in names or \
+        if not is_reviewed(t,2) or t.get("session_id") not in names or \
            not isinstance(t.get("remaining_masks"),list) or not 1<=len(t["remaining_masks"])<=3 or \
            any(m not in masks for m in t["remaining_masks"]):
             raise ValueError("invalid game-over evidence")

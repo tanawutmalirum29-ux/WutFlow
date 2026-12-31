@@ -16,9 +16,14 @@ import org.json.JSONObject
 internal data class WbTransition(
     val session:String,val before:WbLiveFrame,val after:WbLiveFrame,
     val slot:Int,val mask:String,val x:Int,val y:Int,val result:WbControlResult,
-    val refillObserved:Boolean,val provenance:String="inferred_unique_rule_match"
+    val refillObserved:Boolean,val provenance:String="inferred_unique_rule_match",val includeEvidence:Boolean=false
 ){
-    fun record():JSONObject {
+    fun evidenceParts():Map<String,ByteArray>{
+        if(!includeEvidence)return emptyMap()
+        val a=before.evidenceImage?.png()?:return emptyMap();val b=after.evidenceImage?.png()?:return emptyMap()
+        return mapOf("before" to a,"after" to b)
+    }
+    fun record(parts:Map<String,ByteArray> = emptyMap()):JSONObject {
         fun tray(f:WbLiveFrame)=JSONArray().also{a->f.masks()!!.forEach{a.put(it?:JSONObject.NULL)}}
         return JSONObject().put("schema",1).put("game_id","wb").put("source","real")
             .put("review_status","needs_validation").put("provenance",provenance)
@@ -33,7 +38,9 @@ internal data class WbTransition(
             .put("candidate_cleared_rows_mask",result.rows).put("candidate_cleared_cols_mask",result.columns)
             .put("row_count",Integer.bitCount(result.rows)).put("col_count",Integer.bitCount(result.columns))
             .put("refill_observed",refillObserved)
-            .put("candidate_after_placement",WbControlRule.hex(result.beforeClear))
+            .put("candidate_after_placement",WbControlRule.hex(result.beforeClear)).also{record->
+                parts.forEach{(part,bytes)->record.put("${part}_evidence_sha256",WbModelFormat.sha256(bytes))}
+            }
     }
 }
 internal fun interface WbTransitionSink { fun append(transition:WbTransition):Boolean }
@@ -46,9 +53,11 @@ internal fun interface WbTransitionSink { fun append(transition:WbTransition):Bo
  * piece are not labelled. Duplicate/equivalent frames do not append.
  */
 internal class WbObserveTransitions(private val session:String,
-    private val isConfirmedMask:(String)->Boolean,private val sink:WbTransitionSink){
+    private val isConfirmedMask:(String)->Boolean,private val sink:WbTransitionSink,
+    private val discrepancySink:((JSONObject,Map<String,ByteArray>)->Boolean)?=null){
     private var before:WbLiveFrame?=null
     private var hadGap=false
+    private val samples=mutableMapOf<String,Int>()
     fun invalidate(){before=null;hadGap=false}
     /** For short animations retain previous stable frame. A loss of capture,
      * window or unreliable vision discards continuity, not just time.
@@ -81,12 +90,35 @@ internal class WbObserveTransitions(private val session:String,
         for(y in 0..8-shape.height)for(x in 0..8-shape.width){
             val result=WbControlRule.apply(old.board!!,shape,x,y)?:continue
             if(result.board!=frame.board)continue
-            if(found!=null)return null // Multiple possible positions: abstain.
+            if(found!=null){discrepancy(old,frame,slot,mask,refill,"ambiguous_placement");return null}
             found=Triple(x,y,result)
         }
-        val (x,y,result)=found?:return null
-        val transition=WbTransition(session,old,frame,slot,mask,x,y,result,refill)
-        return transition.takeIf{sink.append(it)}
+        val (x,y,result)=found?:run{discrepancy(old,frame,slot,mask,refill,"no_rule_match");return null}
+        val category=when{result.rows!=0 && result.columns!=0->"cross";result.rows!=0->"row";result.columns!=0->"column";else->"normal"}
+        val select=(samples[category]?:0)<3 || refill && (samples["refill"]?:0)<3
+        val transition=WbTransition(session,old,frame,slot,mask,x,y,result,refill,includeEvidence=select)
+        if(!sink.append(transition))return null
+        if(select && old.evidenceImage!=null && frame.evidenceImage!=null){
+            samples[category]=(samples[category]?:0)+1;if(refill)samples["refill"]=(samples["refill"]?:0)+1
+        }
+        return transition
+    }
+    private fun discrepancy(before:WbLiveFrame,after:WbLiveFrame,slot:Int,mask:String,refill:Boolean,reason:String){
+        val append=discrepancySink?:return
+        fun tray(f:WbLiveFrame)=JSONArray().also{a->f.masks()!!.forEach{a.put(it?:JSONObject.NULL)}}
+        val r=JSONObject().put("schema",1).put("game_id","wb").put("source","real")
+            .put("review_status","needs_validation").put("provenance","observed_transition_discrepancy")
+            .put("session_id",session).put("profile_id",before.profileId).put("game_package",before.target.geometry.packageId)
+            .put("geometry_sha256",before.target.geometrySha256).put("before",WbControlRule.hex(before.board!!))
+            .put("after",WbControlRule.hex(after.board!!)).put("before_tray",tray(before)).put("after_tray",tray(after))
+            .put("before_capture_sha256",before.captureSha256).put("after_capture_sha256",after.captureSha256)
+            .put("before_stamp_ms",before.capturedAtMs).put("after_stamp_ms",after.capturedAtMs)
+            .put("slot",slot).put("mask",mask).put("refill_observed",refill).put("reason",reason)
+        val a=if((samples[reason]?:0)<3)before.evidenceImage?.png() else null
+        val b=if((samples[reason]?:0)<3)after.evidenceImage?.png() else null
+        val images=if(a!=null && b!=null)mapOf("before" to a,"after" to b) else emptyMap()
+        images.forEach{(k,v)->r.put("${k}_evidence_sha256",WbModelFormat.sha256(v))}
+        if(append(r,images) && images.isNotEmpty())samples[reason]=(samples[reason]?:0)+1
     }
 }
 
@@ -94,36 +126,67 @@ internal class WbObserveTransitions(private val session:String,
  * failure is visible to the caller (never delete unsent evidence). Only
  * acknowledged files may be removed by an explicit matching-ID ack later.
  */
-internal class WbTransitionStore(private val directory:File,private val maxRecords:Int=5000):WbTransitionSink {
-    internal data class Pending(val evidenceSha256:String,val payload:ByteArray)
+internal class WbTransitionStore(private val directory:File,private val maxRecords:Int=5000,private val onEvidenceBudget:()->Unit={}):WbTransitionSink {
+    internal data class Pending(val evidenceSha256:String,val payload:ByteArray,val images:Map<String,ByteArray>)
     init{require(maxRecords in 1..50_000)}
     @Synchronized override fun append(transition:WbTransition):Boolean=runCatching{
         require(transition.before.origin==WbFrameOrigin.REAL_SCREEN && transition.after.origin==WbFrameOrigin.REAL_SCREEN)
-        return appendRecord(transition.record())
+        val images=transition.evidenceParts()
+        return appendRecord(transition.record(images),images)
     }.getOrDefault(false)
-    @Synchronized fun appendRecord(record:JSONObject):Boolean=runCatching{
-        val bytes=record.toString().toByteArray(Charsets.UTF_8);require(bytes.size in 1..8192)
+    @Synchronized fun appendRecord(record:JSONObject,images:Map<String,ByteArray> = emptyMap()):Boolean=runCatching{
+        val validParts=setOf("before","after","capture","ui")
+        require(images.keys.all{it in validParts} && images.all{(k,v)->v.size in 1..65_536 && record.optString("${k}_evidence_sha256")==WbModelFormat.sha256(v)})
+        require(validParts.all{k->record.has("${k}_evidence_sha256")==images.containsKey(k)})
+        val bytes=record.toString().toByteArray(Charsets.UTF_8);require(bytes.size in 1..4096)
         val id=WbModelFormat.sha256(bytes)
         require(directory.isDirectory || directory.mkdirs())
         val name=File(directory,"$id.json")
-        if(name.exists())return name.isFile && name.length()==bytes.size.toLong() && name.readBytes().contentEquals(bytes)
+        if(name.exists())return name.isFile && name.length()==bytes.size.toLong() && name.readBytes().contentEquals(bytes) &&
+            images.all{(part,p)->val f=imageFile(directory,id,part);f.isFile && f.length()==p.size.toLong() && f.readBytes().contentEquals(p)}
         val existing=directory.listFiles()?.count{it.name.matches(Regex("[a-f0-9]{64}[.]json"))}?:0
         val archive=File(directory,"acknowledged").listFiles()?.count{it.name.matches(Regex("[a-f0-9]{64}[.]json"))}?:0
         if(existing+archive>=maxRecords)return false
-        val tmp=File.createTempFile("wb-transition-",".tmp",directory)
+        val archiveDir=File(directory,"acknowledged")
+        val countImages=listOf(directory,archiveDir).sumOf{d->d.listFiles()?.count{it.name.matches(Regex("[a-f0-9]{64}[.](before|after|capture|ui)[.]png"))}?:0}
+        if(images.isNotEmpty() && countImages+images.size>512){
+            // Keep candidate metadata if image budget is exhausted, with no
+            // false evidence references. Owner may export/expand local budget.
+            onEvidenceBudget()
+            val noImages=JSONObject(record.toString())
+            images.keys.forEach{noImages.remove("${it}_evidence_sha256")}
+            return appendRecord(noImages)
+        }
+        val created=mutableListOf<File>()
         try{
-            FileOutputStream(tmp).use{it.write(bytes);it.fd.sync()}
-            Files.move(tmp.toPath(),name.toPath(),StandardCopyOption.ATOMIC_MOVE)
-        }finally{tmp.delete()}
+            for((part,png) in images){val file=imageFile(directory,id,part);writeAtomic(file,png);created+=file}
+            writeAtomic(name,bytes)
+        }catch(e:Exception){created.forEach{it.delete()};throw e}
         true
     }.getOrDefault(false)
-    @Synchronized fun pending(limit:Int=64):List<Pending>{
-        require(limit in 1..256)
-        return directory.listFiles()?.filter{it.isFile && it.length() in 1..8192 &&
-            it.name.matches(Regex("[a-f0-9]{64}[.]json"))}?.sortedBy{it.lastModified()}?.take(limit)?.mapNotNull{f->
+    private fun imageFile(dir:File,id:String,part:String)=File(dir,"$id.$part.png")
+    private fun writeAtomic(file:File,bytes:ByteArray){
+        val tmp=File.createTempFile("wb-event-",".tmp",directory)
+        try{FileOutputStream(tmp).use{it.write(bytes);it.fd.sync()};Files.move(tmp.toPath(),file.toPath(),StandardCopyOption.ATOMIC_MOVE)}
+        finally{tmp.delete()}
+    }
+    @Synchronized fun pending(limit:Int=64,offset:Int=0):List<Pending>{
+        require(limit in 1..256 && offset>=0)
+        return directory.listFiles()?.filter{it.isFile && it.length() in 1..4096 &&
+            it.name.matches(Regex("[a-f0-9]{64}[.]json"))}?.sortedBy{it.lastModified()}?.drop(offset)?.take(limit)?.mapNotNull{f->
             val bytes=runCatching{f.readBytes()}.getOrNull()?:return@mapNotNull null
             val hash=WbModelFormat.sha256(bytes)
-            Pending(hash,bytes).takeIf{f.name=="$hash.json"}
+            val record=runCatching{JSONObject(bytes.toString(Charsets.UTF_8))}.getOrNull()?:return@mapNotNull null
+            val images=linkedMapOf<String,ByteArray>()
+            for(part in listOf("before","after","capture","ui")){
+                val ref=record.optString("${part}_evidence_sha256");if(ref.isEmpty())continue
+                val local=imageFile(directory,hash,part)
+                val image=if(local.exists())local else imageFile(File(directory,"acknowledged"),hash,part)
+                if(!image.isFile || image.length() !in 1..65_536)return@mapNotNull null
+                val png=image.readBytes();if(WbModelFormat.sha256(png)!=ref)return@mapNotNull null
+                images[part]=png
+            }
+            Pending(hash,bytes,images).takeIf{f.name=="$hash.json"}
         }.orEmpty()
     }
     /** A sync adapter calls only after authenticated successful exact-ID ack.
@@ -136,7 +199,15 @@ internal class WbTransitionStore(private val directory:File,private val maxRecor
         if(!valid)return false
         val sent=File(directory,"acknowledged")
         if(!sent.isDirectory && !sent.mkdirs())return false
-        return runCatching{Files.move(f.toPath(),File(sent,f.name).toPath(),StandardCopyOption.ATOMIC_MOVE);true}.getOrDefault(false)
+        return runCatching{
+            // Keep a single immutable event together in archive. Idempotent
+            // recovery if a prior move was interrupted.
+            for(part in listOf("before","after","capture","ui")){
+                val image=imageFile(directory,id,part)
+                if(image.exists())Files.move(image.toPath(),imageFile(sent,id,part).toPath(),StandardCopyOption.ATOMIC_MOVE)
+            }
+            Files.move(f.toPath(),File(sent,f.name).toPath(),StandardCopyOption.ATOMIC_MOVE);true
+        }.getOrDefault(false)
     }
 }
 
@@ -145,7 +216,7 @@ internal class WbTransitionStore(private val directory:File,private val maxRecor
  * partial/empty state or a fresh session can be a distinct batch.
  */
 internal class WbObservedBatches(private val session:String,private val confirmedMask:(String)->Boolean,
-    private val append:(JSONObject)->Boolean) {
+    private val append:(JSONObject,Map<String,ByteArray>)->Boolean) {
     private var target:WbLiveTarget?=null
     private var hadPriorBatch=false
     private var sawPartial=false
@@ -172,7 +243,9 @@ internal class WbObservedBatches(private val session:String,private val confirme
             .put("continuity",!gap && (sequence==0 || sawPartial))
             .put("board",WbControlRule.hex(frame.board!!)).put("masks",JSONArray(masks))
             .put("capture_sha256",frame.captureSha256).put("stamp_ms",frame.capturedAtMs)
-        if(!append(batch))return false
+        val images=if(sequence<3)frame.evidenceImage?.png()?.let{mapOf("capture" to it)}.orEmpty() else emptyMap()
+        images.forEach{(k,v)->batch.put("${k}_evidence_sha256",WbModelFormat.sha256(v))}
+        if(!append(batch,images))return false
         sequence++;sawPartial=false;gap=false;hadPriorBatch=true
         return true
     }
@@ -183,9 +256,9 @@ internal class WbObservedBatches(private val session:String,private val confirme
  * implies that the game actually showed game-over. The local approved
  * template allowlist defaults empty until genuine device evidence exists.
  */
-internal data class WbGameOverTemplateMatch(val templateSha256:String,val regionSha256:String,val captureSha256:String)
+internal data class WbGameOverTemplateMatch(val templateSha256:String,val regionSha256:String,val captureSha256:String,val uiEvidencePng:ByteArray?=null)
 internal class WbGameOverEvidence(private val session:String,private val approvedTemplateDigests:Set<String> = emptySet(),
-    private val confirmedMask:(String)->Boolean,private val append:(JSONObject)->Boolean){
+    private val confirmedMask:(String)->Boolean,private val append:(JSONObject,Map<String,ByteArray>)->Boolean){
     private var lastCapture:String?=null
     fun observe(frame:WbLiveFrame,match:WbGameOverTemplateMatch?,nowMs:Long):Boolean{
         if(frame.surface!=WbSurface.GAME_OVER || !frame.validCapture(nowMs) || match==null ||
@@ -208,7 +281,11 @@ internal class WbGameOverEvidence(private val session:String,private val approve
             .put("stamp_ms",frame.capturedAtMs).put("ui_proof_type","verified_template")
             .put("ui_template_sha256",match.templateSha256).put("ui_region_sha256",match.regionSha256)
             .put("candidate_has_legal_move",legal)
-        if(!append(record))return false
+        val boardTray=frame.evidenceImage?.png()
+        val ui=match.uiEvidencePng?.takeIf{it.size in 1..65_536}
+        val images=if(boardTray!=null && ui!=null)mapOf("capture" to boardTray,"ui" to ui) else emptyMap()
+        images.forEach{(k,v)->record.put("${k}_evidence_sha256",WbModelFormat.sha256(v))}
+        if(!append(record,images))return false
         lastCapture=frame.captureSha256;return true
     }
 }

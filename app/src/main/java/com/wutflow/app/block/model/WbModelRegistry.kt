@@ -63,12 +63,12 @@ internal object WbModelFormat {
 }
 internal data class WbModelCompatibility(
     val profileId:String,val ruleSha256:String,val registrySha256:String,
-    val runtime:Int=WbModelFormat.RUNTIME
+    val runtime:Int=WbModelFormat.RUNTIME,val datasetSha256:String?=null
 ) {
     init{
         require(WbModelFormat.identifier.matches(profileId))
         require(WbModelFormat.hashPattern.matches(ruleSha256) && WbModelFormat.hashPattern.matches(registrySha256))
-        require(runtime>0)
+        require(runtime>0 && (datasetSha256==null || WbModelFormat.hashPattern.matches(datasetSha256)))
     }
 }
 internal data class WbModelManifest(
@@ -107,6 +107,7 @@ internal class WbModelVerifier(private val trustedReleaseKey:PublicKey?) {
             require(version>0 && min>0 && max>=min && compatibility.runtime in min..max)
             require(id(m,"profile_id")==compatibility.profileId)
             require(digest(m,"rule_sha256")==compatibility.ruleSha256 && digest(m,"registry_sha256")==compatibility.registrySha256)
+            require(compatibility.datasetSha256==null || digest(m,"dataset_sha256")==compatibility.datasetSha256)
             val size=integer(m,"weights_bytes")
             val hash=digest(m,"weights_sha256")
             require(size==p.weights.size && sha256(p.weights)==hash){"Weights integrity failure"}

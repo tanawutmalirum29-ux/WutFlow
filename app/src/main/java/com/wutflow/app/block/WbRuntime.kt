@@ -12,6 +12,8 @@ import com.wutflow.app.BuildConfig
 import com.wutflow.app.block.control.WbRuntimeControl
 import com.wutflow.app.block.control.WbLiveFrame
 import com.wutflow.app.block.control.WbLiveTarget
+import com.wutflow.app.block.control.WbLiveMode
+import com.wutflow.app.block.control.WbKnowledgeImportActivity
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -39,10 +41,41 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private val shapeStore=WbShapeRegistryStore(context,packageId)
     private var shapeState=shapeStore.snapshot()
     private val control=WbRuntimeControl(context,packageId,packageId,evidenceWarning={message->main.post{if(!closed)report(message)}})
+    private var cloudConfirmed=emptySet<String>()
+    private var cloudPollAt=0L
+    private var knowledgePollAt=0L
     private fun updateControlMasks(){
         control.updateConfirmedMasks(shapeState?.records?.values?.filter{it.status==WbShapeStatus.CONFIRMED}
-            ?.map{it.shape.serial}?.toSet().orEmpty())
+            ?.map{it.shape.serial}?.toSet().orEmpty()+cloudConfirmed)
     }
+    private fun remoteKnown(mask:String)=mask in cloudConfirmed || control.confirmedFromSignedCorpus(mask)
+    private fun pollCloudKnowledge(){
+        val now=SystemClock.elapsedRealtime()
+        if(cloudPollAt!=0L&&now-cloudPollAt<30_000L)return
+        cloudPollAt=now
+        worker.execute{
+            val masks=WbCloudQueue.knownConfirmedMasks(context,packageId)
+            main.post{
+                if(!closed&&masks!=cloudConfirmed){
+                    cloudConfirmed=masks;updateControlMasks();report(status)
+                }
+            }
+        }
+    }
+    val cloudShapeCount get()=cloudConfirmed.size
+    val corpusReady get()=control.corpusReady
+    val knowledgeStatus get()=control.knowledgeStatus
+    fun refreshKnowledge()=control.refreshKnowledge{if(!closed)report(it)}
+    private fun maybeRefreshKnowledge(){
+        val now=SystemClock.elapsedRealtime()
+        if(!WbCloudQueue.canRefreshKnowledge(context)||control.controlStatus.mode!=WbLiveMode.OBSERVE ||
+            (knowledgePollAt!=0L&&now-knowledgePollAt<6*60*60*1000L))return
+        knowledgePollAt=now
+        control.refreshKnowledge{if(!closed)report(it)}
+    }
+    fun importKnowledge(gate:Boolean)=WbKnowledgeImportActivity.open(context,control,gate)
+    fun latestSearchTrace()=control.latestSearchTrace()
+
     val controlStatus get()=control.controlStatus
     val fieldGateReady get()=control.fieldGateReady
     val activeModelVersion get()=control.activeModelVersion
@@ -51,16 +84,18 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     fun stopInput()=control.observeOnly()
 
     private var savingShapes=false
-    val pendingShapes get()=shapeState?.pendingCount?:0
+    val pendingShapes get()=shapeState?.records?.values?.count{it.status==WbShapeStatus.PENDING&&!remoteKnown(it.shape.serial)}?:0
     val confirmedShapes get()=shapeState?.confirmedCount?:0
     val observedShapeBatches get()=shapeState?.batchObservations?:0
     val shapeStoreAvailable get()=shapeState!=null
     var latestObservation:WbReadOnlyObservation?=null
         private set
-    fun pendingReview(excluded:Set<String>,automatic:Boolean=true):WbShapeReview? =
-        if(shapeState?.records?.values?.any{it.status==WbShapeStatus.PENDING&&it.shape.id !in excluded&&
+    fun pendingReview(excluded:Set<String>,automatic:Boolean=true):WbShapeReview? {
+        val skip=excluded+shapeState?.records?.values.orEmpty().filter{remoteKnown(it.shape.serial)}.map{it.shape.id}
+        return if(shapeState?.records?.values?.any{it.status==WbShapeStatus.PENDING&&it.shape.id !in skip&&
                 (!automatic||it.promptedAtMs==null)}==true)
-            shapeStore.pendingReview(excluded,automatic) else null
+            shapeStore.pendingReview(skip,automatic) else null
+    }
     fun markShapePrompted(id:String):Boolean {
         if(closed || record || target()==null)return false
         shapeState=shapeStore.markPrompted(id,System.currentTimeMillis())?:return false
@@ -113,7 +148,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         private set
     val isPaused get()=paused
     init {
-        updateControlMasks();control.reconcilePending()
+        updateControlMasks();control.restoreKnowledge();control.reconcilePending();pollCloudKnowledge()
         trace.settings(JSONObject().put("game_id","wb").put("app_version",BuildConfig.VERSION_NAME)
             .put("mode","OBSERVE").put("schema_version",1).put("ai_version",JSONObject.NULL))
     }
@@ -157,7 +192,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         if(!captureReady() || !matches(captured,stamp,sw,sh)){
             bitmap.recycle();invalidateFrame("ภาพหมดอายุหรือเจ้าของหน้าต่างเปลี่ยน");next(500L);return
         }
-        control.tick()
+        control.tick();pollCloudKnowledge();maybeRefreshKnowledge()
         val token=epoch
         val bubble=FloatingOverlayService.bubbleBounds()?.let{
             WbRect(it.left.toDouble()/sw,it.top.toDouble()/sh,it.right.toDouble()/sw,it.bottom.toDouble()/sh)
