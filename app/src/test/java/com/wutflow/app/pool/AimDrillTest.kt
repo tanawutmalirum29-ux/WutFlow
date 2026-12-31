@@ -173,6 +173,27 @@ class AimDrillTest {
         assertEquals(1,drill.report(studyId()).getInt("aligned"))
     }
 
+    @Test fun measuredLongEdgeRound46LocksOnlyCentreRotationWithoutOccludedRing() {
+        val goal=335.5225480242182
+        val actual=335.34804248415753
+        val sample=Detection(Bounds(122,136,901,525),PoolPhysics.pockets,
+            listOf(Reading(0,V(.02054*2,.96658),.0295,.98),
+                Reading(null,V(.98716*2,.09512),.0295,.35),
+                Reading(null,V(.13736*2,.19537),.0295,.35)),
+            Indicators(cueAngle=335.0,aimAngle=actual,spin=V.ZERO,meter=Bounds(39,195,43,474),pull=0.0),positionsOnly=true)
+        fun read(ball:Boolean,view:Detection):AimStep {
+            val aim=PoolAutoAim()
+            var step:AimStep=AimStep.Wait
+            repeat(4) { step=aim.read(view,goal,1,shortCut=true,practice=true,ballDrill=ball) }
+            return step
+        }
+        assertEquals(AimStep.Locked,read(true,sample))
+        assertNotEquals(AimStep.Locked,read(false,sample))
+        assertNotEquals(AimStep.Locked,read(true,sample.copy(ui=sample.ui.copy(cueAngle=null))))
+        val blocker=sample.balls[2].copy(center=(sample.balls[0].center+sample.balls[1].center)*.5)
+        assertNotEquals(AimStep.Locked,read(true,sample.copy(balls=sample.balls.take(2)+blocker)))
+    }
+
     @Test fun invalidSelectionExplainsTheObstacleWithoutOpeningARound() {
         val drill=AimDrill(AimLesson.BALL,10,tick,continuous=true)
         var starts=0

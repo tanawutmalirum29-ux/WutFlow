@@ -78,6 +78,25 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
     private val measuredDrillGeometry get()=drillSeed && fit!=null && key=="1280x720/1024x576/24"
     fun initialDrillGain():Double?=if (measuredDrillGeometry && gains.isEmpty()) .98 else null
 
+    /** Real-session responses differ with lever/direction. Do not pool
+     * a slow lane with a fast one when selecting the first turn. */
+    fun drillLaneGain(lane:Int):Double? {
+        if(!drillSeed) return null
+        val values=(0 until rows.length()).mapNotNull { i ->
+            val row=rows.getJSONArray(i)
+            row.optDouble(1).takeIf { row.optInt(0)==lane && abs(it) in .01..2.0 }
+        }
+        if(values.size>=3) {
+            val median=values.sorted()[values.size/2]
+            val close=values.filter { abs(it-median)<=.45*abs(median) }
+            if(close.size>=3 && close.size*2>values.size) return close.average()
+        }
+        // A weak prior from the real 1.1.6 clip, only the matching
+        // screen geometry and only before any local lane observation.
+        if(values.isNotEmpty() || !measuredDrillGeometry || gains.isNotEmpty()) return null
+        return when(lane) { 31180 -> .60; 31090 -> 1.06; 31270 -> .98; else -> null }
+    }
+
     fun preference(lane:Int)=(lanes[lane]?.size ?: 0).takeIf { it>=2 } ?: 0
 
     // Use a near-full first turn only on a stable TRAIN calibration.

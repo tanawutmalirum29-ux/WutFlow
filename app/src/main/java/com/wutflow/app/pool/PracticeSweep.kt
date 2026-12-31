@@ -8,7 +8,8 @@ import kotlin.math.*
 internal class PracticeSweep private constructor(
     private val board:Detection,val cue:V,val goal:Double,val before:Double,
     val turn:Double,private val heading:Double,private val radius:Double,
-    val index:Int,val points:List<V>,private val expected:Double?,private val feedbackGain:Double?
+    val index:Int,val points:List<V>,private val expected:Double?,private val feedbackGain:Double?,
+    private val fineDrill:Boolean,private val microGain:Double?
 ) {
     val pivot=GuideInk.pixel(board.table,cue)
     val hold get()=index<11
@@ -48,7 +49,17 @@ internal class PracticeSweep private constructor(
         // Do not learn from a delayed/outlier delta. If we already measured
         // a plausible sensitivity during this hold, use it for a bounded
         // correction rather than divide by the anomalous segment ratio.
-        val gain=if (plausible) measured else feedbackGain ?: expected ?: return null
+        // On the real drill the 0.285° minimum arc moved the cue 1.148°:
+        // the coarse-gain filter discarded it, bounced between the very
+        // same two angles, and repeated until the held gesture timed out.
+        // Trust a settled same-sign micro response locally only, never as
+        // a device/profile training sample.
+        val fine=fineDrill && continueUntilAligned && abs(left)<=1.5 &&
+            abs(turn)<=2.0 && abs(moved)<=4.0
+        val fineMeasured=measured.takeIf { fine && abs(moved)>=.06 && abs(it) in .01..12.0 &&
+            (feedbackGain==null || it*feedbackGain>0) }
+        val localFine=if(fine) fineMeasured ?: microGain else null
+        val gain=localFine ?: if (plausible) measured else feedbackGain ?: expected ?: return null
         // One large sweep at a time while far away. Taper even on devices
         // with very low sensitivity. Never chase an optical wobble.
         val limit=when {
@@ -66,16 +77,20 @@ internal class PracticeSweep private constructor(
             else -> .8
         }
         val requested=(left*fraction/gain).coerceIn(-limit,limit)
-        val minStep=Math.toDegrees(.60/(radius*board.table.h))
+        // Keep the same held pointer but let near-target corrections use
+        // subpixel motion instead of forcing another full quantized step.
+        val minPixels=if(localFine!=null) .14 else .60
+        val minStep=Math.toDegrees(minPixels/(radius*board.table.h))
         val step=if (continueUntilAligned && abs(requested)<minStep)
             minStep.coerceAtMost(limit).withSign(requested) else requested
         return make(board,cue,goal,angle,step,heading,radius,index+1,points.last(),confirmed,
-            feedbackGain=if (plausible) measured else feedbackGain)
+            feedbackGain=if (plausible) measured else feedbackGain,fineDrill=fineDrill,microGain=localFine)
     }
 
     companion object {
         fun make(board:Detection,cue:V,goal:Double,before:Double,turn:Double,heading:Double,
-                 radius:Double,index:Int=0,first:V?=null,expected:Double?=null,feedbackGain:Double?=null):PracticeSweep? {
+                 radius:Double,index:Int=0,first:V?=null,expected:Double?=null,feedbackGain:Double?=null,
+                 fineDrill:Boolean=false,microGain:Double?=null):PracticeSweep? {
             if (abs(turn) !in .02..56.0 || radius<=.08) return null
             val b=board.table
             val steps=ceil(abs(turn)/3).toInt()
@@ -103,8 +118,9 @@ internal class PracticeSweep private constructor(
                 if (i>0) length+=(pixel-points.last()).length()
                 points+=pixel
             }
-            if (length !in .5..b.b*.38) return null
-            return PracticeSweep(board,cue,goal,before,turn,heading+turn,r,index,points,expected,feedbackGain)
+            val minimum=if(fineDrill && abs(turn)<=1.5) .12 else .5
+            if (length !in minimum..b.b*.38) return null
+            return PracticeSweep(board,cue,goal,before,turn,heading+turn,r,index,points,expected,feedbackGain,fineDrill,microGain)
         }
     }
 }
