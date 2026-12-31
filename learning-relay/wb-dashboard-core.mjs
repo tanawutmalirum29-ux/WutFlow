@@ -56,11 +56,13 @@ export function wbDashboardCore(){
   }
   function commands(v){
     const modes=['replay','observed','statistical'];
-    if(!modes.includes(v.mode)||!integer(v.games,1,10000000)||!integer(v.seed,0,2147483647)||!integer(v.maxBatches,1,10000)||!integer(v.beam,1,256)||!integer(v.checkpoint,1,1000000)||!integer(v.evalGames,1,1000000))fail('training settings');
+    if(!modes.includes(v.mode)||!integer(v.games,1,10000000)||!integer(v.seed,0,2147483647)||!integer(v.maxBatches,1,1000)||!integer(v.beam,1,512)||!integer(v.checkpoint,1,1000000)||!integer(v.evalGames,1,1000000))fail('training settings');
     // Do NOT interpolate file paths or user-supplied shell fragments.
     return [
+      '# ใช้ registry.json และ observations.json ที่มีหลักฐานจริง',
+      'python -m tools.wb.training build-dataset --registry registry.json --observations observations.json --profile "$WB_PROFILE" --out corpus.json',
       'python -m tools.wb.training validate --dataset corpus.json',
-      'python -m tools.wb.training train --dataset corpus.json --out run-dir --games '+v.games+' --seed '+v.seed+' --mode '+v.mode+' --max-batches '+v.maxBatches+' --beam '+v.beam+' --checkpoint-every '+v.checkpoint+(v.resume?' --resume':''),
+      'python -m tools.wb.training train --dataset corpus.json --out run-dir --games '+v.games+' --seed '+v.seed+' --mode '+v.mode+' --max-batches '+v.maxBatches+' --beam '+v.beam+' --checkpoint-every '+v.checkpoint+' --eval-games '+v.evalGames+(v.resume?' --resume':''),
       'python -m tools.wb.training evaluate --dataset corpus.json --candidate run-dir/model.json --out report.json --games '+v.evalGames+' --seed '+(v.seed===2147483647?0:v.seed+1)
     ].join('\n');
   }
@@ -75,19 +77,65 @@ export function wbDashboardCore(){
     return bits.toString(16).padStart(16,'0');
   }
   function trace(a){
-    if(!a||!Array.isArray(a.steps)||a.steps.length>64||!integer(a.visited_nodes,0,Number.MAX_SAFE_INTEGER)||typeof a.elapsed_ms!=='number'||!Number.isFinite(a.elapsed_ms)||a.elapsed_ms<0||!['EXHAUSTED','TIME_BUDGET','NODE_BUDGET','CANCELLED'].includes(a.termination)||typeof a.complete_batch!=='boolean')fail('search trace schema');
-    let prev=null;
-    const steps=a.steps.map(s=>{
-      if(!s||!integer(s.slot,0,63))fail('trace slot');
-      const before=fromHex(s.before);
-      if(prev!==null&&prev!==s.before.toLowerCase())fail('trace chain');
-      const t=place(before,s.mask,s.x,s.y);
-      const rows=t.rows.reduce((n,i)=>n|(1<<i),0),cols=t.columns.reduce((n,i)=>n|(1<<i),0),removed=t.placed.flat().reduce((n,c)=>n+c,0)-t.after.flat().reduce((n,c)=>n+c,0);
-      if(toHex(t.placed)!==s.placed?.toLowerCase()||toHex(t.after)!==s.after?.toLowerCase()||s.cleared_rows_mask!==rows||s.cleared_cols_mask!==cols||s.removed_cells!==removed)fail('trace result mismatch');
-      prev=toHex(t.after);
-      return {...t,slot:s.slot,x:s.x,y:s.y,mask:s.mask,removed};
+    if(!a||a.schema_version!==1||a.source!=='solver_search_trace'||!Array.isArray(a.steps)||a.steps.length>3||!integer(a.visited_nodes,0,Number.MAX_SAFE_INTEGER)||typeof a.elapsed_ms!=='number'||!Number.isFinite(a.elapsed_ms)||a.elapsed_ms<0||!['EXHAUSTED','TIME_BUDGET','NODE_BUDGET','CANCELLED'].includes(a.termination)||typeof a.complete_batch!=='boolean'||!integer(a.requested_pieces,0,3)||a.completed!==a.steps.length||a.completed>a.requested_pieces||a.complete_batch!==(a.completed===a.requested_pieces)||!Number.isSafeInteger(a.evaluation)||typeof a.proven_no_complete_batch!=='boolean'||a.proven_no_complete_batch&&(a.complete_batch||a.termination!=='EXHAUSTED')||!Array.isArray(a.alternatives)||a.alternatives.length>16)fail('search trace schema');
+    const start=a.steps[0]?.before?.toLowerCase();
+    function parsePlan(plan){
+      if(!plan||!Array.isArray(plan.steps)||plan.steps.length>a.requested_pieces||!Number.isSafeInteger(plan.evaluation))fail('trace plan');
+      let prev=null;const slots=new Set();
+      const steps=plan.steps.map((s,index)=>{
+        if(!s||!integer(s.slot,0,2)||slots.has(s.slot))fail('trace slot');
+        slots.add(s.slot);
+        const before=fromHex(s.before);
+        if((index===0&&start&&start!==s.before.toLowerCase())||(prev!==null&&prev!==s.before.toLowerCase()))fail('trace chain');
+        const t=place(before,s.mask,s.x,s.y);
+        const rows=t.rows.reduce((n,i)=>n|(1<<i),0),cols=t.columns.reduce((n,i)=>n|(1<<i),0),removed=t.placed.flat().reduce((n,c)=>n+c,0)-t.after.flat().reduce((n,c)=>n+c,0);
+        if(toHex(t.placed)!==s.placed?.toLowerCase()||toHex(t.after)!==s.after?.toLowerCase()||s.cleared_rows_mask!==rows||s.cleared_cols_mask!==cols||s.removed_cells!==removed)fail('trace result mismatch');
+        prev=toHex(t.after);
+        return {...t,slot:s.slot,x:s.x,y:s.y,mask:s.mask,removed};
+      });
+      return {steps,evaluation:plan.evaluation,completeBatch:steps.length===a.requested_pieces};
+    }
+    const primary=parsePlan(a),alternatives=a.alternatives.map(parsePlan);
+    return {...primary,alternatives,visitedNodes:a.visited_nodes,elapsedMs:a.elapsed_ms,termination:a.termination,provenNoComplete:a.proven_no_complete_batch,requested:a.requested_pieces};
+  }
+  function observationPage(v){
+    if(v?.schema!==1||typeof v.owner!=='string'||!Array.isArray(v.items)||v.items.length>32||!(v.next===null||isHash(v.next)))fail('observation page');
+    const items=v.items.map(i=>{
+      if(!i||!isHash(i.id)||typeof i.kind!=='string'||i.kind.length>80||typeof i.profile!=='string'||i.profile.length<1||i.profile.length>200||!Number.isSafeInteger(i.received_ms)||i.received_ms<1||i.review_status!=='candidate'||i.verified!==false||!i.payload||typeof i.payload!=='object'||Array.isArray(i.payload)||typeof i.payload_text!=='string'||i.payload_text.length>4096)fail('observation record');
+      const parsed=JSON.parse(i.payload_text);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))fail('observation payload mismatch');
+      return {id:i.id,kind:i.kind,profile:i.profile,received_ms:i.received_ms,review_status:'candidate',verified:false,payload:parsed,payload_text:i.payload_text};
     });
-    return {steps,visitedNodes:a.visited_nodes,elapsedMs:a.elapsed_ms,termination:a.termination,completeBatch:a.complete_batch};
+    if(new Set(items.map(i=>i.id)).size!==items.length)fail('observation duplicate');
+    return {owner:v.owner,items,next:v.next};
+  }
+  function finite(v){return typeof v==='number'&&Number.isFinite(v)?v:null;}
+  function importSummary(a){
+    const fields=[];
+    const add=(k,v)=>{if(typeof v==='string'&&v.length<=256||typeof v==='boolean'||finite(v)!==null)fields.push([k,v]);};
+    add('ที่มาที่ไฟล์ระบุ',a.source);
+    if(typeof a.model_id==='string'&&typeof a.model_type==='string'){
+      add('Model ID',a.model_id);add('ชนิด',a.model_type);add('เวอร์ชัน',a.model_version);add('โปรไฟล์',a.profile_id);add('ต้องอนุมัติก่อนใช้',a.approval_required);add('ไม่พร้อมติดตั้ง',a.not_installable);add('ช่วง runtime ต่ำสุด',a.runtime_min);add('ช่วง runtime สูงสุด',a.runtime_max);add('ชุดฝึก SHA-256',a.dataset_sha256);add('กติกา SHA-256',a.rule_sha256);add('รูปร่าง SHA-256',a.registry_sha256);add('weights SHA-256',a.weights_sha256);add('คู่ฝึกจริงจากไฟล์',a.training_completed_pairs);add('เกมจำลองจากไฟล์',a.training_simulated_episodes);
+    }
+    if(a.champion&&a.candidate){
+      add('โหมด',a.mode);add('คู่ทดสอบ',a.pairs);add('เกมจำลอง',a.simulated_episodes);add('เกมจริงต้นทาง',a.source_session_count);
+      add('Candidate ชนะ',a.wins);add('เสมอ',a.ties);add('แพ้',a.losses);add('ผลต่างจำนวนวางเฉลี่ย (paired)',a.paired_mean_placements_delta);
+      const metrics=['episodes','mean_placements','median_placements','p10_placements','mean_rows_cleared','mean_columns_cleared','completed_batch_rate','nonterminal_at_replay_or_budget_end','mean_cpu_wall_ms'];
+      const comparison=metrics.map(k=>({metric:k,champion:finite(a.champion[k]),candidate:finite(a.candidate[k])})).filter(r=>r.champion!==null||r.candidate!==null);
+      return {fields,comparison,intervals:{conditional:a.conditional_seed_95_normal_interval??null,session:a.source_session_95_normal_interval??null},limitations:a.limitations??null,cases:[]};
+    }
+    let cases=[];
+    if(Array.isArray(a.cases)){
+      if(a.cases.length>10000)fail('hard cases limit');
+      cases=a.cases.map(k=>{
+        if(!k||typeof k.hard_case_id!=='string'||k.hard_case_id.length>200||typeof k.source!=='string'||!Array.isArray(k.masks)||k.masks.length>3||!Array.isArray(k.remaining)||k.remaining.length>3)fail('hard case');
+        const board=fromHex(k.board);k.masks.forEach(mask);k.remaining.forEach(mask);
+        return {id:k.hard_case_id,source:k.source,board,masks:k.masks,remaining:k.remaining,placements:k.placements,classification:k.classification,sequence:k.sequence,trace:k.trace};
+      });
+      add('สถานการณ์ที่บันทึกในไฟล์',cases.length);
+    }
+    if(a.rule_profile&&Array.isArray(a.sessions)){add('สถานะกติกาที่ไฟล์ระบุ',a.rule_profile.status);add('จำนวน session ในไฟล์',a.sessions.length);}
+    if(a.training_ready===true||a.training_ready===false)add('Validator รายงานพร้อมฝึก',a.training_ready);
+    return {fields,comparison:[],intervals:null,limitations:null,cases};
   }
   function inspectArtifact(a){
     if(!a||typeof a!=='object'||Array.isArray(a))fail('JSON object required');
@@ -97,7 +145,7 @@ export function wbDashboardCore(){
     if(schema!==1)fail('unsupported schema');
     const bounded=(s)=>typeof s==='string'&&s.length>0&&s.length<=100;
     return {type:bounded(type)?type:'WB JSON artifact',schema,source:bounded(a.source)?a.source:null,
-      keys:Object.keys(a).slice(0,40),payload:a};
+      keys:Object.keys(a).slice(0,40),payload:a,summary:importSummary(a)};
   }
-  return {mask,validateBoard,place,shapeRecord,page,library,crop,commands,inspectArtifact,trace,toHex,fromHex};
+  return {mask,validateBoard,place,shapeRecord,page,library,crop,commands,inspectArtifact,trace,toHex,fromHex,observationPage,importSummary};
 }

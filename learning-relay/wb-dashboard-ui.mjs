@@ -4,14 +4,15 @@ export function wbDashboardUI(core){
   const text=(el,v)=>el.textContent=String(v);
   const element=(tag,value,cls)=>{const n=document.createElement(tag);if(value!==undefined)text(n,value);if(cls)n.className=cls;return n;};
   const status=(id,v,kind='')=>{const el=$(id);text(el,v);el.className='notice '+kind;};
-  let registry=[],owner=null,token='',clock=0,selected=null,artifact=null,currentTrace=null,traceIndex=0;
+  let observations=[],observationLoaded=false,registry=[],owner=null,token='',clock=0,selected=null,artifact=null,currentTrace=null,traceIndex=0,tracePlanIndex=0;
   let board=Array.from({length:8},()=>Array(8).fill(0)),history=[],paint=true,last=null;
   const controller=()=>new AbortController();
   let abort=controller();
-  const reset=()=>{clock++;abort.abort();abort=controller();registry=[];owner=null;token='';selected=null;renderLibrary();};
-  async function get(path,bearer,signal){
+  const reset=()=>{clock++;abort.abort();abort=controller();registry=[];observations=[];observationLoaded=false;owner=null;token='';selected=null;renderLibrary();renderObservations();$('artifact-latest').replaceChildren();status('export-message','');status('observations-message','ยังไม่ได้โหลดประวัติ');};
+  async function get(path,bearer,signal,plain=false){
     const response=await fetch(path,{headers:{Authorization:'Bearer '+bearer,Accept:'application/json'},cache:'no-store',credentials:'omit',redirect:'error',signal});
     if(!response.ok)throw new Error(response.status===401||response.status===403?'สิทธิ์ WB ไม่ถูกต้อง':response.status===503?'บริการ WB ยังไม่พร้อม':'HTTP '+response.status);
+    if(plain){const raw=await response.text();if(raw.length>64)throw new Error('pointer length');return raw;}
     const type=response.headers.get('Content-Type')||'';
     if(!type.toLowerCase().includes('application/json'))throw new Error('ไม่ใช่ข้อมูล JSON');
     const data=await response.json();
@@ -37,7 +38,7 @@ export function wbDashboardUI(core){
     renderFilters();
     text($('confirmed'),owner===null?'—':registry.length);
     text($('profiles'),owner===null?'—':allProfiles.length);
-    $('export-registry').disabled=owner===null;
+    $('export-registry').disabled=owner===null;$('load-observations').disabled=owner===null;$('load-artifacts').disabled=owner===null;
     refreshPlayShapes();
   }
   function renderFilters(){
@@ -89,10 +90,76 @@ export function wbDashboardUI(core){
   }
   function logout(){reset();$('token').value='';$('connect').disabled=false;$('disconnect').disabled=true;text($('sync-time'),'—');status('connection','ออกจากคลังแล้ว • ไม่บันทึกกุญแจในเบราว์เซอร์');}
   function download(name,data){const url=URL.createObjectURL(new Blob([data],{type:'application/json'})),link=element('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-  function exportRegistry(){
+  async function exportRegistry(){
     if(owner===null)return;
-    const profiles=[...new Set(registry.map(i=>i.profile))];
-    download('wb-cloud-confirmed-shapes.json',JSON.stringify({schema:1,source:'cloud_confirmed_registry',retrieved_at:new Date().toISOString(),profiles,items:registry},null,2));
+    const profiles=[...new Set(registry.map(i=>i.profile))],profile=$('profile').value||(profiles.length===1?profiles[0]:'');
+    if(!profile){status('export-message','เลือกโปรไฟล์เกมที่จะส่งออกก่อน','bad');return;}
+    const selected=registry.filter(v=>v.profile===profile),items=[],epoch=clock,signal=abort.signal;const button=$('export-registry');button.disabled=true;
+    try{
+      for(const v of selected){
+        status('export-message','ตรวจภาพ '+(items.length+1)+' / '+selected.length);
+        const e=await get('/v1/wb/shapes/'+v.id+'/evidence',token,signal),bytes=core.crop(e,v.id,v.crop_sha256);
+        const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+        if(digest!==v.crop_sha256)throw Error('หลักฐาน checksum ไม่ตรง');
+        if(epoch!==clock)return;items.push({...v,crop_png:e.crop_png});
+      }
+      if(epoch!==clock)return;
+      download('registry.json',JSON.stringify({schema:1,source:'cloud_confirmed_registry',retrieved_at:new Date().toISOString(),profile,complete:true,next:null,items},null,2));
+      status('export-message','ส่งออก '+items.length+' รูปร่างพร้อมหลักฐานที่ตรวจ hash แล้ว • ยังต้องตรวจข้อมูลกติกา','good');
+    }catch(e){if(epoch===clock)status('export-message','ส่งออกไม่สำเร็จ: '+e.message+' (ไม่ส่งออกไฟล์บางส่วน)','bad');}
+    finally{if(epoch===clock)button.disabled=false;}
+  }
+  function renderObservations(){
+    $('export-observations').disabled=!observationLoaded;
+    const host=$('observation-list');host.replaceChildren();
+    if(!observationLoaded){text($('observation-count'),'—');return;}
+    text($('observation-count'),observations.length);
+    const kinds={};observations.forEach(o=>kinds[o.kind]=(kinds[o.kind]||0)+1);
+    for(const [kind,n]of Object.entries(kinds))host.append(element('p',kind+' · '+n+' หลักฐาน'));
+    if(!observations.length)host.append(element('p','ยังไม่มีหลักฐานเกมจริงที่ส่งเข้าคลัง'));
+    const latest=observations.slice().sort((a,b)=>b.received_ms-a.received_ms).slice(0,20);
+    for(const o of latest){
+      const d=element('details');d.append(element('summary',o.kind+' · '+new Date(o.received_ms).toLocaleString('th-TH')),element('p',o.profile+' · candidate • ยังไม่ผ่านการตรวจ'),element('pre',JSON.stringify(o.payload,null,2)));
+      host.append(d);
+    }
+  }
+  async function loadObservations(){
+    if(owner===null)return;const epoch=clock,signal=abort.signal,button=$('load-observations');
+    button.disabled=true;status('observations-message','กำลังโหลดประวัติหลักฐาน…');
+    try{
+      const seen=new Set(),items=[],ids=new Set();let cursor=null,bytes=0;
+      do{
+        if(cursor!==null){if(seen.has(cursor))throw Error('cursor ซ้ำ');seen.add(cursor);}
+        const p=core.observationPage(await get('/v1/wb/observations'+(cursor?'?after='+encodeURIComponent(cursor):''),token,signal));
+        if(p.owner!==owner)throw Error('เจ้าของข้อมูลไม่ตรง');
+        for(const i of p.items){
+          if(ids.has(i.id))throw Error('หลักฐานซ้ำ');
+          const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(i.payload_text))),x=>x.toString(16).padStart(2,'0')).join('');
+          if(digest!==i.id)throw Error('หลักฐาน SHA-256 ไม่ตรง');
+          ids.add(i.id);bytes+=JSON.stringify(i).length;items.push(i);
+        }
+        cursor=p.next;if(items.length>4096||bytes>48*1024*1024||seen.size>128)throw Error('เกินขนาดการโหลดประวัติ');
+      }while(cursor!==null);
+      if(epoch!==clock)return;observations=items;observationLoaded=true;renderObservations();status('observations-message','โหลด '+items.length+' หลักฐาน candidate • ยังไม่ใช้ฝึก','good');
+    }catch(e){if(epoch===clock){observations=[];observationLoaded=false;renderObservations();status('observations-message','อ่านประวัติไม่ได้: '+e.message,'bad');}}
+    finally{if(epoch===clock)button.disabled=false;}
+  }
+  async function loadLatest(){
+    if(owner===null)return;const epoch=clock,signal=abort.signal,button=$('load-artifacts'),host=$('artifact-latest');button.disabled=true;host.replaceChildren();
+    for(const kind of ['models','datasets']){
+      try{
+        const profile=$('sim-profile').value;
+        if(!profile)throw Error('เลือกโปรไฟล์เกมที่ส่วนจำลองก่อน');
+        const base='/v1/wb/'+kind+'/'+encodeURIComponent(profile);
+        let version;
+        if(kind==='models'){version=await get(base+'/latest',token,signal,true);if(!/^[1-9][0-9]{0,17}$/.test(version))throw Error('model pointer schema');}
+        else{const p=await get(base+'/latest',token,signal);if(p.schema!==1||p.owner!==owner||p.kind!==kind||p.profile!==profile||typeof p.version!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(p.version)||p.version==='.'||p.version==='..')throw Error('dataset pointer schema');version=p.version;}
+        const m=await get(base+'/'+encodeURIComponent(version)+'/manifest.json',token,signal);
+        if(epoch!==clock)return;
+        const d=element('details');d.open=true;d.append(element('summary',kind+' · '+version),element('p','ข้อมูลจาก pointer บน Cloudflare • หน้านี้ยังไม่ได้ตรวจลายเซ็น'),element('pre',JSON.stringify(m,null,2).slice(0,150000)));host.append(d);
+      }catch(e){if(epoch===clock)host.append(element('p',kind+' · '+(e.message==='HTTP 404'?'ยังไม่มีเวอร์ชันเผยแพร่':e.message),'muted'));}
+    }
+    if(epoch===clock)button.disabled=false;
   }
   function refreshPlayShapes(){
     const host=$('piece');const old=host.value;
@@ -133,28 +200,50 @@ export function wbDashboardUI(core){
     const target=$('placed');target.replaceChildren();
     if(last){target.append(element('h3','ก่อนแตก'),element('div'));boardView(target.lastChild,last.placed,null,last);}
   }
+  function renderArtifactSummary(summary){
+    const host=$('artifact-summary');host.replaceChildren();
+    if(!summary)return;
+    const dl=element('dl');for(const [key,value]of summary.fields){dl.append(element('dt',key),element('dd',value));}host.append(dl);
+    if(summary.comparison.length){const t=element('table');t.append(element('caption','Champion / Challenger · ผลจากไฟล์ที่นำเข้า'));const top=element('tr');['ตัวชี้วัด','Champion','Challenger'].forEach(v=>top.append(element('th',v)));t.append(top);for(const row of summary.comparison){const tr=element('tr');[row.metric,row.champion??'—',row.candidate??'—'].forEach(v=>tr.append(element('td',v)));t.append(tr);}host.append(t,element('p','ช่วงความไม่แน่นอนจากไฟล์: '+JSON.stringify(summary.intervals)),element('p','ข้อจำกัด: '+JSON.stringify(summary.limitations)));}
+    if(summary.cases.length){
+      const label=element('label','เลือก Hard Case ที่บันทึกจริง'),select=element('select');label.append(select);host.append(label);
+      summary.cases.forEach((k,i)=>{const opt=element('option',k.id+' · '+k.source);opt.value=String(i);select.append(opt);});
+      const detail=element('div');host.append(detail);
+      const render=()=>{const k=summary.cases[Number(select.value)];if(!k)return;detail.replaceChildren(element('p','ที่มาที่ไฟล์ระบุ: '+k.source+' · '+String(k.classification??'ไม่มีการจำแนก')),element('div'));boardView(detail.lastChild,k.board,null,null);
+        const pieces=element('div',undefined,'row');k.remaining.forEach(m=>pieces.append(drawMask(m)));detail.append(element('p','บล็อกที่เหลือ'),pieces,element('pre',JSON.stringify(k.trace??[],null,2).slice(0,180000)));
+      };select.addEventListener('change',render);render();
+    }
+  }
   function traceRender(){
     const host=$('trace-detail');host.replaceChildren();
     if(!currentTrace){$('trace-nav').hidden=true;return;}
     $('trace-nav').hidden=false;text($('trace-summary'),currentTrace.steps.length+' การวาง • '+currentTrace.visitedNodes+' สถานะ • '+currentTrace.elapsedMs+' ms • '+currentTrace.termination);
-    const step=currentTrace.steps[traceIndex];$('trace-prev').disabled=traceIndex===0;$('trace-next').disabled=traceIndex+1>=currentTrace.steps.length;
+    const plan=tracePlanIndex===0?currentTrace:currentTrace.alternatives[tracePlanIndex-1];
+    if(!plan)return;
+    text($('trace-evaluation'),'ค่าประเมินสถานะ '+plan.evaluation+' (ไม่ใช่คะแนนเกม) · '+(plan.completeBatch?'วางครบชุด':'วางได้บางส่วน')+(currentTrace.provenNoComplete?' • ค้นหาครบทุกทางแล้ว ไม่พบทางวางครบชุด':''));
+    const step=plan.steps[traceIndex];$('trace-prev').disabled=traceIndex===0;$('trace-next').disabled=traceIndex+1>=plan.steps.length;
     if(!step){host.append(element('p','ไม่มีการวางใน trace นี้'));return;}
-    text($('trace-step'),(traceIndex+1)+' / '+currentTrace.steps.length);
+    text($('trace-step'),(traceIndex+1)+' / '+plan.steps.length);
     const row=element('div',undefined,'trace-boards');
     for(const [name,b,clears]of[['ก่อนวาง',step.before,null],['หลังวาง / แนวที่แตก',step.placed,step],['หลังแตก',step.after,null]]){const col=element('div');col.append(element('h3',name),element('div'));boardView(col.lastChild,b,null,clears);row.append(col);}
     host.append(drawMask(step.mask),element('p','ช่อง '+(step.slot+1)+' · ตำแหน่ง ('+step.x+', '+step.y+') · ลบ '+step.removed+' ช่อง'),row);
   }
   async function importArtifact(){
     const file=$('artifact').files[0];if(!file)return;
-    currentTrace=null;traceIndex=0;artifact=null;$('artifact-preview').textContent='';traceRender();
+    currentTrace=null;traceIndex=0;tracePlanIndex=0;artifact=null;$('artifact-preview').textContent='';renderArtifactSummary(null);traceRender();
     try{
       if(file.size>8*1024*1024)throw new Error('ไฟล์ใหญ่กว่า 8 MB');
-      const j=JSON.parse(await file.text());artifact=core.inspectArtifact(j);
+      const j=JSON.parse(await file.text());artifact=core.inspectArtifact(j);renderArtifactSummary(artifact.summary);
       const candidate=j.search_trace??j.trace??(Array.isArray(j.steps)?j:null);
-      if(candidate){currentTrace=core.trace(candidate);traceRender();}
+      if(candidate){
+        currentTrace=core.trace(candidate);
+        const select=$('trace-plan');select.replaceChildren(element('option','แผนหลัก'));select.firstChild.value='0';
+        currentTrace.alternatives.forEach((alt,i)=>{const o=element('option','ทางเลือก '+(i+1)+' · '+alt.steps.length+' การวาง');o.value=String(i+1);select.append(o);});
+        traceRender();
+      }
       text($('artifact-preview'),JSON.stringify(j,null,2).slice(0,180000));
       status('artifact-message','นำเข้า '+file.name+' • '+artifact.type+' • ตรวจโครงสร้างในเครื่องแล้ว ไม่ใช่การยืนยันจาก Cloudflare', 'good');
-    }catch(e){status('artifact-message','อ่านไฟล์ไม่ได้: '+e.message,'bad');artifact=null;currentTrace=null;traceRender();}
+    }catch(e){status('artifact-message','อ่านไฟล์ไม่ได้: '+e.message,'bad');artifact=null;currentTrace=null;renderArtifactSummary(null);traceRender();}
     finally{$('artifact').value='';}
   }
   function commandRender(){
@@ -162,6 +251,9 @@ export function wbDashboardUI(core){
     catch(e){text($('commands'),'ค่าฝึกไม่ถูกต้อง');$('copy-command').disabled=true;}
   }
   $('connect-form').addEventListener('submit',connect);$('disconnect').addEventListener('click',logout);
+  $('load-observations').addEventListener('click',loadObservations);
+  $('export-observations').addEventListener('click',()=>{if(observationLoaded)download('wb-observation-candidates.json',JSON.stringify({schema:1,source:'cloud_observation_candidates',retrieved_at:new Date().toISOString(),items:observations},null,2));});
+  $('load-artifacts').addEventListener('click',loadLatest);
   $('search').addEventListener('input',renderFilters);$('profile').addEventListener('change',renderFilters);$('export-registry').addEventListener('click',exportRegistry);
   $('sim-profile').addEventListener('change',refreshPlayShapes);
   $('paint').addEventListener('click',()=>{paint=!paint;drawBoard();});
@@ -169,9 +261,10 @@ export function wbDashboardUI(core){
   $('reset-board').addEventListener('click',()=>{history.push({board:core.validateBoard(board),last});board=Array.from({length:8},()=>Array(8).fill(0));last=null;drawBoard();});
   $('artifact').addEventListener('change',importArtifact);
   $('trace-prev').addEventListener('click',()=>{if(traceIndex>0){traceIndex--;traceRender();}});
-  $('trace-next').addEventListener('click',()=>{if(traceIndex+1<currentTrace.steps.length){traceIndex++;traceRender();}});
+  $('trace-next').addEventListener('click',()=>{const plan=tracePlanIndex===0?currentTrace:currentTrace?.alternatives[tracePlanIndex-1];if(plan&&traceIndex+1<plan.steps.length){traceIndex++;traceRender();}});
+  $('trace-plan').addEventListener('change',()=>{tracePlanIndex=Number($('trace-plan').value);traceIndex=0;traceRender();});
   $('training-form').addEventListener('input',commandRender);
   $('copy-command').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('commands').textContent);status('train-message','คัดลอกคำสั่งแล้ว');}catch{status('train-message','เลือกและคัดลอกข้อความคำสั่งด้านบนด้วยตนเอง');}});
   $('export-command').addEventListener('click',()=>{const command=$('commands').textContent;if(!$('copy-command').disabled){const url=URL.createObjectURL(new Blob([command+'\n'],{type:'text/plain'})),a=element('a');a.href=url;a.download='wb-training-commands.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}});
-  renderLibrary();commandRender();drawBoard();traceRender();
+  renderLibrary();renderObservations();commandRender();drawBoard();traceRender();
 }

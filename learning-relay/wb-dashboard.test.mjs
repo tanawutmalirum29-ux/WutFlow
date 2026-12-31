@@ -37,12 +37,28 @@ test('training command interpolation accepts bounded integers and whitelisted mo
 test('imported trace checks exact bitboards and intersection clear count',()=>{
   const before=zero();for(let x=0;x<8;x++)before[2][x]=1;for(let y=0;y<8;y++)before[y][4]=1;before[2][4]=0;
   const p=c.place(before,'1',4,2);
-  const a={schema:1,visited_nodes:7,elapsed_ms:1,termination:'EXHAUSTED',complete_batch:true,steps:[{
+  const a={schema_version:1,source:'solver_search_trace',visited_nodes:7,elapsed_ms:1,termination:'EXHAUSTED',complete_batch:true,requested_pieces:1,completed:1,evaluation:123,proven_no_complete_batch:false,alternatives:[],steps:[{
     slot:0,x:4,y:2,mask:'1',before:c.toHex(before),placed:c.toHex(p.placed),after:c.toHex(p.after),cleared_rows_mask:4,cleared_cols_mask:16,removed_cells:15
   }]};
   assert.deepEqual(c.trace(a).steps[0].after,zero());
+  assert.equal(c.trace({...a,alternatives:[{steps:a.steps,evaluation:120}]}).alternatives[0].evaluation,120);
+  assert.throws(()=>c.trace({...a,alternatives:[{steps:[{...a.steps[0],removed_cells:16}],evaluation:120}]}));
   assert.throws(()=>c.trace({...a,steps:[{...a.steps[0],removed_cells:16}]}));
   assert.throws(()=>c.trace({...a,steps:[{...a.steps[0],after:'0000000000000001'}]}));
+});
+test('candidate observations preserve raw payload, not verification',()=>{
+  const payload_text='{"source":"real","before":"0000000000000000"}';
+  const obs={id:createHash('sha256').update(payload_text).digest('hex'),kind:'transition',profile:'com.example.synthetic_test',received_ms:1,review_status:'candidate',verified:false,payload:JSON.parse(payload_text),payload_text};
+  const p=c.observationPage({schema:1,owner:'test',items:[obs],next:null});
+  assert.equal(p.items[0].payload_text,payload_text);
+  assert.throws(()=>c.observationPage({schema:1,owner:'test',items:[{...obs,verified:true}],next:null}));
+});
+test('actual-import artifact summary does not manufacture absent metrics',()=>{
+  const result=c.importSummary({schema:1,champion:{mean_placements:5},candidate:{mean_placements:6},source:'simulation'});
+  assert.deepEqual(result.comparison,[{metric:'mean_placements',champion:5,candidate:6}]);
+  assert.equal(result.intervals.conditional,null);
+  assert.equal(c.importSummary({schema:1}).fields.length,0);
+  assert.throws(()=>c.importSummary({schema:1,cases:[{hard_case_id:'x',source:'synthetic_test',board:'bad',masks:['1'],remaining:[]}]}));
 });
 test('dashboard route is empty of account data and restricts code/network origins',async()=>{
   const res=await wbDashboardRoute(new Request('https://example.test/wb-dashboard'));
