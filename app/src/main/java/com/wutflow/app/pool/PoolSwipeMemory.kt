@@ -93,8 +93,11 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
         }
         // A weak prior from the real 1.1.6 clip, only the matching
         // screen geometry and only before any local lane observation.
-        if(values.isNotEmpty() || !measuredDrillGeometry || gains.isNotEmpty()) return null
-        return when(lane) { 31180 -> .60; 31090 -> 1.06; 31270 -> .98; else -> null }
+        if(values.isNotEmpty() || !measuredDrillGeometry || gains.any{it<0}) return null
+        // Priors from actual samples in 1.1.6 drill: 4, 3, and 8
+        // observations respectively. A different local lane does not
+        // invalidate this one, but a reversed device direction does.
+        return when(lane) { 31180 -> .572255; 31090 -> 1.14662; 31270 -> .97414; else -> null }
     }
 
     fun preference(lane:Int)=(lanes[lane]?.size ?: 0).takeIf { it>=2 } ?: 0

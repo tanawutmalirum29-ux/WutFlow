@@ -15,14 +15,21 @@ const MAX=256*1024;
 export function validAimMastery(o){
   const keys='schema game_id kind session_id app_version model_version stage rounds locked aligned failed cancelled evaluated_blocks proofs bands'.split(' ');
   const plan=o&&Object.hasOwn(o,'power_pct');
+  const session=o?.kind==='aim_session';
   if(plan)keys.push('power_pct','route_kind');
+  if(session)keys.push('outcome','recent','drag_histogram','lane_gain');
   if(!only(o,keys)|| (plan&&(o.stage!=='POCKET'||!count(o.power_pct)||o.power_pct<1||o.power_pct>100||!['direct','cut','bank','kick','kick+bank'].includes(o.route_kind)))||
-    o.schema!==1||o.game_id!=='pool'||o.kind!=='aim_mastery'||typeof o.session_id!=='string'||!uuid.test(o.session_id)||
+    o.schema!==1||o.game_id!=='pool'||(!session&&o.kind!=='aim_mastery')||typeof o.session_id!=='string'||!uuid.test(o.session_id)||
     typeof o.app_version!=='string'||typeof o.model_version!=='string'||!version.test(o.app_version)||!version.test(o.model_version)||!['BALL','POCKET'].includes(o.stage)||
     ![o.rounds,o.locked,o.aligned,o.failed,o.cancelled,o.evaluated_blocks].every(count)||
-    o.rounds!==o.locked+o.aligned+o.failed+o.cancelled||o.locked<108||o.evaluated_blocks<3||
+    o.rounds!==o.locked+o.aligned+o.failed+o.cancelled||o.rounds<1||
     !Array.isArray(o.bands)||o.bands.length!==36||!o.bands.every(r=>Array.isArray(r)&&r.length===4&&r.every(count)&&r[1]<=r[0])||
-    o.bands.reduce((n,r)=>n+r[0],0)>o.rounds||!Array.isArray(o.proofs)||o.proofs.length!==3)return false;
+    o.bands.reduce((n,r)=>n+r[0],0)>o.rounds||!Array.isArray(o.proofs)||o.proofs.length>3)return false;
+  if(session){
+    if(!['STOPPED','MASTERED'].includes(o.outcome)|| !sessionDetails(o) ||
+       (o.outcome==='MASTERED'?o.proofs.length!==3:o.proofs.length===3))return false;
+  }else if(o.proofs.length!==3)return false;
+  if(o.locked<36*o.proofs.length||o.evaluated_blocks<o.proofs.length)return false;
   let last=0;
   for(const block of o.proofs){
     if(!Array.isArray(block)||block.length!==36)return false;
@@ -41,7 +48,86 @@ export function validAimMastery(o){
     }
     if(fast<35||one<33)return false;
   }
-  return o.bands.every(r=>r[0]>=3);
+  return o.bands.every(r=>r[0]>=o.proofs.length);
+}
+
+// STOPPED reports are not a graduation claim. They retain all aggregate
+// counts plus recent measured rows and current-session calibration modes.
+function sessionDetails(o){
+  const states=['LOCKED','ALIGNED','FAILED','CANCELLED'];
+  if(!Array.isArray(o.recent)||o.recent.length!==Math.min(o.rounds,32)||
+    !Array.isArray(o.drag_histogram)||!Array.isArray(o.lane_gain))return false;
+  const totals=Object.fromEntries(states.map(s=>[s,0]));
+  const seen=new Set();
+  for(const r of o.drag_histogram){
+    if(!Array.isArray(r)||r.length!==3||!states.includes(r[0])||!count(r[1])||!count(r[2])||r[2]===0||seen.has(r.slice(0,2).join('/')))return false;
+    seen.add(r.slice(0,2).join('/'));totals[r[0]]+=r[2];
+  }
+  if(states.some(x=>totals[x]!==o[x.toLowerCase()]))return false;
+  for(const [i,r] of o.recent.entries()){
+    const required='round before_deg elapsed_ms drags parts status'.split(' ');
+    const keys=[...required,...['goal_deg','actual_deg','error_deg'].filter(k=>r&&Object.hasOwn(r,k))];
+    if(!only(r,keys)||r.round!==o.rounds-o.recent.length+i+1||!angle(r.before_deg)||
+       ![r.elapsed_ms,r.drags,r.parts].every(count)||r.parts<r.drags||!states.includes(r.status))return false;
+    if('goal_deg' in r&&!angle(r.goal_deg))return false;
+    if(r.status==='LOCKED'||r.status==='ALIGNED'){
+      if(!angle(r.goal_deg)||!angle(r.actual_deg)||!Number.isFinite(r.error_deg)||r.error_deg<0||r.error_deg>.2||
+         Math.abs(Math.abs(err(r.goal_deg,r.actual_deg))-r.error_deg)>.00002||(r.status==='LOCKED')!==(r.drags>0))return false;
+    }else if('actual_deg'in r||'error_deg'in r)return false;
+  }
+  const lanes=new Set();
+  for(const g of o.lane_gain){
+    if(!only(g,'geometry lane n mean mode_count modes'.split(' '))||
+       typeof g.geometry!=='string'||!/^\d{1,5}x\d{1,5}\/\d{1,5}x\d{1,5}\/\d{1,5}$/.test(g.geometry)||
+       !count(g.lane)||g.lane>100000||!count(g.n)||g.n<1||!Number.isFinite(g.mean)||Math.abs(g.mean)>2||
+       !count(g.mode_count)||g.mode_count<1||g.mode_count>g.n||!Array.isArray(g.modes)||!g.modes.length||
+       g.modes.length*g.mode_count>g.n||g.modes.some(m=>!Number.isSafeInteger(m)||Math.abs(m)<1||Math.abs(m)>200)||
+       new Set(g.modes).size!==g.modes.length||lanes.has(g.geometry+'/'+g.lane))return false;
+    lanes.add(g.geometry+'/'+g.lane);
+  }
+  return true;
+}
+
+/** Legacy profile: weighted rolling statistics, not per-round history.
+ * Accept only pre-existing numeric calibration fields and fixed labels. */
+export function validAimProfile(o){
+  if(!only(o,'schema game_id kind session_id app_version model_version coverage_v1 coverage_v2 swipes_v1 last'.split(' '))||
+     o.schema!==1||o.game_id!=='pool'||o.kind!=='aim_profile'||typeof o.session_id!=='string'||
+     !uuid.test(o.session_id)||typeof o.app_version!=='string'||!version.test(o.app_version)||
+     typeof o.model_version!=='string'||!version.test(o.model_version))return false;
+  const obj=x=>x&&typeof x==='object'&&!Array.isArray(x);
+  for(const [coverage,bands] of [[o.coverage_v1,10],[o.coverage_v2,36]]){
+    if(!obj(coverage))return false;
+    for(const [lesson,rows] of Object.entries(coverage)){
+      if(!['BALL','POCKET'].includes(lesson)||!obj(rows))return false;
+      for(const [k,r] of Object.entries(rows)){
+        if(!/^\d{1,2}$/.test(k)||Number(k)>=bands||!obj(r))return false;
+        const keys='attempts success mean_ms mean_drags mean_px recent_failure'.split(' ');
+        if('errors'in r||'mean_error_deg'in r)keys.push('errors','mean_error_deg');
+        if(!only(r,keys)||!count(r.attempts)||r.attempts<1||!count(r.success)||r.success>r.attempts||
+           ![r.mean_ms,r.mean_drags,r.mean_px,r.recent_failure].every(x=>Number.isFinite(x)&&x>=0)||
+           r.recent_failure>1||('errors'in r&&(!count(r.errors)||r.errors>r.success||!Number.isFinite(r.mean_error_deg)||r.mean_error_deg<0||r.mean_error_deg>.2)))return false;
+      }
+    }
+  }
+  if(!obj(o.swipes_v1)||Object.keys(o.swipes_v1).length>4)return false;
+  for(const [key,rows] of Object.entries(o.swipes_v1)){
+    if(!/^\d{1,5}x\d{1,5}\/\d{1,5}x\d{1,5}\/\d{1,5}$/.test(key)||!Array.isArray(rows)||rows.length>16)return false;
+    for(const r of rows){
+      if(!Array.isArray(r)||![3,6].includes(r.length)||!r.every(Number.isFinite)||
+         !count(r[0])||r[0]>100000||Math.abs(r[1])<.01||Math.abs(r[1])>2||!count(r[2])||r[2]>3||
+         (r.length===6&&(!count(r[3])||r[3]>2||!count(r[4])||r[4]<1||r[4]>6000||![0,1].includes(r[5]))))return false;
+    }
+  }
+  if(!obj(o.last))return false;
+  for(const [key,val] of Object.entries(o.last)){
+    if(key==='status'){if(!['LOCKED','ALIGNED','FAILED','CANCELLED'].includes(val))return false;}
+    else if(['round','elapsed_ms','drags','parts'].includes(key)){if(!count(val))return false;}
+    else if(['before_deg','goal_deg','actual_deg'].includes(key)){if(!angle(val))return false;}
+    else if(key==='error_deg'){if(!Number.isFinite(val)||val<0||val>.2)return false;}
+    else return false;
+  }
+  return true;
 }
 
 async function bounded(req){
@@ -67,7 +153,7 @@ export async function wpAimReportRoute(req,env,{response,sha256,equal}){
       try{
         if(!(req.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json'))throw Error('type');
         const bytes=await bounded(req);id=await sha256(bytes);text=dec.decode(bytes);row=JSON.parse(text);
-        if(!validAimMastery(row)||req.headers.get('Idempotency-Key')!==id)throw Error('invalid');
+        if(!(validAimMastery(row)||validAimProfile(row))||req.headers.get('Idempotency-Key')!==id)throw Error('invalid');
       }catch{return response(400,{error:'invalid_aim_report'});}
       await db.prepare(schema).run();
       const inserted=await db.prepare('INSERT OR IGNORE INTO wp_aim_reports(id,session_id,arrived,payload) VALUES(?,?,?,?)').bind(id,row.session_id,Date.now(),text).run();

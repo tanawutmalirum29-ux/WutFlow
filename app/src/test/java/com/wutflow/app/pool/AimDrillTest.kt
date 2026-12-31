@@ -541,4 +541,74 @@ class AimDrillTest {
         System.getenv("WP_MASTERY_TRACE")?.let { java.io.File(it).writeText(log.toString()) }
     }
 
+    @Test fun actualStuckGeometryDoesNotWaitForeverOnRememberedNonTarget() {
+        val white=Reading(0,V(.5725288831835686,.5615384615384615),.0295,.98)
+        val blue=Reading(null,V(.27471116816431324,.19487179487179487),.0295,.35,tint=2)
+        val green=Reading(null,V(1.9332477535301669,.05897435897435897),.0295,.35,tint=6)
+        val screenshot=d.copy(table=Bounds(122,136,901,526),balls=listOf(green,blue,white),
+            ui=d.ui.copy(aimAngle=223.19937137238117,cueAngle=223.0,contact=null,guide=null))
+        val phantom=Reading(null,V(.24,.23),.02,.35,remembered=true)
+        val drill=AimDrill(AimLesson.BALL,10,tick,continuous=true)
+        val a=PoolAssistAim(drill)
+        val base=AssistFrame(screen,tick,screenshot,true,true,true)
+        a.start(base,75,tick)
+        a.tap(screen.project(GuideInk.pixel(screenshot.table,blue.center)),tick)
+        assertEquals(PoolAssistAim.State.AIMING,a.state)
+        val withMemory=base.copy(d=screenshot.copy(balls=screenshot.balls+phantom))
+        assertFalse(withMemory.usable(true))
+        assertTrue(withMemory.measuredForBallDrill().usable(true))
+        val turns=(1..8).firstNotNullOfOrNull {
+            tick+=120
+            a.observe(withMemory.copy(at=tick),PoolTurnGuard.Signal.UNKNOWN,tick)
+        }
+        assertNotNull(turns)
+        assertTrue(a.blocksShot)
+        assertEquals(0,drill.report(studyId()).getInt("locked"))
+    }
+
+    @Test fun disappearingUnconfirmedOutlineRefreshesButMissingTargetNeverAuthorizesTurn() {
+        val phantom=Reading(null,V(.2,.7),.02,.35)
+        val initial=frame().copy(d=d.copy(balls=d.balls+phantom))
+        val drill=AimDrill(AimLesson.BALL,10,tick,continuous=true)
+        val a=PoolAssistAim(drill)
+        a.start(initial,75,tick)
+        a.tap(screen.project(GuideInk.pixel(d.table,target.center)),tick)
+        repeat(4) {
+            tick+=120
+            assertNull(a.observe(frame().copy(d=d.copy(balls=listOf(cue,phantom.copy(remembered=true)))),PoolTurnGuard.Signal.UNKNOWN,tick))
+        }
+        val action=(1..10).firstNotNullOfOrNull {
+            tick+=120
+            a.observe(frame(),PoolTurnGuard.Signal.UNKNOWN,tick)
+        }
+        assertNotNull(action);assertTrue(a.active && a.blocksShot)
+    }
+
+    @Test fun stoppingAfter100RoundsProducesPartialReportWithoutVideo() {
+        val drill=AimDrill(AimLesson.BALL,10,tick,continuous=true)
+        val goal=270.0
+        drill.select(frame(),target,null,tick)
+        var controller=drill.aim(frame(),goal)
+        repeat(101) {
+            val before=angle
+            val sweep=requireNotNull(PracticeSweep.make(d,cue.center,goal,before,10.0,0.0,.25,fineDrill=true))
+            drill.trace.rotate(tick,drill.number,screen,sweep.drag(),controller,before,goal)
+            drill.trace.pressed(tick);tick+=200;drill.trace.delivered(tick,true)
+            angle=goal;tick+=100
+            angle=requireNotNull(drill.verified(frame(),tick))
+            tick+=200;controller=drill.repeatFrom(frame(),target,null,tick)
+        }
+        drill.miss(true,tick)
+        assertFalse(drill.mastered)
+        val log=requireNotNull(drill.sessionReport("1.2.1",PoolCourse.baseline.json()))
+        assertEquals("STOPPED",log.getString("outcome"))
+        assertEquals(102,log.getInt("rounds"))
+        assertEquals(101,log.getInt("locked"))
+        assertEquals(32,log.getJSONArray("recent").length())
+        val histogram=log.getJSONArray("drag_histogram")
+        val row=(0 until histogram.length()).map{histogram.getJSONArray(it)}.single{it.getString(0)=="LOCKED"}
+        assertEquals(1,row.getInt(1));assertEquals(101,row.getInt(2))
+        System.getenv("WP_STOPPED_TRACE")?.let{java.io.File(it).writeText(log.toString())}
+    }
+
 }

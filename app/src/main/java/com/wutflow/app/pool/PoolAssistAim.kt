@@ -4,16 +4,44 @@ import kotlin.math.abs
 
 internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection,
                                val idle:Boolean,val stable:Boolean,val editor:Boolean=false) {
-    fun usable(ballDrill:Boolean=false):Boolean {
+    fun usable(ballDrill:Boolean=false)=blockedBy(ballDrill)==null
+
+    fun blockedBy(ballDrill:Boolean=false):String? {
         val u=d.ui
-        return screen.valid && d.table.h>=260 && !d.packed && !d.missingBlockers &&
-            (PoolMouths.read(d.pockets)!=null || ballDrill && editor && d.positionsOnly && (pocketSlots(d.pockets)?.size ?: 0)>=4) && d.balls.size in 2..16 &&
-            d.balls.singleOrNull { it.number==0 }?.confidence?.let { it>=.74 }==true &&
-            d.balls.all { !it.remembered && it.radius in .014.. .04 &&
-                it.center.x in 0.0..2.0 && it.center.y in 0.0..1.0 } &&
-            idle && !u.placing && !u.aimOnly && u.meter!=null && (u.pull ?: 0.0) in 0.0.. .015 &&
-            u.aimAngle!=null && u.aimAngle in 0.0..360.0 && u.cueAngle!=null && u.cueAngle in 0.0..360.0 &&
-            (u.spin ?: V.ZERO).length()<=1
+        return when {
+            !screen.valid || d.table.h<260 -> "รอขนาดโต๊ะ"
+            d.packed || d.missingBlockers -> "รอเห็นตำแหน่งลูก"
+            PoolMouths.read(d.pockets)==null && !(ballDrill && editor && d.positionsOnly && (pocketSlots(d.pockets)?.size ?: 0)>=4) -> "รอขอบหลุมชัด"
+            d.balls.size !in 2..16 -> "รอเห็นลูกครบ"
+            d.balls.singleOrNull{it.number==0}?.confidence?.let{it>=.74}!=true -> "รอเห็นลูกขาว"
+            d.balls.any{it.remembered} -> "รอตำแหน่งลูกจากภาพใหม่"
+            d.balls.any{it.radius !in .014.. .04 || it.center.x !in 0.0..2.0 || it.center.y !in 0.0..1.0} -> "รออ่านขอบลูก"
+            !idle || u.meter==null || (u.pull ?: .0) !in .0.. .015 -> "รอแถบแรงซ้าย"
+            u.placing || u.aimOnly -> "รอแนวเล็งพร้อม"
+            u.aimAngle==null || u.aimAngle !in .0..360.0 -> "รออ่านเส้นขาว"
+            u.cueAngle==null || u.cueAngle !in .0..360.0 -> "รออ่านไม้คิว"
+            (u.spin ?: V.ZERO).length()>1 -> "รออ่านสปิน"
+            else -> null
+        }
+    }
+
+    /** The centre-turn lesson never fires or forecasts a shot. Old hidden
+     * noncue outlines cannot block it forever, but the nominated ball and
+     * cue must still be present and measured on this exact image. */
+    fun measuredForBallDrill():AssistFrame {
+        if(!editor || !d.positionsOnly || d.balls.none{it.remembered})return this
+        val kept=d.balls.indices.filter{!d.balls[it].remembered || d.balls[it].number==0}
+        val guide=d.ui.guide?.let{g -> kept.indexOf(g.target).takeIf{it>=0}?.let{g.copy(target=it)}}
+        return copy(d=d.copy(balls=kept.map{d.balls[it]},ui=d.ui.copy(guide=guide)))
+    }
+
+    /** Rebase only a rotation-only exercise if both essential balls have
+     * independent fresh matches. A positive moved board is never ignored. */
+    fun canRefreshBallReference(other:AssistFrame,target:Reading):Boolean {
+        val cue=d.balls.singleOrNull{it.number==0} ?: return false
+        return screen==other.screen && editor && other.editor && d.positionsOnly && other.d.positionsOnly &&
+            !positiveBoardChange(other) && matchingDisk(other.d,cue)!=null &&
+            matchingDisk(other.d,target,turningFrom=d,recheckOnly=true)!=null
     }
 
     // A centre-only exercise does not target any pocket. Distinct slots
@@ -406,7 +434,8 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         state=State.VERIFYING
     }
 
-    fun observe(frame:AssistFrame?,signal:PoolTurnGuard.Signal,now:Long,patch:AimPatch?=null):AssistTurn? {
+    fun observe(observedFrame:AssistFrame?,signal:PoolTurnGuard.Signal,now:Long,patch:AimPatch?=null):AssistTurn? {
+        val frame=if(ballDrill)observedFrame?.measuredForBallDrill() else observedFrame
         val ref=base ?: return null
         val last=live ?: return null
         if (continuous) {
@@ -424,7 +453,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
                     frame==null -> "รอภาพเกมใหม่"
                     !frame.idle -> "รอแถบแรงซ้าย"
                     !frame.editor -> "รอโต๊ะฝึก"
-                    else -> "รอหลักฐานมุมและลูกเป้า"
+                    else -> frame.blockedBy(ballDrill) ?: "รอภาพใหม่"
                 }
                 // A blink in the guide invalidates lock evidence. A fresh
                 // view of the same board can resume the very same trial.
@@ -448,8 +477,19 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
                     changeCount=1
                 } else changeCount++
                 changedCandidate=frame
-                if(pending==null && frame.stable && changeCount>=3 && frame.at-changeFirst>=250 &&
-                    ref.positiveBoardChange(frame)) fail("ตำแหน่งลูกเปลี่ยนจริง • เลือกใหม่")
+                if(pending==null && frame.stable && changeCount>=3 && frame.at-changeFirst>=250) {
+                    if(ref.positiveBoardChange(frame))fail("ตำแหน่งลูกเปลี่ยนจริง • เลือกใหม่")
+                    else if(ball?.let{ref.canRefreshBallReference(frame,it)}==true) {
+                        // Reacquire a stable current outline set instead of
+                        // waiting indefinitely for a stale fragment to return.
+                        base=frame;live=frame;changedCandidate=null;changeCount=0
+                        val lesson=requireNotNull(drill)
+                        aim=if(lesson.resetting)lesson.setupAim(frame) else lesson.aim(frame,goal)
+                        deliveredAt=null;lastPart=null;work=null;readableTurnFrame=true
+                        retryRound=false;after=now;until=now+18_000
+                        state=State.AIMING
+                    }
+                }
                 return null
             }
             val recovered=changedCandidate!=null

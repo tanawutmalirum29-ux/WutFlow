@@ -31,6 +31,28 @@ internal object WpAimReportInbox {
         prefs(c).edit().putString("latest",id).apply()
         schedule(c)
     }
+    /** Users upgrading from the versions that only retained local memory
+     * can recover existing statistics once. Stable ID handles process death
+     * between writing the outbox and marking the migration complete. */
+    fun recoverProfile(c:Context,version:String,modelVersion:String):Boolean {
+        val local=c.getSharedPreferences("wp-aim-training",Context.MODE_PRIVATE)
+        if(local.getBoolean("profile-report-v1-done",false))return false
+        val raw=local.getString("profile",null) ?: return false
+        val existing=local.getString("profile-report-v1-id",null)
+        val id=existing ?: UUID.randomUUID().toString().also {
+            check(local.edit().putString("profile-report-v1-id",it).commit())
+        }
+        if(File(folder(c),"$id.json").exists() || prefs(c).getBoolean("accepted/$id",false)) {
+            schedule(c)
+            check(local.edit().putBoolean("profile-report-v1-done",true).commit())
+            return true
+        }
+        val report=AimProfileReport.snapshot(JSONObject(raw),id,version,modelVersion) ?: return false
+        publish(c,report)
+        check(local.edit().putBoolean("profile-report-v1-done",true).commit())
+        return true
+    }
+
     fun status(c:Context):String {
         val id=prefs(c).getString("latest",null) ?: return ""
         return if(File(folder(c),"$id.json").exists()) "รายงานฝึก • รอส่งอัตโนมัติ"

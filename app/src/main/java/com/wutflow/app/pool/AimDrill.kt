@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal enum class AimLesson { BALL, POCKET }
 
@@ -28,6 +29,10 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     fun plannedPocket(percent:Int,kind:String) { if(lesson==AimLesson.POCKET){ plannedPower=percent;routeKind=kind } }
     val mastered get()=continuous && mastery.complete
     private val reportId=UUID.randomUUID().toString()
+    private var profileKey:String?=null
+    private val dragCounts=mutableMapOf<Pair<String,Int>,Int>()
+    private data class GainStats(var total:Double=0.0,var n:Int=0,val bins:MutableMap<Int,Int> = mutableMapOf())
+    private val gainStats=mutableMapOf<Pair<String,Int>,GainStats>()
     private var startTravel=0.0
     private var downs=0
     private var parts=0
@@ -80,6 +85,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
 
     fun aim(f:AssistFrame,angle:Double):PoolAutoAim {
         targetAngle=angle
+        profileKey="${f.screen.sw}x${f.screen.sh}/${f.screen.w}x${f.screen.h}/${(f.d.table.h+8)/16}"
         current?.put("goal_deg",angle)
         return PoolAutoAim(PoolSwipeMemory(memory,f.screen,f.d.table.h,fit=true,drillSeed=true))
     }
@@ -88,7 +94,23 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     // instead of probing from scratch each round. fit=false never records.
     fun setupAim(f:AssistFrame)=PoolAutoAim(PoolSwipeMemory(memory,f.screen,f.d.table.h,fit=false,drillSeed=true))
 
-    fun feedback() { save(memory.toString()) }
+    fun feedback() {
+        // Only invoked after a newly accepted optical/device response.
+        val key=profileKey
+        val rows=key?.let{memory.optJSONObject("swipes_v1")?.optJSONArray(it)}
+        if(key!=null && rows!=null && rows.length()>0) {
+            val row=rows.getJSONArray(rows.length()-1)
+            val lane=row.optInt(0,-1)
+            val gain=row.optDouble(1)
+            if(lane>=0 && abs(gain) in .01..2.0) {
+                val g=gainStats.getOrPut(key to lane){GainStats()}
+                g.n++;g.total+=gain
+                val bin=(gain*100).roundToInt()
+                g.bins[bin]=(g.bins[bin] ?: 0)+1
+            }
+        }
+        save(memory.toString())
+    }
     fun miss(cancel:Boolean,at:Long) {
         val row=current ?: return
         if (cancel) cancelled++ else failed++
@@ -98,6 +120,8 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     private fun finish(row:JSONObject,status:String,at:Long) {
         row.put("status",status).put("elapsed_ms",(at-start).coerceAtLeast(0))
             .put("drags",trace.drags-downs).put("parts",trace.parts-parts)
+        val key=status to row.getInt("drags")
+        dragCounts[key]=(dragCounts[key] ?: 0)+1
         val travel=(trace.turnTravelPx-startTravel).coerceAtLeast(0.0)
         if(continuous) mastery.record(plannedBand,extra,row,travel)
         if(continuous && row.has("before_deg") && row.has("goal_deg")) {
@@ -161,14 +185,34 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         return aim(f,targetAngle)
     }
 
-    fun masteryReport(version:String,model:JSONObject):JSONObject {
-        check(mastered)
-        return JSONObject().put("schema",1).put("game_id","pool").put("kind","aim_mastery")
+    private fun summaryReport(version:String,model:JSONObject)=
+        JSONObject().put("schema",1).put("game_id","pool").put("kind","aim_mastery")
             .put("session_id",reportId).put("app_version",version).put("model_version",model.optString("version","unknown"))
             .put("stage",lesson.name).put("rounds",number-1).put("locked",locked).put("aligned",aligned)
             .put("failed",failed).put("cancelled",cancelled).put("evaluated_blocks",mastery.evaluated)
             .put("proofs",mastery.evidence()).put("bands",mastery.statistics())
             .put("power_pct",plannedPower).put("route_kind",routeKind)
+
+    fun masteryReport(version:String,model:JSONObject):JSONObject {
+        check(mastered)
+        return summaryReport(version,model)
+    }
+    fun sessionReport(version:String,model:JSONObject):JSONObject? {
+        if(number==1)return null
+        val recent=JSONArray(attempts.map{r->JSONObject().apply{
+            for(k in listOf("round","before_deg","goal_deg","actual_deg","error_deg","elapsed_ms","drags","parts","status"))
+                if(r.has(k))put(k,r.get(k))
+        }})
+        val histogram=JSONArray(dragCounts.map{(k,n)->JSONArray().put(k.first).put(k.second).put(n)})
+        val lanes=JSONArray(gainStats.map{(k,g)->
+            val most=g.bins.values.maxOrNull() ?: 0
+            JSONObject().put("geometry",k.first).put("lane",k.second).put("n",g.n)
+                .put("mean",(g.total/g.n).rounded()).put("mode_count",most)
+                .put("modes",JSONArray(g.bins.filterValues{it==most}.keys.sorted()))
+        })
+        return summaryReport(version,model).put("kind","aim_session")
+            .put("outcome",if(mastered)"MASTERED" else "STOPPED")
+            .put("recent",recent).put("drag_histogram",histogram).put("lane_gain",lanes)
     }
 
     fun report(session:String):JSONObject {

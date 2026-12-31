@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {validAimMastery,wpAimReportRoute} from './wp-aim-report.mjs';
+import {validAimMastery,validAimProfile,wpAimReportRoute} from './wp-aim-report.mjs';
 const report=()=>{
   let round=0;
   return {schema:1,game_id:'pool',kind:'aim_mastery',session_id:'e1111111-2222-4333-8444-555555555555',
@@ -26,6 +26,24 @@ test('pocket mastery may carry only a verified numeric power and route type',()=
   assert.equal(validAimMastery(r),true);
   r.power_pct=101;assert.equal(validAimMastery(r),false);
   r.power_pct=60;r.route_kind='anything';assert.equal(validAimMastery(r),false);
+});
+test('stopped session can upload measured aggregates without completing a proof',()=>{
+  const r=report();
+  r.kind='aim_session';r.outcome='STOPPED';r.rounds=1;r.locked=1;r.evaluated_blocks=0;r.proofs=[];
+  r.bands=Array.from({length:36},(_,i)=>i===0?[1,0,1000,1]:[0,0,0,0]);
+  r.recent=[{round:1,before_deg:170,goal_deg:180,actual_deg:180.05,error_deg:.05,elapsed_ms:1000,drags:1,parts:2,status:'LOCKED'}];
+  r.drag_histogram=[['LOCKED',1,1]];r.lane_gain=[{geometry:'1280x720/1024x576/24',lane:31270,n:1,mean:.97,mode_count:1,modes:[97]}];
+  assert.equal(validAimMastery(r),true);
+  r.drag_histogram[0][2]=2;assert.equal(validAimMastery(r),false);
+  r.drag_histogram[0][2]=1;r.outcome='MASTERED';assert.equal(validAimMastery(r),false);
+});
+test('numeric profile recovery preserves the 123 historical counts without inventing raw rounds',()=>{
+  const r={schema:1,game_id:'pool',kind:'aim_profile',session_id:report().session_id,
+    app_version:'1.2.1',model_version:'1.0.0',coverage_v1:{},coverage_v2:{BALL:{3:{attempts:123,success:118,mean_ms:2900,mean_drags:1.1,mean_px:140,recent_failure:.04}}},
+    swipes_v1:{'1280x720/1024x576/24':[[31270,.97414,0,1,900,1]]},last:{round:123,status:'LOCKED'}};
+  assert.equal(validAimProfile(r),true);
+  r.coverage_v2.BALL[3].success=124;assert.equal(validAimProfile(r),false);
+  r.coverage_v2.BALL[3].success=118;r.last.image='no';assert.equal(validAimProfile(r),false);
 });
 test('write-only intake, idempotent retry, private review and acknowledgement',async()=>{
   const rows=new Map(),token='a'.repeat(40);
