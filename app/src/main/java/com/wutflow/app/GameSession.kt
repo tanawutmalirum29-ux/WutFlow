@@ -8,7 +8,8 @@ import java.util.concurrent.Executors
 internal enum class Game(val id: String,val title: String,val packageName: String,val launchTitle: String) {
     HAYDAY("hayday","Hay Day • WF",HarvestAccess.GAME,"Hay Day"),
     POOL("pool","8 Ball Pool • WP","com.miniclip.eightballpool","8 Ball Pool"),
-    GARDENSCAPES("gardenscapes","Gardenscapes • WG","com.playrix.gardenscapes","Gardenscapes");
+    GARDENSCAPES("gardenscapes","Gardenscapes • WG","com.playrix.gardenscapes","Gardenscapes"),
+    BLOCK("wb","Block Puzzle • WB","","Block Puzzle");
 
     companion object {
         fun selected(context: Context): Game {
@@ -43,7 +44,7 @@ internal object GameSession {
         // Drain owned work off the main thread before opening another runtime.
         when (game) {
             Game.POOL -> VisionBrain.unload(finish)
-            Game.GARDENSCAPES -> VisionBrain.unload { poolWorker.execute(finish) }
+            Game.GARDENSCAPES, Game.BLOCK -> VisionBrain.unload { poolWorker.execute(finish) }
             Game.HAYDAY -> poolWorker.execute(finish)
         }
     }

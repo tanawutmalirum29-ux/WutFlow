@@ -1,0 +1,1648 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WB versioned record envelope (Phase 0 design contract)",
+  "$comment": "Machine-readable structural contract only; deterministic cross-field geometry, mask count/connectivity, provenance, authority, split by session, and compatibility/signature validation are additional gates. No JSON schema acceptance alone promotes a record.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "record_id",
+    "game_profile_id",
+    "source",
+    "created_at",
+    "evidence_ids",
+    "record_type",
+    "payload"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "record_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "game_profile_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "enum": [
+        "real",
+        "simulation",
+        "synthetic_test",
+        "owner_specification"
+      ]
+    },
+    "created_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 0
+    },
+    "record_type": {
+      "enum": [
+        "FrameCapture",
+        "ScreenCalibration",
+        "BoardState",
+        "ShapeMask",
+        "ShapeObservation",
+        "ShapeDefinition",
+        "BlockBatch",
+        "PlacementAction",
+        "SimulationResult",
+        "GameTransition",
+        "GameSession",
+        "RuleProfile",
+        "ReviewTask",
+        "TrainingSample",
+        "DatasetManifest",
+        "ModelManifest",
+        "BenchmarkResult"
+      ]
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "record_type": {
+          "const": "FrameCapture"
+        },
+        "payload": {
+          "$ref": "#/$defs/FrameCapture"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "ScreenCalibration"
+        },
+        "payload": {
+          "$ref": "#/$defs/ScreenCalibration"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "BoardState"
+        },
+        "payload": {
+          "$ref": "#/$defs/BoardState"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "ShapeMask"
+        },
+        "payload": {
+          "$ref": "#/$defs/ShapeMask"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "ShapeObservation"
+        },
+        "payload": {
+          "$ref": "#/$defs/ShapeObservation"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "ShapeDefinition"
+        },
+        "payload": {
+          "$ref": "#/$defs/ShapeDefinition"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "BlockBatch"
+        },
+        "payload": {
+          "$ref": "#/$defs/BlockBatch"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "PlacementAction"
+        },
+        "payload": {
+          "$ref": "#/$defs/PlacementAction"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "SimulationResult"
+        },
+        "payload": {
+          "$ref": "#/$defs/SimulationResult"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "GameTransition"
+        },
+        "payload": {
+          "$ref": "#/$defs/GameTransition"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "GameSession"
+        },
+        "payload": {
+          "$ref": "#/$defs/GameSession"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "RuleProfile"
+        },
+        "payload": {
+          "$ref": "#/$defs/RuleProfile"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "ReviewTask"
+        },
+        "payload": {
+          "$ref": "#/$defs/ReviewTask"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "TrainingSample"
+        },
+        "payload": {
+          "$ref": "#/$defs/TrainingSample"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "DatasetManifest"
+        },
+        "payload": {
+          "$ref": "#/$defs/DatasetManifest"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "ModelManifest"
+        },
+        "payload": {
+          "$ref": "#/$defs/ModelManifest"
+        }
+      }
+    },
+    {
+      "properties": {
+        "record_type": {
+          "const": "BenchmarkResult"
+        },
+        "payload": {
+          "$ref": "#/$defs/BenchmarkResult"
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "ScreenRect": {
+      "type": "object",
+      "required": [
+        "left",
+        "top",
+        "right",
+        "bottom"
+      ],
+      "properties": {
+        "left": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "top": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "right": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "bottom": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "Geometry": {
+      "type": "object",
+      "required": [
+        "package_id",
+        "screen_width",
+        "screen_height",
+        "rotation",
+        "viewport"
+      ],
+      "properties": {
+        "package_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "screen_width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "screen_height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rotation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "viewport": {
+          "$ref": "#/$defs/ScreenRect"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FrameCapture": {
+      "type": "object",
+      "required": [
+        "monotonic_stamp_ms",
+        "captured_width",
+        "captured_height",
+        "geometry",
+        "window_generation",
+        "state",
+        "rejection_reason"
+      ],
+      "properties": {
+        "monotonic_stamp_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "captured_width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "captured_height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "geometry": {
+          "$ref": "#/$defs/Geometry"
+        },
+        "window_generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "enum": [
+            "black_or_flat",
+            "stale",
+            "changing",
+            "stable",
+            "unchanged_too_long"
+          ]
+        },
+        "rejection_reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ScreenCalibration": {
+      "type": "object",
+      "required": [
+        "geometry",
+        "layout_revision",
+        "confirmed",
+        "regions"
+      ],
+      "properties": {
+        "geometry": {
+          "$ref": "#/$defs/Geometry"
+        },
+        "layout_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "confirmed": {
+          "type": "boolean"
+        },
+        "regions": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "board": {
+              "$ref": "#/$defs/ScreenRect"
+            },
+            "tray": {
+              "$ref": "#/$defs/ScreenRect"
+            },
+            "slot_1": {
+              "$ref": "#/$defs/ScreenRect"
+            },
+            "slot_2": {
+              "$ref": "#/$defs/ScreenRect"
+            },
+            "slot_3": {
+              "$ref": "#/$defs/ScreenRect"
+            },
+            "score": {
+              "$ref": "#/$defs/ScreenRect"
+            },
+            "high_score": {
+              "$ref": "#/$defs/ScreenRect"
+            },
+            "game_over": {
+              "$ref": "#/$defs/ScreenRect"
+            },
+            "restart": {
+              "$ref": "#/$defs/ScreenRect"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "BoardState": {
+      "type": "object",
+      "required": [
+        "frame_id",
+        "calibration_id",
+        "width",
+        "height",
+        "cells",
+        "stable"
+      ],
+      "properties": {
+        "frame_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "calibration_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "width": {
+          "const": 8
+        },
+        "height": {
+          "const": 8
+        },
+        "cells": {
+          "type": "array",
+          "items": {
+            "enum": [
+              0,
+              1,
+              null
+            ]
+          },
+          "minItems": 64,
+          "maxItems": 64
+        },
+        "stable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ShapeMask": {
+      "type": "object",
+      "required": [
+        "width",
+        "height",
+        "cell_count",
+        "mask",
+        "orientation"
+      ],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "cell_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "mask": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "enum": [
+                0,
+                1
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 8
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "orientation": {
+          "const": "observed"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ShapeObservation": {
+      "type": "object",
+      "required": [
+        "shape_candidate",
+        "frame_id",
+        "block_batch_id",
+        "slot",
+        "confidence",
+        "evidence_ids",
+        "status"
+      ],
+      "properties": {
+        "shape_candidate": {
+          "$ref": "#/$defs/ShapeMask"
+        },
+        "frame_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "block_batch_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "slot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "status": {
+          "enum": [
+            "discovered",
+            "pending",
+            "validating",
+            "verified",
+            "rejected",
+            "needs_review"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ShapeDefinition": {
+      "type": "object",
+      "required": [
+        "shape_id",
+        "shape",
+        "status",
+        "confidence",
+        "observation_count",
+        "first_seen_at",
+        "last_seen_at",
+        "evidence_ids"
+      ],
+      "properties": {
+        "shape_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shape": {
+          "$ref": "#/$defs/ShapeMask"
+        },
+        "status": {
+          "enum": [
+            "discovered",
+            "pending",
+            "validating",
+            "verified",
+            "rejected",
+            "needs_review"
+          ]
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "observation_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "first_seen_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_seen_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "BlockBatch": {
+      "type": "object",
+      "required": [
+        "batch_id",
+        "frame_id",
+        "independent_event_id",
+        "slots",
+        "board_state_id",
+        "score"
+      ],
+      "properties": {
+        "batch_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "frame_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "independent_event_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "board_state_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "PlacementAction": {
+      "type": "object",
+      "required": [
+        "source_slot",
+        "shape_id",
+        "x",
+        "y",
+        "calibration_id",
+        "status"
+      ],
+      "properties": {
+        "source_slot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "shape_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "x": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "y": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "calibration_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "planned",
+            "confirmed",
+            "rejected"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SimulationResult": {
+      "type": "object",
+      "required": [
+        "action_id",
+        "board_before_id",
+        "after_placement_id",
+        "after_clear_id",
+        "cleared_rows",
+        "cleared_columns",
+        "score_delta",
+        "remaining_slots",
+        "rule_version"
+      ],
+      "properties": {
+        "action_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "board_before_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "after_placement_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "after_clear_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cleared_rows": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7
+          },
+          "minItems": 0,
+          "maxItems": 8
+        },
+        "cleared_columns": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7
+          },
+          "minItems": 0,
+          "maxItems": 8
+        },
+        "score_delta": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remaining_slots": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "minItems": 0,
+          "maxItems": 3
+        },
+        "rule_version": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "GameTransition": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "action_id",
+        "board_before_id",
+        "board_after_placement_id",
+        "board_after_clear_id",
+        "cleared_rows",
+        "cleared_columns",
+        "score_before",
+        "score_after",
+        "remaining_slots",
+        "next_batch_id",
+        "simulation_result_id",
+        "verification"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "board_before_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "board_after_placement_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "board_after_clear_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cleared_rows": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 7
+              },
+              "minItems": 0,
+              "maxItems": 8
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cleared_columns": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 7
+              },
+              "minItems": 0,
+              "maxItems": 8
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "score_before": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "score_after": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remaining_slots": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "minItems": 0,
+          "maxItems": 3
+        },
+        "next_batch_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "simulation_result_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verification": {
+          "enum": [
+            "observed",
+            "verified",
+            "needs_review"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GameSession": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "device_id",
+        "app_version",
+        "rule_version",
+        "shape_registry_version",
+        "model_version",
+        "started_at",
+        "ended_at",
+        "transition_count",
+        "state"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "app_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rule_version": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shape_registry_version": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model_version": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transition_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "enum": [
+            "active",
+            "paused",
+            "ended",
+            "error"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuleClause": {
+      "type": "object",
+      "required": [
+        "status",
+        "description",
+        "evidence_ids"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "unknown",
+            "hypothesis",
+            "observed",
+            "verified"
+          ]
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuleProfile": {
+      "type": "object",
+      "required": [
+        "rule_version",
+        "width",
+        "height",
+        "tray_size",
+        "placement",
+        "clear",
+        "scoring",
+        "combo",
+        "refill",
+        "game_over"
+      ],
+      "properties": {
+        "rule_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "width": {
+          "const": 8
+        },
+        "height": {
+          "const": 8
+        },
+        "tray_size": {
+          "const": 3
+        },
+        "placement": {
+          "$ref": "#/$defs/RuleClause"
+        },
+        "clear": {
+          "$ref": "#/$defs/RuleClause"
+        },
+        "scoring": {
+          "$ref": "#/$defs/RuleClause"
+        },
+        "combo": {
+          "$ref": "#/$defs/RuleClause"
+        },
+        "refill": {
+          "$ref": "#/$defs/RuleClause"
+        },
+        "game_over": {
+          "$ref": "#/$defs/RuleClause"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ReviewTask": {
+      "type": "object",
+      "required": [
+        "review_type",
+        "task_status",
+        "proposed_shape",
+        "input_evidence_ids",
+        "result_summary"
+      ],
+      "properties": {
+        "review_type": {
+          "enum": [
+            "shape_validation",
+            "rule_validation",
+            "simulation_mismatch",
+            "vision_change",
+            "other"
+          ]
+        },
+        "task_status": {
+          "enum": [
+            "pending",
+            "validating",
+            "accepted",
+            "rejected",
+            "needs_review"
+          ]
+        },
+        "proposed_shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShapeMask"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "input_evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "result_summary": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TrainingSample": {
+      "type": "object",
+      "required": [
+        "dataset_version",
+        "rule_version",
+        "shape_registry_version",
+        "session_id",
+        "board_state_id",
+        "available_shape_ids",
+        "legal_action_ids",
+        "best_action_id",
+        "transition_id",
+        "split",
+        "search_value",
+        "future_risk",
+        "outcome"
+      ],
+      "properties": {
+        "dataset_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rule_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shape_registry_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "board_state_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "available_shape_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "legal_action_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "best_action_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transition_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "split": {
+          "enum": [
+            "train",
+            "validation",
+            "test"
+          ]
+        },
+        "search_value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "future_risk": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "DatasetManifest": {
+      "type": "object",
+      "required": [
+        "dataset_version",
+        "rule_version",
+        "shape_registry_version",
+        "real_games",
+        "real_transitions",
+        "verified_shapes",
+        "observed_batches",
+        "hard_cases",
+        "simulated_samples",
+        "checksum",
+        "validation"
+      ],
+      "properties": {
+        "dataset_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rule_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shape_registry_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "real_games": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "real_transitions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "verified_shapes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "observed_batches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hard_cases": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "simulated_samples": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "checksum": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "validation": {
+          "enum": [
+            "pending",
+            "verified",
+            "rejected"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ModelManifest": {
+      "type": "object",
+      "required": [
+        "model_id",
+        "model_version",
+        "model_type",
+        "dataset_version",
+        "rule_version",
+        "shape_registry_version",
+        "runtime_compatibility",
+        "memory_requirement_bytes",
+        "model_checksum",
+        "signature_reference",
+        "training_configuration_id",
+        "benchmark_ids",
+        "status"
+      ],
+      "properties": {
+        "model_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_type": {
+          "enum": [
+            "heuristic_weights",
+            "distribution",
+            "policy",
+            "value"
+          ]
+        },
+        "dataset_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rule_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shape_registry_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runtime_compatibility": {
+          "type": "string",
+          "minLength": 1
+        },
+        "memory_requirement_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_checksum": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "signature_reference": {
+          "type": "string",
+          "minLength": 1
+        },
+        "training_configuration_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "benchmark_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "status": {
+          "enum": [
+            "draft",
+            "training",
+            "candidate",
+            "evaluating",
+            "approved",
+            "production",
+            "rejected",
+            "retired"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "BenchmarkResult": {
+      "type": "object",
+      "required": [
+        "model_ids",
+        "seed_manifest_checksum",
+        "layout_manifest_checksum",
+        "matched_games",
+        "usable_games",
+        "compute_budget_ms",
+        "mean_score",
+        "median_score",
+        "lower_tail_score",
+        "mean_survival_rounds",
+        "complete_batch_rate",
+        "hard_case_rate",
+        "mean_compute_ms",
+        "peak_ram_bytes",
+        "cpu_seconds",
+        "uncertainty_summary",
+        "raw_report_checksum"
+      ],
+      "properties": {
+        "model_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "seed_manifest_checksum": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "layout_manifest_checksum": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "matched_games": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "usable_games": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "compute_budget_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mean_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "median_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lower_tail_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mean_survival_rounds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "complete_batch_rate": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hard_case_rate": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mean_compute_ms": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "peak_ram_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cpu_seconds": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uncertainty_summary": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "raw_report_checksum": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

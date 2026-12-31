@@ -29,6 +29,9 @@ internal class GameRecording(private val context: Context, private val width: In
     private var name = ""
     private var started = false
     private var done = false
+    private var discardOutput = false
+    /** WB privacy guard invalidates a recording before finalization. */
+    fun discard(){discardOutput=true}
     private var input: Surface? = null
     override val surface: Surface get() = requireNotNull(input)
 
@@ -85,7 +88,7 @@ internal class GameRecording(private val context: Context, private val width: In
         runCatching { recorder?.release() }
         runCatching { output?.close() }
         output = null
-        val published = if (ok) runCatching { publishPrivate() }.getOrNull() else null
+        val published = if (ok && !discardOutput) runCatching { publishPrivate() }.getOrNull() else null
         if (published == null) runCatching { staged?.delete() }
         return published
     }

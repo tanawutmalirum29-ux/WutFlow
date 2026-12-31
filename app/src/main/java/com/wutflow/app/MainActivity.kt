@@ -38,6 +38,7 @@ class MainActivity : Activity() {
     }
     private val pool get() = Game.selected(this)==Game.POOL
     private val gardens get() = Game.selected(this)==Game.GARDENSCAPES
+    private val blocks get() = Game.selected(this)==Game.BLOCK
     private val farm get() = Game.selected(this)==Game.HAYDAY
     private var importing=false
     private var wpAvailable:String?=null
@@ -56,6 +57,10 @@ class MainActivity : Activity() {
     }
 
     private fun enterGame(selected: Game) {
+        if(selected==Game.BLOCK){
+            Toast.makeText(this,"เปิดเกม Block Puzzle ด้วยตนเอง แล้วแตะ WB เพื่อยืนยันชื่อแพ็กเกจ",Toast.LENGTH_LONG).show()
+            return
+        }
         val intent = packageManager.getLaunchIntentForPackage(selected.packageName)
         if (intent != null && runCatching { startActivity(intent) }.isSuccess) return
         val bubble = when (selected) { Game.POOL -> "WP"; Game.GARDENSCAPES -> "WG"; else -> "W" }
@@ -251,18 +256,22 @@ class MainActivity : Activity() {
         frame.addView(body, android.widget.FrameLayout.LayoutParams(-1, -2))
         root.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
         body.addBlock(row().apply {
-            for (game in Game.entries) {
+            for (game in Game.entries.filter{it!=Game.BLOCK}) {
                 val selected=Game.selected(this@MainActivity)==game
                 addCell(button(game.title,selected) { switchGame(game) }.apply {
                     isSelected=selected
                     isEnabled=!GameSession.switching && !startingOverlay && !importing
-                }, last=game==Game.entries.last())
+                }, last=game==Game.GARDENSCAPES)
             }
+        },10)
+        body.addBlock(button(Game.BLOCK.title,blocks){switchGame(Game.BLOCK)}.apply {
+            isEnabled=!GameSession.switching && !startingOverlay && !importing
         },10)
         when {
             GameSession.switching -> body.addBlock(label("กำลังคืนทรัพยากรของเกมเดิม…"))
             pool -> poolHome(body,ui)
             gardens -> gardensHome(body,ui)
+            blocks -> blockHome(body,ui)
             debug && page == 1 -> profile(body)
             debug && page == 2 -> diagnostics(body)
             else -> home(body, ui, wide)
@@ -283,6 +292,23 @@ class MainActivity : Activity() {
         }
         GameSession.select(this,game) { if (!isDestroyed) render(false) }
         render(false)
+    }
+
+    private fun blockHome(body:LinearLayout,ui:LauncherViews) {
+        val running=FloatingOverlayService.isRunning()
+        card(body,"WB • Block Intelligence 0.1") {
+            addBlock(label("อ่านภาพและกำหนดกรอบเกม 8×8 เท่านั้น • เปิดเกมด้วยตนเองและยืนยันแพ็กเกจที่แสดงก่อนจับภาพ",14f,subtle))
+            addBlock(button(if(running)"ปิดหน้าต่าง WB" else "เปิดหน้าต่าง WB",true){
+                if(running)FloatingOverlayService.stop(this@MainActivity) else startOverlay()
+            }.apply{isEnabled=!startingOverlay && !importing})
+            addBlock(ui.row("สิทธิ์หน้าต่างลอย",R.drawable.ic_settings,
+                if(FloatingOverlayService.hasPermission(this@MainActivity))"อนุญาตแล้ว" else "ยังไม่อนุญาต"){requestPermission()})
+            addBlock(ui.row("การช่วยเหลือพิเศษ",R.drawable.ic_settings,
+                if(HarvestAccess.connected)"เชื่อมต่อแล้ว" else "เปิดสิทธิ์ WutFlow"){
+                runCatching{startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))}
+            })
+        }
+        body.addBlock(ui.row("อัปเดตแอป WutFlow",R.drawable.ic_update,BuildConfig.VERSION_NAME){open(AppUpdateActivity::class.java)})
     }
 
     private fun gardensHome(body: LinearLayout,ui: LauncherViews) {

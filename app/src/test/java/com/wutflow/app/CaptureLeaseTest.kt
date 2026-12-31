@@ -99,6 +99,16 @@ class CaptureLeaseTest {
         val wf=lease.reserve(CaptureMode.HARVEST)!!
         assertEquals(CaptureMode.HARVEST,lease.claimMode(wf))
     }
+    @Test fun wbConsentIsExclusiveAndCannotClaimAsAnotherGame() {
+        val lease=CaptureLease()
+        val wb=lease.reserve(CaptureMode.BLOCK)!!
+        assertNull(lease.reserve(CaptureMode.GARDENS))
+        assertEquals(CaptureMode.BLOCK,lease.claimMode(wb))
+        assertTrue(lease.releaseActive(wb))
+        val wp=lease.reserve(CaptureMode.POOL)!!
+        assertNull(lease.claimMode(wb))
+        assertEquals(CaptureMode.POOL,lease.claimMode(wp))
+    }
     @Test fun debugFilesAreExcludedFromAnalysisEvenAfterPublish() {
         assertEquals("",CaptureMode.NORMAL.suffix)
         assertEquals("-debug",CaptureMode.DEBUG.suffix)
