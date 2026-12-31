@@ -26,7 +26,11 @@ private val marked=0xffff70bc.toInt()
  * captured playing surface, including after the user drags the strip. */
 @SuppressLint("ViewConstructor")
 internal class FocusMini(context:Context):View(context) {
-    private val pen=Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap=Paint.Cap.ROUND
+        strokeJoin=Paint.Join.ROUND
+    }
+    private val path=Path()
     private val loc=IntArray(2)
     private var sample:FocusFrame?=null
     private val expire=Runnable { sample=null; invalidate() }
@@ -49,39 +53,61 @@ internal class FocusMini(context:Context):View(context) {
         val focus=frame.focus ?: return
         getLocationOnScreen(loc)
         if ((loc[1]+height+2)*frame.pixels.h>=frame.detection.table.t*screen.heightPixels) return
-        val unit=minOf(width/2f,height.toFloat())
+        val board=focus.board
+        val showPockets=board!=null && !board.contactOnly && board.lines.any { it.potted } &&
+            frame.guide?.rolls.isNullOrEmpty()
+        val margin=if (showPockets) .23f else 0f
+        val unit=minOf(width/(2+2*margin),height/(1+2*margin))
         fun x(p:V)=((width-unit*2)/2+p.x*unit).toFloat()
         fun y(p:V)=((height-unit)/2+p.y*unit).toFloat()
         pen.color=OverlayPanelViews.LINE
         pen.strokeWidth=unit*.05f
         pen.style=Paint.Style.STROKE
-        canvas.drawRect(1f,1f,width-1f,height-1f,pen)
-        pen.strokeWidth=unit*.055f
-        fun draw(points:List<V>,color:Int) {
-            pen.color=color
-            for (i in 1 until points.size) {
-                val a=points[i-1]; val b=points[i]
-                canvas.drawLine(x(a),y(a),x(b),y(b),pen)
-            }
+        canvas.drawRect(maxOf(1f,(width-2*unit)/2),maxOf(1f,(height-unit)/2),
+            minOf(width-1f,(width+2*unit)/2),minOf(height-1f,(height+unit)/2),pen)
+        val width=maxOf(1.5f,unit*.07f)
+        fun draw(points:List<V>,color:Int,stop:Boolean=false) {
+            if (points.isEmpty()) return
+            path.rewind()
+            path.moveTo(x(points.first()),y(points.first()))
+            for (i in 1 until points.size) path.lineTo(x(points[i]),y(points[i]))
+            if (stop) path.addCircle(x(points.last()),y(points.last()),unit*.046f,Path.Direction.CW)
+            pen.guideStroke(color,width) { canvas.drawPath(path,pen) }
         }
-        val board=focus.board
+        fun colour(index:Int?,fallback:Int):Int {
+            if (index==null || frame.guide?.byBall==false) return fallback
+            val number=frame.guide?.numbers?.getOrNull(index) ?: frame.detection.balls.getOrNull(index)?.displayNumber
+            return GuideInk.colour(number,fallback)
+        }
         if (board==null) {
             draw(focus.path,measured)
             draw(focus.cueTail,measured)
-            focus.route?.let { draw(it.points,GuideInk.PREDICTED) }
-        } else for (line in board.lines) {
-            draw(line.points,when {
-                line.cue -> measured
-                line.index==board.target -> GuideInk.PREDICTED
-                else -> predicted
-            })
-            val end=line.points.last()
-            if (!board.contactOnly) canvas.drawCircle(x(end),y(end),unit*.046f,pen)
+            focus.route?.let { draw(it.points,colour(focus.target,GuideInk.PREDICTED)) }
+        } else {
+            fun lineColour(line:BoardLine):Int {
+                val fallback=if (line.index==board.target) GuideInk.PREDICTED else predicted
+                return if (line.cue) measured else colour(line.index,fallback)
+            }
+            for (line in board.lines)
+                draw(line.points,lineColour(line),!board.contactOnly && !line.potted)
+            if (showPockets) {
+                val marks=GuideInk.highlights(board,frame.detection.pockets,::lineColour)
+                val radius=unit*.09f
+                pen.strokeCap=Paint.Cap.BUTT
+                for ((well,inks) in marks) {
+                    val start=GuideInk.rimStart(well).toFloat()
+                    val sweep=GuideInk.RIM_SWEEP.toFloat()/inks.size
+                    for ((i,ink) in inks.withIndex()) pen.guideStroke(ink,width) {
+                        canvas.drawArc(x(well)-radius,y(well)-radius,x(well)+radius,y(well)+radius,
+                            start+i*sweep,sweep,false,pen)
+                    }
+                }
+                pen.strokeCap=Paint.Cap.ROUND
+            }
         }
         val target=focus.target?.let { frame.detection.balls[it] }
         if (target!=null) {
-            pen.color=predicted
-            canvas.drawCircle(x(target.center),y(target.center),unit*.09f,pen)
+            pen.guideStroke(predicted,width) { canvas.drawCircle(x(target.center),y(target.center),unit*.09f,pen) }
         }
         val start=focus.path.first()
         pen.style=Paint.Style.FILL
@@ -95,10 +121,15 @@ internal class FocusMini(context:Context):View(context) {
 @SuppressLint("ViewConstructor")
 internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
     private val table=sample.detection.table
-    private val image=Bitmap.createBitmap(sample.pixels.rgb,table.t*sample.pixels.w+table.l,
-        sample.pixels.w,table.w,table.h,Bitmap.Config.ARGB_8888)
+    // A highlighted well can sit outside the playable cloth. Include the
+    // rim in the photo, keeping all touch coordinates relative to the cloth.
+    private val area=sample.guide?.let { GuideInk.bounds(it) } ?: table
+    private val image=Bitmap.createBitmap(sample.pixels.rgb,area.t*sample.pixels.w+area.l,
+        sample.pixels.w,area.w,area.h,Bitmap.Config.ARGB_8888)
+    private val photo=RectF()
     private val rect=RectF()
     private val pen=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val painter=GuidePainter()
     private val density=resources.displayMetrics.density
     var showLines=true
         set(value) { field=value; invalidate() }
@@ -108,10 +139,12 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
     init { contentDescription="ภาพโต๊ะที่พักไว้ ตรวจตำแหน่ง WP" }
 
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
-        val scale=minOf(w.toFloat()/table.w,h.toFloat()/table.h)
-        val dx=(w-table.w*scale)/2
-        val dy=(h-table.h*scale)/2
-        rect.set(dx,dy,w-dx,h-dy)
+        val scale=minOf(w.toFloat()/area.w,h.toFloat()/area.h)
+        val dx=(w-area.w*scale)/2
+        val dy=(h-area.h*scale)/2
+        photo.set(dx,dy,w-dx,h-dy)
+        rect.set(dx+(table.l-area.l)*scale,dy+(table.t-area.t)*scale,
+            dx+(table.r-area.l)*scale,dy+(table.b-area.t)*scale)
     }
     fun tablePoint(x:Float,y:Float):V? {
         if (!rect.contains(x,y)) return null
@@ -129,7 +162,7 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
 
     override fun onDraw(canvas:Canvas) {
         if (rect.isEmpty) return
-        canvas.drawBitmap(image,null,rect,pen)
+        canvas.drawBitmap(image,null,photo,pen)
         val d=sample.detection
         val focus=sample.focus
         fun x(p:V)=rect.left+(p.x*rect.width()/2).toFloat()
@@ -138,12 +171,7 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
         pen.style=Paint.Style.STROKE
         pen.strokeCap=Paint.Cap.ROUND
         fun stroke(color:Int,draw:()->Unit) {
-            pen.color=0xd9191933.toInt()
-            pen.strokeWidth=3.8f*u
-            draw()
-            pen.color=color
-            pen.strokeWidth=1.8f*u
-            draw()
+            pen.guideStroke(color,2.2f*u,draw)
         }
         fun ring(center:V,r:Double,color:Int) {
             stroke(color) { canvas.drawCircle(x(center),y(center),r.toFloat()*rect.height(),pen) }
@@ -168,22 +196,19 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
                     pen.pathEffect=DashPathEffect(floatArrayOf(6*u,5*u),0f)
                     stroke(color) { canvas.drawPath(line,pen) }
                     pen.pathEffect=null
-                    ring(focus.path.last(),cue.radius,color)
+                    if (focus.end!="POCKET") ring(focus.path.last(),cue.radius,color)
                     focus.target?.let { d.balls[it] }?.let { ring(it.center,it.radius*1.3,predicted) }
                     val guide=sample.guide
                     if (guide!=null) {
-                        val dash=if (guide.board==null) DashPathEffect(floatArrayOf(6*u,5*u),0f) else null
-                        GuideInk.segments(guide) { a,b,ink ->
-                            pen.pathEffect=if (ink==GuideInk.OBSERVED) null else dash
-                            pen.color=ink
-                            pen.strokeWidth=1.8f*u
-                            val p=table.point(a.x,a.y)
-                            val q=table.point(b.x,b.y)
-                            canvas.drawLine(x(p),y(p),x(q),y(q),pen)
-                        }
-                        pen.pathEffect=null
+                        canvas.save()
+                        canvas.clipRect(photo)
+                        canvas.translate(rect.left,rect.top)
+                        canvas.scale(rect.width()/table.w,rect.height()/table.h)
+                        canvas.translate(-table.l.toFloat(),-table.t.toFloat())
+                        painter.draw(canvas,guide)
+                        canvas.restore()
                     }
-                    focus.touch?.let { cross(it,predicted) }
+                    if (focus.end!="POCKET") focus.touch?.let { cross(it,predicted) }
                     d.ui.contact?.let { cross(it,measured) }
                 }
             }
@@ -232,7 +257,8 @@ internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,s
         gravity=Gravity.CENTER
         textSize=12f
         setTextColor(OverlayPanelViews.GOLD)
-        text="ฟ้า = ขาว   ชมพู = เป้า   ทอง = ลูกอื่น   เขียว = ที่วัดได้"
+        text=if (frame.guide?.byBall==true) "ฟ้า = ลูกขาว   สีตามลูก = ทางทาย   เขียวสด = ทางที่วัดได้"
+            else "ฟ้า = ลูกขาว   ชมพู = เป้า   ทอง = ลูกอื่น   เขียวสด = ทางที่วัดได้"
     }
     val toolbar=LinearLayout(context).apply { orientation=LinearLayout.HORIZONTAL }
     content.addView(status)

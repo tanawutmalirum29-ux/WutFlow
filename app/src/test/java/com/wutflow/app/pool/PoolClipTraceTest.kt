@@ -6,6 +6,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PoolClipTraceTest {
+    @Test fun trimmingRollsAlsoDropsDependentExamplesOnlyFromTheSharedShot() {
+        val trace=PoolClipTrace()
+        val shot=JSONObject().put("id","early")
+            .put("roll_predictions",JSONArray().put(JSONObject().put("ball",0).put("status","MEASURED")))
+            .put("physics_session","session").put("physics_expert_outputs",2)
+            .put("physics_examples",JSONArray().put(JSONObject().put("ball",0).put("kind","DRAG")))
+        trace.shot(shot,0)
+        repeat(10) { i ->
+            trace.shot(JSONObject().put("id","later-$i").put("roll_predictions","x".repeat(6000)),i*1000L+1)
+        }
+        trace.shot(shot,12000)
+        val rows=trace.finish(JSONObject()).getJSONArray("shot_records")
+        assertEquals(12,rows.length())
+        for (key in listOf("roll_predictions","physics_session","physics_examples","physics_expert_outputs")) {
+            assertFalse(rows.getJSONObject(0).has(key))
+            assertTrue(shot.has(key))
+            assertTrue(rows.getJSONObject(11).has(key))
+        }
+    }
+
     @Test fun longRecordingKeepsOneReportWithFirstAndLastFrame() {
         val t=PoolClipTrace()
         repeat(5000) { i ->

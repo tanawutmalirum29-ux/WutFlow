@@ -23,6 +23,13 @@ internal class PoolClipTrace {
                 for (name in f.keys()) if (name!=key) copy.put(name,f.get(name))
                 summary.put("forecast",copy)
             } else if (summary.remove(key)==null) return 0
+            if (key=="roll_predictions") {
+                // Each physics example needs its MEASURED roll in the
+                // same shot. Keep the local record intact when trimming.
+                summary.remove("physics_examples")
+                summary.remove("physics_session")
+                summary.remove("physics_expert_outputs")
+            }
             val previous=bytes
             bytes=size()
             return previous-bytes

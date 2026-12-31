@@ -3,13 +3,14 @@ package com.wutflow.app.pool
 /** Display coordinates are attached to this frame's list indices, never
  * painted numbers. No calculated endpoint enters an observation or a label. */
 internal data class BoardLine(val index:Int,val cue:Boolean,val radius:Double,
-    val points:List<V>,val potted:Boolean)
+    val points:List<V>,val potted:Boolean,val pocket:V?=null)
 internal data class BoardContact(val ms:Int,val surface:V)
 internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val calibrated:Boolean,
     val contacts:List<BoardContact>,val previewPct:Int?=null,val fromHistory:Boolean=false,
     val contactOnly:Boolean=false) {
     companion object {
-        fun fromTrace(balls:List<Ball>,trace:Trace,calibrated:Boolean,showShortCue:Boolean=false):BoardPlan {
+        fun fromTrace(balls:List<Ball>,trace:Trace,calibrated:Boolean,showShortCue:Boolean=false,
+                      pockets:List<V> = emptyList()):BoardPlan {
             val hit=trace.events.firstOrNull { it.kind==Impact.BALL && (it.id==0 || it.other==0) }
             val target=hit?.let { e ->
                 balls.indexOfFirst { it.id==if (e.id==0) e.other else e.id }.takeIf { it>=0 }
@@ -37,7 +38,10 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
                     points.size==1 && (b.id in trace.potted || showShortCue && b.id==0))
                     points+=end
                 else if (points.size>1) points[points.lastIndex]=end
-                if (points.size<2) null else BoardLine(index,b.id==0,b.radius,points,b.id in trace.potted)
+                // Resolve the solver's pocket index before a later frame
+                // reorders the wells or hides one behind a disk.
+                val pocket=events.firstOrNull { it.kind==Impact.POCKET }?.let { pockets.getOrNull(it.other) }
+                if (points.size<2) null else BoardLine(index,b.id==0,b.radius,points,b.id in trace.potted,pocket)
             }
             // Surface points differ from both ball centres. Preserve every
             // secondary contact, even if one ball barely moves afterwards.
@@ -63,7 +67,7 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
             // raw shaft travel. A button request or pointer is never force.
             val force=d.ui.verifiedPower ?: pull
             val trace=PoolPhysics.play(balls,Shot(angle,force,d.ui.spin ?: V.ZERO),model.k,holes=holes,white=white)
-            return if (trace.stopped) fromTrace(balls,trace,false) else null
+            return if (trace.stopped) fromTrace(balls,trace,false,pockets=holes) else null
         }
     }
 }
@@ -168,7 +172,7 @@ internal class PoolPreview(private val model:Model) {
             previewSpeed=speed,firstContactOnly=input.packed)
         val opening=input.packed && trace.events.lastOrNull()?.kind==Impact.BALL
         if (!trace.stopped && !opening) return direction
-        val result=PoolFocus.fromTrace(balls,trace,percent,speed!=null)
+        val result=PoolFocus.fromTrace(balls,trace,percent,speed!=null,holes)
         aim=pixels?.let { PoolAim(it,d.table,balls[cue],angle,direction.path.last()) }
         last=input
         cached=result
