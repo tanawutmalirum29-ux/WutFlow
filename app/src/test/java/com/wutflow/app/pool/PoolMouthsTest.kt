@@ -83,6 +83,27 @@ class PoolMouthsTest {
         }
     }
 
+    @Test fun bevelNormalsRequireARecessedOpeningAndTheCorrectSideOfTheLip() {
+        val deep=requireNotNull(PoolMouths.read(holes.reversed()))
+        val flush=requireNotNull(PoolMouths.read(PoolPhysics.pockets))
+        val start=V(2-radius,.924)
+        val incoming=V.direction(4.0)
+        val normal=requireNotNull(deep.endNormal(start,incoming,radius))
+        assertEquals(1.0,normal.length(),1e-9)
+        assertTrue(normal.x<0 && normal.y>0)
+        assertEquals(normal.x,deep.endNormal(start+incoming*.008,incoming,radius)!!.x,1e-9)
+        assertNull(flush.endNormal(start,incoming,radius))
+        assertNull(deep.endNormal(start,V.direction(-4.0),radius))
+        assertNull(deep.endNormal(V(2-radius,.90),incoming,radius))
+
+        val exit=V.direction(60.0)
+        val graze=V(1.032,1-radius)
+        assertNull(deep.sideJaw(graze,exit,radius,nearLip=true))
+        assertNull(flush.sideJaw(graze,exit,radius,farLip=true))
+        assertNotNull(deep.sideJaw(graze,exit,radius,farLip=true))
+        assertNull(deep.sideJaw(V(1.08,1-radius),exit,radius,farLip=true))
+    }
+
     @Test fun forceEstimateUsesOnlyVerifiedScaleAndPreservesHistoryAndObservations() {
         val base=frame().copy(balls=listOf(Reading(0,V(.1,.42),radius,.99)))
         val raw=base.copy(ui=Indicators(aimAngle=0.0,pull=.1,power=.8))
