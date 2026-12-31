@@ -449,8 +449,12 @@ class PrototypeDeviceTest {
             wpClick("ใช้แรงนี้แล้วกลับเกม")
             assertTrue(eventually { FloatingOverlayService.poolObserver()===owner.get() &&
                 owner.get()?.practice?.target==76 && ScreenCaptureService.active })
+            // The owner/target is updated on the worker before the resumed
+            // overlay is attached on the main/UI thread. Await the actual
+            // visible W then preserve the same position assertion.
+            val resumedShot=requireNotNull(device.wait(Until.findObject(shotSelector),5000))
             assertTrue("Moving W cannot open settings or touch a game",
-                device.findObject(shotSelector).visibleCenter.y>start.y+device.displayHeight/5)
+                resumedShot.visibleCenter.y>start.y+device.displayHeight/5)
             requireNotNull(device.wait(Until.findObject(By.desc("หยุดอัดคลิป WP")),5000)).click()
             assertTrue(device.wait(Until.gone(By.desc("หยุดอัดคลิป WP")),5000))
             assertTrue("Projection stops",eventually { !ScreenCaptureService.active })
