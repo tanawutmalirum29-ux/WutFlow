@@ -77,7 +77,7 @@ async function bounded(req){
   return raw;
 }
 const INSERT=`INSERT OR IGNORE INTO wb_observations(owner,id,kind,profile,payload,received_ms)
-SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM wb_observations WHERE owner=?) < ${CAP}`;
+SELECT ?,?,?,?,?,? WHERE COALESCE((SELECT used FROM wb_observation_counts WHERE owner=?),0) < ${CAP}`;
 export async function wbObservationRoute(req,env,principal,helpers){
   const {response,sha256}=helpers,fail=(status,error)=>response(status,{error}),owner=principal.owner,db=env.DB;
   if(new URL(req.url).pathname!=='/v1/wb/observations')return fail(404,'route');
