@@ -29,6 +29,21 @@ const server=createServer(async(req,res)=>{
   }catch(e){res.writeHead(500);res.end(String(e));}
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+async function assertLayout(page,viewport,stage){
+  const diagnosis=await page.evaluate(()=>{
+    const root=document.documentElement,w=root.clientWidth,extent=root.scrollWidth;
+    const offenders=[...document.querySelectorAll('body *')].flatMap(el=>{
+      const r=el.getBoundingClientRect(),style=getComputedStyle(el);
+      if(style.display==='none'||r.width===0||r.height===0)return [];
+      const excess=Math.max(0,r.right-w,-r.left,el.scrollWidth-el.clientWidth);
+      if(excess<=1)return [];
+      const parent=el.parentElement;
+      return [{tag:el.tagName,id:el.id,cls:typeof el.className==='string'?el.className:'',left:Math.round(r.left),right:Math.round(r.right),width:Math.round(r.width),client:el.clientWidth,scroll:el.scrollWidth,excess:Math.round(excess),display:style.display,minWidth:style.minWidth,parentDisplay:parent?getComputedStyle(parent).display:'',parentGrid:parent?getComputedStyle(parent).gridTemplateColumns:''}];
+    }).sort((a,b)=>b.excess-a.excess).slice(0,20);
+    return {viewport:w,scrollWidth:extent,offenders};
+  });
+  assert.ok(diagnosis.scrollWidth<=diagnosis.viewport+1,'horizontal overflow at '+viewport.width+' / '+stage+': '+JSON.stringify(diagnosis));
+}
 let browser;
 try{
   browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});
@@ -36,12 +51,12 @@ try{
     const p=await browser.newPage({viewport,acceptDownloads:true}),errors=[];
     p.on('pageerror',e=>errors.push(String(e)));
     await p.goto('http://127.0.0.1:'+server.address().port+'/wb-dashboard');
-    assert.equal(await p.locator('#confirmed').textContent(),'—');
+    assert.equal(await p.locator('#confirmed').textContent(),'—');await assertLayout(p,viewport,'empty shell');
     await p.locator('#token').fill('fixture-only');
     await p.locator('#connect').click();
     await p.waitForFunction(()=>document.getElementById('confirmed').textContent==='1');
     await p.locator('.shape-card').first().click();
-    await p.getByText('SHA-256 ตรงกับคลัง Cloudflare').waitFor();
+    await p.getByText('SHA-256 ตรงกับคลัง Cloudflare').waitFor();await assertLayout(p,viewport,'shape library with evidence');
     await p.locator('#load-observations').click();
     await p.waitForFunction(()=>document.getElementById('observation-count').textContent==='1');
     await p.getByText('ตรวจหลักฐานจริงและเตรียมชุดฝึก',{exact:true}).click();
@@ -50,7 +65,7 @@ try{
     assert.equal(await p.locator('#review-accept').isDisabled(),true);
     await p.locator('#review-load').click();
     await p.waitForFunction(()=>!document.getElementById('review-accept').disabled);
-    assert.equal(await p.locator('#review-evidence img').count(),1);
+    assert.equal(await p.locator('#review-evidence img').count(),1);await assertLayout(p,viewport,'raw event evidence and review');
     await p.locator('#review-accept').click();
     assert.equal(await p.locator('#review-count').textContent(),'0');
     await p.locator('#review-attest').check();
@@ -69,8 +84,7 @@ try{
     await p.locator('#artifact').setInputFiles({name:'synthetic-trace.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(trace))});
     await p.locator('#trace-nav').waitFor();
     assert.equal(await p.locator('#trace-detail .filled').count(),4);
-    const overflow=await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1);
-    assert.equal(overflow,false,'horizontal overflow at '+viewport.width);
+    await assertLayout(p,viewport,'artifact search trace and training');
     await p.locator('#disconnect').click();assert.equal(await p.locator('#confirmed').textContent(),'—');
     assert.deepEqual(errors,[]);
     console.log('PASS synthetic browser workflow '+viewport.width+'x'+viewport.height);

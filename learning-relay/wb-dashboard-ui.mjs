@@ -24,7 +24,7 @@ export function wbDashboardUI(core){
   }
   function drawMask(m){
     const spec=core.mask(m),g=element('div',undefined,'mask');
-    g.style.gridTemplateColumns='repeat('+spec.w+',1fr)';
+    g.style.gridTemplateColumns='repeat('+spec.w+',minmax(0,1fr))';g.style.setProperty('--mask-size',(spec.w*18+(spec.w-1)*2)+'px');
     m.split('/').join('').split('').forEach(bit=>g.append(element('span',undefined,bit==='1'?'on':'off')));
     g.setAttribute('role','img');g.setAttribute('aria-label',m);return g;
   }
