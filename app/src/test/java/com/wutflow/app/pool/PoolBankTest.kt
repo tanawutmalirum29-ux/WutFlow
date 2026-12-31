@@ -12,6 +12,48 @@ class PoolBankTest {
     private val launch=MeasuredLaunch(1.45,6)
     private val radius=.03
 
+    @Test fun calibratedSoftCentreRunsEndBeforeTheFarRail() {
+        val ball=Ball(0,V(.12,.48),radius)
+        // Measured distances in cloth heights, independent of screen size.
+        val runs=listOf(Triple(.10,.26216,.23),Triple(.15,.36564,.53),
+            Triple(.20,.48752,.99),Triple(.25,.60940,1.56))
+        for ((power,speed,distance) in runs) {
+            val shot=Shot(0.0,power)
+            val trace=PoolPhysics.play(listOf(ball),shot,k,holes=holes,previewSpeed=speed)
+            assertTrue(trace.stopped && trace.events.isEmpty())
+            assertEquals(distance,trace.end.single().p.x-ball.p.x,.025)
+            assertEquals(trace,PoolPhysics.play(listOf(ball),shot,k,holes=holes,launch=MeasuredLaunch(speed,3)))
+        }
+        val shot=Shot(0.0,.15)
+        fun initial(s:Shot,l:MeasuredLaunch?,pockets:List<V> = holes)=
+            PoolPhysics.play(listOf(ball),s,k,holes=pockets,launch=l).path.first().v.x
+        val read=MeasuredLaunch(.36564,3)
+        assertEquals(k.speed*shot.power,initial(shot,null),1e-8)
+        assertEquals(read.speed,initial(shot.copy(spin=V(.1,.0)),read),1e-8)
+        assertEquals(read.speed,initial(shot,read.copy(drag=.55)),1e-8)
+        assertEquals(read.speed,initial(shot,read,PoolPhysics.pockets),1e-8)
+    }
+
+    @Test fun directReturnAndShortAdjacentBanksPreserveTheExitOnBothSides() {
+        for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            fun run(x:Double,y:Double,angle:Double,power:Double,speed:Double):Trace {
+                val ball=Ball(0,point(x,y),.0295)
+                val shot=Shot(if (mirror) 180-angle else angle,power)
+                return PoolPhysics.play(listOf(ball),shot,k,hz,holes,MeasuredLaunch(speed,5))
+            }
+            val side=if (mirror) 1 else 0
+            val direct=run(.529,.506,180.0,.30,.73128)
+            assertEquals(listOf(side),direct.events.map { it.other })
+            assertEquals(point(.442,.506).x,direct.end.single().p.x,.035)
+            val adjacent=run(.251,.111,118.78,.50,1.3108)
+            assertTrue(adjacent.stopped && adjacent.potted.isEmpty())
+            assertEquals(listOf(side,3,2),adjacent.events.map { it.other })
+            assertTrue((adjacent.end.single().p-point(.76,.057)).length()<.045)
+            for (hit in adjacent.events) assertTrue(hit.outgoing.length()<=hit.incoming.length())
+        }
+    }
+
     @Test fun fastObliqueBankSlidesBeforeRollingAndClearsTheNearbyDisk() {
         for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
             fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)

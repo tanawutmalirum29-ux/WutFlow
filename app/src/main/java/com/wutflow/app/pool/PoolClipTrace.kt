@@ -9,7 +9,26 @@ import org.json.JSONObject
 internal class PoolClipTrace {
     private data class Sample(val index:Long,val frame:JSONArray,val diagnostic:JSONArray,val decision:Any,val bytes:Int)
     private val samples=ArrayList<Sample>()
-    private val actions=ArrayList<JSONObject>()
+    private class Action(val summary:JSONObject) {
+        var bytes=size()
+        private fun size()=summary.toString().toByteArray().size+2
+
+        // The detailed observation also belongs to local storage. Replace
+        // its nested forecast in this report only, never edit it in place.
+        fun trim(key:String):Int {
+            if (key=="motion") {
+                val f=summary.optJSONObject("forecast") ?: return 0
+                if (!f.has(key)) return 0
+                val copy=JSONObject()
+                for (name in f.keys()) if (name!=key) copy.put(name,f.get(name))
+                summary.put("forecast",copy)
+            } else if (summary.remove(key)==null) return 0
+            val previous=bytes
+            bytes=size()
+            return previous-bytes
+        }
+    }
+    private val actions=ArrayList<Action>()
     private val reviews=ArrayList<JSONObject>()
     private var stride=1L
     private var sampleBytes=0
@@ -47,15 +66,21 @@ internal class PoolClipTrace {
             "observed_contacts","forecast","actual_results","roll_predictions","physics_session","physics_examples","physics_expert_outputs")) {
             record.opt(key)?.let { summary.put(key,it) }
         }
-        // Forecast paths and ball trajectories may be large; core shot
-        // outcomes remain tied to the original locally saved record.
-        if(summary.toString().toByteArray().size>8_000) {
-            summary.remove("forecast")
-            summary.remove("actual_results")
-            summary.remove("observed_contacts")
+        // Keep both endpoints as long as possible. Reclaim bulky optional
+        // diagnostics before omitting a later shot on a long recording.
+        val action=Action(summary)
+        actions.add(action)
+        actionBytes+=action.bytes
+        for (key in listOf("roll_predictions","observed_contacts","motion","power_action")) {
+            if (action.bytes>8_000) actionBytes-=action.trim(key)
+            if (actionBytes>59_000) for (row in actions) {
+                actionBytes-=row.trim(key)
+                if (actionBytes<=59_000) break
+            }
         }
-        val size=summary.toString().toByteArray().size+2
-        if(actionBytes+size<=59_000) { actions.add(summary); actionBytes+=size }
+        if (actionBytes>59_000) {
+            actionBytes-=actions.removeAt(actions.lastIndex).bytes
+        }
     }
     fun review(mark:JSONObject) {
         reviewCount++
@@ -68,7 +93,7 @@ internal class PoolClipTrace {
             .put("frame_indices",JSONArray(samples.map { it.index }))
             .put("captured_frames",count).put("sample_stride",stride)
             .put("frame_issues",JSONObject(issues)).put("unreadable_frames",unreadable)
-            .put("shot_records",JSONArray(actions)).put("shot_count",shotCount)
+            .put("shot_records",JSONArray(actions.map { it.summary })).put("shot_count",shotCount)
             .put("omitted_shot_details",shotCount-actions.size)
             .put("focus_reviews",JSONArray(reviews)).put("review_count",reviewCount)
             .put("report_sampling","video unchanged; frame diagnostics sampled; full shot records retained locally")
