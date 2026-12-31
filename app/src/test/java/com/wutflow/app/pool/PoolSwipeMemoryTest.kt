@@ -71,6 +71,24 @@ class PoolSwipeMemoryTest {
         assertFalse(PoolAutoAim.clearTurn(d,LabDrag(start,end),patch,practice=false))
     }
 
+    @Test fun editorPickupExtendsFarBeyondTheVisibleBall() {
+        val d=at(168.5)
+        val ball=d.balls.last()
+        val pixel=GuideInk.pixel(d.table,ball.center)
+        // Three real editor captures picked up a disk despite starting
+        // outside its visible radius. None may be offered as a fresh DOWN.
+        for (radii in listOf(3.2,3.9,4.25,5.0)) {
+            val start=GuideInk.pixel(d.table,ball.center+V(ball.radius*radii,.0))
+            assertFalse("pickup radius $radii",PoolAutoAim.clearTurn(d,LabDrag(start,pixel)))
+        }
+        val outside=GuideInk.pixel(d.table,ball.center+V(ball.radius*6.5,.0))
+        assertTrue(PoolAutoAim.clearTurn(d,LabDrag(outside,pixel)))
+        // A continued gesture may still pass over or release on a disk;
+        // a new DOWN at that point is not permitted.
+        assertFalse(PoolAutoAim.clearTurn(d,LabDrag(pixel,outside)))
+        assertTrue(PoolAutoAim.clearTurn(d,LabDrag(outside,pixel+V(20.0,.0))))
+    }
+
     @Test fun practiceRotationsRequireEmptyClothEvenWhenADiskWasMissed() {
         val d=at(264.0)
         val framePixels=Pixels(screen.w,screen.h,IntArray(screen.w*screen.h) { 0x137f8a })
