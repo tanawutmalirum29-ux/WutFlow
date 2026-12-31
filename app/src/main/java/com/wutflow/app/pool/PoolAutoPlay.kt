@@ -67,6 +67,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     private var setup:StudyTable?=null
     private var skipped=0
     private val drills get()=learning?.arranging==true
+    val continuousPractice get()=settings.untimed && settings.mode==LabMode.PLAY && learning==null
     private val setupPending get()=drills && stage==Stage.WAIT && setup?.ready!=true
     private fun arrange(image:Pixels,s:LabScreen,at:Long,d:Detection?,stableFrame:Boolean):LabAction? {
         val session=requireNotNull(learning)
@@ -488,8 +489,13 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         // A stream may repeat a pre-swipe frame well after Android's
         // callback. React promptly to a change but never queue blind drags.
         if (d.positionsOnly && at-after<500 && aim.unchanged(angle)) return AimStep.Wait
+        // On the regular practice table, a near-target continuation may
+        // still be rendered after UP. Do not lock or issue another correction
+        // from those early frames; then let the optical lock check fresh angles.
+        if (continuousPractice && rotationEnd?.let { at-it<180 }==true) return AimStep.Wait
         val verified=rotationEnd?.let { at-it in 80..1_200 }==true
-        val step=aim.read(d,goal,target,kick,shortCut,verified,patch,practice=settings.untimed,at=at) { delta,learned,command,observed ->
+        val step=aim.read(d,goal,target,kick,shortCut,verified,patch,practice=settings.untimed,at=at,
+            recoverOversteer=continuousPractice && d.positionsOnly) { delta,learned,command,observed ->
             trace?.response(at,delta,learned,command,observed)
             rotationEnd=null
         }

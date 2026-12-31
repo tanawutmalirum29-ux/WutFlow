@@ -134,6 +134,15 @@ class PoolSwipeMemoryTest {
         assertNull(first.follow(at(300.0).copy(balls=listOf(d.balls.first().copy(center=V(.9,.84)),d.balls.last()))))
     }
 
+    @Test fun continuousPracticeReleasesBeforeAStaleTinyCorrection() {
+        val d=at(200.47865)
+        val part=requireNotNull(PracticeSweep.make(d,d.balls.first().center,192.37623,
+            200.47865,-42.0,0.0,.31))
+        val near=at(192.67542)
+        assertNull(part.follow(near,releaseNearGoal=true))
+        assertNotNull(part.follow(at(196.0),releaseNearGoal=true))
+    }
+
     @Test fun fitLearnsOncePerPressAndReusesOnlyConfirmedSensitivityAfterRestart() {
         fun align(p:PoolSwipeMemory):Pair<Int,Int> {
             var angle=253.38
