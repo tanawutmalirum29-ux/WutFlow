@@ -12,7 +12,7 @@ internal data class Bounds(val l: Int, val t: Int, val r: Int, val b: Int) {
     fun point(x: Double, y: Double) = V(2*(x-l)/w,(y-t)/h)
 }
 internal data class Reading(val number: Int?, val center: V, val radius: Double, val confidence: Double,
-                            val darkDisk:Boolean=false, val tint:Int?=null) {
+                            val darkDisk:Boolean=false, val tint:Int?=null, val remembered:Boolean=false) {
     // Paint only. A colour match never establishes a number, group or legal target.
     val displayNumber get()=number?.takeIf { confidence>=.74 } ?: tint
 }
@@ -41,7 +41,7 @@ internal data class Detection(
     // incoming ray and wait for actual movement before drawing the spread.
     val packed get() = balls.size==16 && balls.count { it.center.x in 1.44..1.78 &&
         it.center.y in .34.. .66 }==15 && (positionsOnly || surround.tray==0)
-    val ready get() = !countConflict && pockets.size == 6 && confidence >= .74 && known.size == balls.size &&
+    val ready get() = (positionsOnly || !countConflict) && pockets.size == 6 && confidence >= .74 && known.size == balls.size &&
         known.map { it.id }.distinct().size == balls.size
 }
 
@@ -516,7 +516,7 @@ internal object PoolVision {
                 it.center.x<.05 || it.center.x>1.95) }
             if (balls.size>16) return audit.reject(FrameIssue.CLUTTER)
         }
-        val surround=if (!pale) PoolSurround.read(f,box) else PoolSurround()
+        val surround=if (!pale && !positionsOnly) PoolSurround.read(f,box) else PoolSurround()
         val recessed=glossy && recessedWells
         if (recessed && (positionsOnly || surround.tray==0) && balls.size in 3..16 &&
             (balls.size<16 || balls.none { it.number==0 })) {
@@ -576,11 +576,11 @@ internal object PoolVision {
             else if (recessed && balls.none { it.number==0 } && balls.size<16) {
                 val atLip=lipDisk(f,box,balls,true,surface)
                 if (atLip!=null) balls+=atLip
-                else if (surround.tray?.plus(balls.size)==15)
+                else if (positionsOnly || surround.tray?.plus(balls.size)==15)
                     splitCue(f,box,balls,surface)?.let { balls+=it }
             }
         }
-        val lip=if (recessed && surround.tray?.plus(balls.size)==15 && balls.count { it.number==0 }==1)
+        val lip=if (recessed && balls.size<16 && (positionsOnly || surround.tray?.plus(balls.size)==15) && balls.count { it.number==0 }==1)
             lipDisk(f,box,balls,false,surface) else null
         if (lip!=null) balls+=lip
         // Duplicate identities are ambiguous even when both outlines are good.

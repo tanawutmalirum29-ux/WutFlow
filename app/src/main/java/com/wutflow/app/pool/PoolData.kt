@@ -45,7 +45,7 @@ internal object PoolData {
             .put("holes",JSONArray(d.pockets.map { it.xy() }))
             .put("tray",d.surround.tray).put("group_left",d.surround.leftGroup)
             .put("group_right",d.surround.rightGroup)
-            .put("balls",JSONArray(d.balls.map {
+            .put("balls",JSONArray(d.balls.filterNot { it.remembered }.map {
                 JSONArray(listOf(it.number ?: -1,(it.center.x/2).rounded(),it.center.y.rounded(),
                     it.radius.rounded(),it.confidence.rounded()))
             })).put("confidence",d.confidence.rounded())

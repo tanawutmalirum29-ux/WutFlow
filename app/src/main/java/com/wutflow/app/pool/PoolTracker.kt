@@ -17,6 +17,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private val workspace=PoolVision.Scratch()
     fun profileStages(timestamps:LongArray) { workspace.profile=timestamps }
     private val tracks=PoolTracks()
+    private val turn=PoolTurnMemory()
     private val rest=PoolRestWindow()
     val trackKeys get()=tracks.keys
     private var contacts=PoolContacts()
@@ -95,7 +96,10 @@ internal class PoolTracker(private val app: String, private val model: Model,
         if (!moving || !same || raw==null || raw.balls.isEmpty()) rest.reset()
         // A visible table with no readable disks is also a gap. Keep
         // the previous matches privately, never draw them on this frame.
-        val measured=if (raw==null || raw.balls.isEmpty()) raw else tracks.update(raw,ms,moving)
+        if (!same || moving) turn.reset()
+        val layout=if (raw==null || raw.balls.isEmpty() || moving || !raw.positionsOnly) raw else turn.project(raw)
+        val measured=if (layout==null || layout.balls.isEmpty()) layout else tracks.update(layout,ms,moving)
+        if (tracks.moved) turn.reset()
         // Never carry a solved aim across a gap, motion or a new outline.
         if (measured==null || measured.balls.isEmpty() || tracks.incomplete || tracks.moved || moving)
             preview.reset()
@@ -156,7 +160,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         val current=reliable(measured)
         val uncertain=!prior.ready || !measured.ready
         val movementThreshold=maxOf(.006,2.7/measured.table.h)
-        val changed=tracks.moved || (!uncertain && current.size!=before.size)
+        val changed=tracks.moved || (!measured.positionsOnly && !uncertain && current.size!=before.size)
         // WP restores the left control only on a stopped table. A changed
         // outline under it invalidates the aim, never starts another stroke.
         // The first returning frame may include the last real displacement.
@@ -181,7 +185,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         latest=d
         last=d
         previousPocket=pockets.observe(d,ms)
-        if (changed || gap || tracks.incomplete || prior.balls.size!=d.balls.size) {
+        if (changed || gap || tracks.incomplete || (!d.positionsOnly && prior.balls.size!=d.balls.size)) {
             stable=0
             quietSince=ms
         } else stable++
@@ -227,13 +231,13 @@ internal class PoolTracker(private val app: String, private val model: Model,
         }
         status=when {
             !moving && d.ui.prohibited!=null -> "วงแดงห้ามแทง • เล็งลูกอื่น"
-            moving && audit.issue==FrameIssue.IDENTITY -> "กำลังติดตามตำแหน่ง • ${d.balls.size} ลูก"
-            moving && uncertain -> "กำลังติดตาม • ${d.balls.size} ลูก • ${audit.issue.label}"
-            d.packed -> "เห็นครบ 16 ลูก • รอวัดการกระจายหลังเปิดโต๊ะ"
-            audit.issue==FrameIssue.IDENTITY -> "ติดตามจากตำแหน่ง • ${d.balls.size} ลูก"
-            uncertain -> "${audit.issue.label} • เห็น ${d.balls.size} ลูก"
-            moving -> "กำลังติดตาม • ${d.balls.size} ลูก"
-            stable>=2 -> "หยุดนิ่ง • ${d.balls.size} ลูก"
+            moving && audit.issue==FrameIssue.IDENTITY -> "กำลังติดตามตำแหน่ง"
+            moving && uncertain -> "กำลังติดตาม • ${audit.issue.label}"
+            d.packed -> "รอวัดการกระจายหลังเปิดโต๊ะ"
+            audit.issue==FrameIssue.IDENTITY -> "ติดตามจากตำแหน่ง"
+            uncertain -> audit.issue.label
+            moving -> "กำลังติดตาม"
+            stable>=2 -> "โต๊ะนิ่ง"
             else -> "กำลังตรวจซ้ำ"
         }
         if (!moving) {
@@ -334,7 +338,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
             else -> "CHECK_AIM"
         }
         return JSONObject().put("state",state).put("scan_us",us).put("stable",stable)
-            .put("tracks",JSONArray(if (current==null || current.balls.isEmpty()) emptyList<Int>() else tracks.keys))
+            .put("tracks",JSONArray(if (current==null || current.balls.isEmpty()) emptyList<Int>() else tracks.keys.filterIndexed { i,_ -> !current.balls[i].remembered }))
             .put("shot_id",(finished ?: record)?.getString("id"))
             .put("focus",focus?.takeUnless { it.basis=="PREVIEW" }?.json())
             .put("preview",preview?.takeIf { it.previewPct!=null && current!=null && !moving &&

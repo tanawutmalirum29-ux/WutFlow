@@ -130,7 +130,7 @@ internal class FrameAudit {
             d.pockets.size!=6 -> FrameIssue.POCKETS
             d.balls.isEmpty() -> FrameIssue.NO_BALLS
             d.known.none { it.id==0 } -> FrameIssue.CUE
-            d.countConflict -> FrameIssue.COUNT
+            !d.positionsOnly && d.countConflict -> FrameIssue.COUNT
             !d.positionsOnly && !d.ready -> FrameIssue.IDENTITY
             else -> FrameIssue.OK
         }

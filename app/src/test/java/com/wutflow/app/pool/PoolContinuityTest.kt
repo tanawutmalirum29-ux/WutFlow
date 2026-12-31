@@ -9,6 +9,50 @@ class PoolContinuityTest {
     private val frame=Detection(Bounds(122,136,902,526),PoolPhysics.pockets,
         listOf(cue,disk),Indicators(aimAngle=0.0,meter=Bounds(39,195,43,474)),positionsOnly=true)
 
+    @Test fun stationaryTurnRemembersCoveredBlockersSeparatelyFromMeasuredDisks() {
+        val tracker=PoolTracker("test",PoolCourse.baseline,positionsOnly=true)
+        val gauge=GaugeSample(requireNotNull(frame.ui.meter),195,true,null)
+        val d=frame.copy(ui=frame.ui.copy(pull=.0))
+        fun feed(t:Long,view:Detection):Detection {
+            tracker.observe(view,t,t,1024,576,gauge)
+            return requireNotNull(tracker.latest)
+        }
+        repeat(6) { feed(100L+it*100,d) }
+        val key=tracker.trackKeys.last()
+        repeat(25) { i ->
+            val current=feed(700L+i*100,d.copy(balls=listOf(cue)))
+            assertEquals(key,tracker.trackKeys.last())
+            val hidden=current.balls.last()
+            assertTrue(hidden.remembered)
+            assertEquals(disk.center,hidden.center)
+            assertEquals(disk.tint,hidden.tint)
+            assertNotNull(tracker.confirmed)
+            assertEquals(1,PoolData.detection(current,1024,576).getJSONArray("balls").length())
+            assertEquals(1,tracker.decision(1,null).getJSONArray("tracks").length())
+        }
+        val back=feed(3200,d.copy(balls=listOf(disk,cue)))
+        assertEquals(key,tracker.trackKeys.first())
+        assertFalse(back.balls.any { it.remembered })
+        assertFalse(tracker.moving)
+        val placed=feed(3300,d.copy(balls=listOf(cue),ui=d.ui.copy(placing=true)))
+        assertEquals(listOf(cue),placed.balls)
+    }
+
+    @Test fun transientGlintsAndPreviousShotsDoNotCreateObstacles() {
+        val m=PoolTurnMemory()
+        val empty=frame.copy(balls=listOf(cue))
+        m.project(frame)
+        assertEquals(empty,m.project(empty))
+        repeat(3) { m.project(frame) }
+        val covered=m.project(empty)
+        assertEquals(disk.center,covered.balls.last().center)
+        m.project(frame.copy(ui=Indicators()))
+        assertEquals(empty,m.project(empty))
+        repeat(3) { m.project(frame) }
+        m.reset()
+        assertEquals(empty,m.project(empty))
+    }
+
     @Test fun hiddenOutlineNeverAppearsInFrameAndColourExpiresFromItsLastRealSample() {
         val tracks=PoolTracks()
         tracks.update(frame,100)
