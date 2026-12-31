@@ -8,16 +8,15 @@ import kotlin.math.*
 internal class PracticeSweep private constructor(
     private val board:Detection,val cue:V,val goal:Double,val before:Double,
     val turn:Double,private val heading:Double,private val radius:Double,
-    val index:Int,val points:List<V>,private val expected:Double?
+    val index:Int,val points:List<V>,private val expected:Double?,private val feedbackGain:Double?
 ) {
     val pivot=GuideInk.pixel(board.table,cue)
-    val hold get()=index<11 && abs(PoolAutoAim.error(goal,before))>1.2
+    val hold get()=index<11
     fun drag(retry:Int=0,hold:Int=retry)=LabDrag(points.first(),points.last(),retry,hold,this)
 
-    /** Read a fresh image after completion, never extrapolate an unseen
-     * response. End the hold on a changed board, silence or overshoot. */
-    fun follow(d:Detection,releaseNearGoal:Boolean=false):PracticeSweep? {
-        if (!hold || d.ui.placing || d.ui.aimOnly || d.ui.prohibited!=null || !d.positionsOnly ||
+    /** Validate the same editor board before using optical feedback. */
+    fun angleOnBoard(d:Detection):Double? {
+        if (d.ui.placing || d.ui.aimOnly || d.ui.prohibited!=null || !d.positionsOnly ||
             d.balls.size!=board.balls.size || d.balls.any { it.remembered } ||
             abs(d.table.l-board.table.l)>2 || abs(d.table.t-board.table.t)>2 ||
             abs(d.table.r-board.table.r)>2 || abs(d.table.b-board.table.b)>2 ||
@@ -27,37 +26,52 @@ internal class PracticeSweep private constructor(
             }!=1 }) return null
         val angle=d.ui.aimAngle?.takeIf { it in .0..360.0 } ?: return null
         if (d.ui.cueAngle?.let { abs(PoolAutoAim.error(it,angle))>2.0 }==true) return null
+        return angle
+    }
+
+    /** Follow only a measured response. In held feedback mode a small
+     * overshoot reverses direction on the same pointer, never a new DOWN. */
+    fun follow(d:Detection,continueUntilAligned:Boolean=false):PracticeSweep? {
+        if (!hold || !continueUntilAligned && abs(PoolAutoAim.error(goal,before))<=1.2) return null
+        val angle=angleOnBoard(d) ?: return null
         val moved=PoolAutoAim.error(angle,before)
         val prior=PoolAutoAim.error(goal,before)
         val left=PoolAutoAim.error(goal,angle)
-        val gain=moved/turn
-        // Continuous play releases before the last tiny correction. A fresh
-        // optical read after UP is more trustworthy than a near-target sample
-        // from a still-held finger.
-        if (releaseNearGoal && abs(left)<=1.2) return null
-        if (abs(moved)<.12 || abs(gain) !in .01..2.0 || abs(left)<=PoolAutoAim.TOLERANCE ||
-            left*prior<=0 || abs(left)>=abs(prior)) return null
+        val measured=moved/turn
+        val plausible=abs(moved)>=.12 && abs(measured) in .01..2.0
+        if (abs(left)<=PoolAutoAim.TOLERANCE) return null
+        if (!continueUntilAligned && (!plausible || left*prior<=0 || abs(left)>=abs(prior))) return null
+        // Do not learn from a delayed/outlier delta. If we already measured
+        // a plausible sensitivity during this hold, use it for a bounded
+        // correction rather than divide by the anomalous segment ratio.
+        val gain=if (plausible) measured else feedbackGain ?: expected ?: return null
         // One large sweep at a time while far away. Taper even on devices
         // with very low sensitivity. Never chase an optical wobble.
         val limit=when {
+            continueUntilAligned && !plausible -> 3.0
+            continueUntilAligned && left*prior<=0 -> if (abs(left)>4) 12.0 else 3.0
             abs(left)>12 -> 56.0
             abs(left)>4 -> 24.0
             abs(left)>1 -> 8.0
             else -> 3.0
         }
-        val confirmed=expected?.takeIf { abs(gain/it-1)<=.015 }
+        val confirmed=expected?.takeIf { plausible && abs(gain/it-1)<=.015 }
         val fraction=when {
             confirmed!=null -> .997
             abs(left)>4 -> .93
             else -> .8
         }
-        val step=(left*fraction/gain).coerceIn(-limit,limit)
-        return make(board,cue,goal,angle,step,heading,radius,index+1,points.last(),confirmed)
+        val requested=(left*fraction/gain).coerceIn(-limit,limit)
+        val minStep=Math.toDegrees(.60/(radius*board.table.h))
+        val step=if (continueUntilAligned && abs(requested)<minStep)
+            minStep.coerceAtMost(limit).withSign(requested) else requested
+        return make(board,cue,goal,angle,step,heading,radius,index+1,points.last(),confirmed,
+            feedbackGain=if (plausible) measured else feedbackGain)
     }
 
     companion object {
         fun make(board:Detection,cue:V,goal:Double,before:Double,turn:Double,heading:Double,
-                 radius:Double,index:Int=0,first:V?=null,expected:Double?=null):PracticeSweep? {
+                 radius:Double,index:Int=0,first:V?=null,expected:Double?=null,feedbackGain:Double?=null):PracticeSweep? {
             if (abs(turn) !in .02..56.0 || radius<=.08) return null
             val b=board.table
             val steps=ceil(abs(turn)/3).toInt()
@@ -86,7 +100,47 @@ internal class PracticeSweep private constructor(
                 points+=pixel
             }
             if (length !in .5..b.b*.38) return null
-            return PracticeSweep(board,cue,goal,before,turn,heading+turn,r,index,points,expected)
+            return PracticeSweep(board,cue,goal,before,turn,heading+turn,r,index,points,expected,feedbackGain)
         }
+    }
+}
+
+
+/** A completed Android stroke segment can precede the rendered game response.
+ * Only distinct, settled observations from after the callback may advance
+ * the held pointer. Three agreeing frames at the target authorize UP. */
+internal class HeldAimFeedback(private val ended:Long) {
+    sealed interface Decision {
+        data object Wait:Decision
+        data object Aligned:Decision
+        data class Move(val next:PracticeSweep):Decision
+    }
+    private var at=Long.MIN_VALUE
+    private var angle:Double?=null
+    private var stable=0
+    private var aligned=0
+    fun observe(part:PracticeSweep,sample:Long,d:Detection?):Decision {
+        if (sample<ended+100 || sample<=at) return Decision.Wait
+        at=sample
+        val current=d?.let(part::angleOnBoard)
+        if (current==null || d==null) {
+            angle=null
+            stable=0
+            aligned=0
+            return Decision.Wait
+        }
+        val agrees=angle?.let { abs(PoolAutoAim.error(current,it))<=.12 }==true
+        stable=if (agrees) stable+1 else 1
+        angle=current
+        val error=abs(PoolAutoAim.error(part.goal,current))
+        val stick=d.ui.cueAngle
+        if (error<=PoolAutoAim.TOLERANCE && stick!=null && abs(PoolAutoAim.error(stick,current))<=2.0) {
+            aligned=if (agrees) aligned+1 else 1
+            if (aligned>=3) return Decision.Aligned
+            return Decision.Wait
+        }
+        aligned=0
+        if (error<=PoolAutoAim.TOLERANCE || stable<2) return Decision.Wait
+        return part.follow(d,continueUntilAligned=true)?.let { Decision.Move(it) } ?: Decision.Wait
     }
 }

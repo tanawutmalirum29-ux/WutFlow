@@ -39,7 +39,12 @@ internal class PoolObserver(
     private val main=Handler(Looper.getMainLooper())
     var onLabAction:((LabAction)->Unit)?=null
     private val study=lab?.learning
-    private var labModel:Model?=null
+    // Resolve on the pool worker, once per confirmed practice run. A
+    // TRAIN run owns its own evolving controller, including paired trials.
+    private val promoted by lazy { if (lab?.continuousPractice==true) store.practiceWinner() else null }
+    private val defaultModel by lazy { promoted?.model ?: store.model() }
+    private val activeModel get()=study?.controller ?: defaultModel
+    private fun activeExpert()=expert ?: (if (promoted!=null) PoolExpertModel() else store.physicsExpert()).also { expert=it }
     private var gameSeen=false
     private var healthAt=0L
     private fun checkStudy() {
@@ -145,6 +150,15 @@ internal class PoolObserver(
         refreshAssist()
     }
 
+    fun quickManualPower(percent:Int):Boolean {
+        val a=assist ?: return false
+        if (closed || lab!=null || drill!=null || !a.canChangeManualPower) return false
+        if (!practice.selectManualPreset(percent)) return false
+        a.changeManualPower(percent,SystemClock.elapsedRealtime())
+        refreshAssist()
+        return true
+    }
+
     fun manualShot() {
         latest=null
         if (assist?.active!=true) return
@@ -195,8 +209,8 @@ internal class PoolObserver(
         GameSession.poolWorker.execute {
             if (closed || scheduled!==job) return@execute
             val angle=runCatching {
-                job.solve(study?.controller ?: labModel ?: store.model().also { labModel=it },history ?: store.pulls(),
-                    expert ?: store.physicsExpert().also { expert=it })
+                job.solve(activeModel,history ?: store.pulls(),
+                    activeExpert())
             }
             main.post {
                 if (closed || scheduled!==job || a.work!==job) return@post
@@ -240,7 +254,7 @@ internal class PoolObserver(
             } })) else null
     private var history:PullHistory?=if (study!=null) PullHistory() else null
     private var powerHistory:PowerHistory?=if (study!=null) PowerHistory() else null
-    private fun untracked(plan:PowerPlan)=PoolData.base(BuildConfig.VERSION_NAME,store.model(),
+    private fun untracked(plan:PowerPlan)=PoolData.base(BuildConfig.VERSION_NAME,activeModel,
         "observation",plan.frameW,plan.frameH,System.currentTimeMillis())
     private fun interrupt() {
         val item=tracker?.finish(true)
@@ -256,7 +270,7 @@ internal class PoolObserver(
             clips?.shot(record)
             return
         }
-        store.saveObserved(record,share=false,linked=share,expertSession=expertSession,updateLearning=train)
+        store.saveObserved(record,share=false,linked=share,expertSession=expertSession,updateLearning=train && promoted==null)
         if(record.has("physics_examples")) expert=store.physicsExpert()
         clips?.shot(record)
         if (record.has("power_action")) powerHistory=store.powerHistory()
@@ -306,10 +320,10 @@ internal class PoolObserver(
                 frame.getPixels(pixels,0,w,0,0,w,h)
                 val image=Pixels(w,h,pixels)
                 val wall=capturedAt
-                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,study?.controller ?: store.model(),
+                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,activeModel,
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
                     leftControlRestOnly=drill!=null || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
-                    expert={ expert ?: store.physicsExpert().also { expert=it } }) { history }.also { tracker=it }
+                    expert={ activeExpert() }) { history }.also { tracker=it }
                 study?.let { t.practiceModel(it.controller) }
                 val stats=history ?: store.pulls().also { history=it }
                 val target=practice.target
@@ -363,8 +377,8 @@ internal class PoolObserver(
                 item?.let(::save)
                 val patch=AimPatch(image,evidence.felt)
                 val action=lab?.frame(image,LabScreen(w,h,screenW,screenH),capturedTick,d,
-                    d!=null && t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,t.moving,study?.controller ?: labModel ?: store.model().also { labModel=it },
-                    history ?: stats,expert ?: store.physicsExpert().also { expert=it },patch)
+                    d!=null && t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,t.moving,activeModel,
+                    history ?: stats,activeExpert(),patch)
                 if (lab?.running==false) lab.interrupt()
                 val estimate=d?.ui?.pull?.let { stats.estimate(it) }
                 val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable • หน้าผลเกม $overlayFrames" else null
@@ -453,7 +467,7 @@ internal class PoolObserver(
         if (closed) return
         drill?.recording(tick)
         GameSession.poolWorker.execute {
-            clips?.started(tick,wall,w,h)
+            clips?.started(tick,wall,w,h,promoted)
             if (clips!=null && lab!=null && lab.trace==null) lab.trace=PoolPlayTrace(tick)
         }
     }
@@ -658,6 +672,8 @@ internal class PoolPanel(
     }
     private var origin=""
     private var lastIssue=""
+    val quickPowerVisible get()=observer?.let { it.lab==null && it.drill==null }==true
+
     fun bindMonitor(label:TextView):View {
         monitor=label
         label.text=stripText()
@@ -689,7 +705,7 @@ internal class PoolPanel(
             if (label.text.toString()!=text) label.text=text
             shotWindow.refresh(!a.blocksShot && owner.practice.canTap())
         }
-        return android.widget.FrameLayout(context).apply {
+        val statusRow=android.widget.FrameLayout(context).apply {
             addView(label,android.widget.FrameLayout.LayoutParams(-1,-1))
             if (showMini) {
                 val preview=FocusMini(context)
@@ -700,6 +716,41 @@ internal class PoolPanel(
                 })
             }
             addView(crosshair,android.widget.FrameLayout.LayoutParams((34*dp).toInt(),-1,android.view.Gravity.END))
+        }
+        // No power row during automatic play or aim-only training: this
+        // strip changes the user's next manual shot, not model decisions.
+        if (!quickPowerVisible) return statusRow
+        val presets=WP_QUICK_POWER_LEVELS
+        lateinit var levels:PoolQuickLevels
+        levels=PoolQuickLevels(context,ui,presets.map { "$it%" },
+            presets.map { "แรงแทง $it เปอร์เซ็นต์" },presets.indexOf(owner.practice.target)) { index ->
+            if (observer===owner && !closed) {
+                resumeAfterTap()
+                val pct=presets[index]
+                if (owner.quickManualPower(pct)) {
+                    targetPct=pct
+                    prefs.edit { putInt("target-pct",pct) }
+                    levels.showSelection(index)
+                    main.removeCallbacks(clearShotHint)
+                    shotHint=null
+                    compact=owner.practice.label()
+                    label.text=stripText()
+                    shotWindow.refresh(false)
+                } else {
+                    main.removeCallbacks(clearShotHint)
+                    shotHint="รอช็อตหรือการเล็งนี้จบ"
+                    label.text=stripText()
+                    main.postDelayed(clearShotHint,1500L)
+                }
+            }
+        }
+        return LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL
+            addView(statusRow,LinearLayout.LayoutParams(-1,0,1f))
+            addView(levels,LinearLayout.LayoutParams(-1,(24*dp).toInt().coerceAtLeast(1)).apply {
+                marginStart=(3*dp).toInt()
+                marginEnd=(3*dp).toInt()
+            })
         }
     }
     private var training=false
@@ -875,7 +926,8 @@ internal class PoolPanel(
             redraw()
             return
         }
-        val practice=PowerPractice(settings?.cap ?: targetPct,settings?.cap)
+        val initial=if (session?.run?.drill==StudyDrill.SOLO) SoloPractice.MIN_POWER else settings?.cap ?: targetPct
+        val practice=PowerPractice(initial,settings?.cap)
         val lab=settings?.let { PoolAutoPlay(it,PoolLabStore(store),practice,session) }
         compact=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์"
         observer=PoolObserver(context.applicationContext,store,practice,prefs.getBoolean("record_game",false),lab,drill) { d,text ->
@@ -1022,6 +1074,7 @@ internal class PoolPanel(
                         })
                         pair("เริ่ม WP • เล็งเอง",{ observe() },"เพิ่มเติม",{ show(Page.MORE) })
                         action("ฝึกหันคิว • เลือกลูกเอง") { show(Page.AIM_DRILL) }
+                        action("ฝึกยิงลูกเปล่า • แรงและชิ่ง") { show(Page.LEARNING); learning.openSolo() }
                         action("ห้องฝึก AI • ฝึกและตรวจหลักฐาน") { show(Page.LEARNING); learning.load() }
                         note("ปุ่มเป้าในโหมดเล็งเอง • แตะเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรีที่อนุญาตให้ช่วยเล็ง")
                     }
@@ -1105,7 +1158,7 @@ internal class PoolPanel(
                     })
                 }
                 add(LinearLayout(context).apply {
-                    for (pct in listOf(25,50,75,100)) addView(ui.button("$pct%",OverlayPanelViews.SURFACE) {
+                    for (pct in WP_QUICK_POWER_LEVELS) addView(ui.button("$pct%",OverlayPanelViews.SURFACE) {
                         slider.progress=pct
                     },LinearLayout.LayoutParams(0,-2,1f))
                 })

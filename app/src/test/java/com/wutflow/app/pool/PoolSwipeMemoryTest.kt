@@ -152,13 +152,40 @@ class PoolSwipeMemoryTest {
         assertNull(first.follow(at(300.0).copy(balls=listOf(d.balls.first().copy(center=V(.9,.84)),d.balls.last()))))
     }
 
-    @Test fun continuousPracticeReleasesBeforeAStaleTinyCorrection() {
+    @Test fun heldControlWaitsForFreshSettledFramesAndCorrectsWithoutNewDown() {
         val d=at(200.47865)
         val part=requireNotNull(PracticeSweep.make(d,d.balls.first().center,192.37623,
             200.47865,-42.0,0.0,.31))
+        val feedback=HeldAimFeedback(1000)
         val near=at(192.67542)
-        assertNull(part.follow(near,releaseNearGoal=true))
-        assertNotNull(part.follow(at(196.0),releaseNearGoal=true))
+        assertEquals(HeldAimFeedback.Decision.Wait,feedback.observe(part,1070,near))
+        assertEquals(HeldAimFeedback.Decision.Wait,feedback.observe(part,1120,near))
+        assertEquals(HeldAimFeedback.Decision.Wait,feedback.observe(part,1120,near))
+        val correction=(feedback.observe(part,1280,near) as HeldAimFeedback.Decision.Move).next
+        assertEquals(part.points.last(),correction.points.first())
+        assertTrue(abs(correction.turn)<3.0)
+        val verify=HeldAimFeedback(1400)
+        val overshoot=at(191.9)
+        assertEquals(HeldAimFeedback.Decision.Wait,verify.observe(correction,1540,overshoot))
+        val reverse=(verify.observe(correction,1700,overshoot) as HeldAimFeedback.Decision.Move).next
+        assertEquals(correction.points.last(),reverse.points.first())
+        assertTrue(reverse.turn>0)
+        val lock=HeldAimFeedback(1800)
+        val aligned=at(192.4)
+        assertEquals(HeldAimFeedback.Decision.Wait,lock.observe(reverse,1920,aligned))
+        assertEquals(HeldAimFeedback.Decision.Wait,lock.observe(reverse,2080,aligned))
+        assertEquals(HeldAimFeedback.Decision.Aligned,lock.observe(reverse,2240,aligned))
+    }
+
+    @Test fun heldControlNeverAdvancesOnAChangedBoardOrUnstableAngle() {
+        val d=at(250.0)
+        val part=requireNotNull(PracticeSweep.make(d,d.balls.first().center,270.0,250.0,24.0,0.0,.31))
+        val feedback=HeldAimFeedback(1000)
+        val moved=at(270.0).copy(balls=d.balls.dropLast(1))
+        repeat(4) { assertEquals(HeldAimFeedback.Decision.Wait,feedback.observe(part,1150L+it*160,moved)) }
+        assertEquals(HeldAimFeedback.Decision.Wait,feedback.observe(part,1900,at(270.0)))
+        assertEquals(HeldAimFeedback.Decision.Wait,feedback.observe(part,2060,at(271.0)))
+        assertEquals(HeldAimFeedback.Decision.Wait,feedback.observe(part,2220,at(270.0)))
     }
 
     @Test fun fitLearnsOncePerPressAndReusesOnlyConfirmedSensitivityAfterRestart() {

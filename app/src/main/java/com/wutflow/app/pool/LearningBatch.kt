@@ -15,7 +15,8 @@ internal object StudyPlan {
     fun key(lesson:String,pct:Int)="$lesson/${pct/20}"
     fun build(rows:List<JSONObject>,currentGroup:String?=null):JSONObject {
         val plan=JSONObject()
-        val train=rows.filter { it.optString("role")=="TRAIN" && it.optString("partition","FIT")=="FIT" && it.has("error_h") }
+        val train=rows.filter { it.optString("role")=="TRAIN" && it.optString("partition","FIT")=="FIT" &&
+            it.optBoolean("solo_valid",true) && it.has("error_h") }
         for ((k,items) in train.groupBy { key(it.getString("lesson"),it.getInt("target_pct")) }) {
             plan.put(k,JSONObject().put("groups",items.map { it.getString("group") }.distinct().size)
                 .put("current",items.any { it.getString("group")==currentGroup })

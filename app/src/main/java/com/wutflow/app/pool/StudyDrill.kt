@@ -4,12 +4,16 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 internal enum class StudyDrill(val title:String) {
-    GAME("เล่นต่อเนื่อง"), AUTO("บอทเลือกและจัดโจทย์"), DIRECT("ชนตรง"), CUT("ชนเฉียง"), BANK("ชิ่ง"), SPIN("สปิน")
+    GAME("เล่นต่อเนื่อง"), AUTO("บอทเลือกและจัดโจทย์"), DIRECT("ชนตรง"), CUT("ชนเฉียง"), BANK("ชิ่ง"), SPIN("สปิน"), SOLO("ฝึกยิงลูกเปล่า")
 }
 
 /** Coordinates are relative to the observed cloth height, not display pixels. */
 internal data class StudyLayout(val drill:StudyDrill,val cue:V,val target:V,val pocket:Int?,val spin:V,val level:Int=0,val tolerance:Double=TOLERANCE) {
     val cueOnly get()=pocket==null
+    val soloPower get()=level.takeIf { drill==StudyDrill.SOLO }
+    init {
+        if (drill==StudyDrill.SOLO) require(cueOnly && spin==V.ZERO && level in SoloPractice.MIN_POWER..100)
+    }
     fun railRoute(d:Detection):LabRoute {
         require(cueOnly && matches(d))
         val ray=target-d.balls.single().center
@@ -40,7 +44,7 @@ internal data class StudyLayout(val drill:StudyDrill,val cue:V,val target:V,val 
                 o.optInt("pocket",-1).takeIf { it>=0 },vector("spin"),o.getInt("level"),o.getDouble("tolerance_h"))
         }
         fun choose(mode:StudyDrill,n:Int,spin:Boolean,plan:JSONObject?):StudyLayout {
-            require(mode!=StudyDrill.GAME)
+            require(mode!=StudyDrill.GAME && mode!=StudyDrill.SOLO)
             val choices=listOfNotNull(StudyDrill.DIRECT,StudyDrill.CUT,StudyDrill.BANK,StudyDrill.SPIN.takeIf { spin })
             // Alternate fixed coverage and review of the weakest TRAIN topic.
             val topic=when {

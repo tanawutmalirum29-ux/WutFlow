@@ -65,6 +65,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             parseModel(JSONObject(data)).takeIf { it.version==version } ?: PoolCourse.baseline
         else PoolCourse.baseline
     }
+    fun practiceWinner()=PracticeArchive(writableDatabase,original()).latest()?.approved()
     fun progress()=Progress(read("progress") ?: JSONObject())
     fun comparison()=read("comparison")
     fun history()=readableDatabase.rawQuery(

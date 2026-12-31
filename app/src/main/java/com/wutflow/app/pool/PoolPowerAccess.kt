@@ -83,7 +83,7 @@ class PoolPowerAccess : AccessibilityService() {
                 LabDrag(action.point,action.point)
             }
             is LabAction.Rotate -> {
-                if (lab.settings.untimed && action.path.sweep?.hold==true)
+                if (lab.settings.untimed && action.path.sweep!=null)
                     return HeldRotation(owner,action,window,button,strip).start()
                 action.path
             }
@@ -153,7 +153,7 @@ class PoolPowerAccess : AccessibilityService() {
         val s=turn.screen
         val window=foreground(owner,s.sw,s.sh) ?: return false
         if (turn.drag.from==turn.drag.to) return false
-        if (owner.drill!=null && turn.drag.sweep?.hold==true)
+        if (owner.drill!=null && turn.drag.sweep!=null)
             return HeldRotation(owner,LabAction.Rotate(s,turn.at,turn.drag),window,button,strip,turn).start()
         return swipe(owner,s,turn.drag,turn.at,window,button,strip,false,owner::cancelAssist) { ok,now ->
             owner.assistDelivered(turn,ok,now)
@@ -236,23 +236,25 @@ class PoolPowerAccess : AccessibilityService() {
             if (last==null || !send(last) { finish(true) }) finish(false)
         }
 
-        private fun advance(stroke:GestureDescription.StrokeDescription,part:PracticeSweep,ended:Long) {
+        private fun advance(stroke:GestureDescription.StrokeDescription,part:PracticeSweep,ended:Long,
+                            feedback:HeldAimFeedback=HeldAimFeedback(ended)) {
             if (closed) return
             val tick=now()
-            if (!owns() || !part.hold || tick-action.time>3200 || tick-ended>260)
+            // Exceptional release only: Stop/ownership loss or bounded
+            // absence of trustworthy feedback. Never hold a stuck pointer.
+            if (!owns() || tick-action.time>7000 || tick-ended>1000)
                 return release(stroke,part)
             val sample=if (turn==null) lab?.turnFrame else owner.assist?.turnFrame
-            val settle=turn==null && lab?.continuousPractice==true
-            // The first captured frame after the segment callback can still
-            // contain a partially applied turn. Require a newer sample in
-            // continuous play; on timeout release rather than chaining.
-            if (sample==null || sample.at<ended+(if (settle) 120L else 0L)) {
-                handler.postDelayed({ advance(stroke,part,ended) },20)
-                return
+            val decision=sample?.takeIf { tick-it.at in 0..200 }
+                ?.let { feedback.observe(part,it.at,it.detection) } ?: HeldAimFeedback.Decision.Wait
+            val next=when(decision) {
+                HeldAimFeedback.Decision.Aligned -> return release(stroke,part)
+                HeldAimFeedback.Decision.Wait -> {
+                    handler.postDelayed({ advance(stroke,part,ended,feedback) },20)
+                    return
+                }
+                is HeldAimFeedback.Decision.Move -> decision.next
             }
-            val next=sample.detection?.takeIf { tick-sample.at in 0..200 }
-                ?.let { part.follow(it,releaseNearGoal=settle) }
-                ?: return release(stroke,part)
             val drag=next.drag()
             val path=rotationPath(drag,screen,window,button,strip) ?: return release(stroke,part)
             val segment=runCatching { stroke.continueStroke(path,0,drag.duration(screen),true) }.getOrNull()
@@ -260,8 +262,9 @@ class PoolPowerAccess : AccessibilityService() {
                 cancelled=true
                 return release(stroke,part)
             }
-            if (turn!=null) owner.assist?.continued(turn,next,ended,sample.at)
-            else lab?.continued(next,screen,ended,sample.at)
+            val read=requireNotNull(sample).at
+            if (turn!=null) owner.assist?.continued(turn,next,ended,read)
+            else lab?.continued(next,screen,ended,read)
         }
     }
 

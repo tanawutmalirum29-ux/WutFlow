@@ -347,6 +347,22 @@ class PoolPowerTest {
         assertFalse(touch.up())
     }
 
+    @Test fun quickManualPresetsInvalidateOldPowerAndNeverChangeAnActiveShot() {
+        val s=arm()
+        assertEquals(listOf(25,50,75,100),WP_QUICK_POWER_LEVELS)
+        assertTrue(s.selectManualPreset(100))
+        assertEquals(100,s.target)
+        assertFalse(s.canTap())
+        assertNull(s.tap(1250))
+        repeat(4) { s.sample(1400L+80*it) }
+        val shot=requireNotNull(s.begin(1640))
+        assertEquals(100,shot.target)
+        assertFalse(s.selectManualPreset(25))
+        assertEquals(100,s.target)
+        assertFalse(PowerPractice(50,75).selectManualPreset(75))
+        assertFalse(PowerPractice(50).selectManualPreset(67))
+    }
+
     @Test fun changingPowerOnPauseKeepsSessionButNeedsFreshFrames() {
         val s=arm()
         s.interrupt(null,::base)

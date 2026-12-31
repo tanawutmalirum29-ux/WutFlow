@@ -11,6 +11,9 @@ import kotlin.math.ln
  * comparison, including repeated looks. No independence of time bins assumed. */
 internal object PracticeGate {
     const val MIN_PAIRS=16
+    // Bound even an exact tie or missing evidence. This can only reject,
+    // never promote or reduce the coverage / confidence requirements.
+    const val MAX_ATTEMPTS=64
     const val MIN_GAIN=.006
     private const val BOUND=.05
     private const val SUCCESS=.04
@@ -85,6 +88,11 @@ internal class PracticeLoop(var winner:PracticeVersion) {
     }
     fun shooter(editor:Boolean)=if (part(editor)==PracticePart.PAIR && first!=null) requireNotNull(candidate) else winner
     fun opponent(editor:Boolean)=if (shooter(editor)==winner) candidate else winner
+    // Untimed auto play never inherits an experimental shooter, even
+    // when a saved editor comparison was interrupted after its first shot.
+    fun approved()=winner.takeIf { generation>0 && it.model.practice!=null &&
+        previous!=null && previous?.id==it.parent }
+
     fun detachPair() { first=null }
 
     fun json()=JSONObject().put("schema",1).put("winner",winner.json()).put("previous",previous?.json())
@@ -188,7 +196,15 @@ internal class PracticeLoop(var winner:PracticeVersion) {
         if (part!=PracticePart.PAIR || first!=null) lessons++
         val ok=result.optString("reason")=="OK"
         val error=result.optDouble("error_h")
-        val reliable=ok && error in .0..3.0 && result.optJSONObject("topics")?.optString("cue_motion")=="OK"
+        val solo=before.optJSONObject("layout")?.optString("drill")==StudyDrill.SOLO.name
+        val reliable=ok && error in .0..3.0 && result.optJSONObject("topics")?.optString("cue_motion")=="OK" &&
+            (!solo || result.optBoolean("solo_valid"))
+        fun compare(stats:JSONObject,phase:String,verdict:String?) {
+            when {
+                verdict=="PASS" -> if (phase=="SHADOW") { paired=true;event="PAIRED" } else decide(true,"LIVE_GAIN")
+                verdict=="REJECT" || stats.optInt("attempts")>=PracticeGate.MAX_ATTEMPTS -> decide(false,phase+"_LOSS")
+            }
+        }
         when (part) {
             PracticePart.FIT -> {
                 shadowNext=true
@@ -206,11 +222,8 @@ internal class PracticeLoop(var winner:PracticeVersion) {
                 if (before.optBoolean("unsafe") || before.optBoolean("candidate_scratch"))
                     return decide(false,"UNSAFE_FORECAST")
                 val other=result.optDouble("candidate_error_h")
-                if (!reliable || other !in .0..3.0) return
-                when (PracticeGate.add(shadow,error,other)) {
-                    "PASS" -> { paired=true;event="PAIRED" }
-                    "REJECT" -> decide(false,"SHADOW_LOSS")
-                }
+                compare(shadow,"SHADOW",if (reliable && other in .0..3.0)
+                    PracticeGate.add(shadow,error,other) else null)
             }
             PracticePart.PAIR -> {
                 val a=first
@@ -218,7 +231,10 @@ internal class PracticeLoop(var winner:PracticeVersion) {
                 val unsafe=result.optBoolean("scratch") || result.optBoolean("foul")
                 if (a!=null && unsafe) return decide(false,"UNSAFE_SHOT")
                 if (a==null) live.put("attempts",live.optInt("attempts")+1)
-                if (!reliable || unsafe || result.isNull("success") || result.isNull("scratch") || result.isNull("foul")) return
+                if (a==null && (before.optBoolean("unsafe") || before.optBoolean("candidate_scratch")))
+                    return decide(false,"UNSAFE_FORECAST")
+                if (!reliable || unsafe || result.isNull("success") || result.isNull("scratch") || result.isNull("foul"))
+                    return compare(live,"LIVE",null)
                 val placement=before.getJSONObject("placement")
                 val success=result.getBoolean("success")
                 if (a==null) {
@@ -228,12 +244,9 @@ internal class PracticeLoop(var winner:PracticeVersion) {
                     return
                 }
                 if (a.getJSONObject("layout").toString()!=before.getJSONObject("layout").toString() ||
-                    !comparable(a.getJSONObject("placement"),placement)) return
+                    !comparable(a.getJSONObject("placement"),placement)) return compare(live,"LIVE",null)
                 val delta=success.compareTo(a.getBoolean("success"))
-                when (PracticeGate.add(live,a.getDouble("error"),error,delta)) {
-                    "PASS" -> decide(true,"LIVE_GAIN")
-                    "REJECT" -> decide(false,"LIVE_LOSS")
-                }
+                compare(live,"LIVE",PracticeGate.add(live,a.getDouble("error"),error,delta))
             }
         }
     }

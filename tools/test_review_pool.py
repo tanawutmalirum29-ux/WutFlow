@@ -15,7 +15,9 @@ class ReviewTest(unittest.TestCase):
                                 shots=2, usable=1, generation=0, history=[], controllers=[],
                                 omitted_examples=0, omitted_history=0, checkpoint_sha256='a'*64,
                                 examples=[dict(t_ms=100), dict(t_ms=900)])
+        data['capture_settings'] = {'training_drill': 'SOLO'}
         summary = training_summary(data)
+        self.assertEqual(summary['drill'], 'SOLO')
         self.assertEqual([130, None], [x['nearest_video_ms'] for x in summary['examples']])
         self.assertNotIn('nearest_video_ms', data['training']['examples'][0])
         data['session_id'] = 'other'

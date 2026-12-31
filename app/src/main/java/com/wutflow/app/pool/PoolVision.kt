@@ -475,6 +475,11 @@ internal object PoolVision {
                 val yy=(y+rimRadius*v.y).roundToInt()
                 if (xx in box.l..box.r && yy in box.t..box.b && felt(xx,yy)) rim++
             }
+            // The editor draws a narrow white selection ring exactly where
+            // we normally expect cloth. Keep the inner disk's centre and
+            // radius. Only a filled ivory face may use the cloth beyond it.
+            val selected=rim<6 && glossy && recessedWells && surface.blue && radius/h in .023.. .039
+            if (selected) rim=selectionRim(f,box,x,y,surface)
             if (rim<10 && (!glossy || rim<6)) continue
             if (glossy) {
                 // Reject hollow aim circles and junctions of two guides.
@@ -499,6 +504,7 @@ internal object PoolVision {
                 else -> radius
             }
             val colour=classify(f,x,y,sampleRadius,p,h,rim,glossy,surface,positionsOnly) ?: continue
+            if (selected && colour.number!=0) continue
             if (glossy && (colour.number==null || colour.number==0) && caption(f,x,y,h)) continue
             val reading=if (h<190 || opticalOnly) colour.copy(radius=(radius/h).coerceIn(.014,.04)) else colour
             if (reading.number==0 && radius/h<.0215) balls+=reading.copy(number=null,confidence=.35)
@@ -681,6 +687,20 @@ internal object PoolVision {
             }
             return centre
         }
+    }
+
+    internal fun selectionRim(f:Pixels,b:Bounds,x:Int,y:Int,surface:Cloth=Cloth()):Int {
+        val r=b.h*.0295
+        var support=0
+        for (v in rimDirections) {
+            fun sample(scale:Double)=f[x+(v.x*r*scale).roundToInt(),y+(v.y*r*scale).roundToInt()]
+            val u=x+(v.x*r*1.95).roundToInt()
+            val w=y+(v.y*r*1.95).roundToInt()
+            if (u !in b.l..b.r || w !in b.t..b.b || !surface.matches(f[u,w])) continue
+            if (!ivory(sample(.66)) || !neutral(sample(1.50))) continue
+            if (high(sample(1.06))<155 || high(sample(1.14))<155) support++
+        }
+        return support.takeIf { it>=12 } ?: 0
     }
 
     private fun ivory(c:Int)=low(c)>152 && red(c)-blue(c) in 8..64 &&

@@ -717,7 +717,7 @@ class FloatingOverlayService : Service() {
         val homeHeight=if(videoOffer==null)wp?.homeHeightDp else null
         val height = min(screenHeight,dp(when {
             expanded -> homeHeight ?: listOf(382,416,456)[scale]
-            strip -> if (autoStrip) 24 else 28
+            strip -> if (autoStrip) 24 else if (wp?.quickPowerVisible==true) 52 else 28
             else -> bubble
         }))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)

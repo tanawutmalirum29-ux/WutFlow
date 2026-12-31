@@ -48,7 +48,7 @@ internal class PracticeClip(private val sessionId:String,private val run:StudyRu
             .put("total_h",stats.optDouble("total_h",.0)+after.getDouble("error_h"))
         val important=state.event!="SHOT" || after.optBoolean("scratch") || after.optBoolean("foul")
         if (state.event!="SHOT") transition(state,state.event)
-        if (important || examples.size<3 || shots%8==0) {
+        if (run.drill==StudyDrill.SOLO || important || examples.size<3 || shots%8==0) {
             val row=JSONObject().put("t_ms",before.getLong("capture_ms")-start)
             for (key in listOf("shot_id","shooter","trial","partition","paired_with","placement","target_pct",
                 "goal_deg","spin_target","cue_stop","candidate_stop","baseline_stop","candidate_id","candidate_scratch","unsafe"))
@@ -63,9 +63,18 @@ internal class PracticeClip(private val sessionId:String,private val run:StudyRu
     }
 
     fun finish(state:PracticeLoop,elapsed:Long,plan:JSONObject?):JSONObject {
-        val checkpoint=state.json().put("session_id",sessionId).put("run",run.id).put("group",run.group)
+        // The deployed v1 relay only knows BANK for a centre-tip cue on
+        // its own. Keep v1 readable, even if the clip ends between A and B.
+        // Local checkpoints keep the actual drill; never mutate a live pair.
+        val wire=state.json()
+        if (run.drill==StudyDrill.SOLO && state.first!=null) {
+            val first=JSONObject(requireNotNull(state.first).toString())
+            first.getJSONObject("layout").put("drill",StudyDrill.BANK.name)
+            wire.put("first",first)
+        }
+        val checkpoint=wire.put("session_id",sessionId).put("run",run.id).put("group",run.group)
             .put("original",run.original.json()).put("elapsed_ms",elapsed).put("duration_ms",run.duration)
-            .put("drill",run.drill.name).put("cap",run.cap).put("curriculum",plan).toString()
+            .put("drill",if (run.drill==StudyDrill.SOLO) StudyDrill.BANK.name else run.drill.name).put("cap",run.cap).put("curriculum",plan).toString()
         val bytes=checkpoint.toByteArray().size
         require(bytes<=72*1024)
         val out=JSONObject().put("schema",1).put("game_id","pool").put("session_id",sessionId)
@@ -95,6 +104,12 @@ internal class PracticeClip(private val sessionId:String,private val run:StudyRu
             require(checkpoint.getString("session_id")==session && checkpoint.has("curriculum"))
             parseModel(checkpoint.getJSONObject("original"))
             for (k in listOf("run","group")) UUID.fromString(checkpoint.getString(k))
+            val layout=checkpoint.optJSONObject("first")?.optJSONObject("layout")
+            if (layout!=null && layout.optString("drill")=="BANK" && layout.optBoolean("cue_only") &&
+                layout.optInt("level") in SoloPractice.MIN_POWER..100) {
+                require(checkpoint.getString("drill")=="BANK" && layout.getInt("level")<=checkpoint.getInt("cap"))
+                layout.put("drill",StudyDrill.SOLO.name)
+            }
             val state=PracticeLoop.read(checkpoint)
             require(state.winner.id==training.getString("winner") && state.generation==training.getInt("generation"))
             val shots=training.getInt("shots")

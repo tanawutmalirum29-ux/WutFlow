@@ -389,6 +389,20 @@ class PrototypeDeviceTest {
                     FloatingOverlayService.poolObserver()===owner.get()
             })
             shot("wp-assist-strip")
+            for (pct in listOf(25,100,75,50)) {
+                val preset=By.desc("แรงแทง $pct เปอร์เซ็นต์")
+                val control=requireNotNull(device.wait(Until.findObject(preset),5000))
+                val status=wpBubble().visibleBounds
+                assertTrue("Power preset below status",control.visibleBounds.top>=status.bottom-1)
+                control.click()
+                assertTrue("Quick preset retains capture and changes next shot only",eventually {
+                    val current=FloatingOverlayService.poolObserver()
+                    current!=null && current===owner.get() && current.practice.target==pct &&
+                        !current.practice.available() && ScreenCaptureService.active &&
+                        device.findObject(preset)?.isSelected==true
+                })
+            }
+            shot("wp-quick-power")
             wpBubble().click()
             assertTrue(device.wait(Until.gone(shotSelector),5000))
             click("แรง 50%")

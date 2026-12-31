@@ -137,7 +137,10 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
         val scale=minOf(sx,sy)
         val x=((gauge.center-(w-sw*scale)/2)/scale).roundToInt()
         val y=((m.t-(h-sh*scale)/2)/scale).roundToInt()
-        val requested=(gauge.span*fraction/scale).roundToInt()
+        // Integer rounding can turn 10% into 9.89% on a 263 px bar.
+        val minimum=if (cap!=null && cap>=20 && target>=SoloPractice.MIN_POWER)
+            kotlin.math.ceil(gauge.span*SoloPractice.MIN_POWER/100/scale).toInt() else 1
+        val requested=(gauge.span*fraction/scale).roundToInt().coerceAtLeast(minimum)
         // On a cloud display the tip and brightness can lead the requested
         // drag by two percentage points. Reserve that headroom only when
         // approaching an automatic ceiling, including the opening shot.
@@ -151,6 +154,8 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
             period,bucket,correction!=null || end-y<requested,angle,d,gauge,now)
     }
 }
+
+internal val WP_QUICK_POWER_LEVELS=listOf(25,50,75,100)
 
 /** User button and gesture callbacks run on the main thread. Camera frames
  * and the SQLite handoff run on the WP worker. No timer can start a shot. */
@@ -172,6 +177,14 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
         lastResult=""
         waitReason="รอโต๊ะ"
     }
+    /** The live manual strip may change the next pull, never the shot
+     * already in progress or an optimizer-owned power setting. */
+    @Synchronized fun selectManualPreset(percent:Int):Boolean {
+        if (cap!=null || active!=null || percent !in WP_QUICK_POWER_LEVELS) return false
+        select(percent)
+        return true
+    }
+
     private var ready:PowerPlan?=null
     private var manual:PowerPlan?=null
     private var active:Attempt?=null

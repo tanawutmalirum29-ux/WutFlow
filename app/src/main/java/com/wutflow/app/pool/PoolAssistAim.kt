@@ -82,9 +82,10 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
     private var pending:AssistTurn?=null
     private var lastPart:PracticeSweep?=null
     private var deliveredAt:Long?=null
-    val turnFrame get()=live?.takeIf { pending!=null && control==Control.EDITOR && it.editor }
+    private var readableTurnFrame=true
+    val turnFrame get()=live?.takeIf { readableTurnFrame && pending!=null && control==Control.EDITOR && it.editor }
         ?.let { PoolAutoPlay.TurnFrame(it.at,it.d) }
-    private val gestureLimit get()=if (drill!=null) 4200L else 1000L
+    private val gestureLimit get()=if (drill!=null) 7800L else 1000L
     var work:DirectShot?=null
         private set
 
@@ -97,6 +98,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         ball=null
         hole=null
         pending=null
+        readableTurnFrame=true
         work=null
         error=null
         state=next
@@ -119,6 +121,32 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         base=frame
         live=frame
         until=now+30_000
+    }
+
+    val canChangeManualPower get()=drill==null && pending==null
+
+    /** Invalidate the previous direct-shot solution when the user picks
+     * another force. Keep their nominated ball/pocket where still valid. */
+    fun changeManualPower(percent:Int,now:Long) {
+        if (!canChangeManualPower || power==percent) return
+        power=percent
+        if (!active || selecting) return
+        val f=live ?: return fail("เปลี่ยนแรงแล้ว • เลือกเป้าใหม่")
+        val target=ball?.let { matchingDisk(f.d,it) }
+        val pocket=hole?.let { p -> f.d.pockets.indices.singleOrNull { (f.d.pockets[it]-p).length()<.012 } }
+        if (target==null || pocket==null || !f.usable() || !f.stable ||
+            now-f.at !in 0..500 || base?.sameBoard(f)!=true) {
+            fail("เปลี่ยนแรงแล้ว • เลือกเป้าใหม่")
+            return
+        }
+        base=f
+        aim=PoolAutoAim()
+        deliveredAt=null
+        lastPart=null
+        after=now
+        until=now+18_000
+        state=State.CALCULATING
+        work=DirectShot(f.d,target,pocket,percent)
     }
 
     fun checkTime(now:Long) {
@@ -220,12 +248,24 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
     fun observe(frame:AssistFrame?,signal:PoolTurnGuard.Signal,now:Long,patch:AimPatch?=null):AssistTurn? {
         val ref=base ?: return null
         val last=live ?: return null
+        // The guideline can disappear for a single frame during rotation.
+        // With a held editor gesture, wait for a fresh usable frame rather
+        // than cancel on that one sample. Never expose the prior frame as
+        // current feedback; actual placement, turn loss or timeout still stop.
+        if (drill!=null && pending!=null && control==Control.EDITOR &&
+            (frame==null || !frame.usable())) {
+            readableTurnFrame=false
+            if (frame?.d?.ui?.placing==true || signal!=PoolTurnGuard.Signal.UNKNOWN ||
+                now-last.at !in 0..800 || now>until) fail()
+            return null
+        }
         if (frame==null || !frame.usable() || !ref.sameBoard(frame) ||
             frame.at-last.at !in 1..800 || now-frame.at !in 0..500 || now>until) {
             if (state==State.READY) reset() else fail()
             return null
         }
         live=frame
+        readableTurnFrame=true
         val d=frame.d
         val actual=requireNotNull(d.ui.aimAngle)
         val aligned=abs(PoolAutoAim.error(goal,actual))<=PoolAutoAim.TOLERANCE

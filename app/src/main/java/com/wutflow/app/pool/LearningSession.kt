@@ -35,7 +35,9 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
         val pending=loop?.first?.getJSONObject("layout")
         if (pending!=null) return StudyLayout.read(pending)
         val mode=if (run.drill==StudyDrill.GAME) StudyDrill.AUTO else run.drill
-        val goal=StudyLayout.choose(mode,(loop?.lessons ?: trials)+skipped,spin,curriculum)
+        val lesson=loop?.lessons ?: trials
+        val goal=if (mode==StudyDrill.SOLO) SoloPractice.choose(run.cap,trials==0,lesson,skipped,curriculum)
+            else StudyLayout.choose(mode,lesson+skipped,spin,curriculum)
         return if (loop?.paired==true) goal.copy(tolerance=StudyLayout.TOLERANCE/2) else goal
     }
     fun swipeProfile(screen:LabScreen,height:Int)=loop?.let {
@@ -85,7 +87,8 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
     fun stop() { if (stopped==null) stopped=clock() }
     fun label():String {
         val secs=elapsed()/1000
-        val hint=if (usable==0 && feedback.isNotBlank()) feedback else lesson
+        val hint=if (run.drill==StudyDrill.SOLO) "ขาว • รุ่น ${loop?.generation ?: 0}"
+            else if (usable==0 && feedback.isNotBlank()) feedback else lesson
         return "${secs/60}:${(secs%60).toString().padStart(2,'0')} • $usable/$trials • $hint"
     }
 
@@ -158,6 +161,7 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
             val goal=requireNotNull(layout)
             info.put("layout",goal.json())
             if (action is LabAction.Shoot) check(goal.matches(action.plan.frame) && comparable(action.plan.frame) && choice!=null &&
+                (goal.soloPower==null || goal.soloPower==choice.percent && choice.percent==action.plan.target) &&
                 goal.accepts(choice.route) && (choice.spin-goal.spin).length()<=.10)
         } else check(action !is LabAction.Edit)
         if (d!=null) info.put("observations",PoolData.detection(d,action.screen.w,action.screen.h))
@@ -178,7 +182,7 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
                 val cue=forecast.end.single { it.id==0 }.p
                 lesson=choice?.let { studyLesson(it.route,it.spin) } ?: "เปิดโต๊ะ"
                 info.put("shot_id",studyId()).put("lesson",lesson).put("route",choice?.route?.kind)
-                    .put("selection",if (choice==null) "RACK_OPEN" else if (choice.exploring) "TRAIN_COVERAGE" else "SAFE_ROUTE")
+                    .put("selection",if (choice==null) "RACK_OPEN" else if (run.drill==StudyDrill.SOLO) "SOLO_POWER" else if (choice.exploring) "TRAIN_COVERAGE" else "SAFE_ROUTE")
                     .put("goal_deg",choice?.route?.angle ?: action.plan.angle).put("target_pct",action.plan.target)
                     .put("target_index",target).put("controls",action.plan.json())
                     .put("object_stop",choice?.takeIf { target!=null }?.let { c -> forecast.end.singleOrNull {
@@ -251,7 +255,9 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
         val result=journal.finish(id,clock(),judged)
         recording?.shot(pending,result,requireNotNull(loop))
         if (sent) trials++
-        if (run.role==StudyRole.TRAIN && pending.optString("partition","FIT")=="FIT" && result.usable && result.data.has("error_h")) {
+        if (run.role==StudyRole.TRAIN && pending.optString("partition","FIT")=="FIT" && result.usable &&
+            result.data.optJSONObject("topics")?.optString("cue_motion")=="OK" &&
+            (run.drill!=StudyDrill.SOLO || result.data.optBoolean("solo_valid")) && result.data.has("error_h")) {
             curriculum?.let { plan ->
                 val key=StudyPlan.key(lesson,pending.getInt("target_pct"))
                 // Only a new run can add a group. Reopening a paused one

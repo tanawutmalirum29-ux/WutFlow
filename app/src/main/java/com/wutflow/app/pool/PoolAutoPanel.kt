@@ -133,7 +133,7 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
         val check=object:Runnable {
             override fun run() {
                 val problem=startProblem()
-                val details=if (untimed.isChecked) "เล่นต่อเนื่องโดยไม่ดูแถบด้านบน • เปิดให้เห็นปุ่มสามเหลี่ยม 15 ลูกเมื่อหมดโต๊ะ\n" else summary
+                val details=if (untimed.isChecked) "ใช้รุ่นฝึกที่ผ่านเกณฑ์ล่าสุดถ้ามี • เปิดให้เห็นปุ่มสามเหลี่ยม 15 ลูกเมื่อหมดโต๊ะ\n" else summary
                 val text=problem ?: details+"กดเริ่มเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรีที่อนุญาตให้เล่นอัตโนมัติ"
                 if (hint.text!=text) hint.text=text
                 permission.visibility=if (PoolPowerAccess.connected) View.GONE else View.VISIBLE
