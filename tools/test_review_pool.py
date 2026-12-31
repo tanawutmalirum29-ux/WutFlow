@@ -4,10 +4,36 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from review_pool import pixels, score, select, route_errors, match_pts, preview_stability
+from review_pool import pixels, score, select, route_errors, match_pts, preview_stability, training_summary, aim_summary
 
 
 class ReviewTest(unittest.TestCase):
+    def test_training_examples_link_only_to_same_session_and_available_pts(self):
+        data = dict(session_id='run', video_clock='surface_elapsed', _video_pts=[0, 60, 130, 2100])
+        self.assertIsNone(training_summary(data))
+        data['training'] = dict(session_id='run', game_id='pool', role='TRAIN', winner='original',
+                                shots=2, usable=1, generation=0, history=[], controllers=[],
+                                omitted_examples=0, omitted_history=0, checkpoint_sha256='a'*64,
+                                examples=[dict(t_ms=100), dict(t_ms=900)])
+        summary = training_summary(data)
+        self.assertEqual([130, None], [x['nearest_video_ms'] for x in summary['examples']])
+        self.assertNotIn('nearest_video_ms', data['training']['examples'][0])
+        data['session_id'] = 'other'
+        with self.assertRaises(ValueError):
+            training_summary(data)
+
+    def test_aim_uses_whole_clip_counts_and_keeps_incomplete_attempts_separate(self):
+        self.assertIsNone(aim_summary({}))
+        totals = dict(locks=2, locked_drags=3, lock_ms=1430, one_drag=1, max_error_mdeg=173)
+        aim = dict(totals, first=totals, recent=totals, drags=4, parts=19, learned=2)
+        tail = [dict(kind='ROTATE', arc_part=2, drag_no=4)]
+        result = aim_summary(dict(lab_control=dict(aim=aim, omitted=20, events=tail)))
+        self.assertEqual((1.5, .5, 715, 1), (result['mean_drags'], result['one_drag_rate'],
+                                            result['recent']['mean_lock_ms'], result['unlocked_drags']))
+        self.assertEqual(tail, result['segments'])
+        totals.update(locks=0, one_drag=0, lock_ms=0, locked_drags=0)
+        self.assertIsNone(aim_summary(dict(lab_control=dict(aim=aim, omitted=20, events=tail)))['first']['mean_drags'])
+
     def test_surface_video_has_independent_ai_sample_clock(self):
         record=dict(frames=[[0,None],[180,None],[430,None]],video_clock='surface_elapsed')
         match_pts(record,[0,67,134,201,268,335,402,469])

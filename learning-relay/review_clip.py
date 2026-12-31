@@ -47,6 +47,22 @@ def items(game,token,getter=None):
         if cursor is None:break
         if not re.fullmatch(r'\d{1,16}:[a-f0-9]{32}',cursor):raise ValueError('invalid cursor')
 
+def aim_drill_info(trace):
+    events=trace.get('events',[])
+    rows=[e['data'] for e in events if 'aim_drill' in e.get('data',{}) or
+          'aim_lesson' in e.get('data',{}).get('capture_settings',{})]
+    if not rows:return None
+    if len(events)!=1:raise ValueError('aim sessions')
+    data=rows[0];report=data.get('aim_drill',{})
+    if (not report or report.get('session_id')!=data.get('session_id') or report.get('game_id')!='pool'
+            or report.get('stage') not in ('BALL','POCKET') or report['stage']!=data['capture_settings'].get('aim_lesson')
+            or report['rounds']!=report['omitted']+len(report['attempts']) or 'training' in data or data['shot_count']
+            or any(e['kind']!='ROTATE' for e in data['lab_control']['events'])):
+        raise ValueError('aim drill mismatch')
+    summary={k:report[k] for k in ('session_id','stage','repetitions','rounds','locked','aligned','failed','cancelled')}
+    return dict(summary,aim=data['lab_control'].get('aim'))
+
+
 def training_info(trace):
     reports=[e['data'] for e in trace.get('events',[]) if 'training' in e.get('data',{})]
     if not reports:
@@ -64,7 +80,10 @@ def training_info(trace):
     state=json.loads(raw)
     if state['session_id']!=session or state['winner']['id']!=t['winner'] or state['generation']!=t['generation']:
         raise ValueError('training checkpoint mismatch')
-    return {k:t[k] for k in ('session_id','shots','winner','generation','checkpoint_sha256')}
+    result={k:t[k] for k in ('session_id','shots','winner','generation','checkpoint_sha256')}
+    aim=data.get('lab_control',{}).get('aim')
+    if aim is not None:result['aim']=aim
+    return result
 
 def download(game,token,m,directory,getter=None):
     getter=getter or get
@@ -90,6 +109,7 @@ def download(game,token,m,directory,getter=None):
         j=json.loads(b);settings=j['settings'];mode=settings.get('mode');g=settings.get('game_id')
         if (game=='pool' and (g!='pool' or mode!='POOL_REPLAY')) or (game=='gardenscapes' and (g!='gardenscapes' or mode!='WG_SESSION')) or (game=='hayday' and (g not in (None,'hayday') or mode in ('POOL_REPLAY','WG_SESSION','SYNTHETIC_TEST'))):raise ValueError('game mismatch')
         training=training_info(j) if game=='pool' else None
+        aim=aim_drill_info(j) if game=='pool' else None
         side.write_bytes(b)
         probe=subprocess.run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-show_entries','format=format_name,duration:stream=codec_type','-of','json',str(movie)],capture_output=True,check=True,timeout=30)
         meta=json.loads(probe.stdout)
@@ -97,6 +117,7 @@ def download(game,token,m,directory,getter=None):
         os.chmod(movie,0o600);os.chmod(side,0o600);movie.rename(mp4);side.rename(trace)
     result={'game':game,'id':ident,'video':str(mp4),'trace':str(trace),'sha256':m['sha256'],'trace_sha256':m['trace_sha256']}
     if training:result['training']=training
+    if aim:result['aim_drill']=aim
     return result
 
 def main():

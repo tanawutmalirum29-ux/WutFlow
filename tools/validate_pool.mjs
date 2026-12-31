@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {validateTraining} from '../learning-relay/wp-practice.mjs';
+import {validateAim,validateAimDrill,validateTraining} from '../learning-relay/wp-practice.mjs';
 // Pool records have a closed vocabulary. A confirmed crop, arbitrary metadata,
 // credentials or encoded video can never become a numeric pool batch.
 // Opted-in screen clips are separate MP4 files with unlabelled frame data.
@@ -38,7 +38,9 @@ function clock(state,green) {
   else check(green===0);
 }
 function controlLog(log,settings,role) {
-  fields(log,'count omitted events');
+  fields(log,'count omitted events','aim');
+  if ('aim' in log) check(settings.untimed===true);
+  validateAim(log);
   int(log.count,0,Number.MAX_SAFE_INTEGER);
   int(log.omitted,0,log.count);
   check(log.count-log.omitted<=256);
@@ -93,7 +95,8 @@ function controlLog(log,settings,role) {
     } else {
       check(e.kind==='ROTATE');
       fields(e,base+' before_deg goal_deg turn_deg retry memory drag_ms screen from_px to_px',
-        'gain delivered end_ms read_ms response_deg learned arc_part pivot_px');
+        'gain delivered end_ms read_ms response_deg learned arc_part pivot_px path_px drag_no accepted_ms sweep_turn_deg sweep_response_deg reset');
+      if ('reset' in e) check(role==='AIM'&&e.reset===true&&!e.learned&&!('drag_no' in e));
       if ('arc_part' in e || 'pivot_px' in e) {
         check(settings.untimed===true);
         int(e.arc_part,0,11);
@@ -115,9 +118,12 @@ function controlLog(log,settings,role) {
         num(e.response_deg,-180,180);
         if (e.learned) {
           int(e.read_ms-e.end_ms,80,1200);
-          num(Math.abs(e.turn_deg),4,56);
-          num(Math.abs(e.response_deg),.35,90);
-          num(Math.abs(e.response_deg/e.turn_deg),.00999,2.00001);
+          const held=e.arc_part>0;
+          const turn=held?e.sweep_turn_deg:e.turn_deg;
+          const response=held?e.sweep_response_deg:e.response_deg;
+          num(Math.abs(turn),4,held?56*(1+e.arc_part):56);
+          num(Math.abs(response),.35,held?180:90);
+          num(Math.abs(response/turn),.00999,2.00001);
         }
       }
     }
@@ -383,7 +389,7 @@ function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
     fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
-           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock lab_stop lab_control training');
+           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock lab_stop lab_control training aim_drill');
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
     let t=-1;
@@ -393,7 +399,11 @@ function record(o) {
       const t=validateTraining(o);
       check(createHash('sha256').update(t.checkpoint).digest('hex')===t.checkpoint_sha256);
     }
-    if ('lab_control' in o) {
+    if ('aim_drill' in o || o.capture_settings?.aim_lesson) {
+      check('frame_indices' in o);
+      validateAimDrill(o);
+      controlLog(o.lab_control,{untimed:true},'AIM');
+    } else if ('lab_control' in o) {
       check(o.video_clock==='surface_elapsed' && o.capture_settings?.lab && 'frame_indices' in o);
       controlLog(o.lab_control,o.capture_settings.lab,o.capture_settings.learning_role);
     }
@@ -548,7 +558,7 @@ function record(o) {
         if('point' in r) numbers(r.point,2);
       }
       check(typeof o.report_sampling==='string');
-      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role'].includes(k)));
+      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role','aim_lesson'].includes(k)));
       if ('learning_role' in o.capture_settings) check(o.capture_settings.lab?.untimed===true&&
         ['TRAIN','VALIDATION','TEST'].includes(o.capture_settings.learning_role));
       if ('lab' in o.capture_settings) labSettings(o.capture_settings.lab);

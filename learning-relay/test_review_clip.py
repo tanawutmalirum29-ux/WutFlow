@@ -4,6 +4,20 @@ from unittest.mock import patch
 import review_clip as r
 
 class ReviewTests(unittest.TestCase):
+    def test_rotation_only_clip_follows_nomination_and_excludes_power(self):
+        target=dict(stage='BALL',game_id='pool',session_id='same',repetitions=1,rounds=1,
+                    attempts=[{}],omitted=0,locked=1,failed=0,aligned=0,cancelled=0)
+        data=dict(aim_drill=target,session_id='same',shot_count=0,capture_settings=dict(aim_lesson='BALL'),
+                  lab_control=dict(events=[dict(kind='ROTATE')],aim=dict(drags=2)))
+        trace=dict(events=[dict(data=data)])
+        self.assertEqual(2,r.aim_drill_info(trace)['aim']['drags'])
+        self.assertIsNone(r.training_info(trace))
+        data['session_id']='incorrect'
+        with self.assertRaises(ValueError):r.aim_drill_info(trace)
+        data['session_id']='same'
+        data['lab_control']['events'][0]['kind']='SHOOT'
+        with self.assertRaises(ValueError):r.aim_drill_info(trace)
+
     def test_training_follows_recording_and_rejects_changed_checkpoint(self):
         import hashlib,uuid
         sid=str(uuid.uuid4())
@@ -14,6 +28,8 @@ class ReviewTests(unittest.TestCase):
                                          session_id=sid,training=t))])
         self.assertIsNone(r.training_info(dict(events=[])))
         self.assertEqual(r.training_info(clip)['shots'],12)
+        clip['events'][0]['data']['lab_control']=dict(aim=dict(drags=5,parts=21))
+        self.assertEqual(r.training_info(clip)['aim']['drags'],5)
         t['checkpoint']=raw.replace('original','tampered')
         with self.assertRaises(ValueError):r.training_info(clip)
         t['checkpoint']=raw

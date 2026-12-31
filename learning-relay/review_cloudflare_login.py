@@ -43,10 +43,11 @@ class Reader:
                 m=re.fullmatch(r'(\d{1,16}):([a-f0-9]{32})',cursor)
                 if not m:raise ValueError('cursor')
                 time=int(m[1]);ident=m[2]
-            rows=self.select(f"SELECT id,sha256,bytes,duration_ms,chunk_count,trace_sha256,trace_bytes,state,arrived,json_extract(trace,'$.events[0].data.training.schema') AS training_schema,json_array_length(trace,'$.events') AS records, CASE WHEN (SELECT COUNT(DISTINCT coalesce(json_extract(value,'$.data.source'),'')) FROM json_each(trace,'$.events'))>1 THEN 'mixed' ELSE json_extract(trace,'$.events[0].data.source') END AS source FROM large_videos WHERE state='queued' AND ({filt}) AND (arrived<{time} OR (arrived={time} AND id<'{ident}')) ORDER BY arrived DESC,id DESC LIMIT 101")
+            rows=self.select(f"SELECT id,sha256,bytes,duration_ms,chunk_count,trace_sha256,trace_bytes,state,arrived,json_extract(trace,'$.events[0].data.training.schema') AS training_schema,json_extract(trace,'$.events[0].data.aim_drill.stage') AS aim_stage,json_array_length(trace,'$.events') AS records, CASE WHEN (SELECT COUNT(DISTINCT coalesce(json_extract(value,'$.data.source'),'')) FROM json_each(trace,'$.events'))>1 THEN 'mixed' ELSE json_extract(trace,'$.events[0].data.source') END AS source FROM large_videos WHERE state='queued' AND ({filt}) AND (arrived<{time} OR (arrived={time} AND id<'{ident}')) ORDER BY arrived DESC,id DESC LIMIT 101")
             items=[]
             for row in rows[:100]:
                 training=row.pop('training_schema',None)
+                if game!='pool' or not row.get('aim_stage'):row.pop('aim_stage',None)
                 if game=='pool':row['has_training']=training==1
                 row['game_id']=game;row['source']=row['source'] if game=='pool' and row['source'] in ('screen','observation','simulator','mixed') else ('screen' if game in ('hayday','gardenscapes') else 'unknown');items.append(row)
             last=items[-1] if items else None
@@ -76,7 +77,7 @@ class Reader:
         if not proof.strip():raise ValueError('completed job evidence required')
         filt=game_filter(game)
         exact=f"id='{ident}' AND sha256='{sha}' AND trace_sha256='{trace_sha}'"
-        rows=self.select(f"SELECT id,state,chunk_count,json_extract(trace,'$.events[0].data.training.schema') AS training_schema FROM large_videos WHERE {exact} AND state IN ('queued','cleanup') AND ({filt})")
+        rows=self.select(f"SELECT id,state,chunk_count,coalesce(json_extract(trace,'$.events[0].data.training.schema'),json_extract(trace,'$.events[0].data.aim_drill.schema')) AS training_schema FROM large_videos WHERE {exact} AND state IN ('queued','cleanup') AND ({filt})")
         if len(rows)!=1:
             old=self.select(f"SELECT state FROM large_videos WHERE {exact} AND state='stored' AND trace IS NULL")
             if len(old)==1:return {'id':ident,'closed':True,'already_closed':True}

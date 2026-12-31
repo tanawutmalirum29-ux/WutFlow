@@ -205,6 +205,31 @@ class PoolTrainingTest(unittest.TestCase):
         del item['video_clock']
         with self.assertRaises(ValueError):check(capture)
 
+    def test_aim_only_session_stays_in_review_and_cannot_supply_shot_examples(self):
+        session = str(uuid.uuid4())
+        drill = dict(schema=1, session_id=session, game_id='pool', stage='BALL', repetitions=5, rounds=0,
+                     attempts=[], omitted=0, locked=0, aligned=0, failed=0, cancelled=0)
+        item = dict(id=str(uuid.uuid4()), source='screen', time_ms=1100, app_version='1.0.16',
+                    resolution=[1024,576], model_versions=pool.BASELINE, encode_ms=0,
+                    frames=[], usable=False, failed_cases='uncertain', session_id=session,
+                    part=0, session_ms=0, first_frame=0, diagnostics=[], decisions=[], frame_indices=[],
+                    captured_frames=0, sample_stride=1, frame_issues={}, unreadable_frames=0,
+                    shot_records=[], shot_count=0, omitted_shot_details=0, focus_reviews=[], review_count=0,
+                    report_sampling='shared surface recording', video_clock='surface_elapsed',
+                    capture_settings=dict(aim_lesson='BALL', target_pct=50, live_route=False),
+                    aim_drill=drill, lab_control=dict(count=0, events=[], omitted=0))
+        capture=trace(item)
+        capture['events'][0]['type']='pool_screen'
+        (self.folder/'aim.json').write_text(json.dumps(capture))
+        report=pool.process(self.folder,self.out,pool.BASELINE,'1.2.0')
+        self.assertEqual((1,0,0),(report['screen_segments'],report['usable'],report['measured_pulls']))
+        stored=json.loads((self.out/'observations'/(item['id']+'.json')).read_text())
+        self.assertEqual(drill,stored['aim_drill'])
+        self.assertFalse(stored['usable'])
+        drill['session_id']=str(uuid.uuid4())
+        with self.assertRaises(ValueError):
+            check(capture)
+
     def test_wp_turn_report_keeps_the_last_incomplete_drag_without_learning_from_it(self):
         settings=dict(mode='PLAY',cap=100,explore=20,limit=10,depth=2,group='OPEN',spin=False,fixed=False)
         plan=dict(t_ms=20,shot=1,kind='PLAN',elapsed_ms=12,compute_us=3200,steps=2,simulations=6,
@@ -234,6 +259,27 @@ class PoolTrainingTest(unittest.TestCase):
         capture=trace(item)
         capture['events'][0]['type']='pool_screen'
         self.assertEqual([item],check(capture)['records'])
+        pending.update(arc_part=1, pivot_px=[590, 320])
+        with self.assertRaises(ValueError):
+            check(capture)  # timed mode has no held practice arcs
+        settings['untimed'] = True
+        self.assertEqual([item], check(capture)['records'])
+        totals = dict(locks=0, one_drag=0, locked_drags=0, lock_ms=0, max_error_mdeg=0)
+        log['aim'] = dict(totals, drags=1, parts=2, learned=0, first=totals, recent=totals)
+        pending.update(drag_no=1, path_px=[pending['from_px'], [354, 300], pending['to_px']])
+        self.assertEqual([item], check(capture)['records'])
+        for row,key,value in [(log['aim'],'drags',3), (pending,'drag_no',2),
+                              (pending,'path_px',[[350,310],[1400,100],[355,278]])]:
+            old=row[key]
+            row[key]=value
+            with self.assertRaises(ValueError):
+                check(capture)
+            row[key]=old
+        del log['aim'], pending['drag_no'], pending['path_px']
+        pending['arc_part'] = 12
+        with self.assertRaises(ValueError):
+            check(capture)
+        del settings['untimed'], pending['arc_part'], pending['pivot_px']
         for source,field,value in [(timer,'clock','RIGHT'),(timer,'green',245),
               (pull,'hold_ms',205),(turn,'delivered',False),(turn,'response_deg',.01),(turn,'read_ms',2000),
               (turn,'from_px',[1400,720]),(turn,'memory',1),(turn,'retry',4),(turn,'photo','unused'),

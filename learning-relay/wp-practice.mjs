@@ -36,6 +36,52 @@ function decision(d){
   check(['SHADOW_LOSS','UNSAFE_FORECAST','UNSAFE_SHOT','LIVE_LOSS','LIVE_GAIN'].includes(d.reason));
   stats(d.shadow);stats(d.live);
 }
+function swipes(profiles){
+  check(profiles&&typeof profiles==='object'&&!Array.isArray(profiles)&&Object.keys(profiles).length<=4);
+  for(const [screen,rows] of Object.entries(profiles)){
+    check(/^\d{1,5}x\d{1,5}\/\d{1,5}x\d{1,5}\/\d{1,5}$/.test(screen)&&Array.isArray(rows)&&rows.length<=16);
+    for(const row of rows){
+      check(vector(row,6));
+      const [lane,gain,hold,band,ms,hit]=row;
+      check(count(lane)&&lane<=100000&&Math.abs(gain)>=.01&&Math.abs(gain)<=2&&count(hold)&&hold<=3&&
+        count(band)&&band<=2&&count(ms)&&ms>0&&ms<=6000&&(hit===0||hit===1));
+    }
+  }
+}
+export function validateAim(log){
+  const a=log.aim;
+  const totals='locks one_drag locked_drags lock_ms max_error_mdeg';
+  if(Object.hasOwn(log,'aim')){
+    fields(a,totals+' drags parts learned first recent');
+    check([a.drags,a.parts,a.learned].every(count)&&a.drags>0&&a.learned<=a.drags&&
+      a.drags<=a.parts&&a.parts<=12*a.drags&&a.parts<=log.count&&a.locked_drags<=a.drags);
+    for(const row of [a,a.first,a.recent]){
+      if(row!==a){
+        fields(row,totals);
+        check(row.locks===Math.min(a.locks,10)&&row.locked_drags<=a.locked_drags&&row.lock_ms<=a.lock_ms);
+      }
+      check(totals.split(' ').every(k=>count(row[k]))&&row.max_error_mdeg<=200&&row.one_drag<=row.locks&&
+        row.locked_drags>=2*row.locks-row.one_drag);
+    }
+  }
+  for(const e of log.events){
+    if('path_px' in e){
+      check(e.kind==='ROTATE'&&count(e.arc_part)&&e.arc_part<12&&vector(e.screen,2)&&vector(e.pivot_px,2));
+      check(Array.isArray(e.path_px)&&e.path_px.length>=2&&e.path_px.length<=20&&e.path_px.every(
+        p=>vector(p,2)&&p.every((v,i)=>v>=0&&v<=e.screen[i])));
+      check(e.path_px[0].every((x,i)=>x===e.from_px[i])&&e.path_px.at(-1).every((x,i)=>x===e.to_px[i]));
+    }
+    if('drag_no' in e||'accepted_ms' in e){
+      check(a&&'path_px' in e&&count(e.drag_no)&&e.drag_no>0&&e.drag_no<=a.drags);
+      check(e.arc_part===0?count(e.accepted_ms)&&e.accepted_ms>=e.t_ms:!('accepted_ms' in e));
+    }
+    if('sweep_turn_deg' in e||'sweep_response_deg' in e){
+      check(e.kind==='ROTATE'&&e.arc_part>0&&e.delivered===true&&'read_ms' in e&&
+        Number.isFinite(e.sweep_turn_deg)&&Math.abs(e.sweep_turn_deg)<=56*(e.arc_part+1)&&
+        Number.isFinite(e.sweep_response_deg)&&Math.abs(e.sweep_response_deg)<=180*(e.arc_part+1));
+    }
+  }
+}
 export function validateTraining(data){
   const t=data.training;
   check(t&&new TextEncoder().encode(JSON.stringify(t)).length<=94*1024);
@@ -47,7 +93,9 @@ export function validateTraining(data){
   check(typeof t.checkpoint==='string'&&t.checkpoint_bytes<=72*1024&&new TextEncoder().encode(t.checkpoint).length===t.checkpoint_bytes&&hash.test(t.checkpoint_sha256));
   const c=JSON.parse(t.checkpoint);
   fields(c,'schema session_id run group original elapsed_ms duration_ms drill cap winner shadow live paired shots lessons generation rejected rows fresh shadow_next criteria curriculum',
-    'candidate previous first decision comparison');
+    'candidate previous first decision comparison swipes_v1');
+  if('swipes_v1' in c)swipes(c.swipes_v1);
+  if('lab_control' in data)validateAim(data.lab_control);
   check(c.schema===1&&uuid.test(c.run)&&uuid.test(c.group)&&c.session_id===t.session_id&&c.winner.id===t.winner&&c.generation===t.generation);
   check([c.elapsed_ms,c.duration_ms,c.cap,c.shots,c.lessons,c.rejected,c.fresh].every(count)&&c.cap<=100&&c.shots>=t.shots);
   check(['GAME','AUTO','DIRECT','CUT','BANK','SPIN'].includes(c.drill)&&typeof c.paired==='boolean'&&typeof c.shadow_next==='boolean');
@@ -125,4 +173,51 @@ export function validateTraining(data){
     for(const key of ['unsafe','candidate_scratch','success','foul','scratch'])if(x[key]!=null)check(typeof x[key]==='boolean');
   }
   return t;
+}
+
+// Rotation-only clips use the WP channel but cannot contain shot training,
+// an editor command or an executable input. Positions are observed table fractions.
+export function validateAimDrill(data){
+  const r=data.aim_drill, s=data.capture_settings, log=data.lab_control;
+  fields(r,'schema session_id game_id stage repetitions rounds locked aligned failed cancelled attempts omitted','swipes_v1');
+  fields(s,'aim_lesson target_pct live_route');
+  check(data.source==='screen'&&data.video_clock==='surface_elapsed'&&r.game_id==='pool'&&r.schema===1&&
+    uuid.test(r.session_id)&&r.session_id===data.session_id&&r.stage===s.aim_lesson&&['BALL','POCKET'].includes(r.stage)&&
+    [1,5,10].includes(r.repetitions)&&s.live_route===false&&count(s.target_pct)&&s.target_pct>=1&&s.target_pct<=100&&
+    !('training' in data)&&data.shot_count===0&&Array.isArray(data.shot_records)&&!data.shot_records.length);
+  check([r.rounds,r.locked,r.aligned,r.failed,r.cancelled,r.omitted].every(count)&&
+    r.rounds===r.locked+r.aligned+r.failed+r.cancelled&&Array.isArray(r.attempts)&&r.attempts.length<=32&&
+    r.rounds===r.omitted+r.attempts.length);
+  if('swipes_v1' in r)swipes(r.swipes_v1);
+  const point=p=>vector(p,2)&&p.every(x=>x>=-.12&&x<=1.12);
+  const angle=x=>Number.isFinite(x)&&x>=0&&x<=360;
+  const totals={LOCKED:0,ALIGNED:0,FAILED:0,CANCELLED:0};
+  r.attempts.forEach((a,i)=>{
+    fields(a,'round repeat t_ms cue target before_deg status elapsed_ms drags parts','pocket goal_deg actual_deg error_deg');
+    check(a.round===r.omitted+i+1&&count(a.repeat)&&a.repeat>0&&a.repeat<=r.repetitions&&point(a.cue)&&point(a.target)&&
+      (r.stage==='POCKET'?point(a.pocket):!('pocket' in a))&&angle(a.before_deg)&&(!('goal_deg' in a)||angle(a.goal_deg))&&
+      [a.t_ms,a.elapsed_ms,a.drags,a.parts].every(count)&&a.parts>=a.drags&&a.parts<=12*a.drags&&Object.hasOwn(totals,a.status));
+    totals[a.status]++;
+    if(a.status==='LOCKED'||a.status==='ALIGNED'){
+      check((a.status==='LOCKED')===(a.drags>0)&&angle(a.goal_deg)&&angle(a.actual_deg)&&
+        Number.isFinite(a.error_deg)&&a.error_deg>=0&&a.error_deg<=.2&&
+        Math.abs(Math.abs((a.actual_deg-a.goal_deg+540)%360-180)-a.error_deg)<.00002);
+    }else check(!('actual_deg' in a)&&!('error_deg' in a));
+  });
+  for(const [status,n] of Object.entries(totals))check(n<=r[status.toLowerCase()]);
+  fields(log,'count events omitted','aim');
+  check(count(log.count)&&count(log.omitted)&&Array.isArray(log.events)&&log.events.length<=256&&
+    log.count===log.omitted+log.events.length&&(log.aim?.locks??0)===r.locked);
+  validateAim(log);
+  for(const e of log.events){
+    fields(e,'t_ms shot kind before_deg goal_deg turn_deg retry memory drag_ms screen from_px to_px path_px arc_part pivot_px',
+      'gain delivered end_ms read_ms response_deg learned drag_no accepted_ms sweep_turn_deg sweep_response_deg reset');
+    check(e.kind==='ROTATE'&&count(e.t_ms)&&count(e.shot)&&e.shot>=1&&e.shot<=r.rounds+1&&
+      angle(e.before_deg)&&angle(e.goal_deg)&&Number.isFinite(e.turn_deg)&&Math.abs(e.turn_deg)<=56&&
+      count(e.retry)&&e.retry<=3&&count(e.drag_ms)&&typeof e.memory==='boolean'&&
+      vector(e.from_px,2)&&vector(e.to_px,2)&&(!('reset' in e)||e.reset===true&&!e.learned&&!('drag_no' in e)));
+    for(const key of ['delivered','learned'])if(key in e)check(typeof e[key]==='boolean');
+    for(const key of ['end_ms','read_ms','gain','response_deg'])if(key in e)check(Number.isFinite(e[key]));
+  }
+  return r;
 }

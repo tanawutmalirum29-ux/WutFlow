@@ -1,5 +1,6 @@
 """Replay private WP screen clips offline, with no model updates or uploads."""
 import argparse
+from bisect import bisect_left
 from collections import Counter
 import hashlib
 import json
@@ -53,6 +54,53 @@ def match_pts(record, pts):
     if len(pts) != count or len(indices) != len(times) or any(
             n < 0 or n >= len(pts) or abs(pts[n]-t) > 1 for n,t in zip(indices,times)):
         raise ValueError('MP4 timestamps do not match JSON')
+
+
+def aim_summary(record):
+    """Use the complete counters. The retained event tail can start midway through a hold."""
+    log = record.get('lab_control') or {}
+    if not log.get('aim'):
+        return None
+
+    def metrics(values):
+        n = values['locks']
+        return dict(values, mean_drags=values['locked_drags']/n if n else None,
+                    mean_lock_ms=values['lock_ms']/n if n else None,
+                    one_drag_rate=values['one_drag']/n if n else None)
+
+    totals = log['aim']
+    result = metrics(totals)
+    for k in ('first', 'recent'):
+        result[k] = metrics(totals[k])
+    result['unlocked_drags'] = totals['drags']-totals['locked_drags']
+    result['omitted_events'] = log['omitted']
+    result['segments'] = [x for x in log['events'] if x['kind']=='ROTATE']
+    return result
+
+
+def training_summary(record):
+    """Link verified TRAIN examples to nearby video frames for human review only."""
+    train = record.get('training')
+    if train is None:
+        return None
+    if (train['session_id'] != record['session_id'] or train['game_id'] != 'pool'
+            or train['role'] != 'TRAIN' or record['video_clock'] != 'surface_elapsed'):
+        raise ValueError('training session mismatch')
+    pts = record['_video_pts']
+    summary = {k: train[k] for k in ('game_id', 'session_id', 'shots', 'usable', 'winner', 'generation',
+                                      'checkpoint_sha256', 'history', 'controllers', 'omitted_history', 'omitted_examples')}
+    summary['examples'] = []
+    for example in train['examples']:
+        # A nearby frame is a navigation aid. Do not attribute the logged
+        # command to a frame across a recording gap or invent a frame number.
+        t = example['t_ms']
+        i = bisect_left(pts, t)
+        candidates = pts[max(i-1, 0):i+1]
+        nearest = min(candidates, key=lambda p: abs(p-t)) if candidates else None
+        if nearest is not None and abs(nearest-t) > 500:
+            nearest = None
+        summary['examples'].append(dict(example, nearest_video_ms=nearest))
+    return summary
 
 
 def replay(paths, records, classpath, continuous=False):
@@ -290,6 +338,13 @@ def main():
     args.output.mkdir(mode=0o700, exist_ok=False)
     for i, result in enumerate(replay(paths, records, args.classpath, args.session)):
         p, rec = paths[i], records[i]
+        aim = aim_summary(rec)
+        if aim is not None:
+            result['aim'] = aim
+        if 'aim_drill' in rec:
+            result['aim_drill'] = rec['aim_drill']
+        if 'training' in rec:
+            result['training'] = training_summary(rec)
         rows = result['rows']
         result['counts'] = Counter(row[2] for row in rows)
         result['mean_ms'] = statistics.mean(row[3] for row in rows)/1e6

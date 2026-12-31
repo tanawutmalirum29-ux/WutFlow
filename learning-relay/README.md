@@ -22,6 +22,10 @@ WP and WF use the existing V2 queue. New clips stay in private R2 and their exac
 
 WG (Gardenscapes) uses the shared video V2 inbox with game_id `gardenscapes`, mode `WG_SESSION`. For isolated review use the game-specific `WG_REVIEW_TOKEN` when the updated Worker is deployed, or the authorized Wrangler flow in `review_cloudflare_login.py --game gardenscapes`.
 
+## WP rotation practice in video V2 (1.0.16)
+
+The same review scope returns `aim_stage` for BALL or POCKET practice. Check `data.aim_drill.session_id` against the screen event. The `lab_control` log accepts only rotations in these clips. A held swipe has one `drag_no` and multiple `arc_part` values. Setup turns have `reset=true`. The `aim` totals cover the full recording even if the detailed tail is truncated. Practice targets, timing and controller calibration travel in the same verified trace. The POCKET check is a simulation at the observed final angle. It never records a pot as an actual outcome.
+
 ## WP TRAIN in video V2 (1.0.16)
 
 Only a user-confirmed WP recording can attach `events[0].data.training`. The screen event and report share `session_id`, `game_id=pool` and TRAIN scope. The app sends the complete checkpoint as a UTF-8 JSON string, with byte length and SHA-256, inside the existing 220 KiB trace limit. It bounds samples and counts omissions. Video retries reuse the original session credentials locally. The app never includes those credentials in the report.

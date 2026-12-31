@@ -249,6 +249,7 @@ test('WP TRAIN checkpoint travels with its screen clip, survives retry and obeys
  const checkpoint=JSON.stringify({schema:1,session_id:session,run:crypto.randomUUID(),group:crypto.randomUUID(),
    original,elapsed_ms:4000,duration_ms:60000,drill:'BANK',cap:60,winner:{id:'original',model:original},
    shadow:{},live:{},paired:false,shots:0,lessons:0,generation:0,rejected:0,rows:[],fresh:0,shadow_next:true,
+   swipes_v1:{'1280x720/1024x576/24':[[31000,.5,0,1,680,1]]},
    criteria:{schema:1,min_fit:12,min_pairs:16,gain_h:.006,clip_h:.05,success_h:.04,bet:.8/.056,alpha:.05,
      coverage:.8,max_regression_h:.01,max_success_drop:.25,tolerance_h:.01,allow_fouls:0,allow_scratches:0},curriculum:{seen:0}});
  const training={schema:1,game_id:'pool',session_id:session,role:'TRAIN',shots:0,usable:0,generation:0,winner:'original',
@@ -264,10 +265,15 @@ test('WP TRAIN checkpoint travels with its screen clip, survives retry and obeys
  };
  for(const mutate of [x=>x.session_id=crypto.randomUUID(),x=>x.training.token='forbidden',
      x=>x.training.checkpoint_sha256='a'.repeat(64),x=>x.training.checkpoint_bytes++,x=>x.training.role='TEST',
-     x=>x.training.omitted_examples++,x=>delete x.training,x=>x.training.shots++]){
+     x=>x.lab_control={events:[],aim:{drags:3,parts:1}},x=>x.training.omitted_examples++,x=>delete x.training,x=>x.training.shots++]){
    const bad=structuredClone(report);mutate(bad.events[0].data);
    assert.equal((await send(bad)).status,400);
  }
+ const invalid=structuredClone(report),t=invalid.events[0].data.training;
+ t.checkpoint=JSON.stringify({...JSON.parse(t.checkpoint),swipes_v1:{secret:[[31000,.5,0,1,680,1]]}});
+ t.checkpoint_bytes=Buffer.byteLength(t.checkpoint);
+ t.checkpoint_sha256=await sha256(Buffer.from(t.checkpoint));
+ assert.equal((await send(invalid)).status,400);
  assert.equal((await send(report)).status,201);
  const read=(game,token)=>worker.fetch(req('/review/v2/video/'+game+'/'+id+'/trace','GET',{Authorization:'Bearer '+token}),v);
  assert.equal((await read('pool',wp)).status,404);
@@ -297,4 +303,36 @@ test('WP TRAIN checkpoint travels with its screen clip, survives retry and obeys
  assert.equal((await worker.fetch(req('/admin/v2/video/'+id+'/ack','POST',
    {...auth,'X-WutFlow-SHA256':digest,'X-Trace-SHA256':hash}),v)).status,200);
  assert.equal(bucket.objects.size,0);
+});
+
+test('aim-only WP practice accepts rotation data on the same video and refuses shot controls',async()=>{
+ const bucket=fakeBucket(),wp='p'.repeat(48),v={...env(),VIDEO_BUCKET:bucket,WP_REVIEW_TOKEN:wp};
+ const id='d'.repeat(32),body=mp4(128),digest=await sha256(body),session=crypto.randomUUID();
+ const fixture={schema:1,recording_offset_ms:0,settings:{game_id:'pool',mode:'POOL_REPLAY'},dropped_events:0,
+   events:[{t_ms:0,type:'pool_screen',plot:null,data:{source:'screen',session_id:session,video_clock:'surface_elapsed',
+     capture_settings:{aim_lesson:'POCKET',target_pct:75,live_route:false},shot_count:0,shot_records:[],
+     lab_control:{count:0,events:[],omitted:0},aim_drill:{schema:1,session_id:session,stage:'POCKET',game_id:'pool',
+       repetitions:5,rounds:0,locked:0,failed:0,cancelled:0,aligned:0,attempts:[],omitted:0}}}]};
+ const report=process.env.WP_AIM_TRACE?JSON.parse(readFileSync(process.env.WP_AIM_TRACE,'utf8')):fixture;
+ const send=async data=>{
+   const trace=JSON.stringify(data);
+   return beginLarge(v,id,body.length,digest,{trace,trace_sha256:await sha256(Buffer.from(trace))});
+ };
+ for(const mutate of [d=>d.session_id=crypto.randomUUID(),d=>d.shot_count++,d=>d.aim_drill.token='invalid',
+     d=>d.capture_settings.aim_lesson='BALL',d=>d.aim_drill.rounds++,d=>delete d.aim_drill,
+     d=>{d.lab_control.count++;d.lab_control.events.push({kind:'SHOOT'});}]){
+   const bad=structuredClone(report);mutate(bad.events[0].data);
+   assert.equal((await send(bad)).status,400);
+ }
+ assert.equal((await send(report)).status,201);
+ assert.equal((await putLarge(v,id,0,body)).status,201);
+ assert.equal((await worker.fetch(req('/v2/video/'+id+'/finish','POST',videoAuth),v)).status,200);
+ assert.deepEqual([...bucket.objects.keys()].sort(),['staged/'+id+'/0','staged/'+id+'/trace.json']);
+ const read=path=>worker.fetch(req('/review/v2/video/pool/'+path,'GET',{Authorization:'Bearer '+wp}),v);
+ const meta=(await (await read('list')).json()).items.find(r=>r.id===id);
+ assert.equal(meta.aim_stage,'POCKET');
+ assert.equal(meta.has_training,false);
+ const trace=await (await read(id+'/trace')).json();
+ assert.deepEqual(trace.events[0].data.aim_drill,report.events[0].data.aim_drill);
+ assert.deepEqual(trace.events[0].data.lab_control,report.events[0].data.lab_control);
 });
