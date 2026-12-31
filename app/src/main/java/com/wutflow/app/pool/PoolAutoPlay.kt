@@ -32,8 +32,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     private var aim=PoolAutoAim()
     private var calibration:PoolSwipeMemory?=null
     private var turn=PoolTurnGuard()
-    @Volatile private var editorVisible=false
-    private val canAct get()=if (settings.untimed) editorVisible else turn.signal==PoolTurnGuard.Signal.LEFT
+    @Volatile private var practiceReady=false
+    private val canAct get()=if (settings.untimed) practiceReady else turn.signal==PoolTurnGuard.Signal.LEFT
     private val shotLabel get()=if (settings.untimed) "ฝึก • ช็อต ${count+1}" else "${count+1}/${settings.limit}"
     private var computeNs=0L
     private var rotating=false
@@ -191,7 +191,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         val queued=pending.getAndSet(null)
         rack.reset()
         previousSpin=null
-        editorVisible=false
+        practiceReady=false
         if (queued!=null || stage!=Stage.TRACK && stage!=Stage.RACK && !selectingSpin) {
             if (queued is LabAction.Shoot) interrupt()
             if (queued is LabAction.Spin && queued.selection==null) spinCommanded=false
@@ -282,7 +282,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         count++
         openingAllowed=false
         turn=PoolTurnGuard()
-        editorVisible=false
+        practiceReady=false
         rotationEnd=null
         if (!settings.untimed && count>=settings.limit) stop("ครบ $count ช็อต",LabStop.LIMIT)
         stage=Stage.WAIT
@@ -335,7 +335,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             spinCommanded=false
             offCentre=false
         }
-        status=if (settings.untimed) "รอโต๊ะฝึก • ให้เห็นแถบจัดลูกด้านบน"
+        status=if (settings.untimed) "รอโต๊ะฝึก • เปิดโต๊ะเต็มจอ"
             else if (turn.signal==PoolTurnGuard.Signal.RIGHT) "รอเทิร์นเรา • อีกฝ่ายกำลังเล่น"
             else "รอกรอบเขียวเคลื่อนที่ • โปรไฟล์ซ้าย"
         return null
@@ -433,7 +433,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             }
             if (at-first>10000) return abort("ยังไม่เห็นลูกครบ 15 ลูก • ตรวจโต๊ะฝึก")
             if (busy || at<after || d==null || !d.positionsOnly || !d.packed || moving ||
-                !stableFrame || !idle || !PoolPracticeToolbar.visible(image,d.table) ||
+                !stableFrame || !idle ||
                 PoolOpening.read(d,practice=true)==null) return null
             rack.reset()
             openingAllowed=true
@@ -445,12 +445,10 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         val queuedShot=stage==Stage.TRACK && pending.get() is LabAction.Shoot
         if (queuedShot || stage!=Stage.TRACK && (settings.untimed || d!=null || selectingSpin || stage==Stage.WAIT_TURN)) {
             if (settings.untimed) {
-                // Require the actual editor on every table frame. A spin
-                // selector opened by this run can cover it briefly. Only
-                // the existing two-frame selector check may act there.
-                if (!selectingSpin || d!=null) editorVisible=d!=null && d.positionsOnly &&
-                    PoolPracticeToolbar.visible(image,d.table)
-                if (!editorVisible) {
+                // The user selected practice for this run. Only re-racking
+                // needs a button. The spin selector can obscure the cloth.
+                if (!selectingSpin || d!=null) practiceReady=d?.positionsOnly==true
+                if (!practiceReady) {
                     if (queuedShot) return abort("ยกเลิกแทง • ไม่เห็นโต๊ะฝึก",LabStop.CONTROL)
                     return waitForTurn()
                 }
