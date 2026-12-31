@@ -802,4 +802,31 @@ class PoolAutoPlayTest {
         assertEquals(2,memory.trials)
         assertFalse(lab.running)
     }
+
+    @Test fun noSafeFirstContactWatchesForNewEvidenceWithoutGesturesOrTerminalStop() {
+        val d=frame.copy(positionsOnly=true)
+        val blocked=d.copy(ui=d.ui.copy(prohibited=d.ui.contact))
+        repeat(35) { assertNull(step(blocked)) }
+        assertTrue(lab.running)
+        assertEquals("WAIT_ROUTE",lab.stageName)
+        assertEquals("NO_SAFE_ROUTE",JSONObject().also(lab::report).getString("lab_wait"))
+        repeat(160) { assertNull(step(d)) }
+        assertEquals("WAIT_ROUTE",lab.stageName)
+        val alternate=d.copy(balls=d.balls+Reading(null,V(.39,.34),.03,.35))
+        assertNull(step(alternate))
+        assertEquals("WAIT",lab.stageName)
+        assertTrue((1..60).firstNotNullOfOrNull { step(alternate) } is LabAction.Rotate)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun quietFineCorrectionDoesNotJumpSixDegreesOnFirstRetry() {
+        val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=269.1,cueAngle=269.1))
+        val aim=PoolAutoAim()
+        repeat(2) {
+            assertEquals(AimStep.Wait,aim.read(d,270.0,1))
+            assertTrue(aim.read(d,270.0,1) is AimStep.Turn)
+        }
+        assertEquals(1,aim.retries)
+        assertEquals(2.0,requireNotNull(aim.command),.001)
+    }
 }

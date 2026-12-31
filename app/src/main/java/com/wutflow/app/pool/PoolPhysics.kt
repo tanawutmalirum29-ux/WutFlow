@@ -132,8 +132,11 @@ internal object PoolPhysics {
         val slide=release*release*(12.0/49)/SLIDE_DRAG
         val offset=(travel-slide)/(4*radius)
         val early=ramp(1-offset)*ramp((normal-SLOW_CUE_LIMIT)/.5)
+        // The bank-to-ball run also resolves the initial, steeper
+        // rebound around 0.52 heights/s normal speed. Blend earlier
+        // without changing the final rolling ratio or grazing banks.
         val oblique=if (rolling && calibrated)
-            ramp((normal-SLOW_CUE_LIMIT)/.18)*ramp(abs(along)/SLOW_CUE_LIMIT)*
+            ramp((normal-SLOW_CUE_LIMIT)/.095)*ramp(abs(along)/SLOW_CUE_LIMIT)*
                 ramp((release-1.1)/.3)*ramp((1.8-release)/.3) else 0.0
         val grazing=ramp((abs(along)-SLOW_CUE_LIMIT)/.5)*(1-oblique)
         val rebound=n*(normal*(RAIL_NORMAL+early*(EARLY_NORMAL-RAIL_NORMAL)))+
@@ -307,7 +310,11 @@ internal object PoolPhysics {
         // speed curve. Keep simulator, spin and explicit drag unchanged.
         val speed=if (screenRoll && measured!=null && shot.spin==V.ZERO) {
             val missed=min(.060*CENTRE_SLIDE_DRAG,max(0.0,1.42-measured)*.8)
-            measured+missed*ramp((measured-1.1)/.2)
+            // On a softer pull the first measured interval can already
+            // be rolling. Undo at most the sphere's 5/7 slide loss before
+            // integrating it. Blend back into the 1.10 anchor monotonically.
+            val rolling=min(measured*2/5,max(.0,1.10-measured)*.8)
+            measured+rolling*ramp((measured-.50)/.22)+missed*ramp((measured-1.1)/.2)
         } else measured ?: (shot.power * model.speed)
         val axis=V.direction(shot.angle)
         // The early bank fit already includes launch slip. Fade in the
@@ -701,6 +708,23 @@ internal object PoolPhysics {
                     // Short, nearly full hits during a fast launch showed
                     // much less follow than an intact rolling sphere. Fade
                     // out through thinner cuts and the end of the slide.
+                    // Mid-speed centre strikes. Around the slide-to-roll
+                    // transition a thick cut carries less follow along the
+                    // collision normal. Keep the tangential rotation and
+                    // both linear momenta intact. A nearly square strike
+                    // retains a smaller loss briefly into the rolling run.
+                    if (cueAfterCut && fit>0 && events.isEmpty()) {
+                        val incidence=closing/cue.v.length()
+                        val straight=ramp((incidence-.94)/.05)
+                        val slideEnd=2*speedAtRelease/(7*launchDrag)
+                        val elapsed=tick*dt
+                        val phase=elapsed/slideEnd
+                        val cut=.5*ramp((incidence-.45)/.30)*
+                            ramp((phase-.42)/.32)*ramp((1-phase)/.16)
+                        val square=.055*ramp(phase)*ramp((slideEnd+.26-elapsed)/.20)
+                        val loss=fit*(cut+(square-cut)*straight)
+                        cue.rolling-=n*((cue.rolling dot n)*loss)
+                    }
                     var restitution=model.restitution
                     if (cueAfterCut && (fast>0 || full>0) && events.isEmpty() && !rollingHit) {
                         val incoming=cue.v.length()

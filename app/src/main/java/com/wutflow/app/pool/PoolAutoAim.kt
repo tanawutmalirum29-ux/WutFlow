@@ -17,6 +17,10 @@ internal class PoolAutoAim {
         const val TOLERANCE=.2
         fun error(target:Double,actual:Double)=Math.IEEEremainder(target-actual,360.0)
         fun resolved(range:Double,height:Int)=height>=260 && range*height*tan(Math.toRadians(TOLERANCE))>=.5
+        // A half-pixel error is larger on short cuts. Require an
+        // independently observed contact and test the wider angle in play.
+        fun shortRange(range:Double,height:Int)=height>=260 && range*height>=60
+        fun uncertainty(range:Double,height:Int)=max(TOLERANCE,Math.toDegrees(atan2(.5,range*height)))
     }
     private var gain:Double?=null
     private var pending:Pair<Double,Double>?=null
@@ -40,7 +44,7 @@ internal class PoolAutoAim {
 
     fun read(d:Detection,route:LabRoute)=read(d,route.angle,d.balls.indexOfFirst { it.number==route.ball },route.kick)
 
-    fun read(d:Detection,angle:Double,target:Int,kick:Int?=null):AimStep {
+    fun read(d:Detection,angle:Double,target:Int,kick:Int?=null,shortCut:Boolean=false):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
         val change=prior?.let { abs(error(actual,it)) }
@@ -69,9 +73,13 @@ internal class PoolAutoAim {
                 if (ring!=null && (rim-ring).length()>cue.radius*.7) return AimStep.Abort
             } else {
                 val ghost=d.ui.contact ?: run { quiet=0;return AimStep.Wait }
-                if (!resolved((ghost-cue.center).length(),d.table.h) ||
-                    abs(error((ghost-cue.center).degrees(),actual))>.25 ||
-                    focus.target!=target) return AimStep.Abort
+                val ray=ghost-cue.center
+                val guide=d.ui.guide
+                val supported=shortCut && d.positionsOnly && shortRange(ray.length(),d.table.h) &&
+                    guide?.target==target && (guide.centre-ghost).length()*d.table.h<=1.0 &&
+                    (guide.objectExit!=null || d.ui.cueAngle!=null)
+                if (!resolved(ray.length(),d.table.h) && !supported ||
+                    abs(error(ray.degrees(),actual))>.25 || focus.target!=target) return AimStep.Abort
             }
             return if (++quiet>=3) AimStep.Locked else AimStep.Wait
         }
@@ -113,6 +121,7 @@ internal class PoolAutoAim {
         // Escalate only after a settled, unchanged reading.
         val retry=if (d.positionsOnly) stalled else 0
         val turn=when {
+            retry>0 && abs(diff)<2.0 -> max(abs(request),min(6.0,2.0*retry)).withSign(request)
             retry>0 -> max(abs(request),min(24.0,6.0*retry)).withSign(request)
             stalled==1 && abs(request)<6 -> 6.0.withSign(request)
             else -> request
