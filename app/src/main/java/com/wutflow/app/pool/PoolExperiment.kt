@@ -56,8 +56,50 @@ internal class PoolExperiment(val state:JSONObject=JSONObject()) {
         LabMode.LAB -> true
         LabMode.HYBRID -> state.optInt("credit")+s.explore>=100
     }
-    fun key(r:LabRoute,pct:Int,spin:V)=
-        "${if(r.bank) "bank" else if(r.cut>.55) "cut" else "direct"}-${pct/10}-${if(spin.length()>.1) "spin" else "centre"}"
+    fun key(r:LabRoute,pct:Int,spin:V):String {
+        val tip=if (spin.length()<=.10) "centre" else buildString {
+            if (abs(spin.x)>.08) append(if (spin.x>0) "right" else "left")
+            if (abs(spin.y)>.08) append(if (spin.y>0) "follow" else "draw")
+            if (spin.length()>.4) append("-deep")
+        }
+        return "${r.kind}-${pct/10}-$tip"
+    }
+
+    // Positional play cannot establish numbered pots. Only compare a
+    // continuously tracked white with the pre-dispatch stop prediction.
+    // Keep this separate from the power curve and labelled experiments.
+    fun observeCue(c:LabChoice,expected:V,record:JSONObject):Boolean {
+        val action=record.optJSONObject("power_action") ?: return false
+        val obs=record.optJSONObject("observations") ?: return false
+        val stroke=record.optJSONObject("stroke") ?: return false
+        val spin=obs.optJSONArray("spin") ?: return false
+        if (record.optString("source")!="observation" || !stroke.optBoolean("cue_continuous") ||
+            stroke.optInt("samples")<3 || action.optString("status")!="MEASURED" ||
+            action.optInt("target_pct")!=c.percent || abs(action.optDouble("measured_pct")-c.percent) !in .0..2.0 ||
+            abs(PoolAutoAim.error(c.route.angle,obs.optDouble("aim_deg"))) !in .0..PoolAutoAim.TOLERANCE ||
+            (V(spin.optDouble(0),spin.optDouble(1))-c.spin).length() !in .0.. .10) return false
+        val balls=record.optJSONObject("actual_results")?.optJSONArray("balls") ?: return false
+        val i=(0 until balls.length()).singleOrNull { balls.optJSONArray(it)?.optInt(0,-1)==0 } ?: return false
+        val cue=balls.getJSONArray(i)
+        val point=V(2*cue.optDouble(1),cue.optDouble(2))
+        if (cue.optDouble(4) !in .74..1.0 || point.x !in .0..2.0 || point.y !in .0..1.0) return false
+        val error=(expected-point).length()
+        val buckets=section("cue_routes")
+        val row=buckets.optJSONObject(c.key) ?: JSONObject().also { buckets.put(c.key,it) }
+        val n=row.optInt("n")+1
+        row.put("n",n).put("mean",row.optDouble("mean",0.0)+(error-row.optDouble("mean",0.0))/n)
+        record.put("cue_route",JSONObject().put("class",c.key).put("error_h",error.rounded()))
+        return true
+    }
+
+    // Bounded tie-breaker only. No single outcome can override a safety
+    // check or teach a missing object position.
+    fun cuePenalty(key:String):Double {
+        val row=state.optJSONObject("cue_routes")?.optJSONObject(key) ?: return 0.0
+        val n=row.optInt("n")
+        if (n<3) return 0.0
+        return 4.0*(row.optDouble("mean",.1)/.2-.5).coerceIn(-.5,1.0)*n/(n+4.0)
+    }
     fun uncertainty(key:String):Double {
         val row=section("buckets").optJSONObject(key) ?: return 1.0
         val n=row.getInt("n")

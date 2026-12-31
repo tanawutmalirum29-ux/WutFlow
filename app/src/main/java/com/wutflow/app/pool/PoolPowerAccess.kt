@@ -75,7 +75,7 @@ class PoolPowerAccess : AccessibilityService() {
                 return false
             }
             is LabAction.Rotate -> action.path
-            is LabAction.Spin -> LabDrag(action.point,action.point)
+            is LabAction.Spin -> action.path
         }
         val a=s.project(drag.from)
         val b=s.project(drag.to)
@@ -89,6 +89,7 @@ class PoolPowerAccess : AccessibilityService() {
         // need less travel time, but still wait for fresh optical feedback.
         val duration=when {
             a==b -> 65L
+            action is LabAction.Spin -> 180L
             drag.retry>0 -> 160L+40L*drag.retry
             else -> (90+190*(a-b).length()/s.sh).toLong().coerceAtMost(160L)
         }
