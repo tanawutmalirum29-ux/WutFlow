@@ -573,7 +573,7 @@ internal class PoolPanel(
     private val resumeAfterTap:()->Unit,
     private val requestCapture: ()->Unit
 ) {
-    private enum class Page { HOME, AIM_DRILL, LEARNING, LAB_OPTIONS, LAB_STATS, MORE, PRACTICE, POWER, RESULTS, DETECTION, PHYSICS, PATHS, STATS, HISTORY, MODEL }
+    private enum class Page { HOME, AIM_DRILL, LEARNING, LAB_OPTIONS, LAB_STATS, MORE, PRACTICE, POWER, DETECTION, PHYSICS, PATHS, STATS, HISTORY, MODEL }
     private val main=Handler(Looper.getMainLooper())
     private val prefs=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
     private val auto=PoolAutoPanel(context,ui,prefs)
@@ -791,7 +791,7 @@ internal class PoolPanel(
     val resetScroll get()=page==Page.HOME
     val homeHeightDp:Int? get() {
         if (page!=Page.HOME || training || observer==null) return null
-        return if (PoolPowerAccess.connected) 214 else 267
+        return (if (PoolPowerAccess.connected) 214 else 267)+(if (observer?.share==true) 40 else 0)
     }
 
     init { PoolUploadJob.suspendLegacy(context);refresh() }
@@ -1059,6 +1059,37 @@ internal class PoolPanel(
                     LinearLayout.LayoutParams(0,-2,1f))
             })
         }
+        fun grid(vararg items: Pair<String,()->Unit>) {
+            for (cells in items.toList().chunked(2)) add(LinearLayout(context).apply {
+                val gap=(5*context.resources.displayMetrics.density).toInt()
+                cells.forEachIndexed { i,(name,click) ->
+                    addView(ui.button(name,OverlayPanelViews.SURFACE,click).apply { isEnabled=!updateBusy },
+                        LinearLayout.LayoutParams(0,-2,1f).apply { if (i==0) marginEnd=gap })
+                }
+            })
+        }
+        fun toggle(name: String,key: String,default: Boolean) =
+            add(android.widget.CheckBox(context).apply {
+                text=name
+                textSize=14f
+                setTextColor(Color.WHITE)
+                minHeight=(44*context.resources.displayMetrics.density).toInt()
+                isChecked=prefs.getBoolean(key,default)
+                setOnCheckedChangeListener { _,value -> prefs.edit { putBoolean(key,value) } }
+            })
+        fun applyPower(pct: Int) {
+            targetPct=pct
+            prefs.edit { putInt("target-pct",pct) }
+            val owner=observer
+            if (owner==null) show(Page.HOME)
+            else {
+                // Already paused. Preserve consent, upload queue and session ID.
+                GameSession.poolWorker.execute { owner.practice.select(pct) }
+                page=Page.HOME
+                compact="เป้า $pct% • วัด –"
+                resume()
+            }
+        }
         if (page!=Page.HOME) action("‹ เมนู WP",active=page!=Page.LEARNING || !learning.busy) { show(Page.HOME) }
         if (page !in listOf(Page.POWER,Page.LAB_OPTIONS,Page.LAB_STATS) &&
             status.isNotBlank() && (page!=Page.HOME || observer==null)) {
@@ -1067,18 +1098,18 @@ internal class PoolPanel(
         when (page) {
             Page.LEARNING -> if (!finishingClip) add(learning.body())
             Page.AIM_DRILL -> if (!finishingClip && observer==null) {
-                note("วางลูกเองในสนามฝึกฟรี แล้วเลือกขั้น แตะปุ่มเป้าบนแถบ WP เพื่อเลือกลูก บอทหันคิวอย่างเดียว กด ■ เพื่อจบ")
+                note("วางลูก → เลือกขั้น → แตะปุ่มเป้า • ■ จบ")
                 add(ui.recordingCheckbox(prefs) {})
                 val n=aimPrefs.getInt("repeat",1)
                 action("ฝึก $n รอบต่อเป้า • แตะเพื่อเปลี่ยน") {
                     aimPrefs.edit { putInt("repeat",when (n) { 1 -> 5; 5 -> 10; else -> 1 }) }
                     redraw()
                 }
-                if (n>1) note("แต่ละรอบถัดไป WP จะหมุนคิวออกแล้วเล็งกลับเป้าเดิมอัตโนมัติ แตะปุ่มเป้าเพื่อยกเลิก")
                 if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ควบคุม WP") { access() }
                 action("1   เลือกลูก • หันเข้ากลางลูก",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
                 action("2   เลือกลูกและหลุม • ฝึกแนวลง",PoolPowerAccess.connected) { beginAim(AimLesson.POCKET) }
-                note("ขั้น 2 ตรวจแนวด้วยแรงจำลอง $targetPct% ไม่มีการแทงจริง ถ้าเลือกอัด กดส่งคลิปพร้อมข้อมูลการหันได้เมื่อจบ")
+                note("สนามฝึกฟรี • หันคิวอย่างเดียว ไม่แทงจริง • ขั้น 2 จำลองแรง $targetPct%")
+                if (n>1) note("หมุนคิวกลับหาเป้าเดิม • แตะปุ่มเป้าเพื่อยกเลิก")
                 aimMemory().optJSONObject("last")?.let { last ->
                     val delta=if (last.has("error_deg")) "คลาด ${last.getDouble("error_deg")}°" else "ยังไม่ยืนยันมุม"
                     note("ล่าสุด $delta • ${last.optInt("drags")} ลาก • ${last.optLong("elapsed_ms")} ms")
@@ -1090,34 +1121,38 @@ internal class PoolPanel(
                     training -> action("หยุดฝึก",accent=true) { stopTraining(); message("หยุดฝึกแล้ว"); redraw() }
                     finishingClip -> Unit
                     owner==null -> {
-                        add(auto.launch(::access) { settings ->
+                        add(auto.launch(::access,{ settings ->
                             if (!closed && page==Page.HOME && observer==null && !training && !updateBusy) observe(settings)
-                        })
-                        pair("เริ่ม WP • เล็งเอง",{ observe() },"เพิ่มเติม",{ show(Page.MORE) })
-                        action("ฝึกหันคิว • เลือกลูกเอง") { show(Page.AIM_DRILL) }
-                        action("ฝึกยิงลูกเปล่า • กด W ยิงเอง") { show(Page.LEARNING); learning.openSolo(manual=true) }
-                        action("ฝึกยิงลูกเปล่า • แรงและชิ่ง") { show(Page.LEARNING); learning.openSolo() }
-                        action("ห้องฝึก AI • ฝึกและตรวจหลักฐาน") { show(Page.LEARNING); learning.load() }
-                        note("ปุ่มเป้าในโหมดเล็งเอง • แตะเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรีที่อนุญาตให้ช่วยเล็ง")
+                        },{ if (!closed && page==Page.HOME && observer==null && !training && !updateBusy) observe() },!updateBusy))
+                        note("ฝึกซ้อม")
+                        grid("หันคิว" to { show(Page.AIM_DRILL) },
+                            "กด W ยิงเอง" to { show(Page.LEARNING); learning.openSolo(manual=true) },
+                            "แรงและชิ่ง" to { show(Page.LEARNING); learning.openSolo() },
+                            "ห้องฝึก AI" to { show(Page.LEARNING); learning.load() })
+                        grid("ตั้งค่าออโต้" to { show(Page.LAB_OPTIONS) },"เพิ่มเติม" to { show(Page.MORE) })
+                        note("ปุ่มเป้าช่วยเล็งเฉพาะสนามฝึกเดี่ยวฟรีที่อนุญาต")
                     }
                     owner.drill!=null -> {
                         pair("กลับไปฝึก",resume,"จบการฝึก",{ observe() },true)
-                        note("กลับไปแล้วแตะปุ่มเป้าเพื่อเลือกลูกใหม่ • หันคิวอย่างเดียว")
+                        note("แตะปุ่มเป้าเพื่อเลือกลูกใหม่")
                     }
                     owner.lab!=null -> action(if (owner.lab.manualSolo) "หยุดฝึกยิงเอง" else "หยุดเล่นอัตโนมัติ") { observe() }
                     else -> {
                         pair("กลับไปยิง",resume,"หยุด",{ observe() },true)
-                        pair("แรง $targetPct%",{ show(Page.POWER) },"เพิ่มเติม",{ show(Page.MORE) })
+                        add(LinearLayout(context).apply {
+                            for (pct in WP_QUICK_POWER_LEVELS) addView(ui.button("$pct%",
+                                if (pct==targetPct) OverlayPanelViews.PRIMARY else OverlayPanelViews.SURFACE) { applyPower(pct) },
+                                LinearLayout.LayoutParams(0,-2,1f))
+                        })
+                        grid("ปรับแรง $targetPct%" to { show(Page.POWER) },"เพิ่มเติม" to { show(Page.MORE) })
                         if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ W") { access() }
-                        note(if (owner.share) "พักการอ่านภาพ • วิดีโอยังบันทึก • แตะ W ยิง"
-                            else "พักการอ่านในเครื่อง • แตะ W ยิง • ลาก W ย้าย")
+                        if (owner.share) note("พักอ่านภาพ • วิดีโอยังบันทึกอยู่")
                     }
                 }
             }
             Page.LAB_OPTIONS -> {
                 add(auto.options(redraw))
                 action("ดูสถิติและกราฟแรง") { show(Page.LAB_STATS) }
-                action("กลับไปเล่นอัตโนมัติ",accent=true) { show(Page.HOME) }
             }
             Page.LAB_STATS -> add(auto.stats(report.optJSONObject("lab")))
             Page.MORE -> {
@@ -1129,21 +1164,22 @@ internal class PoolPanel(
                     action("ตรวจเส้นบนภาพล่าสุด") { inspect(owner.images.current) }
                     action("ตรวจภาพก่อนลูกเคลื่อน") { inspect(owner.images.before) }
                 }
-                if (observer==null) {
-                    action("ตั้งค่าเล่นอัตโนมัติ") { show(Page.LAB_OPTIONS) }
-                    action("แรง $targetPct%") { show(Page.POWER) }
-                    action("สนามจำลอง") { show(Page.PRACTICE) }
-                    action("Physics Research",!training && !finishingClip) {
-                        resume()
-                        runCatching {
-                            context.startActivity(Intent(context,com.wutflow.app.pool.research.ResearchActivity::class.java)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        }.onFailure { message("เปิดหน้าวิจัยไม่ได้") }
-                    }
-                }
-                action("ผลการเรียนรู้") { show(Page.RESULTS) }
-                action("ตั้งค่า") { show(Page.MODEL) }
-                if (observer==null) note("เล็งเอง • แตะ W เพื่อยิง ลากเพื่อย้าย\nเล่นอัตโนมัติ • เก็บภาพโต๊ะและวิถี 100 ครั้งล่าสุดในเครื่อง ถ้าอัดคลิป เลือกส่งได้หลังหยุด")
+                if (observer==null) grid("แรงเล็งเอง $targetPct%" to { show(Page.POWER) },
+                    "ตั้งค่าทั่วไป" to { show(Page.MODEL) },
+                    "สนามจำลอง" to { show(Page.PRACTICE) },
+                    "Physics Research" to {
+                        if (!training && !finishingClip) {
+                            resume()
+                            runCatching {
+                                context.startActivity(Intent(context,com.wutflow.app.pool.research.ResearchActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }.onFailure { message("เปิดหน้าวิจัยไม่ได้") }
+                        }
+                    })
+                else action("ตั้งค่าทั่วไป") { show(Page.MODEL) }
+                note("ผลการเรียนรู้")
+                grid("ตรวจจับล่าสุด" to { show(Page.DETECTION) },"สถิติ" to { show(Page.STATS) },
+                    "ประวัติ" to { show(Page.HISTORY) },"ฟิสิกส์" to { show(Page.PHYSICS) })
             }
             Page.PRACTICE -> {
                 fun start() {
@@ -1156,7 +1192,6 @@ internal class PoolPanel(
                     stopTraining(); message("หยุดฝึก • เก็บรอบที่เสร็จแล้ว"); redraw()
                 } else {
                     action("เริ่มฝึก",accent=true) { start() }
-                    note("สนามจำลองเก็บผลในเครื่องเท่านั้น")
                 }
                 action("วิเคราะห์ฟิสิกส์") { show(Page.PHYSICS) }
                 action("เส้นทางจำลอง") { show(Page.PATHS) }
@@ -1189,26 +1224,7 @@ internal class PoolPanel(
                     addView(slider,LinearLayout.LayoutParams(0,-1,3f))
                     addView(ui.button("+1",OverlayPanelViews.SURFACE) { slider.progress++ },LinearLayout.LayoutParams(0,-2,1f))
                 })
-                action(if (observer==null) "ใช้แรงนี้" else "ใช้แรงนี้แล้วกลับเกม",accent=true) {
-                    val pct=selected
-                    targetPct=pct
-                    prefs.edit { putInt("target-pct",pct) }
-                    val owner=observer
-                    if (owner==null) show(Page.HOME)
-                    else {
-                        // Already paused. Preserve consent, upload queue and session ID.
-                        GameSession.poolWorker.execute { owner.practice.select(pct) }
-                        page=Page.HOME
-                        compact="เป้า $pct% • วัด –"
-                        resume()
-                    }
-                }
-            }
-            Page.RESULTS -> {
-                action("ผลตรวจจับล่าสุด") { show(Page.DETECTION) }
-                action("สถิติการเรียนรู้") { show(Page.STATS) }
-                action("ประวัติการทดลอง") { show(Page.HISTORY) }
-                action("วิเคราะห์ฟิสิกส์") { show(Page.PHYSICS) }
+                action(if (observer==null) "ใช้แรงนี้" else "ใช้แรงนี้แล้วกลับเกม",accent=true) { applyPower(selected) }
             }
             Page.DETECTION -> {
                 val d=detection
@@ -1227,7 +1243,7 @@ internal class PoolPanel(
                     val u=d.ui
                     note("ดึงไม้ซ้าย ${u.pull?.let { "${(it*100).toInt()}%" } ?: "รอจุดพักและปลายไม้"} • แรงจากมาตรวัด ${u.power?.let { "%.1f%%".format(it*100) } ?: "–"}\n"+
                         "คิว ${u.cueAngle ?: "–"}° • เล็ง ${u.aimAngle ?: "–"}°\nวงสัมผัส ${u.contact?.xy() ?: "–"} • สปิน ${u.spin?.vector() ?: "–"}")
-                    note("ระยะดึงเทียบช่วงไม้ที่เห็น ผลการวิ่งเป็นเท่าความสูงโต๊ะ ความเร็วเป็นความสูงโต๊ะต่อวินาที")
+                    note("หน่วยระยะ = ความสูงโต๊ะ • ความเร็ว = ความสูงโต๊ะ/วินาที")
                 }
             }
             Page.PHYSICS,Page.PATHS -> {
@@ -1263,36 +1279,19 @@ internal class PoolPanel(
             }
             Page.HISTORY -> note(history.joinToString("\n").ifEmpty { "ยังไม่มีประวัติ" })
             Page.MODEL -> {
-                note("WP $version • CPU • รุ่นทางการ $official • ตั้งค่าแยกจาก WF")
-                val live=prefs.getBoolean("live-route",true)
-                action(if (live) "ซ่อนวิถีลูกเป้าบนโต๊ะ" else "แสดงวิถีลูกเป้าบนโต๊ะ") {
-                    prefs.edit().putBoolean("live-route",!live).apply()
-                    redraw()
-                }
-                val byBall=prefs.getBoolean("route-by-ball",true)
-                action(if (byBall) "กลับไปใช้สีเส้นเดิม" else "ใช้สีเส้นตามลูก") {
-                    prefs.edit().putBoolean("route-by-ball",!byBall).apply()
-                    redraw()
-                }
-                if (byBall) note("แผนตามแรง • สีเดียวกันใช้เส้นทึบเหมือนกัน ขาวใช้ฟ้า สีไม่ชัดใช้สีเดิม")
-                note("เล็งแล้วทายตามแรงเป้าทันที • ข้าวหลามตัด = จุดชน • วงเล็ก = จุดหยุด • แถบสีที่ขอบนอกหลุม = คาดว่าลง • ถ้าหลักฐานไม่พอจะแสดงเฉพาะทิศหรือซ่อนเส้น")
-                val showMini=prefs.getBoolean("focus-mini",false)
-                action(if (showMini) "ซ่อนแนวในแถบ WP" else "แสดงแนวในแถบ WP") {
-                    prefs.edit().putBoolean("focus-mini",!showMini).apply()
-                    redraw()
-                }
+                note("WP $version • ทางการ $official")
+                toggle("วิถีลูกเป้าบนโต๊ะ","live-route",true)
+                toggle("สีเส้นตามลูก","route-by-ball",true)
+                toggle("แสดงแนวในแถบ WP","focus-mini",false)
+                toggle("ปรับค่าจากสนามฝึก","adapt",true)
+                note("ข้าวหลามตัด = จุดชน • วงเล็ก = จุดหยุด • แถบสีขอบหลุม = คาดว่าลง")
                 note(updateStatus)
                 val idle=!training && observer==null
                 if(!idle)note("หยุดฝึกหรือหยุดสังเกตก่อนอัปเดต")
-                action("ตรวจสอบอัปเดต WP",idle){remoteUpdate(false)}
                 availableUpdate?.let{next->action("ดาวน์โหลด WP $next",idle,true){remoteUpdate(true)}}
+                action("ตรวจสอบอัปเดต WP",idle){remoteUpdate(false)}
                 action("ย้อนกลับรุ่นก่อนหน้า",idle){rollbackModel()}
-                note("หากต้องการนำเข้าไฟล์เอง ให้ปิด WP แล้วใช้หน้าหลัก")
-                val adapt=prefs.getBoolean("adapt",true)
-                action(if (adapt) "ปิดการปรับค่าจากสนามฝึก" else "เปิดการปรับค่าจากสนามฝึก") {
-                    prefs.edit().putBoolean("adapt",!adapt).apply()
-                    redraw()
-                }
+                note("นำเข้าไฟล์ WP เองได้จากแอปหลัก")
             }
         }
         return body
