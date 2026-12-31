@@ -14,9 +14,15 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal interface CaptureMovie {
+    val surface:Surface
+    fun start(onError:()->Unit)
+    fun finish():Uri?
+}
+
 /** Silent H.264 using the same consent and VirtualDisplay as vision. Only the
  * recorder owns the output descriptor. Publish a playable clip after stop(). */
-internal class GameRecording(private val context: Context, private val width: Int, private val height: Int) {
+internal class GameRecording(private val context: Context, private val width: Int, private val height: Int):CaptureMovie {
     private var encoder: MediaRecorder? = null
     private var output: ParcelFileDescriptor? = null
     private var staged: File? = null
@@ -24,10 +30,10 @@ internal class GameRecording(private val context: Context, private val width: In
     private var started = false
     private var done = false
     private var input: Surface? = null
-    val surface: Surface get() = requireNotNull(input)
+    override val surface: Surface get() = requireNotNull(input)
 
     @Suppress("DEPRECATION")
-    fun start(onError: () -> Unit) {
+    override fun start(onError: () -> Unit) {
         check(!started && !done)
         try {
             name = "WutFlow-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()) + ".mp4"
@@ -65,7 +71,7 @@ internal class GameRecording(private val context: Context, private val width: In
     }
 
     /** Called after detaching the display. No external upload or audio channel. */
-    fun finish(): Uri? {
+    override fun finish(): Uri? {
         if (done) return null
         done = true
         val recorder = encoder

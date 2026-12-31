@@ -318,12 +318,17 @@ class ScreenCaptureService : Service() {
     private var endStatus: String? = null
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
-    private var recording: GameRecording? = null
+    private var recording: CaptureMovie? = null
     private var poolMovieFinalizing=false
     private var wgMovieFinalizing=false
     private val movieGuard = object : Runnable {
         override fun run() {
             if (recording == null || cancelled) return
+            if(recording is com.wutflow.app.pool.WpShotRecorder &&
+                com.wutflow.app.pool.PoolPowerAccess.researchForeground()!=true) {
+                (recording as? com.wutflow.app.pool.WpShotRecorder)?.invalidate()
+                fail("หยุดส่งช็อต • ออกจากเกม WP");return
+            }
             val ownerValid=recordingOwnerValid()
             if (!ownerValid || realMetrics().let { it.widthPixels != sourceWidth || it.heightPixels != sourceHeight }) {
                 fail("หยุดอัดวิดีโอ • เกมไม่อยู่ด้านหน้าหรือขนาดจอเปลี่ยน")
@@ -752,10 +757,18 @@ class ScreenCaptureService : Service() {
             fail("หยุดอัดวิดีโอ • เซสชันเกมไม่ทำงานแล้ว")
             return false
         }
+        if(captureMode==CaptureMode.POOL && poolObserver?.autoShotUpload==true &&
+            com.wutflow.app.pool.PoolPowerAccess.researchForeground()!=true) {
+            (recording as? com.wutflow.app.pool.WpShotRecorder)?.invalidate()
+            fail("หยุดส่งช็อต • ไม่พบเกม WP ด้านหน้า");return false
+        }
         return try {
-            val movie = recording ?: GameRecording(applicationContext,width,height).also { video ->
+            val movie = recording ?: (if(captureMode==CaptureMode.POOL && poolObserver?.autoShotUpload==true)
+                com.wutflow.app.pool.WpShotRecorder(applicationContext,width,height)
+                else GameRecording(applicationContext,width,height)).also { video ->
                 video.start { main.post { if (recording === video) fail("หยุดอัดวิดีโอ • ตรวจพื้นที่ว่าง") } }
                 recording = video
+                if(video is com.wutflow.app.pool.WpShotRecorder)poolObserver?.shotRecorder(video)
                 when(captureMode) {
                     CaptureMode.HARVEST -> liveRequest?.trace?.recordingStarted()
                     CaptureMode.POOL -> poolObserver?.recordingStarted(android.os.SystemClock.elapsedRealtime(),System.currentTimeMillis(),width,height)
@@ -782,6 +795,19 @@ class ScreenCaptureService : Service() {
         val request=liveRequest.takeIf { captureMode==CaptureMode.HARVEST }
         if(pool!=null)poolMovieFinalizing=true
         if(wg!=null)wgMovieFinalizing=true
+        if(movie is com.wutflow.app.pool.WpShotRecorder && pool!=null) {
+            // Drain observer events first, then close the codec. No session
+            // movie, no legacy manual offer and no Cloudflare video route.
+            pool.close {
+                Thread {
+                    runCatching { movie.finish() }
+                    Handler(Looper.getMainLooper()).post {
+                        FloatingOverlayService.poolMovieFinished(pool,null)
+                    }
+                }.start()
+            }
+            return
+        }
         var uri:android.net.Uri?=null
         var trace:String?=null
         var movieDone=false
