@@ -19,7 +19,7 @@ internal data class StudyLayout(val drill:StudyDrill,val cue:V,val target:V,val 
         val ray=target-d.balls.single().center
         return LabRoute(0,null,(ray.degrees()+360)%360,0.0,ray.length(),ray.length(),false,kick=2)
     }
-    fun accepts(r:LabRoute)=if (cueOnly) r.ball==0 && r.kick==2 && r.pocket==null && !r.bank && r.second==null
+    fun accepts(r:LabRoute)=if (cueOnly) r.ball==0 && (drill==StudyDrill.SOLO || r.kick==2) && r.pocket==null && !r.bank && r.second==null
         else r.pocket==pocket && r.second==null && r.kick==null && when (drill) {
         StudyDrill.CUT -> !r.bank && r.cut in .30..1.10
         else -> !r.bank && r.cut<.10

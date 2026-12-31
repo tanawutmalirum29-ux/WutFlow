@@ -37,11 +37,23 @@ internal data class PoolFocus(
                     lines=if (trace.stopped) board.lines else board.lines.filter { it.cue },contactOnly=!trace.stopped))
         }
 
+        /** The red prohibition marker can replace the white ghost. Only
+         * infer a DISPLAY heading when it fits one independently observed
+         * blocker and the current white ball; it never authorizes a stroke. */
+        fun previewHeading(d:Detection):Double? {
+            val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return null
+            d.ui.aimAngle?.let { return it }
+            d.ui.cueAngle?.let { return it }
+            val mark=d.ui.prohibited ?: return null
+            if (PoolProhibition.target(d)==null || (mark-cue.center).length()<cue.radius*.10) return null
+            return ((mark-cue.center).degrees()+360)%360
+        }
+
         /** Straight projection of the measured direction, without any
          * assumption about speed or whether the cue reaches the endpoint. */
         fun direction(d:Detection,image:Pixels?=null):PoolFocus? {
             val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return null
-            val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
+            val angle=previewHeading(d) ?: return null
             val v=V.direction(angle)
             val p=cue.center
             val r=cue.radius
@@ -57,6 +69,7 @@ internal data class PoolFocus(
             var nearest=boundary
             var index:Int?=null
             var uncertain=Double.POSITIVE_INFINITY
+            var certainBlock=Double.POSITIVE_INFINITY
             for ((i,b) in d.balls.withIndex()) {
                 if (b===cue) continue
                 val delta=b.center-p
@@ -67,6 +80,7 @@ internal data class PoolFocus(
                 if (side>radius+tolerance) continue
                 val distance=(forward-sqrt(maxOf(0.0,radius*radius-side*side))).coerceAtLeast(0.0)
                 if (distance>boundary+tolerance) continue
+                if (side<radius-tolerance) certainBlock=minOf(certainBlock,distance)
                 if (side>=radius-tolerance || abs(distance-nearest)<=tolerance)
                     uncertain=minOf(uncertain,distance)
                 if (distance<nearest) { nearest=distance; index=i }
@@ -87,7 +101,14 @@ internal data class PoolFocus(
                     return PoolFocus("AIM","BALL",listOf(p,guide.centre),guide.target,touch,ray,cueTail=tail)
                 }
             }
-            val basis=if (d.ui.aimAngle!=null) "AIM" else "CUE"
+            val basis=if (d.ui.aimAngle!=null || d.ui.prohibited!=null) "AIM" else "CUE"
+            // A game-painted ring at the rail is independent evidence that
+            // a nearby grazing outline did not block the initial ray. Do
+            // not let subpixel radius uncertainty erase the whole preview.
+            val railContact=d.ui.contact?.takeIf { d.ui.aimAngle!=null &&
+                (it-(p+v*boundary)).length()<=maxOf(2*tolerance,r*.65) }
+            if (railContact!=null && certainBlock>=boundary-tolerance)
+                return PoolFocus(basis,"LIMIT",listOf(p,railContact))
             if (uncertain<=nearest+tolerance || nearest<=tolerance)
                 return PoolFocus(basis,"UNCERTAIN",listOf(p,p+v*minOf(uncertain,nearest)))
             val centre=p+v*nearest

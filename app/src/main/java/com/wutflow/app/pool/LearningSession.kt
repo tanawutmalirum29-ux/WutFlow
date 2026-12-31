@@ -160,7 +160,7 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
             check(run.role==StudyRole.TRAIN && action !is LabAction.Rack)
             val goal=requireNotNull(layout)
             info.put("layout",goal.json())
-            if (action is LabAction.Shoot) check(goal.matches(action.plan.frame) && comparable(action.plan.frame) && choice!=null &&
+            if (action is LabAction.Shoot) check(goal.matches(action.plan.frame) && (run.drill==StudyDrill.SOLO || comparable(action.plan.frame)) && choice!=null &&
                 (goal.soloPower==null || goal.soloPower==choice.percent && choice.percent==action.plan.target) &&
                 goal.accepts(choice.route) && (choice.spin-goal.spin).length()<=.10)
         } else check(action !is LabAction.Edit)
@@ -177,10 +177,10 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
             is LabAction.Rack -> info.put("triangle",action.point.vector())
             is LabAction.Shoot -> {
                 val frame=action.plan.frame
-                check(forecast!=null && forecast.stopped && 0 !in forecast.potted)
+                check(forecast!=null && forecast.stopped && (run.drill==StudyDrill.SOLO || 0 !in forecast.potted))
                 check(frame.balls.none { it.remembered } && keys.size==frame.balls.size)
                 val cue=forecast.end.single { it.id==0 }.p
-                lesson=choice?.let { studyLesson(it.route,it.spin) } ?: "เปิดโต๊ะ"
+                lesson=if (run.drill==StudyDrill.SOLO) "ชิ่ง" else choice?.let { studyLesson(it.route,it.spin) } ?: "เปิดโต๊ะ"
                 info.put("shot_id",studyId()).put("lesson",lesson).put("route",choice?.route?.kind)
                     .put("selection",if (choice==null) "RACK_OPEN" else if (run.drill==StudyDrill.SOLO) "SOLO_POWER" else if (choice.exploring) "TRAIN_COVERAGE" else "SAFE_ROUTE")
                     .put("goal_deg",choice?.route?.angle ?: action.plan.angle).put("target_pct",action.plan.target)
@@ -219,6 +219,25 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
         sent=false
         delivered=false
         if (action is LabAction.Shoot || action is LabAction.Rack || action is LabAction.Edit) frozen=info
+    }
+    /** The journaled proposal expired before Android received a DOWN.
+     * Close it as a cancelled (non-learning) proposal; never reuse its plan. */
+    fun cancelUnsent() {
+        drain()
+        val id=command ?: return
+        check(!sent && !delivered)
+        journal.finish(id,clock(),EvidenceResult("CANCELLED",JSONObject().put("reason","STALE_FRAME")))
+        frozen=null
+        track=null
+        command=null
+    }
+    fun abandonSetup() {
+        drain()
+        if (frozen?.optString("kind")!="SETUP") return
+        journal.finish(requireNotNull(command),clock(),EvidenceResult("INTERRUPTED",
+            JSONObject().put("reason","SETUP_UNCONFIRMED").put("delivered",delivered)))
+        frozen=null
+        command=null
     }
     fun placed(action:LabAction.Edit,d:Detection) {
         drain()

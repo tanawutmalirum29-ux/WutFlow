@@ -442,11 +442,18 @@ internal object PoolVision {
         // Keep the distance transform for contacts and elongated components.
         val compact=if (h<190) smallDisks(dist,w,h) else emptyMap()
         val candidates = compact.keys.toMutableList()
+        val blueSeeds=mutableListOf<Int>()
         for (k in indices) {
             val i=if (sparse) foreground[k] else k
             val d=dist[i]
-            if (d < h*.057 || d>h*(if (!pale) .139 else .12) || d<dist[i-1] || d<=dist[i+1] ||
+            if (d < h*.032 || d>h*(if (!pale) .139 else .12) || d<dist[i-1] || d<=dist[i+1] ||
                 d<dist[i-w] || d<=dist[i+w]) continue
+            if (d<h*.057) {
+                // A blue ball on blue cloth can leave only its number patch
+                // or white stripe in the foreground distance transform.
+                if (glossy && blueSeeds.size<128) blueSeeds+=i
+                continue
+            }
             candidates += i
             if (candidates.size>150) {
                 audit.candidates=candidates.size
@@ -510,6 +517,8 @@ internal object PoolVision {
             if (reading.number==0 && radius/h<.0215) balls+=reading.copy(number=null,confidence=.35)
             else balls+=reading
         }
+        if (glossy && balls.size<16 && blueSeeds.isNotEmpty())
+            recoverBlueDisks(f,box,balls,holes,blueSeeds.sortedByDescending { dist[it] })
         // Ball diameters should agree on a top-down table. Reject small
         // round rail marks using the rack's measured scale, never by index.
         if (glossy && balls.size>=5) {
@@ -1091,6 +1100,71 @@ internal object PoolVision {
             disks[mid]=radius
         }
         return disks
+    }
+
+    /** Recover an otherwise fragmented blue disk only with independent
+     * circular edge, blue/white face and blue exterior evidence. Do not
+     * change the cloth predicate (it also measures table/pockets). */
+    private fun recoverBlueDisks(f:Pixels,b:Bounds,balls:MutableList<Reading>,holes:List<V>,seeds:List<Int>) {
+        val r=b.h*.0295
+        if (r<6) return
+        val pad=ceil(r*1.65).toInt()
+        val search=ceil(r*.65).toInt()
+        fun bluePaint(c:Int)=blue(c)>red(c)+45 && blue(c)>green(c)+24
+        fun offsets(scale:Double)=IntArray(rimDirections.size) { i ->
+            val v=rimDirections[i]
+            (v.y*r*scale).roundToInt()*f.w+(v.x*r*scale).roundToInt()
+        }
+        val core=offsets(.50)
+        val face=offsets(.72)
+        val edge=offsets(1.08)
+        val rim=offsets(.95)
+        val outside=offsets(1.60)
+        for (seed in seeds) {
+            if (balls.size>=16) break
+            val sx=b.l+seed%b.w
+            val sy=b.t+seed/b.w
+            if (balls.any { (it.center-b.point(sx.toDouble(),sy.toDouble())).length()<.040 }) continue
+            var best=0
+            var centre:V?=null
+            for (y in maxOf(b.t+1,sy-search,pad)..minOf(b.b-1,sy+search,f.h-1-pad)) {
+                for (x in maxOf(b.l+1,sx-search,pad)..minOf(b.r-1,sx+search,f.w-1-pad)) {
+                    val p=b.point(x.toDouble(),y.toDouble())
+                    if (holes.any { (it-p).length()<.045 } || balls.any { (it.center-p).length()<.050 }) continue
+                    val k=y*f.w+x
+                    var blueVotes=0;var light=0;var coreLight=0;var rimLight=0;var edgeLight=0
+                    var blueOutside=0;var boundary=0;var shadow=0;var score=0
+                    for (i in face.indices) {
+                        val a=f.rgb[k+face[i]] and 0xffffff
+                        val c=f.rgb[k+core[i]] and 0xffffff
+                        val e=f.rgb[k+edge[i]] and 0xffffff
+                        val z=f.rgb[k+outside[i]] and 0xffffff
+                        if (bluePaint(a)) blueVotes++
+                        if (white(a) || white(c)) light++
+                        if (white(c)) coreLight++
+                        if (white(f.rgb[k+rim[i]] and 0xffffff)) rimLight++
+                        if (white(e)) edgeLight++
+                        if (bluePaint(z)) blueOutside++
+                        val contrast=distance(a,e)
+                        if (high(a)-high(e)>35 && contrast>90) {
+                            boundary++
+                            score+=min(250,contrast)
+                        }
+                        if (high(z)-high(e)>20) shadow++
+                    }
+                    // A white ghost ring on blue cloth has a hollow/dark
+                    // centre and white outer rim. It is never another ball.
+                    if (blueVotes<12 || light<4 || coreLight<8 || rimLight>4 || edgeLight>2 ||
+                        blueOutside<23 || boundary<22 || shadow<10) continue
+                    score+=boundary*80+shadow*35+coreLight*12-12*(abs(x-sx)+abs(y-sy))
+                    if (score>best) { best=score;centre=p }
+                }
+            }
+            centre?.let { p ->
+                // Paint colour is proven; the number/stripe identity is not.
+                balls+=Reading(null,p,.0295,.35,tint=2)
+            }
+        }
     }
 
     private fun blueStripe(f:Pixels,x:Int,y:Int,h:Int):Boolean {

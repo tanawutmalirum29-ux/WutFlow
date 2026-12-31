@@ -39,6 +39,23 @@ class PoolPreviewTest {
         assertNull(t.finish(false))
     }
 
+    @Test fun forbiddenFirstContactStillPreviewsAllCollisionsButNeverArmsShot() {
+        val d=frame().copy(
+            balls=listOf(cue,other,other.copy(center=V(.73+2*.0295,.46))),
+            ui=Indicators(prohibited=V(.73-2*.0295,.46)))
+        val t=PoolTracker("test",model)
+        repeat(4) { t.observe(d,100L*it,100L*it,800,400) }
+        val f=requireNotNull(t.preview(75))
+        assertEquals("PREVIEW",f.basis)
+        assertEquals(1,f.target)
+        val board=requireNotNull(f.board)
+        assertTrue(board.lines.any { it.index==2 })
+        assertTrue(board.contacts.size>=2)
+        assertNull(t.focus())
+        assertFalse(t.decision(10,null).has("plan"))
+        assertTrue(t.latest?.ui?.prohibited!=null)
+    }
+
     @Test fun weakStrokeStopsBeforeTargetAndOnePercentStillHasAMarker() {
         val preview=PoolPreview(model)
         fun point(pct:Int):Double {

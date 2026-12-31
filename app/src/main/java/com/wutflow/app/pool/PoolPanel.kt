@@ -73,7 +73,7 @@ internal class PoolObserver(
                 !PoolPowerAccess.connected -> lab.stop("เปิดสิทธิ์ WutFlow • WP ฝึกแรง อีกครั้ง",LabStop.CONTROL)
                 com.wutflow.app.FloatingOverlayService.poolStripBusy() -> lastFrame=SystemClock.elapsedRealtime()
                 com.wutflow.app.FloatingOverlayService.poolPaused() -> lab.stop("เปิดเมนู WP",LabStop.USER)
-                SystemClock.elapsedRealtime()-lastFrame>1800 -> lab.stop("ภาพขาดช่วง • แชร์ทั้งหน้าจออีกครั้ง",LabStop.VISION)
+                SystemClock.elapsedRealtime()-lastFrame>1800 && !lab.soloTraining -> lab.stop("ภาพขาดช่วง • แชร์ทั้งหน้าจออีกครั้ง",LabStop.VISION)
             }
             if (lab.running) main.postDelayed(this,350) else update(null,lab.label)
         }
@@ -322,7 +322,7 @@ internal class PoolObserver(
                 val wall=capturedAt
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,activeModel,
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
-                    leftControlRestOnly=drill!=null || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
+                    leftControlRestOnly=drill!=null || lab?.soloTraining==true || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
                     expert={ activeExpert() }) { history }.also { tracker=it }
                 study?.let { t.practiceModel(it.controller) }
                 val stats=history ?: store.pulls().also { history=it }
@@ -343,7 +343,7 @@ internal class PoolObserver(
                 }
                 val d=if (blank || tracker==null) null else t.latest
                 val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
-                if (tracker==null || evidence.issue==FrameIssue.OVERLAY && lab?.selectingSpin!=true)
+                if (tracker==null || evidence.issue==FrameIssue.OVERLAY && lab?.selectingSpin!=true && lab?.soloTraining!=true)
                     lab?.stop(evidence.issue.label,LabStop.VISION)
                 lab?.sample(capturedTick,d,t.trackKeys,t.moving,t.settledResult)
                 lab?.observeRings(image,d)
@@ -351,7 +351,7 @@ internal class PoolObserver(
                 val planned=if (routesOn && d!=null && !t.moving && item==null) lab?.preview(d) else null
                 val focus=planned ?: if (drill==null && (lab==null || routesOn)) tracker?.preview(target,item) else null
                 val observed=if (clips!=null && drill==null) tracker?.focus(item,estimate=false) else null
-                val drawing=if (!routesOn || planned==null && d?.ui?.prohibited!=null) {
+                val drawing=if (!routesOn) {
                     routes.reset()
                     null
                 } else routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
