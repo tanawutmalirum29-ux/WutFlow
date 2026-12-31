@@ -80,10 +80,13 @@ internal class PoolGuideWindow(context:Context):View(context) {
         canvas.clipRect(t.l,t.t,t.r,t.b)
         // Keep the current disk faces visible even when the frozen line
         // or a measured trail runs straight through a moving ball.
+        // Leave the fitted rim and the white highlight clear as well.
+        // A projected destination circle can otherwise shift a stationary
+        // dark disk by four pixels and invalidate the next aim frame.
         faces.rewind()
         for (ball in d.disks) {
             val p=GuideInk.pixel(t,ball.center)
-            faces.addCircle(p.x.toFloat(),p.y.toFloat(),(ball.radius*t.h*.91).toFloat(),Path.Direction.CW)
+            faces.addCircle(p.x.toFloat(),p.y.toFloat(),(ball.radius*t.h*1.55).toFloat(),Path.Direction.CW)
         }
         if (!faces.isEmpty) canvas.clipOutPath(faces)
         val width=GuideInk.width(t).toFloat()

@@ -205,6 +205,48 @@ class PoolTrainingTest(unittest.TestCase):
         del item['video_clock']
         with self.assertRaises(ValueError):check(capture)
 
+    def test_wp_turn_report_keeps_the_last_incomplete_drag_without_learning_from_it(self):
+        settings=dict(mode='PLAY',cap=100,explore=20,limit=10,depth=2,group='OPEN',spin=False,fixed=False)
+        plan=dict(t_ms=20,shot=1,kind='PLAN',elapsed_ms=12,compute_us=3200,steps=2,simulations=6,
+                  expedited=False,route='cut',goal_deg=5.07,power_pct=39,spin=[0,0],pots_of_3=2,pocket=1)
+        turn=dict(t_ms=150,shot=1,kind='ROTATE',before_deg=13.20,goal_deg=5.07,turn_deg=-6.91,
+                  retry=0,memory=True,gain=.2,drag_ms=114,screen=[1280,720],from_px=[350,310],
+                  to_px=[355,278],delivered=True,end_ms=270,read_ms=570,response_deg=-1.38,learned=True)
+        pending=dict(turn,t_ms=855)
+        for key in ['delivered','end_ms','read_ms','response_deg','learned']:
+            del pending[key]
+        timer=dict(t_ms=0,shot=1,kind='TURN',clock='LEFT',green=132)
+        pull=dict(t_ms=640,shot=1,kind='SHOOT',angle_deg=5.07,power_pct=39,drag_ms=750,hold_ms=450)
+        log=dict(count=8,omitted=2,events=[timer,plan,turn,pull,dict(t_ms=680,shot=1,kind='RECHECK',
+                                                         stage='AIM',reason='LAYOUT'),pending])
+        outcome=dict(before_count=14,after_count=13,count_decrease=1,cue_visible=True,
+                     evidence='COUNT_DECREASE_UNCONFIRMED',corroborated_count=None)
+        shot=dict(t_ms=0,id=str(uuid.uuid4()),positional_outcome=outcome,
+                  cue_route={'class':'kick+combo+bank-4-leftdraw-deep','error_h':.04})
+        item=dict(id=str(uuid.uuid4()),source='screen',time_ms=1200,app_version='1.0.6',
+                  resolution=[1024,576],model_versions=pool.BASELINE,encode_ms=0,
+                  frames=[[0,None],[950,None]],usable=False,failed_cases='uncertain',session_id=str(uuid.uuid4()),
+                  part=0,session_ms=0,first_frame=0,diagnostics=[['BLANK',0,0,None]]*2,decisions=[None,None],
+                  frame_indices=[0,8],captured_frames=9,sample_stride=8,frame_issues={'BLANK':9},unreadable_frames=9,
+                  shot_records=[shot],shot_count=1,omitted_shot_details=0,focus_reviews=[],review_count=0,
+                  report_sampling='shared surface recording',capture_settings={'lab':settings},video_clock='surface_elapsed',
+                  lab_control=log,lab_stop='ENDED')
+        capture=trace(item)
+        capture['events'][0]['type']='pool_screen'
+        self.assertEqual([item],check(capture)['records'])
+        for source,field,value in [(timer,'clock','RIGHT'),(timer,'green',245),
+              (pull,'hold_ms',205),(turn,'delivered',False),(turn,'response_deg',.01),(turn,'read_ms',2000),
+              (turn,'from_px',[1400,720]),(turn,'memory',1),(turn,'retry',4),(turn,'photo','unused'),
+              (plan,'route',['cut']),(plan,'power_pct',101),(plan,'pots_of_3',4),(log,'omitted',3),
+              (pending,'t_ms',679),(pending,'learned',True),(outcome,'corroborated_count',1),
+              (shot['cue_route'],'class','free-4-centre')]:
+            with self.subTest(field=field):
+                old=source.copy()
+                source[field]=value
+                with self.assertRaises(ValueError):check(capture)
+                source.clear()
+                source.update(old)
+
     def test_lab_clip_accepts_only_bounded_summary_fields(self):
         settings=dict(mode='HYBRID',cap=75,explore=20,limit=10,depth=2,group='OPEN',spin=False)
         lab=dict(id=str(uuid.uuid4()),mode='HYBRID',model='1.0.0',revision=1,hypothesis='direct-4-centre',
@@ -235,7 +277,7 @@ class PoolTrainingTest(unittest.TestCase):
             shot['lab_recovery']=dict(recovery,**{key:value})
             with self.assertRaises(ValueError): check(capture)
         del shot['lab_recovery']
-        for key,value in [('lab_turns',21),('lab_turn_deg',43),('lab_goal_deg',361),('lab_stage','WAIT')]:
+        for key,value in [('lab_turns',29),('lab_turn_deg',57),('lab_goal_deg',361),('lab_stage','WAIT')]:
             item['decisions']=[dict(decision,**{key:value})]
             with self.assertRaises(ValueError): check(capture)
         item['decisions']=[decision]

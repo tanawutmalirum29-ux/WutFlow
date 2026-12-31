@@ -26,11 +26,118 @@ function labSettings(s) {
   int(s.cap,'fixed' in s ? 1 : 20,100); int(s.explore,0,100); int(s.limit,1,100); int(s.depth,1,5);
   check(typeof s.spin==='boolean');
 }
+const stages=['WAIT','WAIT_TURN','SEARCH','SPIN_OPEN','SPIN_VERIFY','AIM','WAIT_AIM','WAIT_ROUTE','TRACK','STOP'];
+const routePattern=/^(?:direct|cut|contact|(?:kick\+)?(?:relay\+)?(?:carom|combo)(?:\+bank)?|kick(?:\+bank)?|bank)$/;
+function route(name) { return typeof name==='string' && routePattern.test(name); }
+function clock(state,green) {
+  check(['LEFT','RIGHT','STILL','UNKNOWN'].includes(state));
+  if (state==='LEFT' || state==='STILL') int(green,50,244);
+  else check(green===0);
+}
+function controlLog(log,settings) {
+  fields(log,'count omitted events');
+  int(log.count,0,Number.MAX_SAFE_INTEGER);
+  int(log.omitted,0,log.count);
+  check(log.count-log.omitted<=256);
+  let previous=0;
+  array(log.events,log.count-log.omitted).forEach(e=>{
+    const base='t_ms shot kind';
+    int(e.t_ms,previous,Number.MAX_SAFE_INTEGER);
+    previous=e.t_ms;
+    int(e.shot,1,settings.limit);
+    if (['ROTATE','SPIN','SHOOT'].includes(e.kind)) {
+      check(('end_ms' in e)===('delivered' in e));
+      if ('delivered' in e) {
+        check(typeof e.delivered==='boolean');
+        int(e.end_ms,e.t_ms,Number.MAX_SAFE_INTEGER);
+      }
+    }
+    if (e.kind==='SHOOT') {
+      fields(e,base+' angle_deg power_pct drag_ms hold_ms','delivered end_ms');
+      int(e.power_pct,settings.fixed?settings.cap:1,settings.cap);
+      num(e.angle_deg,0,360);
+      check([180,300,450,600].includes(e.hold_ms) && e.drag_ms===Math.max(600,e.hold_ms/3*5));
+    } else if (e.kind==='SPIN') {
+      fields(e,base,'selection delivered end_ms');
+      check(settings.spin);
+      if ('selection' in e) numbers(e.selection,2,-1,1);
+    } else if (e.kind==='TURN') {
+      fields(e,base+' clock green');
+      clock(e.clock,e.green);
+    } else if (e.kind==='RECHECK') {
+      fields(e,base+' stage reason');
+      check(stages.includes(e.stage) && ['CUE','LAYOUT','RINGS','RED','CONTROL','TURN'].includes(e.reason));
+    } else if (e.kind==='PLAN') {
+      const solved='route' in e;
+      fields(e,base+' elapsed_ms compute_us steps simulations expedited'+
+        (solved?' route goal_deg power_pct spin pots_of_3':''),solved?'pocket':'');
+      for (const k of ['elapsed_ms','compute_us','steps','simulations']) int(e[k],0,Number.MAX_SAFE_INTEGER);
+      check(typeof e.expedited==='boolean');
+      if (solved) {
+        check(route(e.route));
+        if ('pocket' in e) int(e.pocket,0,5);
+        num(e.goal_deg,0,360);
+        int(e.power_pct,settings.fixed?settings.cap:1,settings.cap);
+        numbers(e.spin,2,-1,1);
+        int(e.pots_of_3,0,3);
+      }
+    } else {
+      check(e.kind==='ROTATE');
+      fields(e,base+' before_deg goal_deg turn_deg retry memory drag_ms screen from_px to_px',
+        'gain delivered end_ms read_ms response_deg learned');
+      num(e.before_deg,0,360);
+      num(e.goal_deg,0,360);
+      num(e.turn_deg,-56,56);
+      int(e.retry,0,3);
+      check(e.turn_deg!==0 && typeof e.memory==='boolean');
+      optional(e,'gain',-8,8);
+      int(e.drag_ms,90,280);
+      array(e.screen,2).forEach(x=>int(x,1,32768));
+      check(e.screen[0]>e.screen[1]);
+      for (const p of [e.from_px,e.to_px]) array(p,2).forEach((x,i)=>num(x,0,e.screen[i]));
+      if ('read_ms' in e || 'response_deg' in e || 'learned' in e) {
+        check(e.delivered===true && typeof e.learned==='boolean');
+        int(e.read_ms,e.end_ms,Number.MAX_SAFE_INTEGER);
+        num(e.response_deg,-180,180);
+        if (e.learned) {
+          int(e.read_ms-e.end_ms,80,1200);
+          num(Math.abs(e.turn_deg),4,56);
+          num(Math.abs(e.response_deg),.35,90);
+          num(Math.abs(e.response_deg/e.turn_deg),.00999,2.00001);
+        }
+      }
+    }
+  });
+}
+function positionalOutcome(p) {
+  fields(p,'before_count cue_visible evidence corroborated_count',
+         'after_count count_decrease tray_before tray_after group_left_before group_left_after group_right_before group_right_after');
+  int(p.before_count,1,16);
+  check(typeof p.cue_visible==='boolean');
+  if ('after_count' in p) {
+    int(p.after_count,0,16);
+    check(p.count_decrease===p.before_count-p.after_count);
+  } else check(!('count_decrease' in p));
+  for (const k of ['tray_before','tray_after']) if (k in p) int(p[k],0,15);
+  for (const k of ['group_left_before','group_left_after','group_right_before','group_right_after'])
+    if (k in p) int(p[k],0,7);
+  if (p.evidence==='TRAY_CORROBORATED') {
+    check(p.cue_visible && p.count_decrease>0 && p.corroborated_count===p.count_decrease &&
+      p.before_count+p.tray_before===16 && p.after_count+p.tray_after===16);
+  } else check(p.corroborated_count===null &&
+    p.evidence===(p.count_decrease>0?'COUNT_DECREASE_UNCONFIRMED':'NO_CONFIRMED_POT'));
+}
+function hypothesis(key) {
+  const [kind,...parts]=key.split('-');
+  return route(kind) && /^(10|[0-9])-(centre|spin|(?:(?:left|right)(?:draw|follow)?|draw|follow)(?:-deep)?)$/.test(parts.join('-'));
+}
 function labTrial(t,s) {
   labSettings(s);
-  fields(t,'id mode model revision hypothesis exploring target pocket angle_target angle_aligned power_target spin_target predicted_pots evaluation');
+  fields(t,'id mode model revision hypothesis exploring target pocket angle_target angle_aligned power_target spin_target predicted_pots evaluation','route finisher');
   check(typeof t.id==='string' && uuid.test(t.id) && t.mode===s.mode && typeof t.model==='string' && version.test(t.model));
-  check(typeof t.hypothesis==='string' && /^(bank|cut|direct)-(10|[0-9])-(centre|spin)$/.test(t.hypothesis));
+  check(typeof t.hypothesis==='string' && hypothesis(t.hypothesis));
+  if ('route' in t) check(route(t.route));
+  if ('finisher' in t) int(t.finisher,1,15);
   int(t.revision,0,Number.MAX_SAFE_INTEGER);
   check(typeof t.exploring==='boolean');
   int(t.target,1,15); int(t.pocket,0,5); int(t.power_target,s.fixed ? s.cap : 1,s.cap);
@@ -133,7 +240,8 @@ function motion(m,frame) {
   });
 }
 function forecast(f,frame,stationary,uncertain) {
-  fields(f,'angle_deg speed samples end potted first_rail'+(stationary?'':' lead_ms'),'drag previous_pocket first_hit motion');
+  fields(f,'angle_deg speed samples end potted first_rail'+(stationary?'':' lead_ms'),'drag previous_pocket first_hit motion selected_spin');
+  if ('selected_spin' in f) numbers(f.selected_spin,2,-1,1);
   if ('motion' in f) { check(!stationary);motion(f.motion,frame); }
   if ('previous_pocket' in f) {
     check(frame.holes.length===5 && uncertain);
@@ -227,12 +335,13 @@ function rollPredictions(rows) {
   const tracks=new Set();
   const used=new Set();
   array(rows,1,16).forEach(r=>{
-    fields(r,'ball ms from end samples span_ms speed drag distance path rails cushion status','stop_ms actual error tangent rail_profile track');
+    fields(r,'ball ms from end samples span_ms speed drag distance path rails cushion status','stop_ms actual error tangent rail_tangents rail_profile track');
     rollTrack(r,tracks);
     if(r.ball>=0){check(!used.has(r.ball));used.add(r.ball);}
     int(r.ms,0,60000);point(r.from);point(r.end);int(r.samples,8,112);
     int(r.span_ms,560,1100);num(r.speed,.08,.46);num(r.drag,.01,1);num(r.distance,0,10);num(r.cushion,.25,1);
     optional(r,'tangent',.25,1);
+    if ('rail_tangents' in r) numbers(r.rail_tangents,r.rails.length,.25,1);
     if('rail_profile' in r)check(['cue-screen-fit','object-screen-fit','signed-model-estimate','learned-real'].includes(r.rail_profile));
     array(r.path,2,5).forEach(point);array(r.rails,0,3).forEach(e=>int(e,0,3));
     check(r.path.length===r.rails.length+2 && JSON.stringify(r.path[0])===JSON.stringify(r.from) &&
@@ -260,12 +369,16 @@ function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
     fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
-           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock lab_stop');
+           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock lab_stop lab_control');
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
     let t=-1;
     check(Array.isArray(o.frames) && (o.frames.length>0 || o.video_clock==='surface_elapsed'));
     if('video_clock' in o)check(o.video_clock==='surface_elapsed');
+    if ('lab_control' in o) {
+      check(o.video_clock==='surface_elapsed' && o.capture_settings?.lab && 'frame_indices' in o);
+      controlLog(o.lab_control,o.capture_settings.lab);
+    }
     if ('lab_stop' in o) {
       check(o.video_clock==='surface_elapsed' && o.capture_settings?.lab && 'frame_indices' in o);
       check(['ENDED','USER','CONTROL','VISION','MOVED','AIM','NO_RESPONSE','TIMEOUT','CHECK','LIMIT'].includes(o.lab_stop));
@@ -302,14 +415,22 @@ function record(o) {
                             'WAIT_PULL','CALIBRATE','CHECK_POCKETS','CHECK_AIM']);
       array(o.decisions,o.frames.length).forEach((d,i)=>{
         if (d===null) return;
-        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage lab_goal_deg lab_turn_deg lab_turns');
-        if ('lab_stage' in d) check(o.capture_settings?.lab &&
-            ['WAIT','SEARCH','SPIN_OPEN','SPIN_VERIFY','AIM','TRACK','STOP'].includes(d.lab_stage));
+        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage lab_goal_deg lab_turn_deg lab_turns lab_retries lab_bank lab_route lab_kick_rail lab_target_basis lab_wait lab_spin_basis lab_spin_selected lab_clock lab_green');
+        if (Object.keys(d).some(k=>k.startsWith('lab_'))) check(o.capture_settings?.lab && stages.includes(d.lab_stage));
+        if ('lab_clock' in d || 'lab_green' in d) clock(d.lab_clock,d.lab_green);
+        if ('lab_target_basis' in d) check(['WHITE_RIM','PRIOR_WHITE_RIM'].includes(d.lab_target_basis));
+        if ('lab_wait' in d) check(d.lab_wait===({WAIT:'CUE_REACQUIRE',WAIT_AIM:'AIM_RESPONSE',WAIT_ROUTE:'NO_SAFE_ROUTE'})[d.lab_stage]);
+        if ('lab_spin_basis' in d) check(d.lab_spin_basis==='DEFAULT_CENTER');
+        if ('lab_spin_selected' in d) numbers(d.lab_spin_selected,2,-1,1);
+        if ('lab_retries' in d) { check(d.lab_stage==='AIM'); int(d.lab_retries,0,4); }
+        if ('lab_bank' in d) check(d.lab_stage==='AIM' && typeof d.lab_bank==='boolean');
+        if ('lab_route' in d) check(d.lab_stage==='AIM' && route(d.lab_route));
+        if ('lab_kick_rail' in d) { check(d.lab_stage==='AIM'); int(d.lab_kick_rail,0,3); }
         if ('lab_goal_deg' in d || 'lab_turn_deg' in d || 'lab_turns' in d) {
           check(d.lab_stage==='AIM');
-          int(d.lab_turns,0,20);
+          int(d.lab_turns,0,28);
           optional(d,'lab_goal_deg',0,360);
-          optional(d,'lab_turn_deg',-42,42);
+          optional(d,'lab_turn_deg',-56,56);
           if ('lab_turn_deg' in d) check(d.lab_turns>0 && d.lab_turn_deg!==0);
         }
         if ('power_action' in d) powerAction(d.power_action,null);
@@ -373,7 +494,13 @@ function record(o) {
       int(o.shot_count,0,Number.MAX_SAFE_INTEGER);
       int(o.omitted_shot_details,0,o.shot_count);
       array(o.shot_records,o.shot_count-o.omitted_shot_details).forEach(shot=>{
-        fields(shot,'t_ms id','lab lab_recovery potted time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
+        fields(shot,'t_ms id','lab lab_recovery positional_outcome cue_route potted time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
+        if ('positional_outcome' in shot) positionalOutcome(shot.positional_outcome);
+        if ('cue_route' in shot) {
+          fields(shot.cue_route,'class error_h');
+          check(typeof shot.cue_route.class==='string' && hypothesis(shot.cue_route.class));
+          num(shot.cue_route.error_h,0,3);
+        }
         if ('lab' in shot) labTrial(shot.lab,o.capture_settings?.lab);
         if ('lab_recovery' in shot) {
           const result=shot.lab_recovery;

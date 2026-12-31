@@ -40,12 +40,18 @@ internal fun matchingDisk(frame:Detection,base:Reading,turningFrom:Detection?=nu
     fun nearRing(d:Detection)=recheckOnly && d.ui.contact?.let {
         (it-base.center).length()<=6*base.radius
     }==true
+    // The slash can overlap the black disk while turning away from
+    // it. Only tolerate jitter between two independently dark outlines.
+    // No such allowance applies to the target or final release.
+    fun nearMark(d:Detection)=d.ui.prohibited?.let { (it-base.center).length()<3*base.radius }==true
+    val darkOverlap=turningFrom!=null && frame.positionsOnly && base.darkDisk &&
+        (nearMark(frame) || nearMark(turningFrom))
     val covered=turningFrom!=null && frame.positionsOnly && base.number==null &&
         (underStick(turningFrom) || underStick(frame) || underGuide(turningFrom) || underGuide(frame) ||
             nearRing(turningFrom) || nearRing(frame))
-    val tolerance=base.radius*(if (covered) .55 else .34)
     return frame.balls.indices.singleOrNull { i ->
         val seen=frame.balls[i]
+        val tolerance=base.radius*(if (covered || darkOverlap && seen.darkDisk) .55 else .34)
         (seen.number==0)==(base.number==0) && abs(seen.radius-base.radius)<base.radius*.25 &&
             (seen.center-base.center).length()<tolerance
     }
@@ -115,7 +121,6 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     private data class Evaluated(val choice:LabChoice,val trace:Trace)
     private val ranked=mutableListOf<Evaluated>()
     private val finalists=ArrayDeque<Evaluated>()
-    private var banks=emptyList<LabRoute>()
     private var searchedChains=false
     private val recessed=PoolMouths.read(d.pockets)?.recessed==true
     private val ratio=if (recessed) PoolPhysics.RAIL_TANGENT/PoolPhysics.RAIL_NORMAL else 1.0/model.k.cushion
@@ -123,6 +128,13 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     private var refining=false
     private var contactOnly=false
     private var directPot=false
+    private var winnerMade=false
+    var simulations=0
+        private set
+    var steps=0
+        private set
+    var expedited=false
+        private set
     var winner:LabChoice?=null
         private set
     var done=false
@@ -135,10 +147,8 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
 
     init {
         require(!d.packed && bodies.size in 2..16 && bodies.count { it.id==0 }==1)
-        val available=PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles,bankRatio=ratio)
-            .filter(::allowed)
-        val routes=if (play) available.filterNot { it.bank } else available
-        if (play) banks=available.filter { it.bank }.take(8)
+        val routes=PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles,
+            bankRatio=ratio,includeBanks=!play).filter(::allowed)
         // Cover distinct targets before taking alternate routes.
         val shortlist=(routes.distinctBy { it.ball }+routes.take(4)+routes.filter { it.bank }.take(2)).distinct()
         enqueue(shortlist)
@@ -175,7 +185,12 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         val vary=if (play && spins.size>1) {
             (shortlist.distinctBy { it.kind }+shortlist).distinct().take(6).toSet()
         } else null
-        for (r in shortlist) {
+        val variants=mutableListOf<LabChoice>()
+        val current=d.ui.aimAngle
+        val ordered=if (play && current!=null) shortlist.sortedBy {
+            abs(PoolAutoAim.error(it.angle,current))
+        } else shortlist
+        for (r in ordered) {
             // Fixed power restricts the actual candidates. Perturbations in
             // refine() are simulations only and can never replace a candidate.
             val levels=if (settings.fixed) listOf(settings.cap) else {
@@ -190,12 +205,17 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             val working=if (levels.size==1 || r.indirect) levels.first() else levels[1]
             for (power in levels) for (s in if (power==working && (vary==null || r in vary)) spins else listOf(spin)) {
                 val key=memory.key(r,power,s)
-                candidates+=LabChoice(r,power,s,0.0,key,exploring)
+                val choice=LabChoice(r,power,s,0.0,key,exploring)
+                if (play && (power!=working || s!=spin)) variants+=choice else candidates+=choice
             }
         }
+        // First compare each route at its working power and current tip.
+        // Spin and alternative powers can never starve later targets.
+        candidates.addAll(variants)
     }
 
     private fun simulate(c:LabChoice,offset:Int=0,delta:Double=0.0):Trace {
+        simulations++
         val pct=(c.percent+offset).coerceIn(1,settings.cap)
         return PoolForecast.lab(d,bodies,model,c.shot(c.route.angle+delta,pct-c.percent),speed(pct),expert,false)
     }
@@ -252,6 +272,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             val balls=trace.end.filterNot { it.id in trace.potted }
             val r=PoolShotPlanner.routes(balls,d.pockets,settings.group,obstacles).firstOrNull() ?: break
             val shot=Shot(r.angle,c.percent*.01)
+            simulations++
             val next=PoolPhysics.play(balls,shot,model.k,holes=d.pockets,previewSpeed=speed(c.percent),expert=expert,recordPath=false)
             if (!PoolUncertainty.safe(next,r,settings.group,obstacles,black) || !PoolUncertainty.pot(next,r)) break
             depth++
@@ -259,37 +280,70 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         }
         val result=c.copy(score=c.score+pots*(if (exploring) 1.0 else 8.0)+3*(depth-1),
             stablePots=pots,depth=depth)
-        if (result.score>(winner?.score ?: Double.NEGATIVE_INFINITY)) winner=result
-    }
-    fun step() {
-        if (done) return
-        val start=System.nanoTime()
-        if (candidates.isNotEmpty()) {
-            repeat(min(if (play) 8 else 4,candidates.size)) {
-                assess(candidates.removeFirst())
-                // Extend the regular four-candidate batch only if there
-                // is time left for more work on this capture.
-                if (play && it>=3 && System.nanoTime()-start>=35_000_000L) return
-            }
-            if (lit==null || candidates.isNotEmpty() || System.nanoTime()-start>=35_000_000L) return
+        if (result.score>(winner?.score ?: Double.NEGATIVE_INFINITY)) {
+            winner=result
+            winnerMade=made
         }
-        if (!refining) {
+    }
+    fun step(elapsedMs:Long=0,lowTime:Boolean=false) {
+        if (done) return
+        steps++
+        val start=System.nanoTime()
+        fun yieldFrame()=play && System.nanoTime()-start>=35_000_000L
+        // On a slow capture stream refine a promising pot now. Keep the
+        // untested alternatives queued if either perturbation is unsafe.
+        val hurry=play && (lowTime || elapsedMs>=600)
+        if (!refining && candidates.isNotEmpty()) {
+            for (i in 0 until min(if (play) 16 else 4,candidates.size)) {
+                assess(candidates.removeFirst())
+                if (hurry && (i>=2 || candidates.isEmpty()) && ranked.firstOrNull()?.let { e ->
+                        PoolUncertainty.pot(e.trace,e.choice.route)
+                    }==true) {
+                    expedited=true
+                    refining=true
+                    if (yieldFrame()) return
+                    break
+                }
+                if (i>=1 && yieldFrame()) return
+            }
+            if (!refining && (candidates.isNotEmpty() || lit==null && steps==1 || !play)) return
+        }
+        if (finalists.isEmpty()) {
             refining=true
             finalists.addAll(ranked)
             ranked.clear()
         }
-        // Do not spend another capture interval just entering refinement.
-        // Finish each perturbation pair together, then yield to fresh frames.
-        repeat(min(if (play) 2 else 1,finalists.size)) {
-            refine(finalists.removeFirst())
-            if (play && finalists.isNotEmpty() && System.nanoTime()-start>=35_000_000L) return
+        while (finalists.isNotEmpty()) {
+            val entry=finalists.removeFirst()
+            // No remaining finalist can beat the incumbent even with all
+            // three pots and every configured continuation.
+            val ceiling=entry.choice.score+24+3*(settings.depth-1)
+            if (play && ceiling<=(winner?.score ?: Double.NEGATIVE_INFINITY)) {
+                finalists.clear()
+                break
+            }
+            refine(entry)
+            // First prefer a pot surviving both offsets. A short clock
+            // alone must not force a weaker line on the very first pass.
+            val requiredPots=if (elapsedMs>=1_200) 2 else 3
+            if (hurry && winnerMade && (winner?.stablePots ?: 0)>=requiredPots) {
+                expedited=true
+                done=true
+                return
+            }
+            if (finalists.isNotEmpty() && (!play || yieldFrame())) return
         }
-        if (finalists.isNotEmpty()) return
+        if (candidates.isNotEmpty()) {
+            refining=false
+            return
+        }
         // Defer indirect routes until the direct shortlist fails or
         // the user chose to explore in the physics lab.
         if (!searchedChains && (!directPot || exploring) && (play || !byPosition)) {
             searchedChains=true
             refining=false
+            val banks=if (play) PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles,bankRatio=ratio)
+                .asSequence().filter { it.bank && allowed(it) }.take(8).toList() else emptyList()
             enqueue(banks+combinations())
             if (candidates.isNotEmpty()) return
         }

@@ -19,6 +19,7 @@ class PoolSpinDragTest {
         Reading(0,V(1.0,.84),.03,.97),Reading(null,V(.82,.16),.03,.35)),
         Indicators(270.0,270.0,V(1.0,.31),spin=V.ZERO,meter=Bounds(39,195,43,474),
             pull=0.0,spinButton=V(980.0,40.0)),positionsOnly=true)
+    private val clock=PoolTestClock()
     private var now=1000L
 
     private fun selector(filled:Boolean=false,markerY:Double=281.0) {
@@ -34,6 +35,7 @@ class PoolSpinDragTest {
 
     private fun frame(d:Detection?):LabAction? {
         now+=150
+        clock.draw(image)
         return lab.frame(image,screen,now,d,d!=null,d!=null,false,PoolCourse.baseline,
             PullHistory(),PoolExpertModel())
     }

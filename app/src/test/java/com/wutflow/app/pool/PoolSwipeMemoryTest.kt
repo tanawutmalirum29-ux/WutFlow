@@ -1,0 +1,172 @@
+package com.wutflow.app.pool
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.math.abs
+
+class PoolSwipeMemoryTest {
+    private val screen=LabScreen(1024,576,1280,720)
+    private val frame=Detection(Bounds(122,136,902,526),PoolPhysics.pockets,
+        listOf(Reading(0,V(1.0,.84),.03,.97),Reading(null,V(1.0,.25),.03,.35)),
+        Indicators(270.0,270.0,V(1.0,.31),spin=V.ZERO),positionsOnly=true)
+    private val state=JSONObject()
+    private fun profile()=PoolSwipeMemory(JSONObject(state.toString()),screen,390)
+    private fun at(angle:Double)=frame.copy(ui=frame.ui.copy(cueAngle=angle,aimAngle=angle))
+
+    @Test fun aConsistentResponseSurvivesRestartButDoesNotTransferToAnotherScreen() {
+        val p=PoolSwipeMemory(state,screen,390)
+        assertFalse(p.record(1,24.0,.25,0))
+        assertFalse(p.record(1,1.0,.5,0))
+        assertFalse(p.record(1,24.0,120.0,0))
+        assertFalse(p.dirty)
+        repeat(2) { assertTrue(p.record(1,24.0,-4.8,1)) }
+        assertNull(profile().gain())
+        p.record(2,20.0,32.0,0)
+        assertNull(profile().gain())
+        p.record(1,-20.0,4.1,1)
+        assertTrue(p.dirty)
+        assertEquals(-.202,requireNotNull(profile().gain()),.002)
+        assertNull(PoolSwipeMemory(state,screen.copy(sw=1920,sh=1080),390).gain())
+        assertNull(PoolSwipeMemory(state,screen,300).gain())
+        repeat(36) { p.record(2,-20.0,-5.0,0) }
+        assertEquals(.25,requireNotNull(profile().gain()),1e-5)
+        assertEquals(0,profile().preference(1))
+        assertEquals(16,profile().preference(2))
+        p.saved()
+        assertFalse(p.dirty)
+    }
+
+    @Test fun replayUsesCurrentCueAndAvoidsABlockedSuccessfulDrag() {
+        val p=PoolSwipeMemory(state,screen,390)
+        // The 35% lever to the left of the cue worked on the longer hold.
+        repeat(3) { p.record(35090,16.0,3.2,1) }
+        fun start(d:Detection):LabDrag {
+            val aim=PoolAutoAim(profile())
+            assertEquals(AimStep.Wait,aim.read(d,270.0,1))
+            val turn=aim.read(d,270.0,1) as AimStep.Turn
+            assertTrue(aim.fromMemory)
+            return turn.path
+        }
+        val d=at(264.0)
+        val expected=d.balls.first().center+V.direction(174.0)*.35
+        val drag=start(d)
+        assertEquals(GuideInk.pixel(d.table,expected),drag.from)
+        assertEquals(200L,drag.duration(screen))
+        val blocked=d.copy(balls=d.balls+Reading(null,expected,.03,.35))
+        assertTrue((start(blocked).from-drag.from).length()>20)
+    }
+
+    @Test fun measuredSwipesReduceTurnsAndKeepTheSameOpticalLock() {
+        fun align(p:PoolSwipeMemory):Int {
+            var angle=253.38
+            val aim=PoolAutoAim(p)
+            var quiet=0
+            repeat(30) {
+                if (abs(angle-270.0)<=PoolAutoAim.TOLERANCE) quiet++
+                when(aim.read(at(angle),270.0,1,delivered=true)) {
+                    is AimStep.Turn -> angle+=requireNotNull(aim.command)*.20
+                    AimStep.Locked -> {
+                        assertTrue(quiet>=3)
+                        assertEquals(270.0,angle,PoolAutoAim.TOLERANCE)
+                        return aim.moves
+                    }
+                    AimStep.Abort -> fail("aborted at $angle")
+                    AimStep.Wait -> Unit
+                }
+            }
+            error("did not lock")
+        }
+        val cold=align(PoolSwipeMemory(state,screen,390))
+        // The final correction must also contribute when it is measurable.
+        assertEquals(.20,requireNotNull(profile().gain()),1e-5)
+        val warm=align(profile())
+        assertTrue("cold=$cold warm=$warm",warm<cold)
+    }
+
+    @Test fun requireAndroidSuccessAndIndependentStickEvidenceAndIgnoreOpticalNoise() {
+        fun response(delivered:Boolean,angle:Double,stick:Double):PoolAutoAim {
+            val aim=PoolAutoAim(PoolSwipeMemory(state,screen,390))
+            assertEquals(AimStep.Wait,aim.read(at(250.0),270.0,1))
+            assertTrue(aim.read(at(250.0),270.0,1) is AimStep.Turn)
+            val d=at(angle).copy(ui=at(angle).ui.copy(cueAngle=stick))
+            assertEquals(AimStep.Wait,aim.read(d,270.0,1))
+            aim.read(d,270.0,1,delivered=delivered)
+            return aim
+        }
+        response(false,254.0,254.0)
+        response(true,254.0,250.0)
+        val quiet=response(true,249.74,250.0)
+        assertNull(quiet.sensitivity)
+        assertEquals(1,quiet.retries)
+        assertFalse(state.has("swipes_v1"))
+        response(true,270.0,270.0)
+        assertTrue(state.has("swipes_v1"))
+    }
+
+    @Test fun changingSensitivityOverridesHistoryOnTheFirstConfirmedResponse() {
+        val p=PoolSwipeMemory(state,screen,390)
+        repeat(3) { p.record(1,20.0,4.0,0) }
+        val aim=PoolAutoAim(profile())
+        repeat(2) { aim.read(at(250.0),270.0,1) }
+        val command=requireNotNull(aim.command)
+        assertTrue(aim.fromMemory)
+        val current=at(250.0-command*.15)
+        repeat(2) { aim.read(current,270.0,1,delivered=true) }
+        assertFalse(aim.fromMemory)
+        assertEquals(-.15,requireNotNull(aim.sensitivity),1e-6)
+        assertTrue(requireNotNull(aim.command)<0)
+    }
+
+    @Test fun onlyTheDarkDiskAtTheProhibitionCanDriftAndOnlyWhileTurning() {
+        val disk=Reading(null,V(1.40,.55),.03,.34,darkDisk=true)
+        val marked=frame.copy(balls=frame.balls+disk,ui=frame.ui.copy(prohibited=V(1.35,.55)))
+        val shifted=marked.copy(balls=frame.balls+disk.copy(center=V(1.412,.55)))
+        assertEquals(2,matchingDisk(shifted,disk,marked))
+        assertNull(matchingDisk(shifted,disk))
+        assertNull(matchingDisk(shifted.copy(ui=frame.ui),disk,frame))
+        assertNull(matchingDisk(shifted.copy(balls=frame.balls+shifted.balls.last().copy(darkDisk=false)),disk,marked))
+    }
+
+    @Test fun turnClockRequiresRepeatedSideEvidenceAndNeverRestartsOnRecheck() {
+        val g=PoolTurnGuard()
+        g.begin(1000)
+        g.begin(23000)
+        assertFalse(g.expired(24999))
+        assertTrue(g.expired(25000))
+        val clock=PoolTestClock()
+        val image=Pixels(1024,576,IntArray(1024*576))
+        var at=1000L
+        fun read():PoolTurnGuard.Signal {
+            at+=140
+            clock.draw(image)
+            return g.observe(image,frame.table,at)
+        }
+        clock.left=false
+        repeat(6) { assertEquals(PoolTurnGuard.Signal.RIGHT,read()) }
+        clock.left=true
+        clock.moving=false
+        repeat(10) { assertEquals(PoolTurnGuard.Signal.STILL,read()) }
+        clock.moving=true
+        repeat(5) { read() }
+        assertEquals(PoolTurnGuard.Signal.LEFT,read())
+        clock.moving=false
+        repeat(7) { read() }
+        assertEquals(PoolTurnGuard.Signal.STILL,read())
+        image.rgb.fill(0x12e021)
+        assertEquals(PoolTurnGuard.Signal.UNKNOWN,g.observe(image,frame.table,at+50))
+        clock.visible=false
+        assertEquals(PoolTurnGuard.Signal.UNKNOWN,read())
+    }
+
+    @Test fun eventBudgetRetainsTheLastUnfinishedTurnAndCountsDroppedDetails() {
+        val trace=PoolPlayTrace(500)
+        repeat(600) { trace.recheck(500L+it,1,"SEARCH","LAYOUT") }
+        val log=trace.finish()
+        val events=log.getJSONArray("events")
+        assertTrue(log.getInt("omitted")>0)
+        assertEquals(600,events.length()+log.getInt("omitted"))
+        assertTrue(events.toString().toByteArray().size<=30001)
+        assertEquals(599,events.getJSONObject(events.length()-1).getInt("t_ms"))
+    }
+}

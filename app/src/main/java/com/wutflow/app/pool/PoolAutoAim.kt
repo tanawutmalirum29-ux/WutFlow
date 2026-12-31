@@ -2,7 +2,16 @@ package com.wutflow.app.pool
 
 import kotlin.math.*
 
-internal data class LabDrag(val from:V,val to:V,val retry:Int=0)
+internal data class LabDrag(val from:V,val to:V,val retry:Int=0,val hold:Int=retry) {
+    fun duration(screen:LabScreen):Long {
+        val travel=(screen.project(to)-screen.project(from)).length()
+        return when {
+            from==to -> 65L
+            hold>0 -> 160L+40L*hold
+            else -> (90+190*travel/screen.sh).toLong().coerceAtMost(160L)
+        }
+    }
+}
 internal sealed interface AimStep {
     data object Wait:AimStep
     data object Locked:AimStep
@@ -12,7 +21,7 @@ internal sealed interface AimStep {
 
 /** The command is a bounded arc on the visible cloth. Infer both the sign
  * and gain of the device's response from the next settled reading. */
-internal class PoolAutoAim {
+internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     companion object {
         const val TOLERANCE=.2
         fun error(target:Double,actual:Double)=Math.IEEEremainder(target-actual,360.0)
@@ -22,15 +31,19 @@ internal class PoolAutoAim {
         fun shortRange(range:Double,height:Int)=height>=260 && range*height>=60
         fun uncertainty(range:Double,height:Int)=max(TOLERANCE,Math.toDegrees(atan2(.5,range*height)))
     }
-    private var gain:Double?=null
-    private var pending:Pair<Double,Double>?=null
+    private data class Swipe(val before:Double,val turn:Double,val lane:Int,val hold:Int,val supported:Boolean)
+    private var gain=profile?.gain()
+    private var pending:Swipe?=null
+    val sensitivity get()=gain
+    var fromMemory=gain!=null
+        private set
     private var quiet=0
     private var stalled=0
     private val attempted=mutableListOf<V>()
     val retries get()=stalled
     var moves=0
         private set
-    val command get()=pending?.second
+    val command get()=pending?.turn
     var unresponsive=false
         private set
     private var prior:Double?=null
@@ -40,17 +53,48 @@ internal class PoolAutoAim {
         quiet=0
     }
 
-    fun unchanged(angle:Double)=pending?.let { abs(error(angle,it.first))<.06 }==true
+    fun unchanged(angle:Double)=pending?.let {
+        abs(error(angle,it.before))<if (abs(it.turn)>=6) .3 else .06
+    }==true
 
     fun read(d:Detection,route:LabRoute)=read(d,route.angle,d.balls.indexOfFirst { it.number==route.ball },route.kick)
 
-    fun read(d:Detection,angle:Double,target:Int,kick:Int?=null,shortCut:Boolean=false):AimStep {
+    fun read(d:Detection,angle:Double,target:Int,kick:Int?=null,shortCut:Boolean=false,
+             delivered:Boolean=false,onResponse:((Double,Boolean)->Unit)?=null):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
         val change=prior?.let { abs(error(actual,it)) }
         prior=actual
         if (change==null || change>.12) { quiet=0;return AimStep.Wait }
         val diff=error(angle,actual)
+        val supported=d.ui.cueAngle?.let { abs(error(it,actual))<=2.0 }==true
+        pending?.let { swipe ->
+            pending=null
+            val response=error(actual,swipe.before)
+            val ratio=response/swipe.turn
+            // Even the final correction has a measured response. Learn
+            // only after Android success and two agreeing optical frames.
+            val silent=abs(response)<(if (abs(swipe.turn)>=6) .3 else .06) ||
+                abs(ratio)<.05 && abs(response)<=TOLERANCE
+            val learn=delivered && !silent && supported && swipe.supported && !d.ui.aimOnly &&
+                profile?.record(swipe.lane,swipe.turn,response,swipe.hold)==true
+            onResponse?.invoke(response,learn)
+            if (silent && abs(diff)>TOLERANCE) {
+                if (++stalled>=(if (d.positionsOnly) 4 else 2)) {
+                    unresponsive=true
+                    return AimStep.Abort
+                }
+            } else if (!silent && abs(diff)>TOLERANCE) {
+                if (abs(ratio) !in .01..8.0) return AimStep.Abort
+                val old=gain
+                // A new device setting takes precedence over stored history.
+                gain=if (old==null || old*ratio<=0 || fromMemory && abs(ratio/old-1)>.45) ratio
+                    else .35*old+.65*ratio
+                fromMemory=false
+                stalled=0
+                attempted.clear()
+            }
+        }
         if (abs(diff)<=TOLERANCE) {
             if (d.ui.aimOnly || d.ui.prohibited!=null) { resetLock();return AimStep.Wait }
             pending=null
@@ -84,27 +128,6 @@ internal class PoolAutoAim {
             return if (++quiet>=3) AimStep.Locked else AimStep.Wait
         }
         quiet=0
-        pending?.let { (before,command) ->
-            val response=error(actual,before)
-            pending=null
-            val ratio=response/command
-            // A low-sensitivity table may turn less than 5% of the swipe.
-            // Trust a settled change above the optical noise floor, not
-            // a tiny ratio caused by jitter on a long drag.
-            if (abs(response)<.06 || abs(ratio)<.05 && abs(response)<=TOLERANCE) {
-                val maxAttempts=if (d.positionsOnly) 4 else 2
-                if (++stalled>=maxAttempts) {
-                    unresponsive=true
-                    return AimStep.Abort
-                }
-            } else {
-                if (abs(ratio) !in .01..8.0) return AimStep.Abort
-                val old=gain
-                gain=if (old==null || old*ratio<=0) ratio else .35*old+.65*ratio
-                stalled=0
-                attempted.clear()
-            }
-        }
         if (moves>=28) return AimStep.Abort
         val sensitivity=gain ?: 1.0
         // Start with a probe. On a slow table a 24° command can yield
@@ -113,10 +136,16 @@ internal class PoolAutoAim {
         val limit=when {
             gain==null || stalled!=0 -> 24.0
             abs(diff)>22 && abs(sensitivity)<.55 -> 56.0
+            abs(diff)>12 && abs(sensitivity) in .1.. .4 -> 56.0
             abs(sensitivity)<.4 -> 42.0
             else -> 24.0
         }
-        val request=(diff*.85/sensitivity).coerceIn(-limit,limit)
+        val fraction=when {
+            gain==null || stalled!=0 || abs(diff)<=2.0 -> .85
+            profile!=null && !fromMemory && abs(diff)<=6.0 -> .97
+            else -> .94
+        }
+        val request=(diff*fraction/sensitivity).coerceIn(-limit,limit)
         // A fine first correction can be shorter than the input dead zone.
         // Escalate only after a settled, unchanged reading.
         val retry=if (d.positionsOnly) stalled else 0
@@ -137,14 +166,23 @@ internal class PoolAutoAim {
         }
         val shifts=if (retry==0) listOf(180,0,90,-90,135,-135,45,-45)
             else listOf(180,0,135,-135,45,-45,90,-90)
-        for (radius in radii) for (shift in shifts) {
+        // Reuse a successful lever and direction only if the current
+        // geometry still permits its entire chord. Retries must move off it.
+        fun lane(radius:Double,shift:Int)=(radius*100).roundToInt()*1000+shift+180
+        val paths=radii.flatMap { radius -> shifts.map { shift -> radius to shift } }
+        val ordered=if (retry==0 && profile!=null) paths.sortedByDescending { (r,s) ->
+            profile.preference(lane(r,s))
+        } else paths
+        for ((radius,shift) in ordered) {
             val from=cue.center+V.direction(actual+shift)*radius
             val to=cue.center+V.direction(actual+shift+turn)*radius
             // Keep the projected stroke under the accessibility service's
             // 40% screen-height bound, even for a long, slow correction.
             if (!inside(from) || !inside(to)) continue
             if (retry>0 && attempted.any { (from-it).length()<.16 }) continue
-            val drag=LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry)
+            val id=lane(radius,shift)
+            val hold=if (retry==0) profile?.hold(id) ?: 0 else retry
+            val drag=LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry,hold)
             if ((drag.to-drag.from).length() !in .5..b.b*.38) continue
             // Check the entire chord, including the space between samples.
             val chord=to-from
@@ -155,7 +193,7 @@ internal class PoolAutoAim {
             }) continue
             attempted+=from
             moves++
-            pending=actual to turn
+            pending=Swipe(actual,turn,id,hold,supported && !d.ui.aimOnly)
             prior=null
             return AimStep.Turn(drag)
         }
