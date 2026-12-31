@@ -22,7 +22,9 @@ internal class PracticeSweep private constructor(
             abs(d.table.l-board.table.l)>2 || abs(d.table.t-board.table.t)>2 ||
             abs(d.table.r-board.table.r)>2 || abs(d.table.b-board.table.b)>2 ||
             d.balls.singleOrNull { it.number==0 }?.confidence?.let { it>=.74 }!=true ||
-            board.balls.any { old -> d.balls.count {
+            if(fineDrill) board.balls.map { matchingDisk(d,it,turningFrom=board,recheckOnly=true) }.let {
+                it.any{index->index==null} || it.distinct().size!=board.balls.size
+            } else board.balls.any { old -> d.balls.count {
                 (old.number==0)==(it.number==0) && (it.center-old.center).length()<=.010
             }!=1 }) return null
         val angle=d.ui.aimAngle?.takeIf { it in .0..360.0 } ?: return null

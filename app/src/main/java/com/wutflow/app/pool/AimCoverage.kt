@@ -8,7 +8,7 @@ import kotlin.math.roundToLong
  * 179° is the back-facing test: unlike exactly 180°, its shortest direction
  * is unambiguous even after a small measurement error. */
 internal class AimCoverage(private val memory:JSONObject,private val lesson:AimLesson) {
-    private val source=memory.optJSONObject("coverage_v1") ?: JSONObject()
+    private val source=memory.optJSONObject("coverage_v2") ?: JSONObject()
     private val stats=source.optJSONObject(lesson.name) ?: JSONObject()
     private var next=0
     private var block=0
@@ -21,7 +21,7 @@ internal class AimCoverage(private val memory:JSONObject,private val lesson:AimL
             block++
             weakOffset()?.let { return it }
         }
-        // Each full block has all ten offsets; rotate its starting point so
+        // Each full block has all 36 offsets; rotate its starting point so
         // early sessions don't always favour the same side of the table.
         return OFFSETS[(next++ + block%OFFSETS.size)%OFFSETS.size]
     }
@@ -53,7 +53,7 @@ internal class AimCoverage(private val memory:JSONObject,private val lesson:AimL
         }
         stats.put(key,row)
         source.put(lesson.name,stats)
-        memory.put("coverage_v1",source)
+        memory.put("coverage_v2",source)
     }
 
     private fun weakness(row:JSONObject):Double {
@@ -65,32 +65,36 @@ internal class AimCoverage(private val memory:JSONObject,private val lesson:AimL
             fail*5.0+ms/5000+drags/3+error else 0.0
     }
     private fun weakOffset():Double? {
-        val index=(0 until 10).maxByOrNull { weakness(stats.optJSONObject(it.toString()) ?: JSONObject()) } ?: return null
+        val index=(0 until 36).maxByOrNull { weakness(stats.optJSONObject(it.toString()) ?: JSONObject()) } ?: return null
         if(weakness(stats.optJSONObject(index.toString()) ?: JSONObject())<=0) return null
         // The rotation direction is opposite to the initial offset.
-        return -MAGNITUDES[index%5]*(if(index<5) 1 else -1)
+        return -MAGNITUDES[index%18]*(if(index<18) 1 else -1)
     }
 
     fun summary():String {
         var count=0L
         var passed=0L
         var covered=0
-        for (i in 0 until 10) {
+        for (i in 0 until 36) {
             val r=stats.optJSONObject(i.toString()) ?: continue
             val n=r.optLong("attempts",0)
             if(n>0) covered++
             count+=n;passed+=r.optLong("success",0)
         }
-        return "มุม $covered/10 • สำเร็จ $passed/$count"
+        return "มุม $covered/36 • สำเร็จ $passed/$count"
     }
 
     companion object {
-        private val MAGNITUDES=doubleArrayOf(20.0,60.0,100.0,140.0,179.0)
-        private val OFFSETS=doubleArrayOf(20.0,-20.0,100.0,-100.0,60.0,-60.0,179.0,-179.0,140.0,-140.0)
+        private val MAGNITUDES=(1..17).map{it*10.0}.plus(179.0).toDoubleArray()
+        // Interleave near and far starts rather than practice all front
+        // angles before the back. Rear trials appear in the first four.
+        private val OFFSETS=(0..8).flatMap { i ->
+            val near=MAGNITUDES[i];val far=MAGNITUDES[17-i]
+            listOf(near,-near,far,-far)
+        }.toDoubleArray()
         fun band(delta:Double):Int {
-            val a=abs(delta)
-            val k=when { a<40 -> 0; a<80 -> 1; a<120 -> 2; a<160 -> 3; else -> 4 }
-            return k+(if(delta<0) 5 else 0)
+            val k=((abs(delta)+5)/10).toInt().coerceIn(1,18)-1
+            return k+(if(delta<0) 18 else 0)
         }
     }
 }

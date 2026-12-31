@@ -9,3 +9,5 @@ Status at first implementation: audit and data contract established, Phase 1 rea
 | 2–14 | Not Started | gated on real evidence and later PRs |
 
 No real gameplay, dataset, simulator validation, trained model, benchmark, paid service, or production APK is claimed.
+
+Synchronization: merged current main `1300d0ac231b272253576a25f7a930f9009d8851` (WP #178) into draft only, preserving WP 1.1.9 release notes and bumping WB candidate to 1.1.10 / code 130. Prior head `21cbda9` full Android JVM/instrumentation compile and lint passed; exact resync CI pending. Device workflow farm failed at SDK archive unpack before emulator; capture/pool/recording/overlay had passed, profiles still running at resync. No Redfinger live verification.
