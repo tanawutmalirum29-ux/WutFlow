@@ -12,6 +12,46 @@ class PoolCutTest {
     private val model=Coefficients(2.24,.64,.82,.95,.12)
     private val launch=MeasuredLaunch(1.422,10)
 
+    @Test fun fullGaugeCutKeepsFollowThroughTheNearCushion() {
+        for (hz in listOf(360,720,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            fun angle(deg:Double)=if (mirror) 180-deg else deg
+            val cue=Ball(0,point(1.5122,.10283),.0295)
+            val target=Ball(1,point(.77792,.03856),.0295)
+            val balls=if (mirror) listOf(cue,target) else listOf(target,cue)
+            val guide=FirstWhiteContact(1,point(.83748,.04152),null,V.direction(angle(179.264)))
+            val shot=Shot(angle(185.192),1.0)
+            val trace=PoolPhysics.play(balls,shot,model,hz,holes,MeasuredLaunch(4.67144,7),guide)
+            assertEquals(trace,PoolPhysics.play(balls,shot,model,hz,holes,white=guide,previewSpeed=4.67144))
+            val first=trace.events.first()
+            assertEquals(Impact.BALL,first.kind)
+            assertTrue(first.ms in 125..143)
+            val rail=trace.events.first { it.id==0 && it.kind==Impact.CUSHION }
+            assertEquals(2,rail.other)
+            assertTrue(rail.outgoing.length()<=rail.incoming.length())
+            assertTrue(trace.stopped && 0 !in trace.potted)
+            assertTrue((trace.end.single { it.id==0 }.p-point(.529,.751)).length()<.10)
+        }
+    }
+
+    @Test fun fullGaugeCorrectionIsBoundedAndRequiresScreenEvidence() {
+        fun speed(power:Double=1.0,spin:V=V.ZERO,measured:Double?=4.67,
+                  drag:Double?=null,pockets:List<V> = holes):Double {
+            val trace=PoolPhysics.play(listOf(Ball(0,V(.5,.5))),Shot(0.0,power,spin),model,
+                holes=pockets,launch=measured?.let { MeasuredLaunch(it,7,drag) })
+            return trace.path.first().v.length()
+        }
+        assertEquals(5.26,speed(),1e-8)
+        assertEquals(5.4,speed(measured=5.4),1e-8)
+        assertEquals(4.67,speed(power=.75),1e-8)
+        assertEquals(4.67,speed(spin=V(.15,.0)),1e-8)
+        assertEquals(4.67,speed(drag=.4),1e-8)
+        assertEquals(4.67,speed(pockets=PoolPhysics.pockets),1e-8)
+        assertEquals(model.speed,speed(measured=null),1e-8)
+        val curve=(39..61).map { speed(measured=it*.1) }
+        assertTrue(curve.zipWithNext().all { (a,b) -> a<=b+1e-9 })
+    }
+
     @Test fun mediumSpeedThickCutAndSquareHitKeepDifferentFollow() {
         val speed=MeasuredLaunch(1.3108,5)
         for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {

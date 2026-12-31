@@ -76,6 +76,20 @@ class PoolPreviewTest {
         assertNull(show(d.copy(surround=PoolSurround(tray=9)))?.board)
     }
 
+    @Test fun forecastUsesActiveTipTravelAndTheSameCalibrationAsTheLivePreview() {
+        val history=PullHistory()
+        val pull=.20*GaugeSample.ACTIVE_FRACTION
+        repeat(3) { history.accept(JSONObject().put("pull",pull).put("speed",.48752).put("travel",.99)) }
+        val d=frame(pull=pull).copy(balls=listOf(cue),pockets=listOf(
+            V(-.02,-.02),V(1.0,-.038),V(2.02,-.02),V(-.02,1.02),V(1.0,1.038),V(2.02,1.02)))
+        val preview=requireNotNull(PoolPreview(model).update(d,20,null,history,null)?.board)
+        val forecast=requireNotNull(PoolForecast.make(d,model,requireNotNull(history.launch(pull))))
+        val line=preview.lines.single().points
+        assertEquals(.99,line.last().x-cue.center.x,.025)
+        assertEquals(line.last().x,requireNotNull(forecast.focus.board).lines.single().points.last().x,1e-8)
+        assertEquals(pull,forecast.frame.ui.pull)
+    }
+
     @Test fun measuredHistoryInterpolatesSmoothlyWithoutTrainingOnItself() {
         val h=PullHistory()
         fun add(pull:Double,speed:Double)=h.accept(JSONObject().put("speed",speed).put("travel",1.0).put("pull",pull))

@@ -75,7 +75,10 @@ internal class PoolForecast private constructor(
             // Pull selects a bin of *earlier* observations. Speed never
             // comes from multiplying the current pull by a simulator scale.
             val white=d.ui.guide?.let { g->balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) } }
-            val path=PoolPhysics.play(balls,Shot(angle,pull,d.ui.spin ?: selectedSpin ?: V.ZERO),model.k,
+            // Match the preview's active-gauge fraction. Keep raw shaft
+            // travel for history lookup and the recorded observation.
+            val power=(pull/GaugeSample.ACTIVE_FRACTION).coerceAtMost(1.0)
+            val path=PoolPhysics.play(balls,Shot(angle,power,d.ui.spin ?: selectedSpin ?: V.ZERO),model.k,
                 holes=holes,launch=launch,white=white)
             if (!path.stopped) return null
             val rails=mutableMapOf<Int,Int>()

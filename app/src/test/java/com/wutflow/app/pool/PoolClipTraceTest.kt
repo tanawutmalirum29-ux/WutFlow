@@ -26,4 +26,30 @@ class PoolClipTraceTest {
         assertEquals(5,data.getJSONArray("shot_records").length())
         assertTrue(data.toString().toByteArray().size<198000)
     }
+
+    @Test fun longSessionReclaimsPathsBeforeDiscardingLaterForecasts() {
+        val trace=PoolClipTrace()
+        val forecast=JSONObject().put("end",JSONArray().put(JSONArray(listOf(0,.8,.6,.03))))
+            .put("motion",JSONObject().put("paths","x".repeat(1400)))
+        val result=JSONObject().put("balls",JSONArray().put(JSONArray(listOf(0,.7,.5,.03,.98))))
+        repeat(46) { i ->
+            val shot=JSONObject().put("id","shot-$i").put("forecast",forecast)
+                .put("actual_results",result).put("roll_predictions","x".repeat(if (i==0) 9000 else 2000))
+            trace.shot(shot,i*15000L)
+        }
+        val item=trace.finish(JSONObject())
+        val shots=item.getJSONArray("shot_records")
+        assertEquals(46,shots.length())
+        assertEquals(0,item.getInt("omitted_shot_details"))
+        assertTrue(shots.toString().toByteArray().size<=59_000)
+        for (i in 0 until shots.length()) {
+            val row=shots.getJSONObject(i)
+            assertEquals("shot-$i",row.getString("id"))
+            assertEquals(i*15000L,row.getLong("t_ms"))
+            assertTrue(row.getJSONObject("forecast").has("end"))
+            assertTrue(row.getJSONObject("actual_results").has("balls"))
+        }
+        assertFalse(shots.getJSONObject(0).getJSONObject("forecast").has("motion"))
+        assertTrue(forecast.has("motion"))
+    }
 }
