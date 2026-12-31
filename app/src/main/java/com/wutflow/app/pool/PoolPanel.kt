@@ -106,7 +106,7 @@ internal class PoolObserver(
             a.checkTime(SystemClock.elapsedRealtime())
             if (a.active && (latest?.let { PoolPowerAccess.assistAllowed(this@PoolObserver,it.screen) }==false ||
                     latest==null && drill?.continuous!=true))
-                a.reset(PoolAssistAim.State.CANCELLED)
+                if(!a.recoverInput("รอเกมอยู่ด้านหน้า"))a.reset(PoolAssistAim.State.CANCELLED)
             if (a.active) main.postDelayed(this,180) else refreshAssist()
         }
     }
@@ -183,7 +183,10 @@ internal class PoolObserver(
     private fun pick(raw:V) {
         val a=assist ?: return
         if (closed || !a.selecting) return
-        if (latest?.let { PoolPowerAccess.assistAllowed(this,it.screen) }!=true) return cancelAssist()
+        if (latest?.let { PoolPowerAccess.assistAllowed(this,it.screen) }!=true) {
+            if(!a.recoverInput("รอภาพเกมใหม่"))cancelAssist()
+            return
+        }
         a.tap(raw,SystemClock.elapsedRealtime())
         refreshAssist()
     }
@@ -207,7 +210,7 @@ internal class PoolObserver(
     private fun refreshAssist():Boolean {
         val a=assist ?: return drawGuide(images.current)
         val ok=drawGuide(images.current)
-        if (!ok && a.active) a.fail()
+        if (!ok && a.active && !a.recoverInput("รอหน้าต่าง WP พร้อม")) a.fail()
         if (!a.active) {
             turnGuard=null
             scheduled=null
@@ -244,6 +247,10 @@ internal class PoolObserver(
         latest=f
         val a=assist
         if (a==null || !a.active) return drawGuide(sample)
+        if(drill?.queue!=null && f!=null && !PoolPowerAccess.assistAllowed(this,f.screen)) {
+            a.recoverInput("รอเกมอยู่ด้านหน้า")
+            return refreshAssist()
+        }
         val turn=a.observe(f,signal,SystemClock.elapsedRealtime(),patch)
         if(f!=null && f.stable && sample?.exactPrediction==true && sample.detection===f.d &&
             a.previewAgrees(f.d,sample.focus)==false) {
@@ -354,6 +361,7 @@ internal class PoolObserver(
     private var overlayFrames=0L
     private var unreadable=0L
     private var partial=0L
+    private var frameFailures=0
 
     fun receive(frame: Bitmap,stamp: Long,blank:Boolean=false,screenW:Int=frame.width,screenH:Int=frame.height,next: (Long)->Unit) {
         // Already handed-off samples must drain before the close task.
@@ -466,13 +474,15 @@ internal class PoolObserver(
                     if (epoch!=generation || com.wutflow.app.FloatingOverlayService.poolPaused()) {
                         if (epoch==generation && !com.wutflow.app.FloatingOverlayService.poolStripBusy())
                             lab?.stop("พักการอ่านภาพ")
-                        cancelAssist()
+                        if(assist?.recoverInput("รอกลับโต๊ะฝึก")!=true)cancelAssist()
+                        latest=null
                         guide.hide()
                         next(200L)
                         return@post
                     }
                     if (action!=null) onLabAction?.invoke(action) ?: lab?.stop("ไม่พบปุ่มหยุด",LabStop.CONTROL)
                     frameIssue=issue
+                    frameFailures=0
                     cadence.complete(SystemClock.elapsedRealtime()-elapsed,
                         moving || sample?.focus!=null || sample?.detection?.ui?.meter!=null)
                     images.update(sample,moving)
@@ -489,11 +499,24 @@ internal class PoolObserver(
                         // 500 ms continuity window even on a still table.
                         else -> 120L
                     })
-                }, {
-                    cancelAssist()
-                    lab?.stop("บันทึกไม่ได้")
-                    failure="อ่านหรือบันทึกภาพไม่ได้ • ตรวจพื้นที่ว่างและตัวเข้ารหัส"
-                    next(-1L)
+                }, { cause ->
+                    if(drill?.queue!=null && cause !is Error) {
+                        // Recover transient frame/decoder exceptions without
+                        // ending the training or claiming a completed target.
+                        frameFailures=(frameFailures+1).coerceAtMost(8)
+                        latest=null
+                        assist?.recoverInput("อ่านภาพพลาด • กำลังลองใหม่")
+                        guide.hide()
+                        images.pause()
+                        GameSession.poolWorker.execute { tracker=null }
+                        update(null,"อ่านภาพพลาด • กำลังลองใหม่")
+                        next((150L*frameFailures).coerceAtMost(1200L))
+                    } else {
+                        cancelAssist()
+                        lab?.stop("บันทึกไม่ได้")
+                        failure="อ่านหรือบันทึกภาพไม่ได้ • ตรวจพื้นที่ว่างและตัวเข้ารหัส"
+                        next(-1L)
+                    }
                 })
             }
         }
@@ -517,7 +540,7 @@ internal class PoolObserver(
         if (closed) return
         lab?.stop("เปิดเมนู",LabStop.USER)
         generation++
-        cancelAssist()
+        if(assist?.recoverInput("รอกลับโต๊ะฝึก")!=true)cancelAssist()
         latest=null
         guide.hide()
         images.pause()
@@ -1205,7 +1228,7 @@ internal class PoolPanel(
         observer?.apply {
             controls=null
             assistChanged=null
-            cancelAssist()
+            if(assist?.recoverInput("รอหน้าต่าง WP กลับมา")!=true)cancelAssist()
         }
         main.removeCallbacks(clearShotHint)
         shotHint=null

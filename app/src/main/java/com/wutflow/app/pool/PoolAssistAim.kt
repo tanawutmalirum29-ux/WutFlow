@@ -120,7 +120,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
     private var error:String?=null
     val label get()=error ?: when {
         queue!=null && state==State.SELECT_BALL -> "เลือก ${queue.targets.size} ลูก • แตะเป้าเริ่ม"
-        queue!=null && state==State.WAIT_TARGET -> "รอลูกที่ยังไม่ผ่าน • "+queue.label
+        queue!=null && state==State.WAIT_TARGET -> (if(readableTurnFrame)"รอลูกที่ยังไม่ผ่าน" else waitLabel)+" • "+queue.label
         queue!=null && active && readableTurnFrame && state in listOf(State.AIMING,State.VERIFYING) -> queue.label+" • "+drill?.progress
         drill==null -> state.text+(if(chosenRoute!=null && state in listOf(State.AIMING,State.VERIFYING,State.READY)) " $power%" else "")
         state==State.IDLE -> "แตะเป้าเลือกลูก"
@@ -228,7 +228,24 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         work=DirectShot(frame.d,index,pocket,power,excludedShots=failedHeadings.toList(),autoPower=autoPower,allowIndirect=true)
     }
 
+    /** The selected queue survives recoverable interruptions. The caller
+     * must still stop sending gestures until the game/table is verified. */
+    fun recoverInput(message:String):Boolean {
+        if(queue==null || !active)return false
+        readableTurnFrame=false
+        waitLabel=message
+        aim.resetLock()
+        return true
+    }
+
     fun fail(message:String=State.FAILED.text) {
+        if(queue!=null && active && queueAnchor!=null && !selecting && !queue.complete) {
+            if(pending!=null) { recoverInput(message);return }
+            deferQueued(live?.at ?: 0)
+            waitLabel=message
+            readableTurnFrame=false
+            return
+        }
         reset(State.FAILED)
         error=message
     }
@@ -354,7 +371,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         checkTime(now)
         if (!selecting || !readableTurnFrame) return
         val f=live ?: return
-        if (now-f.at>500) return fail()
+        if (now-f.at>500) { if(queue==null)fail();return }
         val point=f.point(raw)
         val nearest=f.d.balls.minByOrNull { (it.center-point).length() } ?: return
         if ((nearest.center-point).length()<=nearest.radius*1.25) {
@@ -525,7 +542,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
                 readableTurnFrame=false
                 waitLabel=if (frame?.d?.ui?.placing==true) "กำลังจัดลูก" else "รอโต๊ะฝึก"
                 aim.resetLock()
-                if (pending==null && signal!=PoolTurnGuard.Signal.UNKNOWN) fail("ใช้เฉพาะโต๊ะฝึก")
+                if (pending==null && signal!=PoolTurnGuard.Signal.UNKNOWN && queue==null) fail("ใช้เฉพาะโต๊ะฝึก")
                 return null
             }
             if (frame==null || !frame.usable(ballDrill) || !frame.editor || now-frame.at !in 0..500) {
