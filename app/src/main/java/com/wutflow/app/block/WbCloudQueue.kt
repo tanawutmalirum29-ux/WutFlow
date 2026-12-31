@@ -109,7 +109,9 @@ internal object WbCloudQueue {
                     require((0 until scopes.length()).map{scopes.getString(it)}.containsAll(listOf("read","write")))
                     val canObserve=(0 until scopes.length()).map{scopes.getString(it)}.containsAll(listOf("observations_read","observations_write"))
                     check(prefs(app).edit().putString("owner",owner).putString("capability",encrypt(token))
-                        .putBoolean("observations_enabled",canObserve)
+                        .putBoolean("observations_enabled",canObserve).putBoolean("observation_evidence_enabled",canObserve)
+                        .putBoolean("models_read",(0 until scopes.length()).any{scopes.getString(it)=="models_read"})
+                        .putBoolean("datasets_read",(0 until scopes.length()).any{scopes.getString(it)=="datasets_read"})
                         .putBoolean("enabled",true).putString("status","เชื่อม Cloud แล้ว").commit())
                 }finally{conn.disconnect()}
                 true
@@ -119,7 +121,7 @@ internal object WbCloudQueue {
         }
     }
     fun disconnect(c:Context){
-        prefs(c).edit().putBoolean("enabled",false).putBoolean("observations_enabled",false).remove("capability").putString("status","หยุดซิงก์ Cloud").apply()
+        prefs(c).edit().putBoolean("enabled",false).putBoolean("observations_enabled",false).putBoolean("observation_evidence_enabled",false).putBoolean("models_read",false).putBoolean("datasets_read",false).remove("capability").putString("status","หยุดซิงก์ Cloud").apply()
         scheduler(c).cancel(JOB)
     }
     private fun cropForCloud(bytes:ByteArray):ByteArray?=runCatching {
@@ -190,6 +192,48 @@ internal object WbCloudQueue {
                 receipt.getString("review_status")=="candidate"&&!receipt.getBoolean("verified")
         }.getOrDefault(false)
     }
+    private val evidenceName=Regex("[a-f0-9]{64}\\.(before|after|capture|ui)\\.[a-f0-9]{64}\\.png")
+    private fun evidenceFileName(id:String,part:String,digest:String):String? {
+        if(!hash.matches(id)||!hash.matches(digest)||part !in listOf("before","after","capture","ui"))return null
+        return "$id.$part.$digest.png"
+    }
+    /** Cropped PNG already retained by controller and hashed into exact parent
+     * candidate. Do not resize, modify or generate evidence here. */
+    fun enqueueObservationEvidence(c:Context,id:String,part:String,bytes:ByteArray){
+        val app=c.applicationContext;val a=access(app)?:return
+        if(!prefs(app).getBoolean("observation_evidence_enabled",false)||bytes.size !in 45..65536)return
+        val digest=sha(bytes);val name=evidenceFileName(id,part,digest)?:return
+        val copy=bytes.copyOf()
+        io.execute{
+            if(!authorized(app,a)||!prefs(app).getBoolean("observation_evidence_enabled",false))return@execute
+            runCatching{
+                val folder=File(dir(app,a.owner),"observation-evidence").apply{mkdirs()}
+                val file=File(folder,name)
+                if(!file.exists()&&!File(folder,"$name.receipt").exists())write(file,copy)
+            }.onFailure{prefs(app).edit().putString("evidence_status","ส่งภาพทดลองไม่ได้ • เก็บต้นฉบับ").apply()}
+            kick(app)
+        }
+    }
+    fun observationEvidenceAcknowledged(c:Context,id:String,part:String,sha:String):Boolean {
+        val name=evidenceFileName(id,part,sha)?:return false
+        val a=access(c)?:return false
+        return runCatching{
+            val receipt=JSONObject(File(dir(c,a.owner),"observation-evidence/$name.receipt").readText())
+            receipt.getString("id")==id&&receipt.getString("role")==part&&receipt.getString("owner")==a.owner&&
+                receipt.getString("crop_sha256")==sha&&receipt.getString("review_status")=="candidate"&&!receipt.getBoolean("verified")
+        }.getOrDefault(false)
+    }
+    /** Artifact reader runs off the UI thread and only with opted-in,
+     * currently bound owner scope. Do not persist/log the callback token. */
+    fun withModelAccess(c:Context,action:(String)->Unit)=withArtifactAccess(c,"models_read",action)
+    fun withDatasetAccess(c:Context,action:(String)->Unit)=withArtifactAccess(c,"datasets_read",action)
+    private fun withArtifactAccess(c:Context,scope:String,action:(String)->Unit){
+        val app=c.applicationContext;val a=access(app)?:return
+        if(!prefs(app).getBoolean(scope,false))return
+        io.execute{
+            if(authorized(app,a)&&prefs(app).getBoolean(scope,false))runCatching{action(a.token)}
+        }
+    }
     fun kick(c:Context){
         val app=c.applicationContext
         if(!prefs(app).getBoolean("enabled",false))return
@@ -241,6 +285,7 @@ internal object WbCloudQueue {
         }
         if(authorized(c,a)){
             syncObservations(c,a)
+            syncObservationEvidence(c,a)
             prefs(c).edit().putString("status",status).apply()
             val last=prefs(c).getLong("download_${a.owner}",0L)
             if(sent>0 || System.currentTimeMillis()-last>6*60*60*1000L)runCatching{
@@ -288,6 +333,46 @@ internal object WbCloudQueue {
         }
         if(authorized(c,a))prefs(c).edit().putString("observation_status",status).apply()
     }
+    private fun syncObservationEvidence(c:Context,a:Access){
+        if(!prefs(c).getBoolean("observation_evidence_enabled",false))return
+        val root=dir(c,a.owner);val folder=File(root,"observation-evidence").apply{mkdirs()}
+        val files=folder.listFiles()?.filter{file->
+            evidenceName.matches(file.name)&&!File(folder,file.name+".receipt").exists()&&
+                !File(folder,file.name+".blocked").exists()&&File(root,"observations/"+file.name.substringBefore('.')+".receipt").exists()
+        }?.sortedBy{it.name}.orEmpty()
+        var status="ภาพหลักฐาน Cloud พร้อม"
+        for(file in files.take(4)){
+            if(!authorized(c,a)||!prefs(c).getBoolean("observation_evidence_enabled",false))return
+            val (id,part,digest)=file.name.split('.')
+            val conn=connection("observations/$id/evidence/$part",a.token)
+            try {
+                check(file.length() in 45..65536L)
+                val bytes=file.readBytes();check(sha(bytes)==digest)
+                conn.requestMethod="POST";conn.doOutput=true;conn.setRequestProperty("Content-Type","image/png")
+                conn.setRequestProperty("Idempotency-Key",digest)
+                conn.outputStream.use{it.write(bytes)}
+                when(conn.responseCode){
+                    200->{
+                        val receipt=bounded(conn,4096)
+                        check(receipt.getString("id")==id&&receipt.getString("role")==part&&
+                            receipt.getString("owner")==a.owner&&receipt.getString("crop_sha256")==digest&&
+                            receipt.getString("review_status")=="candidate"&&!receipt.getBoolean("verified"))
+                        write(File(folder,file.name+".receipt"),receipt.toString().toByteArray())
+                    }
+                    400,404,409->{
+                        val marker=JSONObject().put("schema",1).put("id",id).put("role",part).put("http_status",conn.responseCode)
+                        write(File(folder,file.name+".blocked"),marker.toString().toByteArray())
+                        status="บางภาพหลักฐานต้องตรวจสอบ • เก็บต้นฉบับ"
+                    }
+                    429->{status="Cloud ภาพหลักฐานเต็ม • เก็บต้นฉบับในเครื่อง";break}
+                    401,403->{status="Cloud ภาพหลักฐานต้องเชื่อมสิทธิ์ใหม่";break}
+                    else->{status="Cloud ภาพหลักฐานยังไม่พร้อม";break}
+                }
+            }catch(_:Exception){status="ส่งภาพหลักฐานไม่ได้ • รอลองใหม่";break}
+            finally{conn.disconnect()}
+        }
+        if(authorized(c,a))prefs(c).edit().putString("evidence_status",status).apply()
+    }
     private fun download(c:Context,a:Access,folder:File){
         var after="";val all=org.json.JSONArray()
         repeat(9){
@@ -311,7 +396,7 @@ internal object WbCloudQueue {
         io.execute{
             if(authorized(app,a)){
                 val root=dir(app,a.owner)
-                for(folder in listOf(root,File(root,"observations")))folder.listFiles()?.filter{it.extension=="blocked"&&hash.matches(it.nameWithoutExtension)}
+                for(folder in listOf(root,File(root,"observations"),File(root,"observation-evidence")))folder.listFiles()?.filter{it.extension=="blocked"&&(hash.matches(it.nameWithoutExtension)||evidenceName.matches(it.nameWithoutExtension))}
                     ?.forEach{AtomicFile(it).delete()}
                 kick(app)
             }
@@ -328,8 +413,13 @@ internal object WbCloudQueue {
         val obsStored=obs.count{it.extension=="receipt"}
         val obsPending=obs.count{it.extension=="json"&&hash.matches(it.nameWithoutExtension)&&!File(it.parentFile,it.nameWithoutExtension+".receipt").exists()&&!File(it.parentFile,it.nameWithoutExtension+".blocked").exists()}
         val obsBlocked=obs.count{it.extension=="blocked"}
+        val evidence=File(folder,"observation-evidence").listFiles().orEmpty()
+        val evStored=evidence.count{it.extension=="receipt"}
+        val evBlocked=evidence.count{it.extension=="blocked"}
+        val evPending=evidence.count{evidenceName.matches(it.name)&&!File(it.parentFile,it.name+".receipt").exists()&&!File(it.parentFile,it.name+".blocked").exists()}
         return "${prefs(c).getString("status","Cloud พร้อม")} • รูปร่างส่งแล้ว $stored • รอ $pending • ต้องตรวจ $blocked\n"+
-            "${prefs(c).getString("observation_status","ข้อมูลทดลองยังไม่ได้เปิดสิทธิ์")} • ส่ง $obsStored • รอ $obsPending • ต้องตรวจ $obsBlocked"
+            "${prefs(c).getString("observation_status","ข้อมูลทดลองยังไม่ได้เปิดสิทธิ์")} • ส่ง $obsStored • รอ $obsPending • ต้องตรวจ $obsBlocked\n"+
+            "${prefs(c).getString("evidence_status","ภาพหลักฐาน Cloud ยังไม่ได้เปิดสิทธิ์")} • ส่ง $evStored • รอ $evPending • ต้องตรวจ $evBlocked"
     }
     fun controls(c:Context,ui:OverlayPanelViews,refresh:()->Unit)=LinearLayout(c).apply{
         orientation=LinearLayout.VERTICAL

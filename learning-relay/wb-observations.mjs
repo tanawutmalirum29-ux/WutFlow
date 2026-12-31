@@ -4,15 +4,26 @@ const HASH=/^[a-f0-9]{64}$/, BOARD=/^[a-f0-9]{16}$/, SESSION=/^[A-Za-z0-9_-]{1,1
 const MAX_BODY=4096, CAP=4096;
 const common=['schema','game_id','source','review_status','provenance','session_id','profile_id','game_package','geometry_sha256'];
 const transitionFields=[...common,'before','after','before_tray','after_tray','before_capture_sha256','after_capture_sha256','before_stamp_ms','after_stamp_ms','slot','mask','x','y','candidate_cleared_rows_mask','candidate_cleared_cols_mask','row_count','col_count','refill_observed','candidate_after_placement'];
+const discrepancyFields=[...common,'before','after','before_tray','after_tray','before_capture_sha256','after_capture_sha256','before_stamp_ms','after_stamp_ms','slot','mask','refill_observed','reason'];
 const batchFields=[...common,'sequence','continuity','board','masks','capture_sha256','stamp_ms'];
 const gameOverFields=[...common,'board','remaining_masks','capture_sha256','stamp_ms','ui_proof_type','ui_template_sha256','ui_region_sha256','candidate_has_legal_move'];
 const only=(o,fields)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===fields.length&&fields.every(k=>Object.hasOwn(o,k));
+const exactWithEvidence=(o,fields,parts)=>{
+  const evidenceFields=parts.map(r=>r+'_evidence_sha256');
+  return only(o,fields)||only(o,[...fields,...evidenceFields])&&evidenceFields.every(k=>isHash(o[k]));
+};
 const ints=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 const isHash=s=>typeof s==='string'&&HASH.test(s);
 const board=s=>typeof s==='string'&&BOARD.test(s);
 const fromHex=s=>BigInt('0x'+s);
 const bit=(x,y)=>1n<<BigInt(y*8+x);
 function pop(n){let k=0;while(n){n&=n-1;k++}return k}
+function clearPlaced(placed){
+  let rr=0,cc=0,clear=0n;
+  for(let y=0;y<8;y++){const line=255n<<BigInt(y*8);if((placed&line)===line){rr|=1<<y;clear|=line}}
+  for(let x=0;x<8;x++){let line=0n;for(let y=0;y<8;y++)line|=bit(x,y);if((placed&line)===line){cc|=1<<x;clear|=line}}
+  return {rr,cc,after:placed&~clear};
+}
 function replay(e){
   const rows=e.mask.split('/'),w=rows[0].length,h=rows.length;
   if(e.x+w>8||e.y+h>8)return false;
@@ -20,12 +31,11 @@ function replay(e){
   for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(rows[y][x]==='1')placement|=bit(e.x+x,e.y+y);
   const before=fromHex(e.before);
   if(before&placement)return false;
-  const placed=before|placement;let rr=0,cc=0,clear=0n;
+  const placed=before|placement;
   if(placed!==fromHex(e.candidate_after_placement))return false;
-  for(let y=0;y<8;y++){const line=255n<<BigInt(y*8);if((placed&line)===line){rr|=1<<y;clear|=line}}
-  for(let x=0;x<8;x++){let line=0n;for(let y=0;y<8;y++)line|=bit(x,y);if((placed&line)===line){cc|=1<<x;clear|=line}}
+  const {rr,cc,after}=clearPlaced(placed);
   return rr===e.candidate_cleared_rows_mask&&cc===e.candidate_cleared_cols_mask&&
-    pop(rr)===e.row_count&&pop(cc)===e.col_count&&(placed&~clear)===fromHex(e.after);
+    pop(rr)===e.row_count&&pop(cc)===e.col_count&&after===fromHex(e.after);
 }
 function legalMove(boardMask,masks){
   const occupied=fromHex(boardMask);
@@ -41,12 +51,12 @@ export function validateObservation(o,{normalizedMask,profileAllowed}){
       typeof o.session_id!=='string'||!SESSION.test(o.session_id)||!profileAllowed(o.profile_id)||
       o.game_package!==o.profile_id||!isHash(o.geometry_sha256))throw Error('schema');
   if(o.provenance==='observed_full_tray'){
-    if(!only(o,batchFields)||!ints(o.sequence,0,1000000000)||typeof o.continuity!=='boolean'||!board(o.board)||
+    if(!exactWithEvidence(o,batchFields,['capture'])||!ints(o.sequence,0,1000000000)||typeof o.continuity!=='boolean'||!board(o.board)||
       !Array.isArray(o.masks)||o.masks.length!==3||!o.masks.every(normalizedMask)||!isHash(o.capture_sha256)||!ints(o.stamp_ms,1,Number.MAX_SAFE_INTEGER))throw Error('batch');
     return 'batch';
   }
   if(o.provenance==='observed_game_over'){
-    if(!only(o,gameOverFields)||!board(o.board)||!Array.isArray(o.remaining_masks)||o.remaining_masks.length<1||
+    if(!exactWithEvidence(o,gameOverFields,['capture','ui'])||!board(o.board)||!Array.isArray(o.remaining_masks)||o.remaining_masks.length<1||
       o.remaining_masks.length>3||!o.remaining_masks.every(normalizedMask)||!isHash(o.capture_sha256)||!ints(o.stamp_ms,1,Number.MAX_SAFE_INTEGER)||
       o.ui_proof_type!=='verified_template'||!isHash(o.ui_template_sha256)||!isHash(o.ui_region_sha256)||
       typeof o.candidate_has_legal_move!=='boolean'||legalMove(o.board,o.remaining_masks)!==o.candidate_has_legal_move)throw Error('game_over');
@@ -55,7 +65,28 @@ export function validateObservation(o,{normalizedMask,profileAllowed}){
     return 'game_over';
   }
   const tray=t=>Array.isArray(t)&&t.length===3&&t.every(x=>x===null||normalizedMask(x));
-  if(o.provenance!=='inferred_unique_rule_match'||!only(o,transitionFields)||!board(o.before)||!board(o.after)||!tray(o.before_tray)||!tray(o.after_tray)||
+  if(o.provenance==='observed_transition_discrepancy'){
+    if(!exactWithEvidence(o,discrepancyFields,['before','after'])||!board(o.before)||!board(o.after)||!tray(o.before_tray)||!tray(o.after_tray)||
+      !isHash(o.before_capture_sha256)||!isHash(o.after_capture_sha256)||o.before_capture_sha256===o.after_capture_sha256||
+      !ints(o.before_stamp_ms,1,Number.MAX_SAFE_INTEGER)||!ints(o.after_stamp_ms,o.before_stamp_ms+1,Number.MAX_SAFE_INTEGER)||
+      !ints(o.slot,0,2)||!normalizedMask(o.mask)||o.before_tray[o.slot]!==o.mask||
+      typeof o.refill_observed!=='boolean'||!['no_rule_match','ambiguous_placement'].includes(o.reason))throw Error('discrepancy');
+    const expected=o.before_tray.slice();expected[o.slot]=null;
+    if(o.refill_observed){if(expected.some(x=>x!==null)||o.after_tray.some(x=>x===null))throw Error('refill')}
+    else if(expected.some((x,i)=>x!==o.after_tray[i]))throw Error('tray');
+    const rows=o.mask.split('/'),w=rows[0].length,h=rows.length,before=fromHex(o.before),after=fromHex(o.after);
+    let piece=0n,count=0;
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(rows[y][x]==='1')piece|=bit(x,y);
+    for(let y=0;y<=8-h;y++)for(let x=0;x<=8-w;x++){
+      const placement=piece<<BigInt(y*8+x);
+      if(!(placement&before)&&clearPlaced(placement|before).after===after)count++;
+      if(count>1)break;
+    }
+    if(o.reason==='no_rule_match'?count!==0:count<=1)throw Error('discrepancy_match_count');
+    return 'discrepancy';
+  }
+
+  if(o.provenance!=='inferred_unique_rule_match'||!exactWithEvidence(o,transitionFields,['before','after'])||!board(o.before)||!board(o.after)||!tray(o.before_tray)||!tray(o.after_tray)||
     !isHash(o.before_capture_sha256)||!isHash(o.after_capture_sha256)||o.before_capture_sha256===o.after_capture_sha256||
     !ints(o.before_stamp_ms,1,Number.MAX_SAFE_INTEGER)||!ints(o.after_stamp_ms,o.before_stamp_ms+1,Number.MAX_SAFE_INTEGER)||
     !ints(o.slot,0,2)||!normalizedMask(o.mask)||o.before_tray[o.slot]!==o.mask||

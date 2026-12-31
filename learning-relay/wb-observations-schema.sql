@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS wb_observations (
  owner TEXT NOT NULL,
  id TEXT NOT NULL CHECK(length(id)=64),
- kind TEXT NOT NULL CHECK(kind IN ('batch','transition','game_over')),
+ kind TEXT NOT NULL CHECK(kind IN ('batch','transition','game_over','discrepancy')),
  profile TEXT NOT NULL,
  payload TEXT NOT NULL CHECK(length(payload)<=4096),
  received_ms INTEGER NOT NULL,

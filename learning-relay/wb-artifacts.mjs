@@ -52,7 +52,7 @@ async function validated(env,row,kind,profile,version,sha256){
     const w=JSON.parse(decoder.decode(weights));
     if(!only(w,['schema','model_type','weights'])||w.schema!==1||w.model_type!=='linear_board_features_v1'||!only(w.weights,featureKeys)||
        featureKeys.some(k=>!Number.isInteger(w.weights[k])||Math.abs(w.weights[k])>10000))throw Error('weights');
-  }else if(doc.schema!==1||doc.profile_id!==profile||doc.validation_status!=='verified')throw Error('dataset');
+  }else if(doc.schema!==1||doc.profile_id!==profile||doc.validation_status!=='verified'||doc.dataset_sha256!==version||!HASH.test(version))throw Error('dataset');
   return {manifest,signature,weights};
 }
 export async function wbArtifactRoute(req,env,principal,{response,sha256}){
@@ -70,14 +70,13 @@ export async function wbArtifactRoute(req,env,principal,{response,sha256}){
     if(!pointer||!VERSION.test(pointer.version)||pointer.version==='latest')return fail(404,'missing');
     version=pointer.version;
   }else if(!file)return fail(404,'route');
-  if(kind==='models'&&!INT.test(version))return fail(400,'version');
+  if(kind==='models'&&!INT.test(version)||kind==='datasets'&&!HASH.test(version))return fail(400,'version');
   const row=await db.prepare("SELECT manifest_b64,manifest_sha256,signature_b64,weights_b64,weights_sha256 FROM wb_artifacts WHERE owner=? AND kind=? AND profile=? AND version=? AND status='approved'").bind(owner,kind,profile,version).first();
   if(!row)return fail(404,'missing');
   try{
     const data=await validated(env,row,kind,profile,version,sha256);
     if(requested==='latest'){
-      if(kind==='models'){const body=new TextEncoder().encode(version);return binary(body,'text/plain',await sha256(body))}
-      return response(200,{schema:1,owner,kind,profile,version});
+      const body=new TextEncoder().encode(version);return binary(body,'text/plain',await sha256(body));
     }
     if(file==='manifest.json')return binary(data.manifest,'application/json',row.manifest_sha256);
     if(file==='manifest.sig')return binary(data.signature,'application/octet-stream',await sha256(data.signature));

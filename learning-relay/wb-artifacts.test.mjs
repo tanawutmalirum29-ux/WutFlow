@@ -39,3 +39,17 @@ test('RSA supported; missing or wrong trusted public key cannot serve',async()=>
  const wrong=generateKeyPairSync('rsa',{modulusLength:2048});e.env.WB_ARTIFACT_PUBLIC_KEY_SPKI=wrong.publicKey.export({type:'spki',format:'der'}).toString('base64');
  assert.equal((await call(e,'1/manifest.json')).status,503);e.d.close();
 });
+
+test('signed verified dataset pointer and immutable SHA version',async()=>{
+ const e=await fixture(),pair=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+ e.env.WB_ARTIFACT_PUBLIC_KEY_SPKI=pair.publicKey.export({type:'spki',format:'der'}).toString('base64');
+ const digest='b'.repeat(64),manifest=Buffer.from(JSON.stringify({schema:1,profile_id:profile,validation_status:'verified',dataset_sha256:digest}));
+ const sig=sign('sha256',manifest,pair.privateKey);
+ e.d.prepare('INSERT INTO wb_artifacts VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(owner,'datasets',profile,digest,manifest.toString('base64'),await sha256(manifest),sig.toString('base64'),null,null,'approved',1);
+ e.d.prepare('INSERT INTO wb_artifact_pointers VALUES(?,?,?,?)').run(owner,'datasets',profile,digest);
+ const route=path=>wbArtifactRoute(new Request('https://example.test/v1/wb/datasets/'+profile+'/'+path),e.env,{owner,scopes:['datasets_read']},{sha256,response:(status,body)=>Response.json(body,{status})});
+ const latest=await route('latest');assert.equal(latest.status,200);assert.equal(await latest.text(),digest);
+ const exact=await route(digest+'/manifest.json');assert.equal(exact.status,200);assert.deepEqual(Buffer.from(await exact.arrayBuffer()),manifest);
+ assert.equal((await route(digest+'/weights.json')).status,404);
+ e.d.close();
+});
