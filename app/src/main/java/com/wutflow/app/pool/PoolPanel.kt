@@ -300,6 +300,7 @@ internal class PoolObserver(
                 val wall=capturedAt
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,study?.run?.controller ?: store.model(),
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
+                    leftControlRestOnly=lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
                     expert={ expert ?: store.physicsExpert().also { expert=it } }) { history }.also { tracker=it }
                 val stats=history ?: store.pulls().also { history=it }
                 val target=practice.target
@@ -308,6 +309,7 @@ internal class PoolObserver(
                 ink.clean(image,visible)
                 val audit=try {
                     t.selectedSpin=lab?.selectedSpin
+                    t.automaticStrokeExpected=practice.shotInProgress()
                     item=t.feed(image,stamp,wall,blank)
                     t.audit
                 } catch (e:Exception) {

@@ -723,6 +723,15 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             else -> null
         }
         if (problem!=null) {
+            // Losing the left control during a turn is a wait condition,
+            // not a reason to terminate an untimed practice session.
+            if (positional && settings.untimed && learning==null && bar!=null &&
+                stage in setOf(Stage.SEARCH,Stage.AIM) && previous?.let { sameTable(it,d) }==true) {
+                recovering=true
+                recheck(reason="LEFT_CONTROL")
+                status="รอแถบแรงซ้ายพร้อม"
+                return null
+            }
             // A short gap in the painted line while rotating is not a
             // finished turn. Retain the original timeout and drop all lock
             // evidence. Movement, placement and loss of the table still stop.
