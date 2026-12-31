@@ -151,10 +151,11 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     }
 
     companion object {
-        // BALL practice only measures a turn. Keep four cue radii of
-        // visible travel and enough pixels for a distinct shaft and ring.
+        // For a centre-only drill, a short physical gap is not a reason
+        // to refuse a nomination. This measures the readable contact ray,
+        // not the distance required to begin rotating.
         fun ballRange(reach:Double,height:Int,radius:Double)=
-            PoolAutoAim.shortRange(reach,height) || height>=260 && reach*height>=48 && reach>=4*radius
+            height>=260 && radius>0 && reach.isFinite() && reach*height>=2
 
         fun centre(d:Detection,index:Int,rejected:(String)->Unit={}):Double? {
             val bodies=d.positionBodies()
@@ -162,11 +163,15 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
             val target=bodies.getOrNull(index)?.takeIf { it.id!=0 } ?: return null
             val v=target.p-cue.p
             val reach=v.length()-cue.radius-target.radius
-            if (!ballRange(reach,d.table.h,cue.radius)) {
-                rejected("ขยับลูกให้ห่างขึ้น")
+            // Two distinct measured centres define a heading even when
+            // their rims touch. Refuse only an effectively overlapping
+            // observation, not a normal short separation (real 11:15).
+            if(d.table.h<260 || v.length()<maxOf(2.0/d.table.h,.65*(cue.radius+target.radius))) {
+                rejected("อ่านตำแหน่งลูกซ้อนกัน")
                 return null
             }
-            if (!PoolShotPlanner.clear(bodies,cue.p,cue.p+v.unit()*reach,cue.radius,target.id,true)) {
+            val readableReach=maxOf(reach,.002)
+            if (!PoolShotPlanner.clear(bodies,cue.p,cue.p+v.unit()*readableReach,cue.radius,target.id,true)) {
                 rejected("มีลูกขวางแนวเล็ง")
                 return null
             }

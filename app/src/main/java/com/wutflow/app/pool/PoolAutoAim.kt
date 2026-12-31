@@ -240,6 +240,17 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
                 val confirmedContact=shortCut && d.positionsOnly && inRange &&
                     guide?.target==target && (guide.centre-ghost).length()*d.table.h<=1.0 &&
                     (guide.objectExit!=null || d.ui.cueAngle!=null)
+                // Touching centres have a real heading, but a co-located
+                // ghost is too short for a ray angle. Only a positively
+                // identified game-painted target and independent stick can
+                // attest a centre-only drill lock, never a pocket shot.
+                val selected=d.balls[target]
+                val centreRay=selected.center-cue.center
+                if(ballDrill && practice && supported && d.positionsOnly && ray.length()*d.table.h<2.0 &&
+                    guide?.target==target && !selected.remembered && centreRay.length()>=.65*(cue.radius+selected.radius) &&
+                    (guide.centre-ghost).length()*d.table.h<=1.0 &&
+                    abs(error(centreRay.degrees(),actual))<=.45)
+                    return if(++quiet>=3) AimStep.Locked else AimStep.Wait
                 if (!resolved(ray.length(),d.table.h) && !confirmedContact ||
                     abs(error(ray.degrees(),actual))>.25 || focus.target!=target) return AimStep.Abort
             }
@@ -277,7 +288,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             else -> request
         }
         val b=d.table
-        fun inside(p:V)=minOf(p.x,2-p.x,p.y,1-p.y)>.09
+        fun inside(p:V)=minOf(p.x,2-p.x,p.y,1-p.y)>(if(unrestrictedDrill) .025 else .09)
         // A completed Android gesture need not move the in-game cue.
         // Try a different clear patch and lever after a silent response.
         val radii=if (practice && retry==0 && abs(diff)>8) listOf(.31,.23,.16,.42,.51,.72) else when (retry) {
@@ -285,12 +296,13 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             3 -> listOf(.35,.51,.72,.23)
             else -> listOf(.72,.51,.35,.23)
         }
+        val availableRadii=if(unrestrictedDrill) radii+listOf(.11,.075) else radii
         val shifts=if (retry==0) listOf(180,0,90,-90,135,-135,45,-45)
             else listOf(180,0,135,-135,45,-45,90,-90)
         // Reuse a successful lever and direction only if the current
         // geometry still permits its touch-down. Retries must move off it.
         fun lane(radius:Double,shift:Int)=(radius*100).roundToInt()*1000+shift+180
-        val paths=radii.flatMap { radius -> shifts.map { shift -> radius to shift } }
+        val paths=availableRadii.flatMap { radius -> shifts.map { shift -> radius to shift } }
         val ordered=if (retry==0 && profile!=null) paths.sortedByDescending { (r,s) ->
             profile.rank(lane(r,s),diff)
         } else paths

@@ -194,6 +194,41 @@ class AimDrillTest {
         assertNotEquals(AimStep.Locked,read(true,sample.copy(balls=sample.balls.take(2)+blocker)))
     }
 
+    @Test fun realCloseNominationAtElevenMinutesNoLongerAsksToMoveBall() {
+        val white=Reading(0,V(.18742*2,.27249),.0295,.98)
+        val blue=Reading(null,V(.13736*2,.19537),.0295,.35)
+        val board=d.copy(table=Bounds(122,136,901,525),balls=listOf(white,blue))
+        val goal=requireNotNull(AimDrill.centre(board,1))
+        val angle=((blue.center-white.center).degrees()+360)%360
+        assertEquals(angle,goal,.00001)
+        val ghost=white.center+(blue.center-white.center).unit()*
+            ((blue.center-white.center).length()-white.radius-blue.radius)
+        val f=board.copy(ui=board.ui.copy(aimAngle=goal,cueAngle=goal,contact=ghost,
+            guide=WhiteContact(1,ghost,null,null)))
+        fun read(ball:Boolean,frame:Detection):AimStep {
+            val aim=PoolAutoAim();var step:AimStep=AimStep.Wait
+            repeat(4){step=aim.read(frame,goal,1,shortCut=true,ballDrill=ball)}
+            return step
+        }
+        assertEquals(AimStep.Locked,read(true,f))
+        assertNotEquals(AimStep.Locked,read(false,f))
+        assertNotEquals(AimStep.Locked,read(true,f.copy(ui=f.ui.copy(guide=null))))
+    }
+
+    @Test fun closeDistinctCentresCanNominateTouchingBallsWithoutFakingLock() {
+        val white=cue.copy(center=V(.5,.5))
+        val red=target.copy(center=V(.56,.5))
+        val touching=d.copy(balls=listOf(white,red))
+        assertEquals(0.0,requireNotNull(AimDrill.centre(touching,1)),.00001)
+        val evidence=touching.copy(ui=touching.ui.copy(aimAngle=0.0,cueAngle=0.0,
+            contact=white.center,guide=WhiteContact(1,white.center,null,null)))
+        val aim=PoolAutoAim()
+        repeat(3){assertNotEquals(AimStep.Locked,aim.read(evidence,0.0,1,shortCut=true,ballDrill=true))}
+        assertEquals(AimStep.Locked,aim.read(evidence,0.0,1,shortCut=true,ballDrill=true))
+        val noRing=PoolAutoAim()
+        repeat(4){assertNotEquals(AimStep.Locked,noRing.read(evidence.copy(ui=evidence.ui.copy(guide=null)),0.0,1,shortCut=true,ballDrill=true))}
+    }
+
     @Test fun invalidSelectionExplainsTheObstacleWithoutOpeningARound() {
         val drill=AimDrill(AimLesson.BALL,10,tick,continuous=true)
         var starts=0
@@ -206,7 +241,10 @@ class AimDrillTest {
             assertFalse(a.active)
             assertNull(a.turnFrame)
         }
-        reject(target.copy(center=V(1.0,.69)),"ขยับลูกให้ห่างขึ้น")
+        val overlapped=d.copy(balls=listOf(cue,target.copy(center=cue.center+V(.001,.0))))
+        var reason=""
+        assertNull(AimDrill.centre(overlapped,1){reason=it})
+        assertEquals("อ่านตำแหน่งลูกซ้อนกัน",reason)
         reject(target.copy(center=V(1.0,.11)),"มีลูกขวางแนวเล็ง")
         assertEquals(0,starts)
         assertEquals(0,drill.report(studyId()).getInt("rounds"))

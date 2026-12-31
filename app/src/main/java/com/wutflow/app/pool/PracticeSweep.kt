@@ -91,7 +91,9 @@ internal class PracticeSweep private constructor(
         fun make(board:Detection,cue:V,goal:Double,before:Double,turn:Double,heading:Double,
                  radius:Double,index:Int=0,first:V?=null,expected:Double?=null,feedbackGain:Double?=null,
                  fineDrill:Boolean=false,microGain:Double?=null):PracticeSweep? {
-            if (abs(turn) !in .02..56.0 || radius<=.08) return null
+            val edgeMargin=if(fineDrill) .025 else .06
+            val minRadius=if(fineDrill) .04 else .08
+            if (abs(turn) !in .02..56.0 || radius<=minRadius) return null
             val b=board.table
             val steps=ceil(abs(turn)/3).toInt()
             val points=ArrayList<V>(steps+1)
@@ -101,8 +103,8 @@ internal class PracticeSweep private constructor(
                 val direction=V.direction(heading+turn*i/steps)
                 if (i>0) {
                     fun reach(x:Double,dx:Double,side:Double)=when {
-                        dx>1e-8 -> (side-.06-x)/dx
-                        dx< -1e-8 -> (.06-x)/dx
+                        dx>1e-8 -> (side-edgeMargin-x)/dx
+                        dx< -1e-8 -> (edgeMargin-x)/dx
                         else -> Double.POSITIVE_INFINITY
                     }
                     // Bend in near a rail and recover leverage on open cloth.
@@ -110,10 +112,10 @@ internal class PracticeSweep private constructor(
                     val room=min(reach(cue.x,direction.x,2.0),reach(cue.y,direction.y,1.0))
                     val change=if (abs(turn)<5) .0 else .008*abs(turn)/steps
                     r=min(room,r+(.31-r).coerceIn(-change,change))
-                    if (r<.08) return null
+                    if (r<minRadius) return null
                 }
                 val at=cue+direction*r
-                if (minOf(at.x,2-at.x,at.y,1-at.y)<.055) return null
+                if (minOf(at.x,2-at.x,at.y,1-at.y)<edgeMargin-.005) return null
                 val pixel=if (i==0 && first!=null) first else GuideInk.pixel(b,at)
                 if (i>0) length+=(pixel-points.last()).length()
                 points+=pixel
