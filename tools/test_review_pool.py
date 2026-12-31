@@ -18,6 +18,16 @@ class ReviewTest(unittest.TestCase):
         data['capture_settings'] = {'training_drill': 'SOLO'}
         summary = training_summary(data)
         self.assertEqual(summary['drill'], 'SOLO')
+        self.assertEqual(summary['trigger'], 'AUTO')
+        self.assertNotIn('retained_basis', summary)
+        data['capture_settings'].update(manual_solo=True, locked_pct=27)
+        data['shot_records'] = [dict(t_ms=300, solo_result=dict(basis='STOP', reason='OK')),
+                                dict(t_ms=1000, solo_result=dict(basis='SKIP', reason='CONTROL'))]
+        manual = training_summary(data)
+        self.assertEqual((manual['trigger'], manual['locked_pct']), ('W', 27))
+        self.assertEqual(manual['retained_basis'], {'STOP': 1, 'SKIP': 1})
+        self.assertEqual(manual['retained_skips'], {'CONTROL': 1})
+        self.assertEqual(manual['solo_results'][1]['end_ms'], 1000)
         self.assertEqual([130, None], [x['nearest_video_ms'] for x in summary['examples']])
         self.assertNotIn('nearest_video_ms', data['training']['examples'][0])
         data['session_id'] = 'other'

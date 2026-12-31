@@ -255,12 +255,42 @@ class LearningStorageTest {
             }
         } finally { context.deleteDatabase(name) }
     }
+    @Test fun fixedTrainingAndManualSoloKeepDistinctRunSettingsOnResume() {
+        val name="study-${studyId()}.db"
+        try {
+            PoolStore(context,name).use { store ->
+                val repo=LearningStore(context,store)
+                val options=StudyOptions(drill=StudyDrill.SOLO,lockedPower=10,manualSolo=true)
+                assertTrue(runCatching { repo.start(options.copy(lockedPower=9)) }.isFailure)
+                assertTrue(runCatching { repo.start(options.copy(drill=StudyDrill.GAME)) }.isFailure)
+                assertTrue(runCatching { repo.start(options.copy(lockedPower=null)) }.isFailure)
+                val s=repo.start(options).first
+                s.close("PAUSED","test")
+                assertTrue(repo.stats().pendingManual)
+                assertEquals(10,repo.stats().pendingPower)
+                val (back,settings)=repo.start(StudyOptions(),s.run.id)
+                assertTrue(back.run.manualSolo && settings.fixed && settings.allowsPower(10))
+                assertFalse(settings.allowsPower(11))
+                assertEquals(10,back.nextLayout(false,0).soloPower)
+                assertNull(back.layout)
+                back.close("STOPPED","test")
+                for (mode in listOf(StudyDrill.GAME,StudyDrill.SOLO,StudyDrill.DIRECT)) {
+                    val (auto,control)=repo.start(StudyOptions(drill=mode,lockedPower=43))
+                    assertTrue(control.fixed && control.allowsPower(43))
+                    assertFalse(control.allowsPower(42) || control.allowsPower(44) || auto.run.manualSolo)
+                    if (mode==StudyDrill.SOLO) assertEquals(43,auto.nextLayout(false,0).soloPower)
+                    auto.close("STOPPED","test")
+                }
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test fun soloExportStreamsOnlySentTrainingShotsWithTheCommittedModelAndObservedMotion() {
         val name="study-${studyId()}.db"
         try {
             PoolStore(context,name).use { store ->
                 val repo=LearningStore(context,store)
-                val s=repo.start(StudyOptions(drill=StudyDrill.SOLO)).first
+                val s=repo.start(StudyOptions(drill=StudyDrill.SOLO,manualSolo=true,lockedPower=10)).first
                 val goal=s.nextLayout(false,0)
                 assertEquals(10,goal.soloPower)
                 val meter=Bounds(39,195,43,474)
@@ -268,12 +298,25 @@ class LearningStorageTest {
                     listOf(Reading(0,goal.cue,.03,.99)),Indicators(270.0,270.0,goal.target,
                         spin=V.ZERO,meter=meter,pull=.0),positionsOnly=true)
                 var t=android.os.SystemClock.elapsedRealtime()
+                val settings=JSONObject().put("target_pct",10).put("locked_pct",10).put("manual_solo",true)
+                    .put("learning_role","TRAIN").put("live_route",true)
+                    .put("lab",JSONObject().put("mode","PLAY").put("group","OPEN").put("cap",100).put("fixed",true)
+                        .put("depth",2).put("explore",20).put("limit",10).put("spin",false).put("untimed",true))
+                val clip=PoolSessionTrace(store,settings,s.controller,s)
+                val start=t
+                val controls=PoolPlayTrace(start)
+                clip.started(start,System.currentTimeMillis(),1024,576)
+                val pixels=Pixels(1024,576,IntArray(1024*576))
+                clip.append(pixels,start,d,FrameAudit().apply { observed(d) },null)
                 val plan=PowerPlan(10,1024,576,1024,576,41,195,222,600,180,80,80,false,270.0,d,
                     GaugeSample(meter,195,true,null),t)
                 val forecast=Trace(emptyList(),emptyList(),listOf(Ball(0,V(.54,.40))),emptySet(),2000,true)
                 s.layout=goal
                 s.sample(t,d,listOf(1),false,false)
-                s.prepare(LabAction.Shoot(LabScreen(1024,576,1024,576),t,plan),
+                val shot=LabAction.Shoot(LabScreen(1024,576,1024,576),t,plan)
+                controls.control(shot,1)
+                controls.delivered(t+5,true)
+                s.prepare(shot,
                     LabChoice(goal.railRoute(d),10,V.ZERO,.0,"key",true),null,forecast,null,forecast)
                 s.dispatched(true,t)
                 s.callback(true,t+5)
@@ -284,17 +327,28 @@ class LearningStorageTest {
                     s.sample(t,frame,listOf(1),true,false)
                 }
                 s.sample(t+80,frame,listOf(1),false,true)
-                val record=JSONObject().put("source","observation").put("observations",PoolData.detection(d,1024,576))
+                val record=JSONObject().put("id",studyId()).put("source","observation").put("observations",PoolData.detection(d,1024,576))
                     .put("power_action",JSONObject().put("target_pct",10).put("measured_pct",10.3)
                         .put("samples",3).put("status","MEASURED"))
                     .put("actual_results",PoolData.detection(frame,1024,576))
                     .put("stroke",JSONObject().put("cue_continuous",true).put("speed",.26).put("samples",6))
                 assertTrue(requireNotNull(s.complete(record)).data.getBoolean("solo_valid"))
+                clip.append(pixels,t+80,frame,FrameAudit().apply { observed(frame) },null)
+                clip.shot(record)
+                val trace=requireNotNull(clip.finish(LabStop.USER,controls))
+                val payload=JSONObject(trace).getJSONArray("events").getJSONObject(0).getJSONObject("data")
+                assertEquals(1,payload.getJSONObject("training").getInt("usable"))
+                assertEquals("PATH",payload.getJSONArray("shot_records").getJSONObject(0)
+                    .getJSONObject("solo_result").getString("basis"))
+                System.getenv("WP_MANUAL_TRACE")?.let { java.io.File(it).writeText(trace) }
                 s.close("STOPPED","test")
                 val out=java.io.ByteArrayOutputStream()
                 assertEquals(1,SoloExport.write(repo.db,out))
                 val row=JSONObject(out.toString("UTF-8"))
                 assertEquals(10,row.getJSONObject("before").getInt("target_pct"))
+                assertTrue(row.getJSONObject("before").getBoolean("manual_solo"))
+                assertEquals(10,row.getJSONObject("before").getInt("locked_pct"))
+                assertEquals("PATH",record.getJSONObject("solo_result").getString("basis"))
                 assertEquals(10.3,row.getJSONObject("after").getDouble("measured_pct"),.001)
                 assertEquals(7,row.getJSONObject("after").getJSONArray("samples").length())
                 assertEquals(s.controller,PracticeVersion.read(row.getJSONObject("after")

@@ -322,7 +322,7 @@ internal object PoolPhysics {
     fun play(initial: List<Ball>, shot: Shot, model: Coefficients,
              hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null, white:FirstWhiteContact?=null,
              previewSpeed:Double?=null, firstContactOnly:Boolean=false, expert:PoolExpertModel?=null,
-             recordPath:Boolean=true, practice:PracticeTune?=null): Trace {
+             recordPath:Boolean=true, practice:PracticeTune?=null,soloRelease:Double?=null): Trace {
         require(previewSpeed==null || launch==null && previewSpeed>0 && previewSpeed<=10)
         require(initial.size in 1..16 && initial.map { it.id }.distinct().size == initial.size)
         require(initial.all { it.id in 0..15 && it.p.x in 0.0..2.0 && it.p.y in 0.0..1.0 && it.radius in .014..0.04 })
@@ -339,7 +339,10 @@ internal object PoolPhysics {
         val measured=launch?.speed ?: previewSpeed
         // Free, centre-struck white on the recessed editor cloth. Keep
         // these interval fits out of cuts, explicit drag and expert banks.
-        val solo=screenRoll && measured!=null && bodies.size==1 && white==null && shot.spin==V.ZERO &&
+        require(soloRelease==null || screenRoll && measured==null && bodies.size==1 &&
+            white==null && shot.spin==V.ZERO && soloRelease in .01..10.0)
+        val calibrated=screenRoll && (measured!=null || soloRelease!=null) && shot.spin==V.ZERO
+        val solo=calibrated && bodies.size==1 && white==null &&
             expert?.has(ExpertKind.NORMAL,0)!=true && expert?.has(ExpertKind.TANGENT,0)!=true
         // CueMotion measures the interval between two post-release
         // frames. In the lower part of the calibrated centre-strike band
@@ -363,11 +366,11 @@ internal object PoolPhysics {
             // integrating it. Blend back into the 1.10 anchor monotonically.
             val rolling=min(measured*2/5,max(.0,1.10-measured)*.8)
             measured+rolling*ramp((measured-.50)/.22)+missed*ramp((measured-1.1)/.2)
-        } else measured ?: practice?.launch(shot.power,model.speed) ?: (shot.power * model.speed)
+        } else soloRelease ?: measured ?: practice?.launch(shot.power,model.speed) ?: (shot.power * model.speed)
         val axis=V.direction(shot.angle)
         // The early bank fit already includes launch slip. Fade in the
         // correction only where there is room to roll before a cushion.
-        val room=if (screenRoll && measured!=null && shot.spin==V.ZERO) {
+        val room=if (calibrated) {
             val radius=cue.start.radius
             fun clearance(p:Double,v:Double,limit:Double)=when {
                 v>1e-9 -> (limit-radius-p)/v
@@ -381,12 +384,12 @@ internal object PoolPhysics {
         // At half gauge a 1.22 interval reached the same free roll
         // (~1.07) as a 1.31 interval. Approach the 1.42 anchor plus
         // RELEASE_OFFSET (1.07 * 7/5), allowing at most 90 ms more slip.
-        val half=room*ramp((shot.power-.46)/.025)*ramp((.54-shot.power)/.025)*ramp((interval-1.1)/.15)
+        val half=if (soloRelease!=null) .0 else room*ramp((shot.power-.46)/.025)*ramp((.54-shot.power)/.025)*ramp((interval-1.1)/.15)
         val speed=interval+half*((1.42-interval)*.8).coerceIn(.0,.090*CENTRE_SLIDE_DRAG)
         val fit=room*ramp((speed-1.1)/.3)*ramp((1.8-speed)/.3)
         // Restrict the correction to calibrated, centre-hit power near
         // the end of the active gauge. Explicit drag keeps its own model.
-        val drive=if (screenRoll && measured!=null && shot.spin==V.ZERO)
+        val drive=if (calibrated)
             ramp((shot.power-.90)/.10)*ramp((speed-4.0)/.6)*ramp((6.0-speed)/.6) else .0
         // The first interval can miss the entire slide on soft pulls.
         // Straight centre runs at 10/15/20/25% covered .23/.53/.99/1.57
@@ -394,25 +397,31 @@ internal object PoolPhysics {
         // 12/(49*a_slide) + 25/(98*a_roll). The resulting release/power
         // ratios are about 2.76–2.84. Keep the history bound and blend back
         // into the existing bank calibration at 30%.
-        val light=if (screenRoll && measured!=null && shot.spin==V.ZERO)
-            ramp((shot.power-.065)/.035)*ramp((.34-shot.power)/.035)*ramp((1.1-speed)/.06) else .0
+        val light=when {
+            // A square return blends the soft .49 ratio into the .475
+            // half-power band. No interval correction on a release prior.
+            soloRelease!=null -> ramp((.50-shot.power)/.10)
+            calibrated -> ramp((shot.power-.065)/.035)*ramp((.34-shot.power)/.035)*ramp((1.1-speed)/.06)
+            else -> .0
+        }
         val softBand=ramp((.30-shot.power)/.05)
         val ratio=2.70+.56*shot.power
         val soft=shot.power*(2.83+softBand*(ratio-2.83))
-        val speedAtRelease=speed+RELEASE_OFFSET*fit+drive*(FULL_RELEASE-speed).coerceIn(.0,FULL_CORRECTION)+
-            light*(.96+.04*softBand)*(soft-speed).coerceIn(-.20,.35)
-        val fitBanks=screenRoll && measured!=null && shot.spin==V.ZERO &&
+        val speedAtRelease=soloRelease ?: (speed+RELEASE_OFFSET*fit+drive*(FULL_RELEASE-speed).coerceIn(.0,FULL_CORRECTION)+
+            light*(.96+.04*softBand)*(soft-speed).coerceIn(-.20,.35))
+        val fitBanks=calibrated &&
             expert?.has(ExpertKind.NORMAL,0)!=true && expert?.has(ExpertKind.TANGENT,0)!=true
         val bankFit=if (fitBanks)
-            ramp((speedAtRelease-1.1)/.3)*ramp((1.8-speedAtRelease)/.3) else .0
+            ramp((speedAtRelease-1.1)/.3)*ramp((1.8-speedAtRelease)/.3)*
+                (if (soloRelease!=null) 1-light else 1.0) else .0
         val launchDrag=SLIDE_DRAG+(CENTRE_SLIDE_DRAG-SLIDE_DRAG)*fit+(FULL_SLIDE_DRAG-SLIDE_DRAG)*drive
         // Separate high-speed centre strikes from the lower-speed launch
         // fit. The reviewed 75% interval measured 2.59 table heights/s.
-        val fast=if (screenRoll && measured!=null && shot.spin==V.ZERO)
+        val fast=if (calibrated)
             ramp((speedAtRelease-1.8)/.6)*ramp((3.3-speedAtRelease)/.55) else 0.0
         // The recessed table has a separate measured full-power band.
         // Restrict its follow and sliding-rail fits to centre strikes.
-        val full=if (screenRoll && measured!=null && shot.spin==V.ZERO)
+        val full=if (calibrated)
             ramp((speedAtRelease-4.0)/.8)*ramp((6.0-speedAtRelease)/.6) else 0.0
         if (speedAtRelease>0) cue.v = axis * speedAtRelease
         // On the WP cloth, give the ball angular velocity at release.

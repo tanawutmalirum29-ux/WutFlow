@@ -75,7 +75,8 @@ internal class PracticeLoop(var winner:PracticeVersion) {
     // optimizers and restarts. Never restore coordinates or queued actions.
     val touch=JSONObject()
     private val rows=mutableListOf<JSONObject>()
-    private var fresh=0
+    var fresh=0
+        private set
     private var shadowNext=true
     var event="START"
         private set
@@ -150,15 +151,33 @@ internal class PracticeLoop(var winner:PracticeVersion) {
         }
     }
 
-    private fun build() {
+    fun progress():String=when {
+        paired -> "ยิงคู่ ${live.optInt("pairs")}/${PracticeGate.MIN_PAIRS}"
+        candidate!=null -> "เทียบ ${shadow.optInt("pairs")}/${PracticeGate.MIN_PAIRS}"
+        fresh>=PracticeFit.MIN -> "เก็บเพิ่ม"
+        else -> "ฝึก $fresh/${PracticeFit.MIN}"
+    }
+
+    private fun build(soloRelease:Boolean) {
         if (fresh<PracticeFit.MIN || candidate!=null) return
+        // A sparse batch may reach twelve rows before any effect does.
+        // Retry on the very next observation, keeping the unused labels.
+        val batch=if (soloRelease) rows.filter { row ->
+            val signals=row.getJSONObject("signals")
+            signals.length()==1 && signals.has("RESIDUAL")
+        } else rows
+        val (next,report)=PracticeFit.build(winner,batch,soloRelease) ?: return
+        if (soloRelease && decision?.optString("event")=="ROLLBACK") {
+            val failed=PracticeVersion.read(requireNotNull(decision).getJSONObject("trial"))
+            if (failed.parent==winner.id && failed.model==next.model) return
+        }
         fresh=0
-        val (next,report)=PracticeFit.build(winner,rows) ?: return
         comparison=report
         candidate=next
         // Keep sparse topics until their first sufficiently populated fit.
         val used=report.getJSONObject("used")
         rows.removeAll { row ->
+            if (soloRelease && row !in batch) return@removeAll false
             val signals=row.getJSONObject("signals")
             for (effect in StudyEffect.entries) if (used.has(effect.name)) signals.remove(effect.name)
             signals.length()==0
@@ -169,7 +188,7 @@ internal class PracticeLoop(var winner:PracticeVersion) {
         if (event=="SHOT") event="CREATE"
     }
 
-    private fun decide(promote:Boolean,reason:String) {
+    private fun decide(promote:Boolean,reason:String,soloRelease:Boolean) {
         val trial=requireNotNull(candidate)
         event=if (promote) "PROMOTE" else "ROLLBACK"
         decision=JSONObject().put("event",event).put("reason",reason).put("shot",shots)
@@ -184,7 +203,7 @@ internal class PracticeLoop(var winner:PracticeVersion) {
         candidate=null
         // Only disjoint FIT observations were accumulated during shadowing.
         // On a win the next fit starts from the new parent's weights.
-        build()
+        build(soloRelease)
     }
 
     fun advance(before:JSONObject,result:JSONObject,group:String,editor:Boolean) {
@@ -197,30 +216,40 @@ internal class PracticeLoop(var winner:PracticeVersion) {
         val ok=result.optString("reason")=="OK"
         val error=result.optDouble("error_h")
         val solo=before.optJSONObject("layout")?.optString("drill")==StudyDrill.SOLO.name
+        val soloRelease=solo && before.has("release_prior_h_s")
         val reliable=ok && error in .0..3.0 && result.optJSONObject("topics")?.optString("cue_motion")=="OK" &&
             (!solo || result.optBoolean("solo_valid"))
         fun compare(stats:JSONObject,phase:String,verdict:String?) {
             when {
-                verdict=="PASS" -> if (phase=="SHADOW") { paired=true;event="PAIRED" } else decide(true,"LIVE_GAIN")
-                verdict=="REJECT" || stats.optInt("attempts")>=PracticeGate.MAX_ATTEMPTS -> decide(false,phase+"_LOSS")
+                verdict=="PASS" -> if (phase=="SHADOW") { paired=true;event="PAIRED" } else decide(true,"LIVE_GAIN",soloRelease)
+                verdict=="REJECT" || stats.optInt("attempts")>=PracticeGate.MAX_ATTEMPTS -> decide(false,phase+"_LOSS",soloRelease)
             }
         }
         when (part) {
             PracticePart.FIT -> {
                 shadowNext=true
-                val signals=result.optJSONObject("signals")
-                if (!reliable || signals==null || signals.length()==0) return
+                val signals=result.optJSONObject("signals") ?: return
+                val endpoint=solo && ok && result.optBoolean("solo_endpoint") && !result.optBoolean("solo_valid") &&
+                    result.optJSONObject("topics")?.optString("cue_motion")=="GAP" && error in .0..3.0
+                if (!reliable && !endpoint) return
+                // SOLO predicts release, but LAUNCH measures a later interval.
+                // Keep those measurements in the journal. Fit the signed
+                // terminal miss, including the effect of any banks, once.
+                val labels=if (endpoint || soloRelease)
+                    JSONObject().put("RESIDUAL",signals.optJSONArray("RESIDUAL"))
+                else JSONObject(signals.toString())
+                if (labels.length()==0) return
                 rows+=JSONObject().put("role","TRAIN").put("partition","FIT").put("group",group)
-                    .put("fingerprint",result.getString("fingerprint")).put("signals",JSONObject(signals.toString()))
+                    .put("fingerprint",result.getString("fingerprint")).put("signals",labels)
                 if (rows.size>PracticeFit.WINDOW) rows.removeAt(0)
                 fresh++
-                build()
+                build(soloRelease)
             }
             PracticePart.SHADOW -> {
                 shadowNext=false
                 shadow.put("attempts",shadow.optInt("attempts")+1)
                 if (before.optBoolean("unsafe") || before.optBoolean("candidate_scratch"))
-                    return decide(false,"UNSAFE_FORECAST")
+                    return decide(false,"UNSAFE_FORECAST",soloRelease)
                 val other=result.optDouble("candidate_error_h")
                 compare(shadow,"SHADOW",if (reliable && other in .0..3.0)
                     PracticeGate.add(shadow,error,other) else null)
@@ -229,10 +258,10 @@ internal class PracticeLoop(var winner:PracticeVersion) {
                 val a=first
                 first=null
                 val unsafe=result.optBoolean("scratch") || result.optBoolean("foul")
-                if (a!=null && unsafe) return decide(false,"UNSAFE_SHOT")
+                if (a!=null && unsafe) return decide(false,"UNSAFE_SHOT",soloRelease)
                 if (a==null) live.put("attempts",live.optInt("attempts")+1)
                 if (a==null && (before.optBoolean("unsafe") || before.optBoolean("candidate_scratch")))
-                    return decide(false,"UNSAFE_FORECAST")
+                    return decide(false,"UNSAFE_FORECAST",soloRelease)
                 if (!reliable || unsafe || result.isNull("success") || result.isNull("scratch") || result.isNull("foul"))
                     return compare(live,"LIVE",null)
                 val placement=before.getJSONObject("placement")

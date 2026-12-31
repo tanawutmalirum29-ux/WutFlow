@@ -61,10 +61,11 @@ internal class PoolShotWindow(private val context:Context) {
     }
 
     @SuppressLint("RtlHardcoded","ClickableViewAccessibility")
-    fun attach(width:Int,height:Int,strip:View,emergency:(()->Unit)?=null,editor:Boolean=false,click:(Rect,Rect)->Unit) {
+    fun attach(width:Int,height:Int,strip:View,emergency:(()->Unit)?=null,editor:Boolean=false,
+               avoidStop:(()->Rect?)?=null,click:(Rect,Rect)->Unit) {
         detach()
         val bounds=OverlayBounds(width,height,size,size)
-        val key="shot-"+bounds.orientationKey
+        val key=(if (avoidStop==null) "shot-" else "solo-w-")+bounds.orientationKey
         // A manually moved W can cover the gauge or spin marker. The
         // emergency button is fixed, so give it an independent position.
         val start=bounds.project(if (editor) OverlayPosition(.01f,0f) else if (emergency!=null) OverlayPosition(.24f,0f)
@@ -107,6 +108,12 @@ internal class PoolShotWindow(private val context:Context) {
         fun avoidStrip() {
             if (button!==b || !b.isAttachedToWindow || !strip.isAttachedToWindow) return
             val circleBox=box(b)
+            val stop=avoidStop?.invoke()
+            if (stop!=null && Rect.intersects(circleBox,stop)) {
+                val right=stop.right+dp(5)
+                move(if (right+size<=width) right else stop.left-size-dp(5),lp.y)
+                circleBox.offsetTo(lp.x,lp.y)
+            }
             val bar=box(strip)
             if (!Rect.intersects(circleBox,bar)) return
             val below=lp.y+bar.bottom-circleBox.top+dp(3)

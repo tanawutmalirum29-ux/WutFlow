@@ -77,7 +77,7 @@ function controlLog(log,settings,role) {
       clock(e.clock,e.green);
     } else if (e.kind==='RECHECK') {
       fields(e,base+' stage reason');
-      check(stages.includes(e.stage) && ['CUE','LAYOUT','RINGS','RED','CONTROL','TURN','MOVED','LEFT_CONTROL','PLACEMENT','DRILL_ROUTE'].includes(e.reason));
+      check(stages.includes(e.stage) && ['CUE','LAYOUT','RINGS','RED','CONTROL','TURN','MOVED','LEFT_CONTROL','PLACEMENT','DRILL_ROUTE','STALE_SOLO'].includes(e.reason));
     } else if (e.kind==='PLAN') {
       const solved='route' in e;
       fields(e,base+' elapsed_ms compute_us steps simulations expedited'+
@@ -405,7 +405,10 @@ function record(o) {
       controlLog(o.lab_control,{untimed:true},'AIM');
     } else if ('lab_control' in o) {
       check(o.video_clock==='surface_elapsed' && o.capture_settings?.lab && 'frame_indices' in o);
-      controlLog(o.lab_control,o.capture_settings.lab,o.capture_settings.learning_role);
+      const settings=o.capture_settings;
+      const lab=settings.locked_pct===undefined?settings.lab:{...settings.lab,cap:settings.locked_pct};
+      controlLog(o.lab_control,lab,settings.learning_role);
+      if (settings.manual_solo) check(o.lab_control.events.every(e=>e.kind==='SHOOT'||e.kind==='RECHECK'));
     }
     if ('lab_stop' in o) {
       check(o.video_clock==='surface_elapsed' && o.capture_settings?.lab && 'frame_indices' in o);
@@ -523,8 +526,28 @@ function record(o) {
       int(o.shot_count,0,Number.MAX_SAFE_INTEGER);
       int(o.omitted_shot_details,0,o.shot_count);
       array(o.shot_records,o.shot_count-o.omitted_shot_details).forEach(shot=>{
-        fields(shot,'t_ms id','lab lab_recovery stop_basis positional_outcome cue_route potted time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
+        fields(shot,'t_ms id','lab lab_recovery solo_result stop_basis positional_outcome cue_route potted time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
         if ('stop_basis' in shot) check(shot.stop_basis==='LEFT_CONTROL');
+        if ('solo_result' in shot) {
+          const r=shot.solo_result;
+          fields(r,'basis reason partition target_pct cue_stop generation','measured_pct error_h');
+          check(o.training && o.capture_settings?.training_drill==='SOLO' &&
+            ['FIT','SHADOW','PAIR'].includes(r.partition) && ['STOP','PATH','SKIP'].includes(r.basis));
+          check(['OK','CONTROL','NO_MOTION','NO_STOP','GAP','SPIN','ANGLE','SOLO_POWER','SOLO_ANGLE',
+                 'SOLO_TABLE','DUPLICATE','NO_EVENT'].includes(r.reason));
+          int(r.target_pct,10,o.capture_settings.lab.cap);
+          point(r.cue_stop);
+          int(r.generation,0,o.training.generation);
+          optional(r,'measured_pct',0,100);
+          optional(r,'error_h',0,3);
+          check((r.reason==='OK')===(r.basis!=='SKIP'));
+          if (r.basis!=='SKIP') {
+            num(r.measured_pct,10,o.capture_settings.lab.cap);
+            check(Math.abs(r.target_pct-r.measured_pct)<=2.5);
+            num(r.error_h,0,3);
+          }
+          if (r.basis==='STOP') check(r.partition==='FIT' && shot.stop_basis==='LEFT_CONTROL');
+        }
         if ('positional_outcome' in shot) positionalOutcome(shot.positional_outcome);
         if ('cue_route' in shot) {
           fields(shot.cue_route,'class error_h');
@@ -558,7 +581,15 @@ function record(o) {
         if('point' in r) numbers(r.point,2);
       }
       check(typeof o.report_sampling==='string');
-      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role','aim_lesson','training_drill','practice_winner'].includes(k)));
+      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role','aim_lesson','training_drill','practice_winner','locked_pct','manual_solo'].includes(k)));
+      const s=o.capture_settings;
+      if ('locked_pct' in s) {
+        check(o.training && s.learning_role==='TRAIN' && s.lab?.fixed===true && s.target_pct===s.locked_pct);
+        int(s.locked_pct,10,s.lab.cap);
+        check(o.training.examples.every(x=>x.target_pct===s.locked_pct));
+        check(o.shot_records.every(x=>!x.solo_result || x.solo_result.target_pct===s.locked_pct));
+      }
+      if ('manual_solo' in s) check(s.manual_solo===true && s.training_drill==='SOLO' && 'locked_pct' in s);
       if ('practice_winner' in o.capture_settings) {
         const {practice_winner:w,learning_role,lab}=o.capture_settings;
         validatePracticeVersion(w);

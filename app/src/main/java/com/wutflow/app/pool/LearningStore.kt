@@ -21,12 +21,14 @@ internal fun SQLiteDatabase.jsonRows(sql:String,vararg args:String)=rawQuery(sql
     buildList { while (c.moveToNext()) if (!c.isNull(0)) add(JSONObject(c.getString(0))) }
 }
 internal data class StudyOptions(val minutes:Int=15,val cap:Int=60,val spin:Boolean=false,
-    val role:StudyRole=StudyRole.TRAIN,val quotaMb:Int=512,val candidateId:String?=null,val drill:StudyDrill=StudyDrill.GAME,val compareInGame:Boolean=false)
+    val role:StudyRole=StudyRole.TRAIN,val quotaMb:Int=512,val candidateId:String?=null,val drill:StudyDrill=StudyDrill.GAME,val compareInGame:Boolean=false,
+    val lockedPower:Int?=null,val manualSolo:Boolean=false)
 internal data class StudyEntry(val id:String,val before:JSONObject,val after:JSONObject?,val events:List<String>)
 internal data class StudyStats(val attempts:Int,val usable:Int,val topics:Map<String,Int>,val reasons:Map<String,Int>,
     val runs:Int,val active:Long,val paused:Long,val pending:String?,val recent:List<Pair<String,String>>,
     val bytes:Long,val checked:Int,val delta:Double?,val lastReason:String,val curve:List<Double>,
-    val telemetry:JSONObject?,val queue:Int,val experiments:JSONObject?,val pendingDrill:StudyDrill,val practice:PracticeLoop?)
+    val telemetry:JSONObject?,val queue:Int,val experiments:JSONObject?,val pendingDrill:StudyDrill,val practice:PracticeLoop?,
+    val pendingManual:Boolean=false,val pendingPower:Int?=null)
 
 internal class LearningStore(private val context:Context,val store:PoolStore) {
     val db get()=store.writableDatabase
@@ -85,6 +87,8 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
         if (resume==null) {
             require(options.role==StudyRole.TRAIN || options.drill==StudyDrill.GAME)
             require(options.drill!=StudyDrill.SPIN || options.spin)
+            require(options.lockedPower==null || options.role==StudyRole.TRAIN && options.lockedPower in 10..100)
+            require(!options.manualSolo || options.drill==StudyDrill.SOLO && options.lockedPower!=null)
             if (options.drill==StudyDrill.SOLO) require(!options.spin && options.cap in 20..100)
             val group=studyId()
             val original=store.original()
@@ -111,7 +115,10 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
                 .put("group",group).put("role",options.role.name).put("split_sha256",split.studyHash())
                 .put("controller",frozen.json()).put("original",original.json())
                 .put("candidate",candidate?.id).put("candidate_hash",candidate?.json()?.toString()?.studyHash())
-                .put("duration",options.minutes*60000L).put("cap",options.cap).put("spin",options.spin)
+                // The selected target and the allowed meter range are distinct.
+                // For example, a 10% command can measure 10.56%.
+                .put("duration",options.minutes*60000L).put("cap",if (options.lockedPower==null) options.cap else 100)
+                .put("locked_pct",options.lockedPower).put("manual_solo",options.manualSolo).put("spin",options.spin)
                 .put("drill",options.drill.name).put("practice_criteria",PracticeGate.config())
                 .put("quota_mb",options.quotaMb).put("criteria",LearningBatch.config())
             val raw=plan.toString()
@@ -160,12 +167,14 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
             count(id,"sent=1 AND kind IN ('SHOT','BREAK')"),count(id,"usable=1"),board,quota,
             loop?.winner?.model ?: parseModel(plan.getJSONObject("controller")),
             db.scalar("SELECT phase FROM sl_action WHERE run=? AND kind='RACK' ORDER BY rowid DESC LIMIT 1",id)
-                ?.let { it!="RACKED" } ?: false,drill,editor,plan.getInt("cap"))
+                ?.let { it!="RACKED" } ?: false,drill,editor,plan.getInt("cap"),
+            plan.optInt("locked_pct").takeIf { plan.has("locked_pct") },plan.optBoolean("manual_solo"))
         require(role==StudyRole.TRAIN || run.drill==StudyDrill.GAME)
         val memory=if (role==StudyRole.TRAIN) StudyPlan.build(shelf.trainCases(original),run.group) else null
         val session=LearningSession(run,Journal(run,archive,loop),SystemClock::elapsedRealtime)
         session.curriculum=memory
-        session to LabSettings(cap=plan.getInt("cap"),untimed=true,learning=true,spin=plan.getBoolean("spin"))
+        session to LabSettings(cap=run.cap,untimed=true,learning=true,spin=plan.getBoolean("spin"),
+            fixed=run.lockedPower!=null,lockedPower=run.lockedPower)
     }
 
     fun finishPaused(id:String) {
@@ -212,7 +221,7 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
             val final=if (!duplicate) result else EvidenceResult("INSUFFICIENT",result.data.put("reason","DUPLICATE")
                 .put("topics",JSONObject().apply { StudyTopic.entries.forEach { put(it.key(),"DUPLICATE") } }))
             val o=final.data
-            if (duplicate && o.has("solo_valid")) o.put("solo_valid",false)
+            if (duplicate && o.has("solo_valid")) o.put("solo_valid",false).remove("solo_endpoint")
             val summary=JSONObject().put("id",id).put("group",run.group).put("role",run.role.name)
                 .put("partition",before.opt("partition")).put("shooter",before.opt("shooter"))
                 .put("lesson",before.optString("lesson")).put("target_pct",before.optInt("target_pct"))
@@ -222,16 +231,19 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
             for (key in listOf("fingerprint","measured_pct","speed_h_s","error_h","candidate_error_h","baseline_error_h",
                 "power_delta_pp","angle_delta_deg","error_px","object_error_h","object_error_px","candidate_error_px",
                 "candidate_object_error_h","candidate_object_error_px","baseline_error_px",
-                "solo_valid","curve_error_h","curve_replay_us","curve_basis","topics","signals","success","scratch","foul")) {
+                "solo_valid","solo_endpoint","curve_error_h","curve_replay_us","curve_basis","topics","signals","success","scratch","foul")) {
                 if (o.has(key)) summary.put(key,o.get(key))
             }
             if (archive!=null && before.has("partition") && final.phase !in setOf("INTERRUPTED","CANCELLED")) {
                 val next=PracticeLoop.read(JSONObject(requireNotNull(loop).json().toString()))
-                next.advance(before,o,run.group,run.editor)
+                // A user-selected practice position can supply a new FIT
+                // observation while an unmatched live comparison waits.
+                val extra=run.manualSolo && next.paired && before.getString("partition")=="FIT"
+                next.advance(before,o,run.group,run.editor && !extra)
                 archive.save(run.id,next,next.event,id)
                 if (run.drill==StudyDrill.SOLO) o.put("progress",JSONObject()
                     .put("winner",next.winner.json()).put("generation",next.generation)
-                    .put("event",next.event).put("shadow",next.shadow).put("live",next.live)
+                    .put("event",next.event).put("fit_fresh",next.fresh).put("shadow",next.shadow).put("live",next.live)
                     .put("decision",next.decision?.takeIf { it.optInt("shot")==next.shots }))
                 publish(next)
             }
@@ -283,6 +295,7 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
             WHERE r.role='TRAIN' AND a.usable=1 ORDER BY a.rowid DESC LIMIT 80""")
             .mapNotNull { it.optDouble("error_h").takeIf { d->d.isFinite() } }.reversed()
         val practice=shelf.practice(store.original()).latest()
+        val paused=db.scalar("SELECT spec FROM sl_run WHERE state='PAUSED' ORDER BY updated DESC LIMIT 1")?.let { JSONObject(it) }
         return StudyStats(n("SELECT count(*) FROM sl_action WHERE sent=1 AND kind IN ('SHOT','BREAK')").toInt(),
             n("SELECT count(*) FROM sl_action WHERE usable=1").toInt(),
             counts("SELECT topic,count(*) FROM sl_topic WHERE reason='OK' GROUP BY topic"),
@@ -295,8 +308,8 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
             db.scalar("SELECT telemetry FROM sl_run ORDER BY updated DESC LIMIT 1")?.let { JSONObject(it) },
             n("SELECT count(*) FROM sl_queue WHERE status IN ('PENDING','QUEUED')").toInt(),
             practice?.comparison ?: shelf.latestExperiment(store.original()),
-            db.scalar("SELECT spec FROM sl_run WHERE state='PAUSED' ORDER BY updated DESC LIMIT 1")
-                ?.let { StudyDrill.valueOf(JSONObject(it).optString("drill","GAME")) } ?: StudyDrill.GAME,practice)
+            paused?.let { StudyDrill.valueOf(it.optString("drill","GAME")) } ?: StudyDrill.GAME,practice,
+            paused?.optBoolean("manual_solo")==true,paused?.optInt("locked_pct")?.takeIf { paused.has("locked_pct") })
     }
     fun entry(id:String):StudyEntry {
         check(db.scalar("SELECT r.role FROM sl_action a JOIN sl_run r ON r.id=a.run WHERE a.id=?",id)!="TEST")

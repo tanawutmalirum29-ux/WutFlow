@@ -264,7 +264,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             val levels=layout?.soloPower?.let {
                 require(settings.allowsPower(it))
                 listOf(it)
-            } ?: if (settings.fixed) listOf(settings.cap) else if (layout!=null) {
+            } ?: if (settings.fixed) listOf(settings.target) else if (layout!=null) {
                 listOf(100,85,70,95).map { it*settings.cap/100 }.filter { it>=10 }.distinct()
             } else {
                 val desired=(.55+.42*r.distance+.2*r.cut).coerceAtMost(2.5)

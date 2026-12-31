@@ -246,6 +246,8 @@ internal class PoolObserver(
     private var clips=if (share) PoolSessionTrace(store,model=study?.controller,study=study,drill=drill,settings=JSONObject()
         .put("aim_lesson",drill?.lesson?.name)
         .put("learning_role",study?.run?.role?.name)
+        .put("locked_pct",study?.run?.lockedPower)
+        .put("manual_solo",true.takeIf { study?.run?.manualSolo==true })
         .put("target_pct",practice.target).put("live_route",showRoutes && preferences.getBoolean("live-route",true))
         .put("lab",lab?.settings?.let { s -> JSONObject().put("mode",s.mode.name).put("cap",s.cap).put("fixed",s.fixed)
             .put("explore",s.explore).put("limit",s.limit).put("group",s.group.name)
@@ -323,7 +325,7 @@ internal class PoolObserver(
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,activeModel,
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
                     leftControlRestOnly=drill!=null || lab?.soloTraining==true || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
-                    expert={ activeExpert() }) { history }.also { tracker=it }
+                    soloTraining=lab?.soloTraining==true,expert={ activeExpert() }) { history }.also { tracker=it }
                 study?.let { t.practiceModel(it.controller) }
                 val stats=history ?: store.pulls().also { history=it }
                 val target=practice.target
@@ -348,7 +350,7 @@ internal class PoolObserver(
                 lab?.sample(capturedTick,d,t.trackKeys,t.moving,t.settledResult)
                 lab?.observeRings(image,d)
                 val routesOn=showRoutes && lab?.selectingSpin!=true && preferences.getBoolean("live-route",true)
-                val planned=if (routesOn && d!=null && !t.moving && item==null) lab?.preview(d) else null
+                val planned=if (routesOn && d!=null && !t.moving && item==null) lab?.preview(d,activeExpert()) else null
                 val focus=planned ?: if (drill==null && (lab==null || routesOn)) tracker?.preview(target,item) else null
                 val observed=if (clips!=null && drill==null) tracker?.focus(item,estimate=false) else null
                 val drawing=if (!routesOn) {
@@ -588,6 +590,7 @@ internal class PoolPanel(
     private var pendingMovie:PoolObserver?=null
     private var targetPct=prefs.getInt("target-pct",50).coerceIn(1,100)
     private val shotWindow=PoolShotWindow(context)
+    private val manualWindow=PoolShotWindow(context)
     private var monitor:TextView?=null
     private var mini:FocusMini?=null
     private var reviewing:FocusFrame?=null
@@ -636,7 +639,12 @@ internal class PoolPanel(
         val emergency=owner.lab?.let { lab ->
             owner.onLabAction={ action ->
                 val boxes=shotWindow.obstacles(strip)
-                if (observer!==owner || closed || boxes==null) lab.stop("ไม่พบปุ่มหยุด",LabStop.CONTROL)
+                val manual=if (lab.manualSolo) manualWindow.obstacles(strip)?.first else null
+                if (observer!==owner || closed || boxes==null || lab.manualSolo && manual==null)
+                    lab.stop("ไม่พบปุ่มควบคุม",LabStop.CONTROL)
+                else if (manual!=null && (action !is LabAction.Shoot ||
+                        Rect.intersects(manual,Rect(action.plan.x-3,action.plan.y-3,action.plan.x+4,action.plan.endY+4))))
+                    lab.stop("ย้าย W ให้พ้นแถบแรงซ้าย",LabStop.CONTROL)
                 else PoolPowerAccess.perform(owner,action,boxes.first,boxes.second)
             }
             val stop:()->Unit={
@@ -668,6 +676,16 @@ internal class PoolPanel(
             monitor?.text=stripText()
             if (shotHint!=null) main.postDelayed(clearShotHint,1500L)
             shotWindow.refresh(false)
+        }
+        manualWindow.detach()
+        owner.lab?.takeIf { it.manualSolo }?.let { lab ->
+            manualWindow.attach(width,height,strip,avoidStop={ shotWindow.obstacles(strip)?.first }) { _,_ ->
+                if (observer===owner && !closed && PoolPowerAccess.connected) {
+                    val pressed=lab.pressW(SystemClock.elapsedRealtime())
+                    manualWindow.refresh(false)
+                    monitor?.text=if (pressed) "ตรวจแนวก่อนยิง" else stripText()
+                }
+            }
         }
     }
     private var origin=""
@@ -926,8 +944,9 @@ internal class PoolPanel(
             redraw()
             return
         }
-        val initial=if (session?.run?.drill==StudyDrill.SOLO) SoloPractice.MIN_POWER else settings?.cap ?: targetPct
-        val practice=PowerPractice(initial,settings?.cap)
+        val initial=session?.run?.lockedPower ?: if (session?.run?.drill==StudyDrill.SOLO) SoloPractice.MIN_POWER else settings?.cap ?: targetPct
+        val practice=PowerPractice(initial,settings?.cap,solo=session?.run?.drill==StudyDrill.SOLO,
+            exact=session?.run?.lockedPower!=null)
         val lab=settings?.let { PoolAutoPlay(it,PoolLabStore(store),practice,session) }
         compact=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์"
         observer=PoolObserver(context.applicationContext,store,practice,prefs.getBoolean("record_game",false),lab,drill) { d,text ->
@@ -942,8 +961,9 @@ internal class PoolPanel(
             val sample=observer?.images?.current
             mini?.update(sample)
             shotWindow.refresh(observer?.assist?.blocksShot!=true && practice.canTap())
+            if (lab?.manualSolo==true) manualWindow.refresh(lab.manualReady(SystemClock.elapsedRealtime()))
             val line=observer?.takeIf { drill!=null }?.assist?.label ?: lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
-            if (compact!=line) {
+            if (compact!=line || lab?.manualSolo==true) {
                 compact=line
                 val status=stripText()
                 if (monitor?.text?.toString()!=status) monitor?.text=status
@@ -995,6 +1015,7 @@ internal class PoolPanel(
         shotHint=null
         statusLabel=null
         monitor=null
+        manualWindow.detach()
         shotWindow.detach()
         mini?.update(null)
         mini=null
@@ -1074,6 +1095,7 @@ internal class PoolPanel(
                         })
                         pair("เริ่ม WP • เล็งเอง",{ observe() },"เพิ่มเติม",{ show(Page.MORE) })
                         action("ฝึกหันคิว • เลือกลูกเอง") { show(Page.AIM_DRILL) }
+                        action("ฝึกยิงลูกเปล่า • กด W ยิงเอง") { show(Page.LEARNING); learning.openSolo(manual=true) }
                         action("ฝึกยิงลูกเปล่า • แรงและชิ่ง") { show(Page.LEARNING); learning.openSolo() }
                         action("ห้องฝึก AI • ฝึกและตรวจหลักฐาน") { show(Page.LEARNING); learning.load() }
                         note("ปุ่มเป้าในโหมดเล็งเอง • แตะเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรีที่อนุญาตให้ช่วยเล็ง")
@@ -1082,7 +1104,7 @@ internal class PoolPanel(
                         pair("กลับไปฝึก",resume,"จบการฝึก",{ observe() },true)
                         note("กลับไปแล้วแตะปุ่มเป้าเพื่อเลือกลูกใหม่ • หันคิวอย่างเดียว")
                     }
-                    owner.lab!=null -> action("หยุดเล่นอัตโนมัติ") { observe() }
+                    owner.lab!=null -> action(if (owner.lab.manualSolo) "หยุดฝึกยิงเอง" else "หยุดเล่นอัตโนมัติ") { observe() }
                     else -> {
                         pair("กลับไปยิง",resume,"หยุด",{ observe() },true)
                         pair("แรง $targetPct%",{ show(Page.POWER) },"เพิ่มเติม",{ show(Page.MORE) })

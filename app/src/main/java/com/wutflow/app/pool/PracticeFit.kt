@@ -35,7 +35,7 @@ internal data class PracticeVersion(val id:String,val parent:String?,val model:M
 internal object PracticeFit {
     const val MIN=12
     const val WINDOW=64
-    fun build(parent:PracticeVersion,rows:List<JSONObject>):Pair<PracticeVersion,JSONObject>? {
+    fun build(parent:PracticeVersion,rows:List<JSONObject>,soloRelease:Boolean=false):Pair<PracticeVersion,JSONObject>? {
         require(rows.all { it.getString("role")=="TRAIN" && it.getString("partition")=="FIT" })
         require(rows.distinctBy { it.getString("fingerprint") }.size==rows.size)
         if (rows.size<MIN) return null
@@ -79,7 +79,17 @@ internal object PracticeFit {
         val follow=adjust(StudyEffect.FOLLOW,tune.follow,.04,.7,1.3) { x,y ->
             if (abs(2*x-1)>.1) (y-(1-k.restitution)/2)/(2*x-1) else null
         }
-        val residual=adjust(StudyEffect.RESIDUAL,tune.residual,.005,-.05,.05) { _,y -> y*.1 }
+        // A centre-struck free roll covers ~3.08 v² heights. The
+        // derivative w.r.t. fractional launch speed is twice that. A
+        // square bank retains roughly half the speed. Bound the influence
+        // of any one miss and let the new comparisons decide the gain.
+        val residual=if (soloRelease) adjust(StudyEffect.RESIDUAL,tune.residual,.015,-.05,.05) { x,y ->
+            if (x<.1) null else {
+                val v=SoloPractice.nominal(x)
+                val sensitivity=6.16*v*v*(if (x<=.15) 1.0 else .25)
+                (y/sensitivity.coerceIn(.6,8.0)).coerceIn(-.05,.05)
+            }
+        } else adjust(StudyEffect.RESIDUAL,tune.residual,.005,-.05,.05) { _,y -> y*.1 }
         if (used.length()==0) return null
         val report=StudyExperiments.compare(rows,practice=true)
         // Only introduce curvature with sufficient power coverage and a

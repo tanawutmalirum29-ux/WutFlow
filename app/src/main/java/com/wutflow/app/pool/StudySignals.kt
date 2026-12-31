@@ -9,6 +9,34 @@ import kotlin.math.abs
  * instantaneous coefficients used by PoolPhysics. */
 internal object StudySignals {
     private data class Point(val ms:Int,val cue:V,val target:V?)
+    // Positive means the cue rolled further along the predicted final
+    // leg. After a square bank the launch axis would give the wrong sign.
+    fun residual(data:JSONObject,before:JSONObject,angle:Double):JSONArray? {
+        val locked=before.optJSONArray("baseline_stop") ?: return null
+        val actual=data.optJSONArray("actual_stop") ?: return null
+        val solo=before.has("solo_reference")
+        val tolerance=if (solo) 2.5 else 2.0
+        if (abs(data.optDouble("power_delta_pp")) !in .0..tolerance ||
+            abs(data.optDouble("angle_delta_deg")) !in .0.. .30) return null
+        val error=V((actual.getDouble(0)-locked.getDouble(0))*2,actual.getDouble(1)-locked.getDouble(1))
+        var axis=V.direction(angle)
+        if (solo) {
+            val forecast=before.optJSONObject("baseline_prediction") ?: before.optJSONObject("prediction") ?: return null
+            val events=forecast.getJSONArray("events")
+            if (events.length()>0) {
+                val last=events.getJSONArray(events.length()-1)
+                if (last.getInt(1)!=Impact.CUSHION.ordinal || last.getInt(2)!=0) return null
+                axis=V(last.getDouble(8),last.getDouble(9)).unit()
+                if (axis==V.ZERO) return null
+            }
+            // Angular misses and pocket branches do not identify a force correction.
+            if (abs(error dot axis.normal())>.04+.1*error.length()) return null
+        }
+        val signed=error dot axis
+        if (signed !in -1.0..1.0) return null
+        return JSONArray(listOf((data.getDouble("measured_pct")*.01).rounded(),signed.rounded()))
+    }
+
     fun measure(data:JSONObject,before:JSONObject,spin:V,stroke:JSONObject,angle:Double):JSONObject {
         val out=JSONObject()
         fun put(name:String,x:Double,y:Double) {
@@ -24,13 +52,7 @@ internal object StudySignals {
             val drag=stroke.optDouble("drag")
             if (data.has("speed_h_s") && (drag>=.25 || drag in .05.. .15 && data.getDouble("speed_h_s")<=.8))
                 put("DRAG",power,drag)
-            val locked=before.optJSONArray("baseline_stop")
-            val actual=data.optJSONArray("actual_stop")
-            if (locked!=null && actual!=null && abs(data.optDouble("power_delta_pp"))<=2 &&
-                abs(data.optDouble("angle_delta_deg"))<=.30) {
-                val error=V((actual.getDouble(0)-locked.getDouble(0))*2,actual.getDouble(1)-locked.getDouble(1))
-                put("RESIDUAL",power,error dot V.direction(angle))
-            }
+            residual(data,before,angle)?.let { out.put("RESIDUAL",it) }
         }
         val events=data.getJSONArray("events")
         val samples=data.getJSONArray("samples")

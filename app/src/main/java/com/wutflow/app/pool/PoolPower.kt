@@ -72,7 +72,7 @@ internal class PowerHistory(val data:JSONObject=JSONObject()) {
     }
 }
 
-internal class PowerGate(private val target:Int,private val cap:Int?=null) {
+internal class PowerGate(private val target:Int,private val cap:Int?=null,private val solo:Boolean=false,private val exact:Boolean=false) {
     init { require(target in 1..100) }
     private var previous:Detection?=null
     private var lastStamp=0L
@@ -111,7 +111,9 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
         periods.addLast(dt.toInt())
         if (periods.size<3) return null
         if (periods.size>5) periods.removeFirst()
-        val period=periods.sorted()[periods.size/2]
+        // A single delayed frame can leave only one reading on a short
+        // plateau. Budget for the slowest of the recent real SOLO frames.
+        val period=if (solo) periods.max() else periods.sorted()[periods.size/2]
         return plan(d,gauge,angle,period,now,w,h,sw,sh,history)
     }
 
@@ -131,7 +133,7 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
         val sx=w.toDouble()/sw
         val sy=h.toDouble()/sh
         val bucket=when { period<=60 -> 60; period<=100 -> 100; period<=150 -> 150; else -> 200 }
-        val correction=history.correction(sw,sh,bucket,target)
+        val correction=if (exact) null else history.correction(sw,sh,bucket,target)
         val fraction=(target*.01+(correction ?: 0.0)).coerceIn(.01,(m.h-1)/gauge.span)
         // MediaProjection fits the complete screen into the encoder surface.
         val scale=minOf(sx,sy)
@@ -145,7 +147,7 @@ internal class PowerGate(private val target:Int,private val cap:Int?=null) {
         // drag by two percentage points. Reserve that headroom only when
         // approaching an automatic ceiling, including the opening shot.
         val end=y+if (cap==null) requested else {
-            val margin=minOf(2.1,cap*.08)
+            val margin=if (exact) .0 else minOf(2.1,cap*.08)
             minOf(requested,(gauge.span*(cap-margin)/100/scale).toInt())
         }
         if (m.l<=0 || m.r>=d.table.l || m.t<d.table.t || m.b>d.table.b ||
@@ -159,11 +161,11 @@ internal val WP_QUICK_POWER_LEVELS=listOf(25,50,75,100)
 
 /** User button and gesture callbacks run on the main thread. Camera frames
  * and the SQLite handoff run on the WP worker. No timer can start a shot. */
-internal class PowerPractice(target:Int,private val cap:Int?=null) {
+internal class PowerPractice(target:Int,private val cap:Int?=null,private val solo:Boolean=false,private val exact:Boolean=false) {
     companion object { const val MANUAL_FRAME_MS=500L }
     @Volatile var target=target
         private set
-    private var gate=PowerGate(target,cap)
+    private var gate=PowerGate(target,cap,solo,exact)
     private var waitReason="รอโต๊ะ"
 
     /** Called on the WP worker after the expanded panel has flushed the shot. */
@@ -171,7 +173,7 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
         check(active==null)
         if (target==percent) return
         manual=null
-        gate=PowerGate(percent,cap)
+        gate=PowerGate(percent,cap,solo,exact)
         target=percent
         ready=null
         lastResult=""

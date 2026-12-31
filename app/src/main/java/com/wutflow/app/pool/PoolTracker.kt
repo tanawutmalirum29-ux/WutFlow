@@ -9,6 +9,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
                            private val expert:()->PoolExpertModel={ PoolExpertModel() },
                            private val positionsOnly:Boolean=false,
                            private val leftControlRestOnly:Boolean=false,
+                           private val soloTraining:Boolean=false,
                            private val calibration:()->PullHistory?={ null }) {
     private var preview=PoolPreview(model)
     fun practiceModel(next:Model) {
@@ -52,6 +53,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
     private var firstMs=0L
     private var previousStable: Detection?=null
     private var previousIdle=false
+    private var soloStillSince:Long?=null
     private var trace=JSONArray()
     private var potted=mutableSetOf<Int>()
     private var misses=mutableMapOf<Int,Int>()
@@ -65,6 +67,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
     private var record: JSONObject?=null
     private var lastPixels: Pixels?=null
     private var cached: Detection?=null
+    private var cachedSolo=false
     private var cachedAudit=FrameAudit()
     // True only when the tracker observed a settled end on this frame.
     var settledResult=false
@@ -77,17 +80,20 @@ internal class PoolTracker(private val app: String, private var model: Model,
 
     fun feed(f: Pixels,ms: Long,wall: Long,blank:Boolean=false): JSONObject? {
         val prev=lastPixels
+        val armedSolo=soloTraining && automaticStrokeExpected
         // Exact pixel equality, not an integer hash collision. This single
         // in-memory frame dies with the observation session.
         val raw=when {
             blank -> { audit=FrameAudit().apply { issue=FrameIssue.BLANK }; null }
-            prev?.w==f.w && prev.h==f.h && f.rgb.contentEquals(prev.rgb) -> {
+            cachedSolo==armedSolo && prev?.w==f.w && prev.h==f.h && f.rgb.contentEquals(prev.rgb) -> {
                 audit=cachedAudit
                 cached
             }
             else -> {
                 audit=FrameAudit()
-                PoolVision.detect(f,audit,workspace,positionsOnly).also { cached=it; cachedAudit=audit; lastPixels=f; evaluations++ }
+                PoolVision.detect(f,audit,workspace,positionsOnly,soloStroke=armedSolo).also {
+                    cached=it; cachedSolo=armedSolo; cachedAudit=audit; lastPixels=f; evaluations++
+                }
             }
         }
         val reading=scale.read(f,raw,ms)
@@ -105,10 +111,13 @@ internal class PoolTracker(private val app: String, private var model: Model,
         gauge=reading
         val dt=ms-lastMs
         val prior=last
-        val same=raw?.ui?.placing!=true && audit.issue!=FrameIssue.OVERLAY && prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
+        val solo=soloTraining && leftControlRestOnly && moving && automaticStrokeExpected
+        val gapLimit=if (solo && retries>0) 650 else 500
+        val same=raw?.ui?.placing!=true && audit.issue!=FrameIssue.OVERLAY && prior!=null && dt in 1..gapLimit && (raw==null || sameTable(prior.table,raw.table))
         val idle=raw!=null && reading?.confirmsRest(raw.ui)==true
         val stayedIdle=same && idle && previousIdle && (!leftControlRestOnly || dt in 1..250)
         previousIdle=idle
+        if (!solo || !idle || !same) soloStillSince=null
         if (!same) tracks.reset()
         if (!moving || !same || raw==null || raw.balls.isEmpty()) rest.reset()
         // A visible table with no readable disks is also a gap. Keep
@@ -139,6 +148,10 @@ internal class PoolTracker(private val app: String, private var model: Model,
                 rolling?.gap()
                 motion?.point((ms-firstMs).toInt(),null,false)
             }
+            // A brief halo can hide the entire outline while the gauge
+            // returns. Keep the stroke open, never bridge the motion gap.
+            if (solo && same && dt<=650 && raw!=null && raw.positionsOnly && raw.pockets.size==6)
+                return null
             if (!same || retries>=3) {
                 tracks.reset()
                 last=null
@@ -182,7 +195,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
         // outline under it invalidates the aim, never starts another stroke.
         // The first returning frame may include the last real displacement.
         // Later jitter must not invent velocity, collisions or a training label.
-        if (changed && (idle && (!moving || stayedIdle) || leftControlRestOnly && !moving && !automaticStrokeExpected)) {
+        if (!solo && changed && (idle && (!moving || stayedIdle) || leftControlRestOnly && !moving && !automaticStrokeExpected)) {
             preview.reset()
             previousStable=null
             draft=null
@@ -304,11 +317,20 @@ internal class PoolTracker(private val app: String, private var model: Model,
         // A PLAY control may resume only when the game restores the full
         // left stick at rest. Stable ball pixels alone are not sufficient.
         // Position continuity is retained solely for measurement quality.
-        val settled=measuredSettled && (!leftControlRestOnly || stayedIdle)
+        // In SOLO the guide may still be waiting for its own fit. Require
+        // two current, stationary white centres and the full left control
+        // for at least 100 ms. A gap still disqualifies all path metrics.
+        val soloReady=solo && idle && d.ready && d.balls.singleOrNull()?.let {
+            it.number==0 && !it.remembered
+        }==true
+        if (!soloReady) soloStillSince=null
+        else if (!stayedIdle || changed || gap || tracks.incomplete || soloStillSince==null) soloStillSince=ms
+        val settled=if (solo) soloStillSince?.let { ms-it>=100 }==true
+            else measuredSettled && (!leftControlRestOnly || stayedIdle)
         if (gap || tracks.incomplete) rest.reset()
         // Reacquiring the idle controls can end a noisy run. Do not score
         // these endpoints or arm W from the recovery frame.
-        val recovered=!settled && if (leftControlRestOnly) stayedIdle
+        val recovered=!solo && !settled && if (leftControlRestOnly) stayedIdle
             else !gap && !tracks.incomplete && rest.stopped(d,trackKeys,gauge,ms)
         if (settled || recovered || ms-firstMs>25000) {
             record?.put("actual_results",PoolData.detection(d,width,height))
@@ -412,6 +434,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
             ?.put("usable",false)
         trace=JSONArray()
         moving=false
+        soloStillSince=null
         rest.reset()
         lost=false
         potted.clear()
