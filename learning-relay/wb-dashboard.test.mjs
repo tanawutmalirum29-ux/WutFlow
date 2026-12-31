@@ -31,6 +31,8 @@ test('training command interpolation accepts bounded integers and whitelisted mo
   const v={mode:'replay',games:10,seed:1,maxBatches:5,beam:2,checkpoint:1,evalGames:2,resume:false};
   assert.match(c.commands(v),/tools\.wb\.training validate --dataset corpus\.json/);
   assert.match(c.commands(v),/train --dataset corpus\.json --out run-dir --games 10/);
+  assert.match(c.commands({...v,mode:'solvable-conditioned'}),/generate-hardcases/);
+  assert.match(c.commands({...v,mode:'solvable-conditioned'}),/evaluate.*--mode observed/);
   assert.throws(()=>c.commands({...v,mode:'replay; rm -rf /'}));
   assert.throws(()=>c.commands({...v,games:10000001}));
 });

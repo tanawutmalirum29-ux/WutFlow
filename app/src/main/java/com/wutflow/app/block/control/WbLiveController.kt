@@ -105,7 +105,7 @@ internal class WbLiveController(
     private fun report(mode:WbLiveMode,state:WbControlState,message:String,action:WbControlAction?=null){
         status=WbControlStatus(mode,state,message,action);onStatus(status)
     }
-    private fun clearAuthority(){token++;permit=null;pending=null;stableProof=null;refillBoard=null}
+    private fun clearAuthority(){token++;planner.cancel();permit=null;pending=null;stableProof=null;refillBoard=null}
     /** Only an actual local user action may call this begin method. Model
      * downloads and sync callbacks have no route to it.
      */
@@ -130,7 +130,7 @@ internal class WbLiveController(
         report(WbLiveMode.OBSERVE,WbControlState.STOPPED,"หยุด WB")
     }
     @Synchronized fun invalidate(reason:String){
-        observe?.invalidate();batches?.invalidate();stableProof=null
+        observe?.invalidate();batches?.invalidate();stableProof=null;planner.cancel()
         if(status.mode==WbLiveMode.AUTO_PLAY)pause(reason)
         else if(!stopped)report(status.mode,WbControlState.WAIT_STABLE,reason)
     }
@@ -167,6 +167,7 @@ internal class WbLiveController(
         }
         if(!f.usable(now) || f.capturedAtMs<=lastStamp){
             stableProof=null
+            if(pending==null)planner.cancel()
             // Normal animation can be unstable; a pending gesture still
             // times out rather than dispatching anything else.
             return
@@ -174,7 +175,7 @@ internal class WbLiveController(
         lastStamp=f.capturedAtMs
         val masks=f.masks()
         if(masks==null || masks.filterNotNull().any{!confirmedShape(it)}){
-            stableProof=null;observe?.gap()
+            stableProof=null;planner.cancel();observe?.gap()
             if(status.mode==WbLiveMode.AUTO_PLAY && pending==null)
                 pause("บล็อกยังไม่ยืนยันครบ • หยุดอัตโนมัติ")
             return
@@ -191,31 +192,59 @@ internal class WbLiveController(
         val old=stableProof
         stableProof=f
         if(old==null || old.target!=f.target || old.profileId!=f.profileId || old.board!=f.board ||
-            old.masks()!=masks || old.rotationToUpright!=f.rotationToUpright || f.capturedAtMs-old.capturedAtMs !in 100L..3500L)
-            return
+            old.masks()!=masks || old.rotationToUpright!=f.rotationToUpright){
+            planner.cancel();return
+        }
+        // A larger interval does not make the *current* fresh frame stale
+        // but still require a second fresh consistent frame before input.
+        if(f.capturedAtMs-old.capturedAtMs !in 100L..3500L)return
         val pieces=masks.mapIndexedNotNull{i,m->m?.let{i to it}}.toMap()
         if(pieces.isEmpty()){
-            report(status.mode,WbControlState.WAIT_REFILL,"รอบล็อกชุดถัดไป");return
+            planner.cancel();report(status.mode,WbControlState.WAIT_REFILL,"รอบล็อกชุดถัดไป");return
         }
         val mode=status.mode
         if(mode==WbLiveMode.AUTO_PLAY && (!authorityValid() || permit?.scope?.modelCompatibility?.profileId!=f.profileId ||
                 f.sceneGuardSha256!=permit?.gate?.sceneGuardSha256)){
             pause("สิทธิ์อุปกรณ์หรือโปรไฟล์ไม่ตรง");return
         }
-        report(mode,WbControlState.PLANNING,"กำลังหาตำแหน่งวาง")
         val board=f.board!!
-        val action=runCatching{planner.firstAction(WbPlanInput(board,pieces,clock.elapsedMs()+350))}.getOrNull()
-        if(action==null){pause("ไม่พบแผนที่ยืนยันว่าถูกต้อง • ไม่ยอมแพ้หรือเริ่มใหม่เอง");return}
-        val shape=pieces[action.slot]?.let{WbControlShape.parse(it)}
-        val check=shape?.let{WbControlRule.apply(board,it,action.x,action.y)}
-        if(check==null || check.board!=action.expectedBoard){pause("ผลจำลองไม่สอดคล้อง • หยุด");return}
+        val decision=runCatching{planner.plan(WbPlanInput(board,pieces,clock.elapsedMs()+350,f.profileId,f.target))}
+            .getOrDefault(WbPlanDecision.Unavailable)
+        val sequence=when(decision){
+            is WbPlanDecision.Thinking->{
+                report(mode,WbControlState.PLANNING,decision.message);return
+            }
+            WbPlanDecision.NoCompleteBatch->{
+                // This is an exhausted search under the *read* board/masks,
+                // not evidence of real game-over. Keep observing fresh state;
+                // never play a partial move or restart to force progress.
+                report(mode,WbControlState.WAIT_STABLE,"ตรวจครบแล้วแต่ยังไม่พบวิธีวางครบชุด • รออ่านกระดานใหม่");return
+            }
+            WbPlanDecision.Unavailable->{pause("แผนหรือคลังที่ยืนยันยังไม่พร้อม");return}
+            is WbPlanDecision.Ready->decision.sequence
+        }
+        // Independently replay EVERY remaining piece before considering the
+        // first action. A partial or inconsistent search result can never
+        // become an Assist suggestion or an automatic drag.
+        if(sequence.size!=pieces.size || sequence.isEmpty() || sequence.map{it.slot}.toSet()!=pieces.keys){
+            pause("แผนยังวางไม่ครบทุกชิ้น • ไม่กด");return
+        }
+        var simulated=board
+        for(step in sequence){
+            val shape=pieces[step.slot]?.let{WbControlShape.parse(it)}
+            val check=shape?.let{WbControlRule.apply(simulated,it,step.x,step.y)}
+            if(check==null || check.board!=step.expectedBoard){pause("ผลจำลองทั้งชุดไม่สอดคล้อง • หยุด");return}
+            simulated=check.board
+        }
+        val action=sequence.first()
         if(!f.usable(clock.elapsedMs()) || f.target!=port.currentTarget()){
             stableProof=null
-            if(mode==WbLiveMode.AUTO_PLAY)pause("ภาพเก่าระหว่างคำนวณ")
+            planner.cancel()
+            report(mode,WbControlState.WAIT_STABLE,"ภาพเก่าระหว่างคำนวณ • รอภาพใหม่")
             return
         }
         if(mode==WbLiveMode.ASSIST){
-            report(mode,WbControlState.ASSISTING,"ตำแหน่งแนะนำ • คุณวางเอง",action);return
+            report(mode,WbControlState.ASSISTING,"พบวิธีวางครบชุด • ตำแหน่งแนะนำแรก",action);return
         }
         if(!authorityValid()){pause("สิทธิ์หรือเกมเปลี่ยน");return}
         val p=permit?:return
@@ -230,7 +259,7 @@ internal class WbLiveController(
             pause("ตำแหน่งลากไม่อยู่ในพื้นที่เกมที่ตรวจสอบ");return
         }
         val next=Pending(seq,f,action,issued)
-        pending=next;stableProof=null
+        pending=next;stableProof=null;planner.cancel()
         report(mode,WbControlState.EXECUTING,"กำลังวางบล็อก")
         val accepted=runCatching{port.dispatch(validated){done->gestureResult(seq,done)}}.getOrDefault(false)
         if(!accepted || !validated.wasClaimed){if(pending?.token==seq)pause("การลากถูกปฏิเสธ • ไม่ลองซ้ำ")}

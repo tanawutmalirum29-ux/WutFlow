@@ -72,17 +72,17 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         store.appendRecord(r,images).also{if(!it)evidenceWarning("พื้นที่ข้อมูล WB เต็มหรือบันทึกไม่สำเร็จ")}
     }
     @Volatile private var gameOver=WbGameOverEvidence(session,gameOverTemplate?.let{setOf(it.templateSha256)}.orEmpty(),{it in confirmed},{r,images->store.appendRecord(r,images)})
-    private val planner=WbControlPlanner{input->
-        val verified=corpus ?:return@WbControlPlanner null
-        val byMask=verified.shapes.associateBy{it.mask}
-        if(input.pieces.values.any{it !in confirmed || it !in byMask})return@WbControlPlanner null
-        val options=SearchOptions(timeBudgetMs=minOf(120L,(input.deadlineMs-WbAndroidControlClock.elapsedMs()).coerceAtLeast(1)),
-            nodeBudget=80_000,weights=EvalWeights(model?.weights?.let{w->EvalWeights.FEATURE_NAMES.map{w.getValue(it)}}?:EvalWeights.DEFAULT))
-        val result=WbSolver.plan(SimBoard(input.board),input.pieces.map{(slot,mask)->SimPiece(slot,byMask.getValue(mask))},options,verified.shapes)
-        lastTrace=result.toTraceJson().takeIf{it.toByteArray(Charsets.UTF_8).size<=32_768}
-        val step=result.steps.firstOrNull()?:return@WbControlPlanner null
-        WbControlAction(step.action.slot,step.action.x,step.action.y,step.result.board.bits)
-    }
+    private val planner=WbAdaptiveBatchPlanner(context={
+        val verified=corpus
+        val compat=compatibility
+        if(verified==null || compat==null || verified.profileId!=profileId || verified.shapes.any{it.mask !in confirmed})null
+        else{
+            val active=model
+            WbSearchContext(profileId,listOf(compat.ruleSha256,compat.registrySha256,compat.datasetSha256.orEmpty(),
+                active?.manifest?.version?.toString()?:"baseline").joinToString(":"),
+                verified.shapes,EvalWeights(active?.weights?.let{w->EvalWeights.FEATURE_NAMES.map{w.getValue(it)}}?:EvalWeights.DEFAULT))
+        }
+    },trace={lastTrace=it})
     private val controller=WbLiveController(WbAndroidControlClock,WbAndroidGesturePort(gamePackage),planner,{it in confirmed},onStatus={status->if(Looper.myLooper()==Looper.getMainLooper())onStatus(status)else main.post{onStatus(status)}})
     val controlStatus get()=controller.status
     val corpusReady get()=corpus!=null && compatibility!=null
@@ -165,13 +165,13 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     fun installModel(p:WbModelPackage):WbModelRegistry.InstallResult{
         val compat=compatibility ?:return WbModelRegistry.InstallResult.Rejected("ยังไม่ยืนยันกติกา/คลัง")
         val result=models.install(p,compat)
-        if(result is WbModelRegistry.InstallResult.Installed)model=result.model
+        if(result is WbModelRegistry.InstallResult.Installed){planner.cancel();model=result.model}
         return result
     }
     fun rollbackModel():Boolean{
         val compat=compatibility?:return false
         val rolled=models.rollback(compat)?:return false
-        model=rolled;return true
+        planner.cancel();model=rolled;return true
     }
     /** Call on a background thread only after opt-in with authorized existing
      * cloud token. Exact signed artifact still required. */
@@ -271,6 +271,6 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         try{worker.execute{runCatching(action).onFailure{evidenceWarning("เก็บหรือส่งข้อมูล WB ไม่สำเร็จ")}}}
         catch(_:java.util.concurrent.RejectedExecutionException){evidenceWarning("คิว WB เต็ม • ไม่บันทึกข้อมูลที่ไม่ครบ")}
     }
-    fun close(){closed=true;controller.stop();worker.shutdown()}
+    fun close(){closed=true;controller.stop();planner.close();worker.shutdown()}
     private companion object{const val CLOUD_ORIGIN="https://wutflow-learning-inbox.tanawutmalirum29.workers.dev"} // drain accepted metadata; no more input
 }

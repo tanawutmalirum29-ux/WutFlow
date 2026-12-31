@@ -55,16 +55,21 @@ export function wbDashboardCore(){
     return bytes;
   }
   function commands(v){
-    const modes=['replay','observed','statistical'];
+    const modes=['replay','observed','statistical','solvable-conditioned'];
     if(!modes.includes(v.mode)||!integer(v.games,1,10000000)||!integer(v.seed,0,2147483647)||!integer(v.maxBatches,1,1000)||!integer(v.beam,1,512)||!integer(v.checkpoint,1,1000000)||!integer(v.evalGames,1,1000000))fail('training settings');
     // Do NOT interpolate file paths or user-supplied shell fragments.
     return [
       '# ใช้ registry.json, raw.json และ decisions.json ที่ตรวจหลักฐานจริง',
       'python -m tools.wb.training curate-observations --raw raw.json --decisions decisions.json --profile "$WB_PROFILE" --out observations.json',
       'python -m tools.wb.training build-dataset --registry registry.json --observations observations.json --profile "$WB_PROFILE" --out corpus.json',
+      ...(v.mode==='solvable-conditioned'?[
+        '# สมมติฐานเจ้าของเกม: แจกชุดที่พิสูจน์ทางวางครบเท่านั้น; ยังไม่ใช่ RNG ที่ตรวจจริง',
+        'python -m tools.wb.training explore --dataset corpus.json --mode solvable-conditioned --games 10',
+        'python -m tools.wb.training generate-hardcases --dataset corpus.json --out research-hardcases.json --games 20 --max-cases 100'
+      ]:[]),
       'python -m tools.wb.training validate --dataset corpus.json',
       'python -m tools.wb.training train --dataset corpus.json --out run-dir --games '+v.games+' --seed '+v.seed+' --mode '+v.mode+' --max-batches '+v.maxBatches+' --beam '+v.beam+' --checkpoint-every '+v.checkpoint+' --eval-games '+v.evalGames+(v.resume?' --resume':''),
-      'python -m tools.wb.training evaluate --dataset corpus.json --candidate run-dir/model.json --out report.json --games '+v.evalGames+' --seed '+(v.seed===2147483647?0:v.seed+1)
+      'python -m tools.wb.training evaluate --dataset corpus.json --candidate run-dir/model.json --out report.json --mode observed --games '+v.evalGames+' --seed '+(v.seed===2147483647?0:v.seed+1)
     ].join('\n');
   }
   function fromHex(s){

@@ -54,9 +54,16 @@ class WbControlTest {
         assertNull(WbPlayGate.verify(m,sig,keys.public,scope.copy(installationId="other"),clock.epochMs()))
         return WbPlayGate.verify(m,sig,keys.public,scope,clock.epochMs())!! to scope
     }
+    // Synthetic full sequence used only to exercise live controller guards.
+    private fun complete():WbPlanDecision.Ready {
+        val a=WbControlRule.apply(0,WbControlShape.parse("1")!!,0,0)!!
+        val b=WbControlRule.apply(a.board,WbControlShape.parse("11")!!,1,0)!!
+        val c=WbControlRule.apply(b.board,WbControlShape.parse("1/1")!!,3,0)!!
+        return WbPlanDecision.Ready(listOf(WbControlAction(0,0,0,a.board),WbControlAction(1,1,0,b.board),WbControlAction(2,3,0,c.board)))
+    }
     @Test fun observeDefaultAndNoGateDoNotDispatch(){
         val c=Clock();val port=Port(target,c)
-        val controller=WbLiveController(c,port,WbControlPlanner{WbControlAction(0,0,0,1)},{true})
+        val controller=WbLiveController(c,port,WbControlPlanner{complete()},{true})
         controller.onFrame(frame(1000));c.time=1300;controller.onFrame(frame(1300))
         assertEquals(0,port.calls);assertFalse(controller.beginAuto(null,null))
         c.time=1600;controller.onFrame(frame(1600));assertEquals(0,port.calls)
@@ -68,7 +75,7 @@ class WbControlTest {
     @Test fun oneUseDispatchAndVerifyActualBoardTrayBeforeSecondMove(){
         val c=Clock();val p=Port(target,c)
         val (gate,scope)=gate(c)
-        val controller=WbLiveController(c,p,WbControlPlanner{WbControlAction(0,0,0,1)},{true})
+        val controller=WbLiveController(c,p,WbControlPlanner{complete()},{true})
         assertTrue(controller.beginAuto(gate,scope))
         controller.onFrame(frame(1000));c.time=1300;controller.onFrame(frame(1300))
         assertEquals(1,p.calls);assertEquals(WbControlState.EXECUTING,controller.status.state)
@@ -82,7 +89,7 @@ class WbControlTest {
     }
     @Test fun unsafeSceneStaleFrameAndMismatchFailClosed(){
         val c=Clock();val p=Port(target,c);val (g,s)=gate(c)
-        val controller=WbLiveController(c,p,WbControlPlanner{WbControlAction(0,0,0,1)},{true})
+        val controller=WbLiveController(c,p,WbControlPlanner{complete()},{true})
         assertTrue(controller.beginAuto(g,s))
         c.time=3000;controller.onFrame(frame(1000));assertEquals(0,p.calls)
         c.time=3100;controller.onFrame(frame(3100,guard=null));c.time=3400;controller.onFrame(frame(3400,guard=null))
@@ -174,5 +181,28 @@ class WbControlTest {
             assertTrue(store.pending().isEmpty())
             assertEquals(3,java.io.File(dir,"acknowledged").listFiles()?.size)
         }finally{dir.deleteRecursively()}
+    }
+    @Test fun partialPlanCannotAssistOrDispatch(){
+        val c=Clock();val p=Port(target,c);val (g,scope)=gate(c)
+        val planner=WbControlPlanner{WbPlanDecision.Ready(listOf(WbControlAction(0,0,0,1)))}
+        val controller=WbLiveController(c,p,planner,{true})
+        controller.beginObserve(true)
+        controller.onFrame(frame(1000));c.time=1300;controller.onFrame(frame(1300))
+        assertNull(controller.status.suggestion);assertEquals(0,p.calls)
+        assertTrue(controller.beginAuto(g,scope))
+        c.time=1600;controller.onFrame(frame(1600));c.time=1900;controller.onFrame(frame(1900))
+        assertEquals(WbControlState.SAFE_PAUSE,controller.status.state);assertEquals(0,p.calls)
+    }
+    @Test fun timeoutDoesNotPauseAndLaterFreshCompleteSequenceCanDispatch(){
+        val c=Clock();val p=Port(target,c);val (g,scope)=gate(c)
+        var attempts=0
+        val controller=WbLiveController(c,p,WbControlPlanner{
+            if(attempts++==0)WbPlanDecision.Thinking() else complete()
+        },{true})
+        assertTrue(controller.beginAuto(g,scope))
+        controller.onFrame(frame(1000));c.time=1300;controller.onFrame(frame(1300))
+        assertEquals(WbLiveMode.AUTO_PLAY,controller.status.mode)
+        assertEquals(WbControlState.PLANNING,controller.status.state);assertEquals(0,p.calls)
+        c.time=1600;controller.onFrame(frame(1600));assertEquals(1,p.calls)
     }
 }

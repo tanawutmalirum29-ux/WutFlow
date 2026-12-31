@@ -151,7 +151,7 @@ def curate(raw, decisions, profile):
                 raise ValueError("reviewed batch sequence has gap or stale timestamp; retain independent contiguous session evidence")
         transformed=[{"sequence":i,"source":"real","review_status":"verified",
                       "evidence_sha256":b["evidence_sha256"],"masks":b["masks"],
-                      "raw_sequence":b["raw_sequence"],"capture_sha256":b["capture_sha256"],
+                      "raw_sequence":b["raw_sequence"],"board":b["board"],"capture_sha256":b["capture_sha256"],
                       "reviewer":b["reviewer"],"review_attestation":b["review_attestation"],"event_evidence_sha256":b["event_evidence_sha256"]}
                      for i,b in enumerate(items)]
         sessions.append({"source":"real","session_id":name,"initial_board":items[0]["board"],"batches":transformed})

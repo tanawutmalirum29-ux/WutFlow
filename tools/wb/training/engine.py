@@ -15,6 +15,7 @@ from functools import lru_cache
 
 from .corpus import canonical, digest, load_json
 from .simulator import Policy, DEFAULT_WEIGHTS, FEATURES, validate_weights, to_hex, from_hex
+from .fair import FairSpec, choose_batch
 
 MAX_GAMES = 10_000_000
 MAX_BATCHES = 1000
@@ -41,11 +42,15 @@ def seed_for(seed, name, index):
     return int.from_bytes(sha256(f"WB_V1:{seed}:{name}:{index}".encode()).digest()[:8],"big")
 
 
-def sample(sessions, mode, seed, max_batches, masks):
+def sample(sessions, mode, seed, max_batches, masks, fair_proposals=32, fair_node_budget=100000):
     rng = random.Random(seed)
     if mode == "explore":
         # User-confirmed shape-only hypothetical environment; cannot emit a model artifact.
         return 0, tuple(tuple(rng.choices(masks,k=3)) for _ in range(max_batches)), "shape_only_uniform_hypothesis"
+    if mode=="solvable-conditioned":
+        session=rng.choice(sessions) if sessions else ("shape_only_owner_spec",0,())
+        observed=tuple(b for s in sessions for b in s[2])
+        return FairSpec(session[1],observed,tuple(masks),seed,max_batches,session[0],fair_proposals,fair_node_budget)
     if not sessions:
         raise ValueError("no verified sessions for requested split")
     session = rng.choice(sessions)
@@ -73,6 +78,9 @@ class Episode:
     end_reason: str
     elapsed_ms: float
     hard: object = None
+    fair_attempted: int = 0
+    fair_impossible: int = 0
+    fair_unknown: int = 0
 
     @property
     def survival_value(self):
@@ -80,12 +88,24 @@ class Episode:
 
 
 def simulate(policy, spec):
-    board, batches, source = spec
+    fair=isinstance(spec,FairSpec)
+    if fair:
+        board,source=spec.board,spec.source_session
+        batches=range(spec.max_batches)
+    else:board,batches,source=spec
     start = time.monotonic()
     n=complete=rows=cols=attempts=0
     recent=[]
     hard=None
+    attempted=impossible=unknown=0
     for seq,batch in enumerate(batches):
+        if fair:
+            proposal=choose_batch(board,spec,seq)
+            attempted+=proposal.attempted;impossible+=proposal.impossible;unknown+=proposal.unknown
+            if proposal.batch is None:
+                return Episode(n,complete,rows,cols,attempts,True,"solvable_proposal_budget_exhausted_censored",
+                               (time.monotonic()-start)*1000,None,attempted,impossible,unknown)
+            batch=proposal.batch
         before=board
         board,actions,remaining=policy.plan(board,batch)
         attempts+=1
@@ -97,12 +117,12 @@ def simulate(policy, spec):
         if remaining:
             hard={"source_session":source,"sequence":seq,"board":to_hex(before),"masks":list(batch),
                   "remaining":[batch[i] for i in remaining],"placements":n,"trace":recent.copy(),
-                  "classification":"bounded_search_dead_end_not_proof_unavoidable"}
-            return Episode(n,complete,rows,cols,attempts,False,"no_move_after_selected_plan",
-                           (time.monotonic()-start)*1000,hard)
+                  "classification":"proven_solvable_batch_bounded_policy_failed" if fair else "bounded_search_dead_end_not_proof_unavoidable"}
+            return Episode(n,complete,rows,cols,attempts,False,"bounded_policy_failed_proven_solvable" if fair else "no_move_after_selected_plan",
+                           (time.monotonic()-start)*1000,hard,attempted,impossible,unknown)
         complete+=1
     return Episode(n,complete,rows,cols,attempts,True,"replay_or_budget_exhausted",
-                   (time.monotonic()-start)*1000,hard)
+                   (time.monotonic()-start)*1000,hard,attempted,impossible,unknown)
 
 
 def summarize(hist, count, total, batches, tries, rows, cols, completed, seconds, reasons):
@@ -128,15 +148,20 @@ class Stats:
         self.reasons=Counter()
         self.count=self.total=self.batches=self.tries=self.rows=self.cols=self.completed=0
         self.elapsed=0.0
+        self.fair_attempted=self.fair_impossible=self.fair_unknown=0
 
     def update(self,result):
         self.hist[result.placed]+=1;self.reasons[result.end_reason]+=1
         self.count+=1;self.total+=result.placed;self.batches+=result.complete_batches;self.tries+=result.attempts
         self.rows+=result.rows;self.cols+=result.cols;self.completed+=result.survived
         self.elapsed+=result.elapsed_ms
+        self.fair_attempted+=result.fair_attempted;self.fair_impossible+=result.fair_impossible;self.fair_unknown+=result.fair_unknown
 
     def summary(self):
-        return summarize(self.hist,self.count,self.total,self.batches,self.tries,self.rows,self.cols,self.completed,self.elapsed,self.reasons)
+        result=summarize(self.hist,self.count,self.total,self.batches,self.tries,self.rows,self.cols,self.completed,self.elapsed,self.reasons)
+        if self.fair_attempted:result.update({"conditioned_proposals_attempted":self.fair_attempted,
+            "conditioned_proposals_proven_impossible":self.fair_impossible,"conditioned_proposals_unknown":self.fair_unknown})
+        return result
 
 
 @lru_cache(maxsize=2)
@@ -149,7 +174,7 @@ def _worker_pair(job):
     return simulate(_worker_policy(masks,champion,beam),spec),simulate(_worker_policy(masks,challenger,beam),spec)
 
 
-def evaluated(corpus, candidate, champion, games, seed, mode, max_batches, beam, workers=1):
+def evaluated(corpus, candidate, champion, games, seed, mode, max_batches, beam, workers=1,fair_proposals=32,fair_node_budget=100000):
     """Held-out matched simulations. No claim the seeds are independent real sessions."""
     if not corpus.ready:
         raise ValueError("dataset gate not ready: "+ "; ".join(corpus.blockers))
@@ -158,6 +183,7 @@ def evaluated(corpus, candidate, champion, games, seed, mode, max_batches, beam,
     a,b = Policy(corpus.masks,champion,beam),Policy(corpus.masks,candidate,beam)
     left,right=Stats(),Stats()
     wins=ties=loss=0
+    censored_pairs=0
     delta_sum=0
     delta2=0
     ses=Counter()
@@ -167,34 +193,43 @@ def evaluated(corpus, candidate, champion, games, seed, mode, max_batches, beam,
     try:
       for chunk in range(0,games,max(1,workers*2)):
        if STOP:raise ValueError("evaluation paused; resume training to finish held-out evaluation")
-       specs=[sample(corpus.heldout,mode,seed_for(seed,"heldout",i),max_batches,corpus.masks)
+       specs=[sample(corpus.heldout,mode,seed_for(seed,"heldout",i),max_batches,corpus.masks,fair_proposals,fair_node_budget)
               for i in range(chunk,min(games,chunk+max(1,workers*2)))]
        pairs=(pool.map(_worker_pair,[(corpus.masks,a.weights,b.weights,beam,spec) for spec in specs]) if pool
               else ((simulate(a,spec),simulate(b,spec)) for spec in specs))
        for spec,(prior,new) in zip(specs,pairs):
         left.update(prior);right.update(new)
+        source=spec.source_session if isinstance(spec,FairSpec) else spec[2]
+        ses[source]+=1
+        if mode=="solvable-conditioned" and any(r.end_reason=="solvable_proposal_budget_exhausted_censored" for r in (prior,new)):
+            censored_pairs+=1
+            continue
         d=new.placed-prior.placed;delta_sum+=d;delta2+=d*d
-        ses[spec[2]]+=1
-        cs=cluster.setdefault(spec[2],[0,0])
+        cs=cluster.setdefault(source,[0,0])
         cs[0]+=d;cs[1]+=1
         if new.survival_value>prior.survival_value:wins+=1
         elif new.survival_value==prior.survival_value:ties+=1
         else:loss+=1
     finally:
         if pool:pool.shutdown()
-    mean=delta_sum/games
-    var=(delta2-delta_sum*delta_sum/games)/(games-1) if games>1 else 0
+    compared=games-censored_pairs
+    mean=delta_sum/compared if compared else None
+    var=(delta2-delta_sum*delta_sum/compared)/(compared-1) if compared>1 else 0
     # Report descriptive conditional seed uncertainty; never mistake for real-game CI.
-    se=math.sqrt(max(0,var)/games) if games>1 else None
+    se=math.sqrt(max(0,var)/compared) if compared>1 else None
     group_means=[total/count for total,count in cluster.values()]
-    group_avg=sum(group_means)/len(group_means)
+    group_avg=sum(group_means)/len(group_means) if group_means else None
     group_se=math.sqrt(sum((x-group_avg)**2 for x in group_means)/(len(group_means)-1)/len(group_means)) if len(group_means)>1 else None
     return {"schema":1,"source":"synthetic_test" if corpus.fixture else "simulation_heldout",
             "dataset_sha256":corpus.dataset_sha256,"registry_sha256":corpus.registry_sha256,"rule_sha256":corpus.rule_sha256,
             "mode":mode,"seed":seed,"pairs":games,"simulated_episodes":2*games,
+            "distribution_basis":"owner_specification_solvable_conditioned_hypothesis" if mode=="solvable-conditioned" else mode,
+            "matching":"common proposal seeds; accepted batches depend on each policy board" if mode=="solvable-conditioned" else "identical board and batch sequences",
+            "fair_proposals":fair_proposals if mode=="solvable-conditioned" else None,"fair_node_budget":fair_node_budget if mode=="solvable-conditioned" else None,
             "source_session_count":len(ses),"source_session_pairs":dict(ses),"cpu_workers":workers,"beam":beam,"max_batches":max_batches,
             "champion_weights":dict(zip(FEATURES,a.weights)),"candidate_weights":dict(zip(FEATURES,b.weights)),
             "champion":left.summary(),"candidate":right.summary(),"wins":wins,"ties":ties,"losses":loss,
+            "comparable_pairs":compared,"proposal_censored_pairs":censored_pairs,
             "paired_mean_placements_delta":mean,
             "conditional_seed_95_normal_interval":[mean-1.96*se,mean+1.96*se] if se is not None and mode!="replay" else None,
             "source_session_mean_delta":group_avg,
@@ -202,7 +237,8 @@ def evaluated(corpus, candidate, champion, games, seed, mode, max_batches, beam,
             "limitations":["Repeated seed pairs share observed source sessions; uncertainty describes simulations, not live-game performance.",
                            "Replay and budget exhaustion censor survival length; no claim of infinite survival.",
                            "Python beam policy differs from Android solver; device-side matched evaluation required.",
-                           "No automatic production promotion."],"release_status":"candidate"}
+                           "No automatic production promotion.",
+                           "Solvable-conditioned uses owner hypothesis, not verified game RNG; proposal exhaustion censored and accepted batches may differ on policy-specific boards." if mode=="solvable-conditioned" else "Distribution mode does not establish the game RNG."],"release_status":"candidate"}
 
 
 def perturb(weights, seed, generation):
@@ -237,19 +273,23 @@ def request_stop(*_):
     STOP=True
 
 
-def training(corpus,out,games,seed,mode,max_batches,beam,checkpoint_every,round_pairs,resume,model_version,eval_games,workers=1):
+def training(corpus,out,games,seed,mode,max_batches,beam,checkpoint_every,round_pairs,resume,model_version,eval_games,workers=1,fair_proposals=32,fair_node_budget=100000):
     if not corpus.ready:
         raise ValueError("dataset gate not ready: "+ "; ".join(corpus.blockers))
     if not 1<=games<=MAX_GAMES or not 1<=checkpoint_every<=MAX_GAMES or not 1<=round_pairs<=MAX_GAMES or \
        not 1<=max_batches<=MAX_BATCHES or not 1<=eval_games<=MAX_GAMES or model_version<1 or not 1<=workers<=32:
         raise ValueError("invalid training constraints")
-    if mode not in ("replay","observed","statistical"):
+    if mode not in ("replay","observed","statistical","solvable-conditioned"):
         raise ValueError("unknown/unsupported training environment")
     out=Path(out)
     config={"schema":1,"dataset_sha256":corpus.dataset_sha256,"registry_sha256":corpus.registry_sha256,
             "rule_sha256":corpus.rule_sha256,"profile_id":corpus.profile,"fixture_only":corpus.fixture,
             "seed":seed,"mode":mode,"max_batches":max_batches,"beam":beam,"round_pairs":round_pairs,
             "model_version":model_version,"eval_games":eval_games}
+    if mode=="solvable-conditioned":
+        if not 1<=fair_proposals<=1024 or not 1<=fair_node_budget<=10_000_000:
+            raise ValueError("invalid solvable-conditioned budgets")
+        config.update({"fair_proposals":fair_proposals,"fair_node_budget":fair_node_budget,"distribution_basis":"owner_specification_hypothesis"})
     path=out/"checkpoint.json"
     if resume:
         state=load_json(path)
@@ -266,6 +306,7 @@ def training(corpus,out,games,seed,mode,max_batches,beam,checkpoint_every,round_
                "challenger":perturb(DEFAULT_WEIGHTS,seed,0),"round_count":0,"delta_placements":0,
                "delta_lines":0,"accepted":0,"rejected":0,"hard_cases":[],"training_target_pairs":games}
     state["training_target_pairs"]=games
+    if mode=="solvable-conditioned":state.setdefault("proposal_censored_pairs",0)
     hard=state["hard_cases"]; seen={h["hard_case_id"] for h in hard}
     champion=Policy(corpus.masks,state["champion"],beam);challenger=Policy(corpus.masks,state["challenger"],beam)
     def save():
@@ -276,14 +317,17 @@ def training(corpus,out,games,seed,mode,max_batches,beam,checkpoint_every,round_
       while state["next_pair"]<games and not STOP and not (out/"STOP").exists():
         start=state["next_pair"]
         count=min(games-start,round_pairs-state["round_count"],checkpoint_every-start%checkpoint_every,workers*2)
-        specs=[sample(corpus.train,mode,seed_for(seed,"train",i),max_batches,corpus.masks)
+        specs=[sample(corpus.train,mode,seed_for(seed,"train",i),max_batches,corpus.masks,fair_proposals,fair_node_budget)
                for i in range(start,start+count)]
         pairs=(pool.map(_worker_pair,[(corpus.masks,champion.weights,challenger.weights,beam,spec) for spec in specs]) if pool
                else ((simulate(champion,spec),simulate(challenger,spec)) for spec in specs))
         for a,b in pairs:
           remember_hard(hard,a,seen);remember_hard(hard,b,seen)
-          state["delta_placements"]+=b.placed-a.placed
-          state["delta_lines"]+=(b.rows+b.cols)-(a.rows+a.cols)
+          if mode=="solvable-conditioned" and any(r.end_reason=="solvable_proposal_budget_exhausted_censored" for r in (a,b)):
+            state["proposal_censored_pairs"]+=1
+          else:
+            state["delta_placements"]+=b.placed-a.placed
+            state["delta_lines"]+=(b.rows+b.cols)-(a.rows+a.cols)
           state["round_count"]+=1
           state["next_pair"]+=1
         # Commit a full mutation round only; incomplete round stays for deterministic resume.
@@ -309,7 +353,7 @@ def training(corpus,out,games,seed,mode,max_batches,beam,checkpoint_every,round_
     # Candidate metadata stays candidate, even when held-out results improve.
     # Keep complete-round selection only so resumed and uninterrupted runs agree.
     report=evaluated(corpus,state["champion"],DEFAULT_WEIGHTS,eval_games,
-                     seed_for(seed,"benchmark",0),mode,max_batches,beam,workers)
+                     seed_for(seed,"benchmark",0),mode,max_batches,beam,workers,fair_proposals,fair_node_budget)
     atomic_json(out/"benchmark.json",report)
     weights={"schema":1,"model_type":"linear_board_features_v1","weights":dict(zip(FEATURES,state["champion"]))}
     weight_bytes=canonical(weights)
@@ -329,4 +373,4 @@ def training(corpus,out,games,seed,mode,max_batches,beam,checkpoint_every,round_
                                     "artifact_sha256":{name:sha256((out/name).read_bytes()).hexdigest()
                                                        for name in ("weights.json","model.json","checkpoint.json","hard-cases.json","benchmark.json")}})
     return {"status":"complete","completed_pairs":state["next_pair"],"simulated_episodes":2*state["next_pair"],
-            "accepted_mutations":state["accepted"],"rejected_mutations":state["rejected"],"model":model}
+            "accepted_mutations":state["accepted"],"rejected_mutations":state["rejected"],"proposal_censored_pairs":state.get("proposal_censored_pairs",0),"model":model}

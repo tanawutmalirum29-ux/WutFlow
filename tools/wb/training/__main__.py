@@ -14,6 +14,7 @@ from .corpus import canonical, digest, load_json, validate, build_dataset, evide
 from .curation import curate
 from .engine import atomic_json, seed_for, sample, simulate, evaluated, training, request_stop, MAX_BATCHES, MAX_GAMES
 from .simulator import Policy, DEFAULT_WEIGHTS, FEATURES, validate_weights, from_hex, to_hex
+from .fair import FairSpec, feasibility, report_feasibility, generate_cases, PROVEN, IMPOSSIBLE, UNKNOWN
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -97,10 +98,16 @@ def dataset_args(p):
 def experiment_args(p):
     p.add_argument("--games",type=int,default=1000,help="matched pairs (two simulations each)")
     p.add_argument("--seed",type=int,default=1)
-    p.add_argument("--mode",choices=["replay","observed","statistical"],default="observed")
+    p.add_argument("--mode",choices=["replay","observed","statistical","solvable-conditioned"],default="observed")
     p.add_argument("--max-batches",type=int,default=50)
     p.add_argument("--beam",type=int,default=12)
     p.add_argument("--cpu-threads",type=int,default=1,help="1..32 parallel CPU worker processes")
+    fair_args(p)
+
+
+def fair_args(p):
+    p.add_argument("--fair-proposals",type=int,default=32,help="maximum conditioned candidate proposals per board")
+    p.add_argument("--fair-node-budget",type=int,default=100000,help="exact search edge budget per proposal; exhausted is unknown")
 
 
 def parser():
@@ -122,6 +129,7 @@ def parser():
     e=sub.add_parser("explore",help="shape-only owner-spec hypothesis, no training/model")
     dataset_args(e);e.add_argument("--games",type=int,default=10);e.add_argument("--seed",type=int,default=1)
     e.add_argument("--max-batches",type=int,default=25);e.add_argument("--beam",type=int,default=12)
+    e.add_argument("--mode",choices=["uniform","solvable-conditioned"],default="uniform");fair_args(e)
     t=sub.add_parser("train");dataset_args(t);experiment_args(t);t.add_argument("--out",required=True)
     t.add_argument("--resume",action="store_true");t.add_argument("--checkpoint-every",type=int,default=100)
     t.add_argument("--round-pairs",type=int,default=20);t.add_argument("--eval-games",type=int,default=100)
@@ -129,7 +137,12 @@ def parser():
     r=sub.add_parser("evaluate");dataset_args(r);experiment_args(r);r.add_argument("--candidate",required=True)
     r.add_argument("--champion");r.add_argument("--out",required=True)
     h=sub.add_parser("challenge");dataset_args(h);h.add_argument("--hard-cases",required=True)
-    h.add_argument("--out",required=True);h.add_argument("--beam",type=int,default=128)
+    h.add_argument("--out",required=True);h.add_argument("--beam",type=int,default=128);fair_args(h)
+    f=sub.add_parser("audit-condition",help="audit actual reviewed initial-board batch feasibility; unknown is censored")
+    dataset_args(f);f.add_argument("--out",required=True);f.add_argument("--limit",type=int,default=2000);fair_args(f)
+    g=sub.add_parser("generate-hardcases",help="generate counted 1–3-first-action solvable research puzzles (not game evidence)")
+    dataset_args(g);g.add_argument("--out",required=True);g.add_argument("--seed",type=int,default=1);g.add_argument("--games",type=int,default=20)
+    g.add_argument("--max-batches",type=int,default=50);g.add_argument("--max-cases",type=int,default=100);fair_args(g)
     d=sub.add_parser("distribution");dataset_args(d);d.add_argument("--out",required=True)
     return p
 
@@ -182,6 +195,70 @@ def distribution_report(corpus):
             "limitation":"Observed frequencies are sample statistics, not knowledge of the game's algorithm."}
 
 
+def audit_condition(dataset,corpus,budget,limit=2000):
+    """Actual reviewed batch feasibility under owner-specified placement/clear
+    rule. Does not infer the generator's distribution or intent.
+    """
+    if not 1<=limit<=10000:raise ValueError("audit limit must be 1..10000")
+    records=[]
+    counts=Counter();examined=0
+    total=sum(len(s.get("batches",[])) for s in dataset.get("sessions",[]))
+    for session in dataset.get("sessions",[]):
+        for i,b in enumerate(session.get("batches",[])):
+            if examined>=limit:break
+            examined+=1
+            # Old exports lack later batch initial-board values. Never reuse a
+            # previous board or simulate the unseen actual user's placements.
+            raw=b.get("board")
+            if raw is None and i==0:raw=session["initial_board"]
+            if raw is None:
+                counts["missing_actual_board_censored"]+=1
+                continue
+            try:
+                board=from_hex(raw)
+                proof=feasibility(board,b["masks"],budget,count_first=True)
+            except ValueError as e:
+                counts["invalid_actual_board_review_required"]+=1
+                records.append({"session_id":session["session_id"],"sequence":b["sequence"],
+                                "classification":"invalid_actual_board_review_required","reason":str(e)})
+                continue
+            counts[proof.status]+=1
+            if not proof.complete_first_count:counts["first_count_censored"]+=1
+            elif 1<=proof.viable_first_lower_bound<=3:counts["counted_1_to_3_viable_first_positions"]+=1
+            compact=report_feasibility(proof);compact.pop("first_actions")
+            records.append({"session_id":session["session_id"],"sequence":b["sequence"],
+                            "board":raw,"masks":b["masks"],
+                            "classification":"contradiction_needs_actual_evidence_review" if proof.status==IMPOSSIBLE else proof.status,
+                            "proof":compact})
+    return {"schema":1,"source":"synthetic_test" if corpus.fixture else "reviewed_real_batch_hypothesis_audit",
+            "dataset_sha256":corpus.dataset_sha256,"rule_sha256":corpus.rule_sha256,
+            "hypothesis":"Every issued set has at least one legal complete three-piece ordering/placement.",
+            "verification_status":"owner_specification_not_verified_rng","counts":dict(counts),"examined_batches":examined,"available_batches":total,"limit":limit,
+            "records":records,"limitations":["Budget exhaustion/missing board means unknown; never counted impossible.",
+            "A proof contradiction requires review of actual board, exact shapes and rule evidence, not automatic rule changes.",
+            "A finite sample with all soluble batches does not establish the game's generation algorithm."]}
+
+
+def hardcase_research(corpus,args):
+    if not corpus.masks or not 1<=args.games<=10000 or not 1<=args.max_batches<=MAX_BATCHES or not 1<=args.max_cases<=1000:
+        raise ValueError("bounded games, batches, case count and confirmed masks required")
+    cases=[];seen=set();stats=Counter()
+    for i in range(args.games):
+        spec=sample(corpus.train,"solvable-conditioned",seed_for(args.seed,"hard-cases",i),
+                    args.max_batches,corpus.masks,args.fair_proposals,args.fair_node_budget)
+        generated,counts=generate_cases(spec,max_cases=args.max_cases)
+        stats.update(counts)
+        for c in generated:
+            if c["hard_case_id"] not in seen:
+                cases.append({**c,"source":"synthetic_test"} if corpus.fixture else c);seen.add(c["hard_case_id"])
+                if len(cases)>=args.max_cases:break
+        if len(cases)>=args.max_cases:break
+    return {"schema":1,"source":"synthetic_test" if corpus.fixture else "simulation",
+            "dataset_sha256":corpus.dataset_sha256,"distribution_basis":"owner_specification_solvable_conditioned_hypothesis",
+            "counts":dict(stats),"cases":cases,
+            "limitation":"Only proven complete counts of distinct (mask, x, y) first placements with continuation are retained; repeated identical slots are separately counted. No generated case is real-game evidence."}
+
+
 def run(args):
     if args.action in ("fetch-registry","fetch-observations"):
         token=os.environ.get("WB_TOKEN")
@@ -207,13 +284,19 @@ def run(args):
         if not corpus.masks or not 1<=args.games<=10000 or not 1<=args.max_batches<=MAX_BATCHES:
             raise ValueError("confirmed masks and bounded games/batches are required")
         policy=Policy(corpus.masks,DEFAULT_WEIGHTS,args.beam)
-        outcomes=[simulate(policy,sample((),"explore",seed_for(args.seed,"explore",i),args.max_batches,corpus.masks))
+        mode="solvable-conditioned" if args.mode=="solvable-conditioned" else "explore"
+        outcomes=[simulate(policy,sample((),mode,seed_for(args.seed,"explore",i),args.max_batches,corpus.masks,args.fair_proposals,args.fair_node_budget))
                   for i in range(args.games)]
         return {"source":"synthetic_test" if corpus.fixture else "owner_specification_hypothesis",
+                "mode":mode,"distribution_basis":"owner_specification_hypothesis","proposal_censored_games":sum(x.end_reason=="solvable_proposal_budget_exhausted_censored" for x in outcomes),
                 "simulated_games":len(outcomes),"mean_placements":sum(x.placed for x in outcomes)/len(outcomes),
                 "mean_lines":sum(x.rows+x.cols for x in outcomes)/len(outcomes),
                 "training_ready":False,"candidate_model_written":False,"blockers":list(corpus.blockers)}
-    if not corpus.ready:
+    if args.action=="audit-condition":
+        result=audit_condition(dataset,corpus,args.fair_node_budget,args.limit);atomic_json(args.out,result);return result
+    if args.action=="generate-hardcases":
+        result=hardcase_research(corpus,args);atomic_json(args.out,result);return result
+    if not corpus.ready and args.action!="challenge":
         raise ValueError("dataset gate not ready: "+"; ".join(corpus.blockers))
     if args.action=="dataset-manifest":
         if corpus.fixture:raise ValueError("synthetic fixture never emits a verified dataset manifest")
@@ -222,13 +305,13 @@ def run(args):
     if args.action=="train":
         signal.signal(signal.SIGINT,request_stop);signal.signal(signal.SIGTERM,request_stop)
         return training(corpus,args.out,args.games,args.seed,args.mode,args.max_batches,args.beam,
-                        args.checkpoint_every,args.round_pairs,args.resume,args.model_version,args.eval_games,args.cpu_threads)
+                        args.checkpoint_every,args.round_pairs,args.resume,args.model_version,args.eval_games,args.cpu_threads,args.fair_proposals,args.fair_node_budget)
     if args.action=="evaluate":
         if not 1<=args.max_batches<=MAX_BATCHES:
             raise ValueError("invalid max-batches")
         weights=model_weights(args.candidate,corpus)
         champ=model_weights(args.champion,corpus) if args.champion else DEFAULT_WEIGHTS
-        result=evaluated(corpus,weights,champ,args.games,args.seed,args.mode,args.max_batches,args.beam,args.cpu_threads)
+        result=evaluated(corpus,weights,champ,args.games,args.seed,args.mode,args.max_batches,args.beam,args.cpu_threads,args.fair_proposals,args.fair_node_budget)
         atomic_json(args.out,result);return result
     if args.action=="challenge":
         data=load_json(args.hard_cases)
@@ -237,11 +320,15 @@ def run(args):
         policy=Policy(corpus.masks,DEFAULT_WEIGHTS,args.beam)
         result=[]
         for case in data["cases"]:
-            after,actions,remaining=policy.plan(from_hex(case["board"]),case["masks"])
-            result.append({"case":case["hard_case_id"],"after":to_hex(after),"actions":[list(x) for x in actions],
+            board=from_hex(case["board"])
+            after,actions,remaining=policy.plan(board,case["masks"])
+            exact=report_feasibility(feasibility(board,case["masks"],args.fair_node_budget,count_first=True))
+            result.append({"case":case["hard_case_id"],"after":to_hex(after),"actions":[list(x) for x in actions],"exact_feasibility":exact,
                            "remaining":list(remaining),"classification":"simulated_route_found" if not remaining
-                           else "still_blocked_under_current_search_budget_not_proof"})
+                           else "exact_route_exists_bounded_policy_failed" if exact["status"]==PROVEN else
+                           "proven_impossible_under_owner_rules" if exact["status"]==IMPOSSIBLE else "search_budget_unknown"})
         report={"schema":1,"source":"synthetic_test" if corpus.fixture else "simulation","cases":result,
+                "rule_status":"field_verified" if corpus.ready else "owner_specification_hypothesis",
                 "resolved":sum(not x["remaining"] for x in result),"total":len(result),"beam":args.beam}
         atomic_json(args.out,report);return report
     if args.action=="distribution":
