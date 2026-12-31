@@ -12,6 +12,48 @@ class PoolCutTest {
     private val model=Coefficients(2.24,.64,.82,.95,.12)
     private val launch=MeasuredLaunch(1.422,10)
 
+    @Test fun mediumSpeedThickCutAndSquareHitKeepDifferentFollow() {
+        val speed=MeasuredLaunch(1.3108,5)
+        for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            fun direction(x:Double,y:Double)=V(if (mirror) -x else x,y).unit()
+            fun run(cue:Ball,objectBall:Ball,angle:Double,guide:FirstWhiteContact):Trace {
+                val balls=if (mirror) listOf(cue,objectBall) else listOf(objectBall,cue)
+                val shot=Shot(if (mirror) 180-angle else angle,.45878)
+                val trace=PoolPhysics.play(balls,shot,model,hz,holes,speed,guide)
+                assertEquals(trace,PoolPhysics.play(balls,shot,model,hz,holes,white=guide,previewSpeed=speed.speed))
+                assertTrue(trace.stopped && 0 !in trace.potted)
+                assertEquals(Impact.BALL,trace.events.first().kind)
+                return trace
+            }
+            val cut=run(Ball(0,point(1.707317,.951157),.0295),Ball(1,point(1.365854,.946015),.0295),
+                186.843,FirstWhiteContact(1,point(1.417185,.91634),
+                    direction(-.48795,-.87287),direction(-.87298,.48775)))
+            val rail=cut.events.first { it.kind==Impact.CUSHION && it.id==0 }
+            assertEquals(2,rail.other)
+            assertTrue((rail.contact-point(.66,.0)).length()<.05)
+            assertTrue((cut.end.single { it.id==0 }.p-point(.098,.383)).length()<.08)
+            val square=run(Ball(0,point(1.168164,.92545),.0295),Ball(5,point(.72914,.93316),.028278),
+                179.492,FirstWhiteContact(5,point(.78922,.92881),null,direction(-.9952,.09782)))
+            assertTrue((square.end.single { it.id==0 }.p-point(.1823,.7892)).length()<.025)
+        }
+    }
+
+    @Test fun bankThenCutKeepsTheSteepInitialReboundUntilTheFirstObject() {
+        for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(x,if (mirror) 1-y else y)
+            val balls=listOf(Ball(4,point(1.899872,.958869),.0295),
+                Ball(0,point(.508344,.159383),.027421),Ball(7,point(1.789474,.326478),.025707))
+            val trace=PoolPhysics.play(balls,Shot(if (mirror) -33.04 else 33.04,.45878),
+                model,hz,holes,MeasuredLaunch(1.3108,5))
+            val route=trace.events.filter { it.id==0 || it.kind==Impact.BALL && it.other==0 }
+            assertEquals(listOf(Impact.CUSHION,Impact.BALL,Impact.CUSHION,Impact.BALL),route.map { it.kind })
+            assertEquals(listOf(if (mirror) 2 else 3,4,1,7),route.map { if (it.id==0) it.other else it.id })
+            assertTrue(trace.stopped && 0 !in trace.potted)
+            assertTrue((trace.end.single { it.id==0 }.p-point(1.6765,.31105)).length()<.05)
+        }
+    }
+
     @Test fun grazingAnOpeningDoesNotFlingTheObjectAcrossTheTable() {
         for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
             fun point(x:Double,y:Double)=V(x,if (mirror) 1-y else y)
@@ -60,5 +102,28 @@ class PoolCutTest {
         assertTrue(rail.outgoing.y<0 && abs(rail.outgoing.y)<=rail.incoming.y*.46+1e-8)
         assertTrue(rail.outgoing.length()<hit.incoming.length())
         assertTrue(trace.stopped)
+    }
+
+    @Test fun softIntervalDoesNotLoseLaunchSlipTwiceOrAffectSpinAndExplicitDrag() {
+        val speed=MeasuredLaunch(.73128,3)
+        for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            val cue=Ball(0,point(1.229782,.498715),.0295)
+            val target=Ball(2,point(.64955,.645244),.0295)
+            val shot=Shot(if (mirror) 12.875 else 167.125,.3405)
+            val guide=FirstWhiteContact(2,point(.706266,.618372),null,
+                V(if (mirror) .89613 else -.89613,.44379).unit())
+            val trace=PoolPhysics.play(listOf(cue,target),shot,model,hz,holes,speed,guide)
+            assertTrue(trace.stopped && 2 in trace.potted && 0 !in trace.potted)
+            assertTrue(trace.events.first().ms in 675..790)
+            assertTrue((trace.end.first().p-point(.31066,.51414)).length()<.04)
+        }
+        val cue=listOf(Ball(0,V(.4,.5),.03))
+        fun initial(launch:MeasuredLaunch,spin:V=V.ZERO)=PoolPhysics.play(cue,
+            Shot(0.0,.34,spin),model,holes=holes,launch=launch).path.first().v.x
+        val curve=(45..115).map { initial(speed.copy(speed=it*.01)) }
+        assertTrue(curve.zipWithNext().all { (a,b)->b>a })
+        assertEquals(speed.speed,initial(speed,V(.1,.0)),1e-8)
+        assertEquals(speed.speed,initial(speed.copy(drag=.52)),1e-8)
     }
 }

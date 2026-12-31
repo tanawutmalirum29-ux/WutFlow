@@ -221,9 +221,32 @@ class PoolPowerTest {
         scale(48,true)
         assertNull(read())
         assertNull(powerBarHint(frame.ui,true))
-        assertTrue(powerBarHint(frame.ui,false)!!.contains("ขอบ"))
+        assertTrue(powerBarHint(frame.ui,false)!!.contains("สีข้างไม้"))
         assertTrue(powerBarHint(frame.ui.copy(meter=null),false)!!.contains("ไม่เห็น"))
         assertTrue(powerBarHint(frame.ui.copy(pull=.2),false)!!.contains("ปล่อย"))
+    }
+
+    @Test fun onePixelAsymmetryAndCompressionDoNotHideAnIdleScale() {
+        val pixels=Pixels(1024,576,IntArray(1024*576))
+        fun probe(x:Int,i:Int,value:Int) {
+            pixels.rgb[(rest.t+rest.h*i/10)*1024+x]=value
+        }
+        fun read()=PoolGauge().read(pixels,frame,100)
+        for (i in 1..9) {
+            val dim=if (i<=4) 0x362a01 else 0x320700
+            if (i!=4) probe(33,i,dim)
+            if (i!=7) probe(47,i,dim)
+        }
+        assertEquals(idle,read())
+        // Even one bright side must veto two neighbouring dim strips.
+        for (i in 1..9) probe(34,i,if (i<=4) 0xb79e00 else 0xad1100)
+        assertNull(read())
+        // An unrelated red column has no yellow top.
+        for (i in 1..9) {
+            probe(34,i,0x450800)
+            probe(33,i,0)
+        }
+        assertNull(read())
     }
 
     @Test fun dimStartOfThePullCannotMoveTheIdleOrigin() {

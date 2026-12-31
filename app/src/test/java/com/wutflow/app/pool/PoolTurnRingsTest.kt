@@ -93,4 +93,54 @@ class PoolTurnRingsTest {
         assertNull(solver.preview(d.copy(balls=listOf(cue,unlit))))
         assertNull(solver.preview(d.copy(ui=d.ui.copy(placing=true))))
     }
+
+    @Test fun consecutiveStrokeRechecksUnmovedHighlightsUntilANewFlash() {
+        val rings=PoolTurnRings()
+        paint(lit,1.10,1.38)
+        paint(unlit,1.10,1.38)
+        repeat(2) { rings.observe(image,d) }
+        assertEquals(2,rings.targets.size)
+        rings.release(d,lit)
+        image.rgb.fill(0)
+        assertTrue(rings.targets.isEmpty())
+        val still=unlit.copy(center=unlit.center+V(.002,.002),tint=null)
+        val next=d.copy(balls=listOf(still,lit,cue))
+        rings.observe(image,next)
+        assertEquals(listOf(still),rings.eligible(next))
+        for (other in listOf(still.copy(remembered=true),still.copy(darkDisk=true),
+                still.copy(center=V(.49,.34)))) {
+            assertTrue(rings.eligible(next.copy(balls=listOf(cue,other))).isEmpty())
+        }
+        paint(lit,1.10,1.38)
+        repeat(2) { rings.observe(image,next) }
+        assertEquals(listOf(lit),rings.eligible(next))
+        rings.release(next,still)
+        rings.observe(image,next.copy(table=next.table.copy(l=150)))
+        assertTrue(rings.eligible(next).isEmpty())
+    }
+
+    @Test fun shortLineNeedsAConfirmedHighlightLargerPerturbationAndLiveGuide() {
+        val white=cue.copy(center=V(1.0,.49))
+        val board=d.copy(balls=listOf(white,lit))
+        val solver=search(board)
+        val choice=requireNotNull(solver.winner)
+        assertTrue(solver.shortCut(choice.route))
+        assertTrue(PoolAutoAim.uncertainty(choice.route.approach,d.table.h) in .39.. .43)
+        assertFalse(PoolAutoAim.shortRange(.08,d.table.h))
+        assertNull(search(board,listOf(lit)).winner)
+        val regular=PoolShotOptimizer(board,LabSettings(),PoolCourse.baseline,PullHistory(),
+            PoolExpertModel(),PoolExperiment())
+        assertFalse(regular.shortCut(choice.route))
+        val guide=WhiteContact(1,V(1.0,.31),null,V(0.0,-1.0))
+        val aligned=board.copy(ui=board.ui.copy(guide=guide))
+        fun result(d:Detection,short:Boolean=true):AimStep {
+            val aim=PoolAutoAim()
+            return (1..4).map { aim.read(d,270.0,1,shortCut=short) }.last()
+        }
+        assertEquals(AimStep.Locked,result(aligned))
+        assertEquals(AimStep.Abort,result(aligned,short=false))
+        assertEquals(AimStep.Abort,result(board))
+        assertEquals(AimStep.Abort,result(aligned.copy(ui=aligned.ui.copy(guide=guide.copy(target=0)))))
+        assertNotEquals(AimStep.Locked,result(aligned.copy(ui=aligned.ui.copy(prohibited=guide.centre))))
+    }
 }

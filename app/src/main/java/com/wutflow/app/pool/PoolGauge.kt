@@ -21,7 +21,7 @@ internal data class GaugeSample(val rest:Bounds,val tip:Int,val idle:Boolean,val
 internal fun powerBarHint(ui:Indicators,idle:Boolean):String? = when {
     (ui.pull ?: 0.0)>.015 -> "ปล่อยไม้กลับด้านบน"
     ui.meter==null -> "ไม่เห็นแถบแรงซ้าย"
-    !idle -> "พบแถบแรงซ้าย • รอยืนยันขอบ"
+    !idle -> "แถบแรงซ้าย • อ่านสีข้างไม้ไม่ชัด"
     ui.pull==null -> "รอแถบแรงซ้ายนิ่ง"
     else -> null
 }
@@ -43,32 +43,42 @@ internal class PoolGauge {
 
         // A near-full shaft alone is not an idle bar. Check both rails,
         // top to bottom, and distinguish the dim rest state from a short pull.
-        fun rails(m:Bounds,idle:Boolean,adjust:Int=0):Boolean {
+        // The two narrow strips need not round in the same direction.
+        // Match a whole column per side, never a patchwork across the cue.
+        // Require yellow above and red below even with compression dropout.
+        fun rails(m:Bounds,idle:Boolean):Boolean {
             val x=(m.l+m.r)/2
-            val offset=(m.h*.025).roundToInt()+adjust
-            if (offset<3 || x-offset<0 || x+offset>=b.l || m.t<0 || m.b>=f.h) return false
-            for (side in listOf(x-offset,x+offset)) {
-                var votes=0
-                for (i in 1..9) {
-                    val c=f[side,m.t+m.h*i/10]
-                    val r=c shr 16
-                    val g=c shr 8 and 255
-                    val blue=c and 255
-                    if (r in (if (idle) 28..83 else 84..255) && blue<r*.52 &&
-                        (i>2 || g>r*.52) && (i<8 || g<r*.35)) votes++
+            val offset=(m.h*.025).roundToInt()
+            if (offset<3 || m.t<0 || m.b>=f.h) return false
+            for (sign in -1..1 step 2) {
+                var matched=false
+                for (dx in maxOf(3,offset-1)..offset+1) {
+                    val side=x+sign*dx
+                    if (side !in 0 until b.l || side in m.l..m.r) continue
+                    var dim=0
+                    var bright=0
+                    for (i in 1..9) {
+                        val c=f[side,m.t+m.h*i/10]
+                        val red=c shr 16
+                        val green=c shr 8 and 255
+                        if (red<28 || (c and 255)>=red*.52 ||
+                            i<=2 && green<=red*.52 || i>=8 && green>=red*.35) continue
+                        if (red<84) dim=dim or (1 shl i) else bright=bright or (1 shl i)
+                    }
+                    // A bright scale on either side vetoes a false rest,
+                    // even if a neighbouring column still looks dim.
+                    if (idle && bright.countOneBits()>=7) return false
+                    val votes=if (idle) dim else bright
+                    if (votes.countOneBits()>=(if (dx==offset) 7 else 8) &&
+                        votes and 0b110!=0 && votes and (3 shl 8)!=0) matched=true
                 }
-                if (votes<(if (adjust==0) 7 else 9)) return false
+                if (!matched) return false
             }
             return true
         }
-        // Rounding can move the narrow scale one pixel in or out. Only
-        // accept a neighbouring pair when both rails agree at every sample
-        // and the normal columns do not show an active pull.
-        fun resting(m:Bounds)=rails(m,true) ||
-            (!rails(m,false) && (rails(m,true,-1) || rails(m,true,1)))
         val shaft=d.ui.meter
         if (shaft!=null && shaft.h in (b.h*.62).toInt()..(b.h*.86).toInt() &&
-            shaft.t-b.t in 0..(b.h*.21).toInt() && resting(shaft)) {
+            shaft.t-b.t in 0..(b.h*.21).toInt() && rails(shaft,true)) {
             // The tip can already be moving while both rails still look
             // dim. Never re-zero partway down the same fixed slot.
             val ref=origin

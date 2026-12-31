@@ -91,7 +91,10 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     fun excludes(b:Reading)=bodies.any {
         (it.id in denied || obstacles?.contains(it.id)==true) && (it.p-b.center).length()<b.radius*.75
     }
-    private fun allowed(r:LabRoute)=r.ball !in denied && PoolAutoAim.resolved(r.approach,d.table.h)
+    fun shortCut(r:LabRoute)=lit?.contains(r.ball)==true && !r.indirect && r.pocket!=null &&
+        !PoolAutoAim.resolved(r.approach,d.table.h) && PoolAutoAim.shortRange(r.approach,d.table.h)
+    private fun allowed(r:LabRoute)=r.ball !in denied &&
+        (PoolAutoAim.resolved(r.approach,d.table.h) || shortCut(r))
 
     fun target(frame:Detection,c:LabChoice):Int? {
         if (c.route.ball in denied) return null
@@ -105,7 +108,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         PoolUncertainty.safe(trace,c.route,settings.group,obstacles,black)
 
     fun safe(trace:Trace,c:LabChoice)=legal(trace,c) &&
-        (!c.route.indirect || PoolUncertainty.pot(trace,c.route))
+        (!(c.route.indirect || shortCut(c.route)) || PoolUncertainty.pot(trace,c.route))
 
     private val exploring=memory.explore(settings)
     private val candidates=ArrayDeque<LabChoice>()
@@ -234,14 +237,15 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         val made=PoolUncertainty.pot(trace,c.route)
         val indirect=c.route.indirect
         var pots=if (made) 1 else 0
+        val spread=PoolAutoAim.uncertainty(c.route.approach,d.table.h)
         for (sign in listOf(-1,1)) {
-            val test=simulate(c,sign*2,sign*.2)
+            val test=simulate(c,sign*2,sign*spread)
             if (!legal(test,c)) return
             if (PoolUncertainty.pot(test,c.route)) pots++
         }
         // Keep an indirect route only when the exact sequence pots on
         // the nominal shot and at least one side. Both sides must be legal.
-        if (indirect && pots<2) return
+        if ((indirect || shortCut(c.route)) && pots<2) return
         if (!indirect && made) directPot=true
         var depth=1
         while (depth<settings.depth && trace.potted.any(::canStart)) {

@@ -2,17 +2,40 @@ package com.wutflow.app.pool
 
 import kotlin.math.roundToInt
 
-/** A flash is evidence about a position for this turn only. Sampling the
+/** A flash identifies an observed position, never a ball number. Sampling the
  * outside of the disk avoids its stripe, printed number and specular spot. */
 internal class PoolTurnRings {
     private var previous=emptyList<Reading>()
     private var table:Bounds?=null
     private val confirmed=mutableListOf<Reading>()
     val targets:List<Reading> get()=confirmed
+    private var carried=emptyList<Reading>()
+
+    // Consecutive pots often continue without a second flash. Carry only
+    // matching positions, never a predicted landing or an inferred group.
+    // A new flash completely supersedes this weaker evidence.
+    fun eligible(d:Detection):List<Reading> {
+        if (!d.positionsOnly || d.packed || table?.let { sameTable(it,d.table) }!=true)
+            return emptyList()
+        if (confirmed.isNotEmpty()) return confirmed
+        return carried.mapNotNull { old ->
+            val index=matchingDisk(d,old) ?: return@mapNotNull null
+            d.balls[index].takeUnless { it.remembered || it.darkDisk || it.number==8 }
+        }
+    }
+
+    fun release(d:Detection,first:Reading) {
+        carried=eligible(d).filter { old ->
+            !near(old,first) && matchingDisk(d,old)?.let { !d.balls[it].remembered }==true
+        }
+        previous=emptyList()
+        confirmed.clear()
+    }
 
     fun reset() {
         previous=emptyList()
         confirmed.clear()
+        carried=emptyList()
         table=null
     }
 
@@ -22,7 +45,11 @@ internal class PoolTurnRings {
         val old=table
         if (old!=null && !sameTable(old,d.table)) reset()
         table=d.table
-        if (!d.positionsOnly || d.packed || d.ui.placing || d.ui.aimAngle==null) {
+        if (d.packed || !d.positionsOnly) {
+            reset()
+            return false
+        }
+        if (d.ui.placing || d.ui.aimAngle==null) {
             previous=emptyList()
             return false
         }
@@ -32,6 +59,7 @@ internal class PoolTurnRings {
         }
         var changed=false
         for (b in hits) if (previous.any { near(it,b) } && confirmed.none { near(it,b) }) {
+            carried=emptyList()
             confirmed.add(b)
             changed=true
         }
