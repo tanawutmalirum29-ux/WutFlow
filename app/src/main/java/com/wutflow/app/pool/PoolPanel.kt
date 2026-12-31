@@ -545,8 +545,9 @@ internal class PoolObserver(
         assist?.reset()
         // Stop/close is the single completion point, before optional movie
         // processing. Publish incomplete sessions too, independent of video.
-        if(drill!=null && drill.number>1) aimReportStatus=runCatching {
-            drill.sessionReport(BuildConfig.VERSION_NAME,activeModel.json())?.let{WpAimReportInbox.publish(context,it)}
+        val closingDrill=drill
+        if(closingDrill!=null && closingDrill.number>1) aimReportStatus=runCatching {
+            closingDrill.sessionReport(BuildConfig.VERSION_NAME,activeModel.json())?.let{WpAimReportInbox.publish(context,it)}
             "รายงานฝึก • รอส่งอัตโนมัติ"
         }.getOrDefault("บันทึกรายงานฝึกไม่ได้")
         main.removeCallbacks(assistWatch)
