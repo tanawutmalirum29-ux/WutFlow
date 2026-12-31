@@ -260,4 +260,56 @@ class PoolReplayBankTest {
             check(.04878,.54499,353.77178,V(.033,.517))
         }
     }
+
+    @Test fun squareDrivesReachTheEndOnlyAfterFourLongRails() {
+        for (hz in listOf(240,360,720,1200)) for (mirror in listOf(false,true)) {
+            fun check(cue:Ball,angle:Double,side:Int,stop:V) {
+                val start=if (mirror) cue.copy(p=V(2-cue.p.x,cue.p.y)) else cue
+                val shot=Shot(if (mirror) 180-angle else angle,1.0)
+                val t=PoolPhysics.play(listOf(start),shot,model,hz,holes,previewSpeed=4.81416)
+                assertEquals(listOf(2,3,2,3,if (mirror) side xor 1 else side,2),t.rails())
+                assertTrue(t.stopped && t.potted.isEmpty())
+                assertTrue((t.stop()-(if (mirror) V(2-stop.x,stop.y) else stop)).length()<.065)
+                assertEquals(t,PoolPhysics.play(listOf(start),shot,model,hz,holes,MeasuredLaunch(4.81416,21)))
+            }
+            check(ball(0,.99872,.49871),284.963614,1,V(1.58408,.61440))
+            check(ball(0,1.00128,.50129),253.336113,0,V(.46214,.56298))
+        }
+    }
+
+    @Test fun pairedBanksDistinguishACornerRattleASideScratchAndAFullCircuit() {
+        for (hz in listOf(240,360,720,1200)) {
+            fun check(cue:Ball,angle:Double,rails:List<Int>,pocket:Int?):Trace {
+                val t=PoolPhysics.play(listOf(cue),Shot(angle,1.0),model,hz,holes,full)
+                assertEquals(rails,t.rails())
+                assertEquals(pocket,t.events.singleOrNull { it.kind==Impact.POCKET }?.other)
+                assertTrue(t.stopped && t.events.all { it.outgoing.length()<=it.incoming.length()+1e-10 })
+                return t
+            }
+            val centre=ball(0,1.00128,.50129)
+            val rattle=check(centre,332.727099,listOf(2,1),5)
+            assertTrue(rattle.path.filter { it.ms>300 }.all { it.p.x>1.90 })
+            check(ball(0,.99872,.49871),150.613197,listOf(3,0,2,1),4)
+            check(ball(0,1.00128,.49871),232.651225,listOf(2,0,3,2),5)
+            val circuit=check(ball(0,.99872,.50129),212.563580,listOf(2,0,3,1,2,0,3),null)
+            assertTrue((circuit.stop()-V(1.35044,.3419)).length()<.065)
+        }
+    }
+
+    @Test fun rollingReturnSeparatesCornerEntryFromAStopOnTheLip() {
+        for (hz in listOf(240,360,720,1200)) {
+            val cue=ball(0,1.00128,.50129)
+            fun run(b:Ball,deg:Double)=PoolPhysics.play(listOf(b),Shot(deg,1.0),model,hz,holes,full)
+            val scratch=run(cue,159.575864)
+            assertEquals(listOf(0,3,1,2,0,3),scratch.rails())
+            assertEquals(2,scratch.events.single { it.kind==Impact.POCKET }.other)
+            val lip=run(cue,200.829207)
+            assertTrue(lip.stopped && lip.potted.isEmpty())
+            assertTrue((lip.stop()-V(1.97176,.94859)).length()<.065)
+            val next=run(Ball(0,V(1.97432,.95630),.02314),200.995587)
+            assertEquals(listOf(0,2,1,3,0,2),next.rails())
+            assertTrue(next.stopped && next.potted.isEmpty())
+            assertTrue((next.stop()-V(1.37612,.55784)).length()<.075)
+        }
+    }
 }
