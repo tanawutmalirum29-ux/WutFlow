@@ -194,7 +194,11 @@ internal object WbCloudQueue {
         }
         if(authorized(c,a)){
             prefs(c).edit().putString("status",status).apply()
-            if(sent>0||queue.isEmpty())runCatching{download(c,a,folder)}
+            val last=prefs(c).getLong("download_${a.owner}",0L)
+            if(sent>0 || System.currentTimeMillis()-last>6*60*60*1000L)runCatching{
+                download(c,a,folder)
+                if(authorized(c,a))prefs(c).edit().putLong("download_${a.owner}",System.currentTimeMillis()).apply()
+            }
         }
     }
     private fun download(c:Context,a:Access,folder:File){
