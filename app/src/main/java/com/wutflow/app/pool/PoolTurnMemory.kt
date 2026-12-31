@@ -8,7 +8,7 @@ internal class PoolTurnMemory {
 
     fun reset() { spots=emptyList() }
 
-    fun project(d:Detection,drill:AimDrillVision?=null):Detection {
+    fun project(d:Detection,drill:AimDrillVision?=null,centrePractice:Boolean=false):Detection {
         if (!d.positionsOnly || d.ui.placing ||
             (d.ui.meter==null && d.ui.aimAngle==null && d.ui.cueAngle==null)) {
             reset()
@@ -35,7 +35,7 @@ internal class PoolTurnMemory {
             if (clear>=3) null else spot.copy(vacantFrames=clear)
         }
         // Never displace a visible disk with remembered geometry.
-        if (d.balls.size+hidden.size>16) {
+        if (!centrePractice && d.balls.size+hidden.size>16) {
             spots=next
             return d
         }

@@ -329,7 +329,10 @@ internal object PoolVision {
         }
     }
     fun detect(f: Pixels,audit:FrameAudit,scratch:Scratch=Scratch(),positionsOnly:Boolean=false,
-               opticalOnly:Boolean=false,soloStroke:Boolean=false): Detection? {
+               opticalOnly:Boolean=false,soloStroke:Boolean=false,centrePractice:Boolean=false): Detection? {
+        // A practice editor can place duplicate-number balls beyond a
+        // regulation rack. Only the rotation-only lesson uses this path.
+        val expanded=positionsOnly && centrePractice && !opticalOnly
         if (f.w<200 || f.h<100 || f.w>4096 || f.h>4096) return audit.reject(FrameIssue.SIZE)
         if (resultPanel(f)) return audit.reject(FrameIssue.OVERLAY)
         val hist = IntArray(4096)
@@ -517,8 +520,8 @@ internal object PoolVision {
             if (reading.number==0 && radius/h<.0215) balls+=reading.copy(number=null,confidence=.35)
             else balls+=reading
         }
-        if (glossy && balls.size<16 && blueSeeds.isNotEmpty())
-            recoverBlueDisks(f,box,balls,holes,blueSeeds.sortedByDescending { dist[it] })
+        if (glossy && (expanded || balls.size<16) && blueSeeds.isNotEmpty())
+            recoverBlueDisks(f,box,balls,holes,blueSeeds.sortedByDescending { dist[it] },expanded)
         // Ball diameters should agree on a top-down table. Reject small
         // round rail marks using the rack's measured scale, never by index.
         if (glossy && balls.size>=5) {
@@ -529,7 +532,7 @@ internal object PoolVision {
             val typical=balls.map { it.radius }.sorted()[balls.size/2]
             balls.removeAll { it.radius<typical*.80 && (it.center.y<.05 || it.center.y>.95 ||
                 it.center.x<.05 || it.center.x>1.95) }
-            if (balls.size>16) return audit.reject(FrameIssue.CLUTTER)
+            if (balls.size>16 && !expanded) return audit.reject(FrameIssue.CLUTTER)
         }
         // Research stops at current-image evidence. No rack reconstruction,
         // remembered balls, canonical pockets or guide-assisted identities.
@@ -603,14 +606,14 @@ internal object PoolVision {
         } else if (glossy && balls.none { it.number==0 && it.confidence>=.74 }) {
             val index=shaftCue(f,box,balls,surface)
             if (index!=null) balls[index]=balls[index].copy(number=0,confidence=.80)
-            else if (recessed && balls.none { it.number==0 } && balls.size<16) {
+            else if (recessed && balls.none { it.number==0 } && (expanded || balls.size<16)) {
                 val atLip=lipDisk(f,box,balls,true,surface)
                 if (atLip!=null) balls+=atLip
                 else if (positionsOnly || surround.tray?.plus(balls.size)==15)
                     splitCue(f,box,balls,surface)?.let { balls+=it }
             }
         }
-        val lip=if (recessed && balls.size<16 && (positionsOnly || surround.tray?.plus(balls.size)==15) && balls.count { it.number==0 }==1)
+        val lip=if (recessed && (expanded || balls.size<16) && (positionsOnly || surround.tray?.plus(balls.size)==15) && balls.count { it.number==0 }==1)
             lipDisk(f,box,balls,false,surface) else null
         if (lip!=null) balls+=lip
         // Duplicate identities are ambiguous even when both outlines are good.
@@ -1155,7 +1158,7 @@ internal object PoolVision {
     /** Recover an otherwise fragmented blue disk only with independent
      * circular edge, blue/white face and blue exterior evidence. Do not
      * change the cloth predicate (it also measures table/pockets). */
-    private fun recoverBlueDisks(f:Pixels,b:Bounds,balls:MutableList<Reading>,holes:List<V>,seeds:List<Int>) {
+    private fun recoverBlueDisks(f:Pixels,b:Bounds,balls:MutableList<Reading>,holes:List<V>,seeds:List<Int>,expanded:Boolean=false) {
         val r=b.h*.0295
         if (r<6) return
         val pad=ceil(r*1.65).toInt()
@@ -1171,7 +1174,7 @@ internal object PoolVision {
         val rim=offsets(.95)
         val outside=offsets(1.60)
         for (seed in seeds) {
-            if (balls.size>=16) break
+            if (!expanded && balls.size>=16) break
             val sx=b.l+seed%b.w
             val sy=b.t+seed/b.w
             if (balls.any { (it.center-b.point(sx.toDouble(),sy.toDouble())).length()<.040 }) continue

@@ -56,7 +56,7 @@ export function validAimMastery(o){
 // A queued session cannot graduate because only one target passed. The
 // headline counts must exactly equal the sums from all nominated targets.
 function targetDetails(o){
-  if(o.stage!=='BALL'||!Array.isArray(o.targets)||o.targets.length<1||o.targets.length>15)return false;
+  if(o.stage!=='BALL'||!Array.isArray(o.targets)||o.targets.length<1)return false;
   const counts=['rounds','locked','aligned','failed','cancelled'];
   for(const [i,t] of o.targets.entries()){
     if(!only(t,'slot rounds locked aligned failed cancelled deferred proof_sets mastered'.split(' '))||

@@ -85,6 +85,10 @@ test('queued stop report validates per-target totals and refuses partial graduat
   r.targets=[{slot:1,rounds:1,locked:1,aligned:0,failed:0,cancelled:0,deferred:0,proof_sets:0,mastered:false},
     {slot:2,rounds:1,locked:0,aligned:0,failed:1,cancelled:0,deferred:1,proof_sets:0,mastered:false}];
   assert.equal(validAimMastery(r),true);
+  // The editor may contain more than 15 object balls; the envelope's
+  // actual byte budget, not a regulation rack, bounds the report.
+  for(let i=3;i<=16;i++)r.targets.push({slot:i,rounds:0,locked:0,aligned:0,failed:0,cancelled:0,deferred:0,proof_sets:0,mastered:false});
+  assert.equal(validAimMastery(r),true);
   r.targets[1].rounds=2;assert.equal(validAimMastery(r),false);
   r.targets[1].rounds=1;r.targets[0].mastered=true;assert.equal(validAimMastery(r),false);
   r.targets[0].mastered=false;r.outcome='MASTERED';assert.equal(validAimMastery(r),false);
