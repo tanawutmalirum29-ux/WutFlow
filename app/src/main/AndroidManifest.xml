@@ -40,6 +40,8 @@
             android:theme="@style/Theme.WutFlow.CaptureConsent"
             android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.capture" />
+        <activity android:name=".pool.WpShotSetupActivity" android:exported="false" />
+        <service android:name=".pool.WpShotUploadJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity android:name=".pool.StudyTransferActivity" android:exported="false" />
         <activity android:name=".pool.research.ResearchActivity" android:exported="false"
             android:taskAffinity="${applicationId}.research" android:launchMode="singleTop"

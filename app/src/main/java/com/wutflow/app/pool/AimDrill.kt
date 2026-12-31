@@ -27,6 +27,8 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     private var failed=0
     private var rep=0
     val number get()=locked+aligned+cancelled+failed+1
+    var shotBegin:((Long)->Unit)?=null
+    var shotFinish:((Long,Long,JSONObject)->Unit)?=null
     var resetting=false
         private set
     var targetAngle=.0
@@ -51,6 +53,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         check(current==null)
         resetting=false
         start=at
+        shotBegin?.invoke(at)
         downs=trace.drags
         parts=trace.parts
         current=JSONObject().put("round",number).put("repeat",rep).put("t_ms",(at-origin).coerceAtLeast(0))
@@ -76,6 +79,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
             .put("drags",trace.drags-downs).put("parts",trace.parts-parts)
         if (attempts.size>=32) attempts.removeFirst()
         attempts.addLast(row)
+        shotFinish?.invoke(start,at,JSONObject(row.toString()))
         current=null
         save(memory.put("last",row).put("lesson",lesson.name).toString())
     }

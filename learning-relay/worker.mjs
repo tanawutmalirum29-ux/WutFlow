@@ -1,3 +1,4 @@
+import {wpShotRoute} from "./wp-shot-stream.mjs";
 import {wpLabRoute} from "./wp-lab.mjs";
 import {largeVideoRoute,VIDEO_CHUNK as LARGE_CHUNK} from "./video-large.mjs";
 import {videoRoute,VIDEO_MAX,VIDEO_CHUNK} from "./video.mjs";
@@ -34,6 +35,7 @@ export const INSERT = `INSERT OR IGNORE INTO samples(id,day,device_day,arrived,p
 VALUES(?,?,?,?,?)`;
 export default {async fetch(req,env){
   const path=new URL(req.url).pathname;
+  if(path.startsWith('/v1/wp-shots/'))return wpShotRoute(req,env,{response,sha256});
   if(path.startsWith('/v1/wp-lab/'))return wpLabRoute(req,env,{response,sha256});
   if(path==='/health' && req.method==='GET')return response(200,{service:'wutflow-learning',schema:1,mode:'private-inbox',ready:!!env.DB&&typeof env.ADMIN_TOKEN==='string'&&env.ADMIN_TOKEN.length>=32,max_bytes:MAX_PAYLOAD,video_max_bytes:VIDEO_MAX,video_chunk_bytes:VIDEO_CHUNK,large_video_ready:!!env.VIDEO_BUCKET,large_video_chunk_bytes:LARGE_CHUNK,submission_count_limited:false,large_video_app_size_limited:false});
   if(!env.DB || typeof env.ADMIN_TOKEN!=='string'||env.ADMIN_TOKEN.length<32)return response(503,{error:'not_ready'});

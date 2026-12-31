@@ -32,6 +32,7 @@ internal class PoolObserver(
     val share:Boolean,
     val lab:PoolAutoPlay?=null,
     val drill:AimDrill?=null,
+    val autoShotUpload:Boolean=false,
     private val update: (Detection?,String)->Unit
 ) {
     private val main=Handler(Looper.getMainLooper())
@@ -253,6 +254,17 @@ internal class PoolObserver(
             .put("spin",s.spin).put("depth",s.depth).apply {
                 if (s.untimed) put("untimed",true)
             } })) else null
+    private var shotTrace:WpShotTrace?=null
+    fun shotRecorder(recorder:WpShotRecorder) {
+        GameSession.poolWorker.execute {
+            shotTrace=WpShotTrace(recorder,JSONObject().put("target_pct",practice.target)
+                .put("model_versions",activeModel.json()).put("aim_lesson",drill?.lesson?.name)
+                .put("live_route",preferences.getBoolean("live-route",false))
+                .put("lab_mode",lab?.settings?.mode?.name))
+        }
+        drill?.shotBegin={at->GameSession.poolWorker.execute { shotTrace?.begin(at) }}
+        drill?.shotFinish={start,end,row->GameSession.poolWorker.execute { shotTrace?.aim(start,end,row) }}
+    }
     private var history:PullHistory?=if (study!=null) PullHistory() else null
     private var powerHistory:PowerHistory?=if (study!=null) PowerHistory() else null
     private fun untracked(plan:PowerPlan)=PoolData.base(BuildConfig.VERSION_NAME,activeModel,
@@ -362,13 +374,17 @@ internal class PoolObserver(
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null && drill==null) tracker?.decision(us,item,observed,drawing?.board) else null
+                var failedAttempt:JSONObject?=null
                 if (drill==null) practice.let { session ->
                     val stats=powerHistory ?: store.powerHistory().also { powerHistory=it }
                     session.frame(d,t.gauge.takeIf { d!=null },t.confirmed!=null,t.moving,stamp,capturedTick,
-                        w,h,screenW,screenH,stats,decision,item,::untracked)?.let(::save)
+                        w,h,screenW,screenH,stats,decision,item,::untracked)?.let { failedAttempt=it;save(it) }
                 }
                 if (decision!=null) lab?.report(decision,d)
                 clips?.append(image,capturedTick,d,evidence,decision)
+                if(drill==null) shotTrace?.observe(capturedTick,d,w,h,decision,evidence,t.moving,
+                    d!=null && t.gauge?.confirmsRest(d.ui)==true,item ?: failedAttempt)
+                else shotTrace?.frame(capturedTick,d,w,h,decision,evidence)
                 val display=drawing?.copy(byBall=preferences.getBoolean("route-by-ball",true),
                     disks=d?.balls.orEmpty())
                 val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,display) }
@@ -492,6 +508,8 @@ internal class PoolObserver(
         GameSession.poolWorker.execute {
             routes.reset()
             runCatching { interrupt() }
+            shotTrace?.finish(SystemClock.elapsedRealtime(),null,"SESSION_INTERRUPTED")
+            shotTrace=null
             study?.let { study ->
                 val state=if (lab?.stopCode in listOf(LabStop.USER,LabStop.LIMIT)) "STOPPED" else "PAUSED"
                 runCatching {
@@ -598,6 +616,8 @@ internal class PoolPanel(
     }
     private var compact="กำลังรอโต๊ะ"
     private var shotHint:String?=null
+    private var uploadCountAt=0L
+    private var uploadCount=""
     private val clearShotHint=Runnable {
         shotHint=null
         monitor?.text=stripText()
@@ -610,7 +630,11 @@ internal class PoolPanel(
             a.state!=PoolAssistAim.State.IDLE || PoolPowerAccess.connected && observer?.practice?.canTap()==true -> a.label
             else -> compact
         }
-        return wpStripStatus(shotHint ?: status)
+        if(observer?.autoShotUpload==true && SystemClock.elapsedRealtime()-uploadCountAt>=1000) {
+            uploadCountAt=SystemClock.elapsedRealtime()
+            uploadCount=" • ↑${WpShotInbox.sent(context)}/${WpShotInbox.pending(context)}"
+        }
+        return wpStripStatus(shotHint ?: status)+if(observer?.autoShotUpload==true)uploadCount else ""
     }
 
     private fun access() {
@@ -958,7 +982,15 @@ internal class PoolPanel(
         val practice=PowerPractice(initial,settings?.cap)
         val lab=settings?.let { PoolAutoPlay(it,PoolLabStore(store),practice) }
         compact=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์"
-        observer=PoolObserver(context.applicationContext,store,practice,manualRecord ?: prefs.getBoolean("record_game",false),lab,drill) { d,text ->
+        val requested=manualRecord ?: (prefs.getBoolean("record_game",false) || prefs.getBoolean("wp-shot-auto",false))
+        val stream=requested && prefs.getBoolean("wp-shot-auto",false)
+        if(stream && !PoolPowerAccess.connected) {
+            message("เปิดสิทธิ์ WP เพื่อยืนยันว่าเกมอยู่ด้านหน้า");redraw();return
+        }
+        if(stream && !WpShotInbox.ready(context)) {
+            message("เชื่อมสิทธิ์ส่ง WP ก่อน");redraw();return
+        }
+        observer=PoolObserver(context.applicationContext,store,practice,requested,lab,drill,stream) { d,text ->
             if (d!=null) {
                 detection=d
                 origin="ภาพหน้าจอล่าสุด"
@@ -972,12 +1004,12 @@ internal class PoolPanel(
             shotWindow.refresh(observer?.assist?.blocksShot!=true && practice.canTap())
             if (lab?.manualSolo==true) manualWindow.refresh(lab.manualReady(SystemClock.elapsedRealtime()))
             val line=observer?.takeIf { drill!=null }?.assist?.label ?: lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
-            if (compact!=line || lab?.manualSolo==true) {
+            if (compact!=line || lab?.manualSolo==true || stream) {
                 compact=line
                 val status=stripText()
                 if (monitor?.text?.toString()!=status) monitor?.text=status
             }
-            message(line+"\n"+text)
+            message(line+"\n"+text+if(stream) "\nGitHub"+uploadCount else "")
             if (lab?.running==false) main.post {
                 if (!closed && observer?.lab===lab) {
                     endObservation(lab.label)
@@ -1008,7 +1040,8 @@ internal class PoolPanel(
         if(closed || pendingMovie!==owner)return false
         pendingMovie=null
         finishingClip=false
-        val result=if (clip==null) "ไม่มีวิดีโอที่บันทึกสำเร็จ • ไม่ส่งข้อมูล" else "บันทึกวิดีโอสำเร็จแล้ว"
+        val result=if(owner.autoShotUpload) "ส่งแล้ว ${WpShotInbox.sent(context)} • รอส่ง ${WpShotInbox.pending(context)}"
+            else if (clip==null) "ไม่มีวิดีโอที่บันทึกสำเร็จ • ไม่ส่งข้อมูล" else "บันทึกวิดีโอสำเร็จแล้ว"
         message(owner.lab?.let { it.label+"\n"+result } ?: result)
         return true
     }
@@ -1083,6 +1116,23 @@ internal class PoolPanel(
                 isChecked=prefs.getBoolean(key,default)
                 setOnCheckedChangeListener { _,value -> prefs.edit { putBoolean(key,value) } }
             })
+        fun shotUploadOption() {
+            add(android.widget.CheckBox(context).apply {
+                text="ส่งช็อตเข้า GitHub ส่วนตัวอัตโนมัติ"
+                textSize=13f;setTextColor(Color.WHITE)
+                isChecked=prefs.getBoolean("wp-shot-auto",false) && WpShotInbox.ready(context)
+                setOnCheckedChangeListener { button,value ->
+                    if(value && !WpShotInbox.ready(context)) {
+                        button.isChecked=false
+                        context.startActivity(Intent(context,WpShotSetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } else {
+                        prefs.edit { putBoolean("wp-shot-auto",value) }
+                        if(value) WpShotInbox.schedule(context)
+                    }
+                }
+            })
+            if(WpShotInbox.ready(context)) note("GitHub • ส่งแล้ว ${WpShotInbox.sent(context)} • รอส่ง ${WpShotInbox.pending(context)}")
+        }
         fun applyPower(pct: Int) {
             targetPct=pct
             prefs.edit { putInt("target-pct",pct) }
@@ -1105,6 +1155,7 @@ internal class PoolPanel(
             Page.AIM_DRILL -> if (!finishingClip && observer==null) {
                 note("วางลูก → เลือกขั้น → แตะปุ่มเป้า • ■ จบ")
                 add(ui.recordingCheckbox(prefs) {})
+                shotUploadOption()
                 note("ฝึกต่อเนื่องจนกด ■ • พลาดเก็บผลแล้วลองรอบใหม่")
                 if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ควบคุม WP") { access() }
                 action("1   เลือกลูก • หันเข้ากลางลูก",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
@@ -1124,6 +1175,7 @@ internal class PoolPanel(
                         add(auto.launch(::access,{ settings ->
                             if (!closed && page==Page.HOME && observer==null && !updateBusy) observe(settings)
                         },::togglePrediction,!updateBusy,prefs.getBoolean("live-route",false)))
+                        shotUploadOption()
                         action("ฝึกหันคิว") { show(Page.AIM_DRILL) }
                         grid("ตั้งค่าออโต้" to { show(Page.LAB_OPTIONS) },"เพิ่มเติม" to { show(Page.MORE) })
                         note("ปุ่มเป้าช่วยเล็งเฉพาะสนามฝึกเดี่ยวฟรีที่อนุญาต")
