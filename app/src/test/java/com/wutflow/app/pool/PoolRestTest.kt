@@ -40,6 +40,28 @@ class PoolRestTest {
         assertFalse(tracker.moving)
     }
 
+    @Test fun autoplayRequiresReturnedLeftControlNotStableBallPixels() {
+        val tracker=PoolTracker("test",PoolCourse.baseline,positionsOnly=true,leftControlRestOnly=true)
+        var at=0L
+        fun feed(x:Double,gauge:GaugeSample?)=tracker.observe(frame(x),++at*90,at*90,1024,576,gauge)
+        repeat(4) { assertNull(feed(0.0,idle)) }
+        // A rotation with no dispatched power action cannot create a shot.
+        assertNull(feed(18.0,null))
+        assertFalse(tracker.moving)
+        repeat(4) { assertNull(feed(0.0,idle)) }
+        tracker.automaticStrokeExpected=true
+        assertNull(feed(15.0,null))
+        assertTrue(tracker.moving)
+        repeat(20) { assertNull(feed(15.0,null));assertTrue(tracker.moving) }
+        // The two fresh returned resting gauges end the control wait,
+        // even if the fitted outlines disagree. Quarantine their endpoints.
+        assertNull(feed(29.0,idle))
+        val end=requireNotNull(feed(16.0,idle))
+        assertEquals("LEFT_CONTROL",end.getString("stop_basis"))
+        assertEquals("uncertain",end.getString("failed_cases"))
+        assertFalse(tracker.moving)
+    }
+
     @Test fun onlyTheCurrentFullIdleScaleCanOverrideMotion() {
         val ui=frame(0.0).ui
         assertTrue(idle.confirmsRest(ui))

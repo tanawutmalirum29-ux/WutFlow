@@ -8,10 +8,14 @@ import org.json.JSONObject
 internal class PoolTracker(private val app: String, private val model: Model,
                            private val expert:()->PoolExpertModel={ PoolExpertModel() },
                            private val positionsOnly:Boolean=false,
+                           private val leftControlRestOnly:Boolean=false,
                            private val calibration:()->PullHistory?={ null }) {
     private val preview=PoolPreview(model)
     // Committed input is a fallback for computation, never a measurement.
     var selectedSpin:V?=null
+    // For autoplay, only a dispatched power gesture can start a shot record.
+    // Aim swipes must not be misclassified as a stroke by outline tracking.
+    var automaticStrokeExpected=false
     private var draft:PoolForecast?=null
     private var forecast:PoolForecast?=null
     private var drawnMs=0L
@@ -96,7 +100,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         val prior=last
         val same=raw?.ui?.placing!=true && audit.issue!=FrameIssue.OVERLAY && prior!=null && dt in 1..500 && (raw==null || sameTable(prior.table,raw.table))
         val idle=raw!=null && reading?.confirmsRest(raw.ui)==true
-        val stayedIdle=same && idle && previousIdle
+        val stayedIdle=same && idle && previousIdle && (!leftControlRestOnly || dt in 1..250)
         previousIdle=idle
         if (!same) tracks.reset()
         if (!moving || !same || raw==null || raw.balls.isEmpty()) rest.reset()
@@ -171,7 +175,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
         // outline under it invalidates the aim, never starts another stroke.
         // The first returning frame may include the last real displacement.
         // Later jitter must not invent velocity, collisions or a training label.
-        if (idle && changed && (!moving || stayedIdle)) {
+        if (changed && (idle && (!moving || stayedIdle) || leftControlRestOnly && !moving && !automaticStrokeExpected)) {
             preview.reset()
             previousStable=null
             draft=null
@@ -179,9 +183,10 @@ internal class PoolTracker(private val app: String, private val model: Model,
             stable=0
             quietSince=ms
             last=measured
-            status="แถบแรงพร้อม • ตรวจตำแหน่งลูกใหม่"
+            status=if (idle) "แถบแรงพร้อม • ตรวจตำแหน่งลูกใหม่" else "รอแถบแรงซ้าย • ตรวจตำแหน่งใหม่"
             if (moving) {
                 record?.put("actual_results",PoolData.detection(measured,width,height))
+                if (leftControlRestOnly) record?.put("stop_basis","LEFT_CONTROL")
                 return finish(true)
             }
             return null
@@ -288,13 +293,19 @@ internal class PoolTracker(private val app: String, private val model: Model,
             trace.put(Sample((ms-firstMs).toInt(),id,b.p,velocity).json())
         }
         // A burst of encoder duplicates must not end a shot in 30 ms.
-        val settled=stable>=3 && ms-quietSince>=200 && rolling?.waiting!=true
+        val measuredSettled=stable>=3 && ms-quietSince>=200 && rolling?.waiting!=true
+        // A PLAY control may resume only when the game restores the full
+        // left stick at rest. Stable ball pixels alone are not sufficient.
+        // Position continuity is retained solely for measurement quality.
+        val settled=measuredSettled && (!leftControlRestOnly || stayedIdle)
         if (gap || tracks.incomplete) rest.reset()
         // Reacquiring the idle controls can end a noisy run. Do not score
         // these endpoints or arm W from the recovery frame.
-        val recovered=!settled && !gap && !tracks.incomplete && rest.stopped(d,trackKeys,gauge,ms)
+        val recovered=!settled && if (leftControlRestOnly) stayedIdle
+            else !gap && !tracks.incomplete && rest.stopped(d,trackKeys,gauge,ms)
         if (settled || recovered || ms-firstMs>25000) {
             record?.put("actual_results",PoolData.detection(d,width,height))
+            if (leftControlRestOnly && stayedIdle) record?.put("stop_basis","LEFT_CONTROL")
             previousStable=if (settled) d else null
             if (recovered) {
                 stable=0

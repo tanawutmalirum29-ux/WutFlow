@@ -70,7 +70,7 @@ function controlLog(log,settings) {
       clock(e.clock,e.green);
     } else if (e.kind==='RECHECK') {
       fields(e,base+' stage reason');
-      check(stages.includes(e.stage) && ['CUE','LAYOUT','RINGS','RED','CONTROL','TURN'].includes(e.reason));
+      check(stages.includes(e.stage) && ['CUE','LAYOUT','RINGS','RED','CONTROL','TURN','MOVED','LEFT_CONTROL'].includes(e.reason));
     } else if (e.kind==='PLAN') {
       const solved='route' in e;
       fields(e,base+' elapsed_ms compute_us steps simulations expedited'+
@@ -499,7 +499,8 @@ function record(o) {
       int(o.shot_count,0,Number.MAX_SAFE_INTEGER);
       int(o.omitted_shot_details,0,o.shot_count);
       array(o.shot_records,o.shot_count-o.omitted_shot_details).forEach(shot=>{
-        fields(shot,'t_ms id','lab lab_recovery positional_outcome cue_route potted time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
+        fields(shot,'t_ms id','lab lab_recovery stop_basis positional_outcome cue_route potted time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
+        if ('stop_basis' in shot) check(shot.stop_basis==='LEFT_CONTROL');
         if ('positional_outcome' in shot) positionalOutcome(shot.positional_outcome);
         if ('cue_route' in shot) {
           fields(shot.cue_route,'class error_h');
@@ -546,7 +547,8 @@ function record(o) {
       if (d!==null) observed(d);
     }
   } else if (o.source==='observation') {
-    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts power_action impact roll_predictions physics_session physics_examples physics_expert_outputs');
+    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts power_action impact roll_predictions physics_session physics_examples physics_expert_outputs stop_basis');
+    if ('stop_basis' in o) check(o.stop_basis==='LEFT_CONTROL');
     if ('power_action' in o) powerAction(o.power_action,o);
     if ('roll_predictions' in o) rollPredictions(o.roll_predictions);
     physicsExamples(o);

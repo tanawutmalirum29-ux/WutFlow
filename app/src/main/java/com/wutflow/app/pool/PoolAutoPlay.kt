@@ -374,6 +374,24 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         return null
     }
 
+    // In continuous practice, a swipe near the cue can briefly look like
+    // ball motion to the tracker. Actual unexpected motion is also possible.
+    // Neither is permission to shoot: revoke the old plan and wait for four
+    // new stationary observations on the same table. Keep the strict stop
+    // for timed play, isolated study drills, and an unrecognisable table.
+    private fun moved(d:Detection,reason:String):LabAction? {
+        if (settings.untimed && settings.mode==LabMode.PLAY && !drills && learning==null &&
+            d.positionsOnly && reference?.let { sameTable(it,d) }==true &&
+            stage in setOf(Stage.SEARCH,Stage.AIM,Stage.SPIN_VERIFY)) {
+            pending.set(null)
+            recovering=true
+            recheck(reason="MOVED")
+            status="รอลูกหยุด • ตรวจตำแหน่งใหม่"
+            return null
+        }
+        return abort(reason,LabStop.MOVED)
+    }
+
     private fun waitForPlacement():LabAction? {
         pending.set(null)
         recheck(cueLost=true,reason="PLACEMENT")
@@ -661,8 +679,11 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         // before collecting four fresh frames on the same screen.
         val atRest=positional && idle && d.ui.meter!=null && (d.ui.pull ?: 0.0) in 0.0.. .015 &&
             d.balls.count { it.number==0 && it.confidence>=.74 }==1
+        if (moving && settings.untimed && learning==null && positional &&
+            stage in setOf(Stage.SEARCH,Stage.AIM,Stage.SPIN_VERIFY))
+            return moved(d,"โต๊ะเคลื่อนก่อนยิง")
         if (atRest && (moving || previous!=null && stage!=Stage.WAIT && !same(previous,d))) return recheck()
-        if (moving) return abort("โต๊ะเคลื่อนก่อนยิง",LabStop.MOVED)
+        if (moving) return moved(d,"โต๊ะเคลื่อนก่อนยิง")
         if (!positional && previous!=null && stage!=Stage.WAIT &&
             settings.mode==LabMode.PLAY && d.balls.any { it.number==0 && it.confidence>=.74 } &&
             d.balls.any { matchingDisk(previous,it)==null }) {
@@ -702,6 +723,15 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             else -> null
         }
         if (problem!=null) {
+            // Losing the left control during a turn is a wait condition,
+            // not a reason to terminate an untimed practice session.
+            if (positional && settings.untimed && learning==null && bar!=null &&
+                stage in setOf(Stage.SEARCH,Stage.AIM) && previous?.let { sameTable(it,d) }==true) {
+                recovering=true
+                recheck(reason="LEFT_CONTROL")
+                status="รอแถบแรงซ้ายพร้อม"
+                return null
+            }
             // A short gap in the painted line while rotating is not a
             // finished turn. Retain the original timeout and drop all lock
             // evidence. Movement, placement and loss of the table still stop.
@@ -725,7 +755,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         val physicsFrame=if (d.ui.spin==null) d.copy(ui=d.ui.copy(spin=spin)) else d
         val base=reference
         if (base!=null && !same(base,d)) {
-            if (stage!=Stage.WAIT) return abort("ตำแหน่งลูกเปลี่ยน",LabStop.MOVED)
+            if (stage!=Stage.WAIT) return moved(d,"ตำแหน่งลูกเปลี่ยน")
             stable=0
             reference=null
         }
@@ -853,7 +883,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             d.balls.size==2 && d.balls[target].blackCandidate && d.balls[target].tint!=8 && !d.balls[target].darkDisk))
             return abort("ยืนยันขาว ดำ หรือสปินไม่ได้")
         if (plan.frame!==d || !PoolAutoStroke.valid(plan,s,c.percent,c.route.angle,at,settings)) return abort("แถบแรงไม่ตรง",LabStop.CONTROL)
-        val forecast=optimizer.freeze(physicsFrame,c) ?: return abort("ตำแหน่งลูกเปลี่ยน",LabStop.MOVED)
+        val forecast=optimizer.freeze(physicsFrame,c) ?: return moved(d,"ตำแหน่งลูกเปลี่ยน")
         if (!optimizer.safe(forecast,c)) return if (positional) waitForRoute(d)
             else abort("วิถีจริงก่อนแทงเสี่ยงฟาวล์")
         if (positional) cueStop=forecast.end.singleOrNull { it.id==0 }?.p

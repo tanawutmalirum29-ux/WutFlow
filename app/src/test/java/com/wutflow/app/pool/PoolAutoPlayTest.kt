@@ -653,6 +653,39 @@ class PoolAutoPlayTest {
         assertEquals(LabStop.MOVED,lab.stopCode)
     }
 
+    @Test fun practiceReacquiresMotionDuringAimWithoutEndingSession() {
+        val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
+        val d=frame.copy(positionsOnly=true)
+        val offAim=d.copy(ui=d.ui.copy(aimAngle=250.0,cueAngle=250.0))
+        val rotate=(0..59).firstNotNullOfOrNull { step(offAim,engine=auto) } as LabAction.Rotate
+        assertTrue(auto.claim(rotate,time))
+        auto.delivered(true,time)
+        // The real practice clip reported TRACK while the lab was still AIM,
+        // after a rotate and before any third-shot power command. Neither
+        // a temporary lost rest gauge nor moving balls should end practice.
+        val changed=d.copy(balls=listOf(d.balls[0].copy(center=V(1.02,.84)),d.balls[1]))
+        assertNull(step(changed,delay=180,stable=false,moving=true,idle=false,engine=auto))
+        assertTrue(auto.running)
+        assertEquals("WAIT",auto.stageName)
+        assertFalse(auto.claim(rotate,time))
+        repeat(160) { assertNull(step(changed,stable=false,moving=true,idle=false,engine=auto)) }
+        assertTrue(auto.running)
+        repeat(3) { assertNull(step(d,engine=auto));assertEquals("WAIT",auto.stageName) }
+        assertTrue((0..59).firstNotNullOfOrNull { step(d,engine=auto) } is LabAction.Shoot)
+    }
+
+    @Test fun practiceMotionOnDifferentTableRemainsTerminal() {
+        val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
+        val offAim=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=250.0,cueAngle=250.0))
+        val rotate=(0..59).firstNotNullOfOrNull { step(offAim,engine=auto) } as LabAction.Rotate
+        assertTrue(auto.claim(rotate,time))
+        auto.delivered(true,time)
+        val different=offAim.copy(table=Bounds(132,136,912,526))
+        assertNull(step(different,delay=180,stable=false,moving=true,idle=false,engine=auto))
+        assertFalse(auto.running)
+        assertEquals(LabStop.MOVED,auto.stopCode)
+    }
+
     @Test fun verifiedBarDiscardsFalseMotionWithoutReusingTheOldAim() {
         val d=frame.copy(positionsOnly=true)
         repeat(4) { assertNull(step(d)) }
