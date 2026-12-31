@@ -329,7 +329,7 @@ internal object PoolVision {
         }
     }
     fun detect(f: Pixels,audit:FrameAudit,scratch:Scratch=Scratch(),positionsOnly:Boolean=false,
-               opticalOnly:Boolean=false): Detection? {
+               opticalOnly:Boolean=false,soloStroke:Boolean=false): Detection? {
         if (f.w<200 || f.h<100 || f.w>4096 || f.h>4096) return audit.reject(FrameIssue.SIZE)
         if (resultPanel(f)) return audit.reject(FrameIssue.OVERLAY)
         val hist = IntArray(4096)
@@ -575,6 +575,25 @@ internal object PoolVision {
                 if ((full.center-ball.center).length()<.021) balls[i]=full
             }
         }
+        // Only an armed SOLO stroke can use this second optical pass.
+        // Revisit present peaks, never project a centre from the last frame.
+        if (soloStroke && positionsOnly && recessed && surface.blue && disk!=null && balls.size<=1 &&
+            balls.none { it.confidence>=.74 || it.darkDisk || it.tint!=null }) {
+            val old=balls.singleOrNull()
+            val peaks=if (old==null) (candidates+blueSeeds).sortedByDescending { dist[it] }.take(24)
+                else listOf((old.center.y*h).roundToInt()*w+(old.center.x*w/2).roundToInt())
+            var found:Reading?=null
+            for (i in peaks) {
+                val (x,y)=disk.refine(f,box,box.l+i%w,box.t+i/w)
+                val p=box.point(x.toDouble(),y.toDouble())
+                if (holes.any { (it-p).length()<.074 } || !soloFace(f,box,x,y,surface)) continue
+                if (found!=null && (found.center-p).length()>.012) { found=null; break }
+                if (found==null) found=Reading(0,p,.0295,.80)
+            }
+            if (found!=null) {
+                if (old==null) balls+=found else balls[0]=found
+            }
+        }
         val handUI=if (positionsOnly && recessed) readHand(f,box,balls,surface) else null
         val overlap=if (glossy && balls.none { it.number==0 && it.confidence>=.74 })
             coveredCue(f,box,balls) else null
@@ -696,6 +715,37 @@ internal object PoolVision {
             }
             return centre
         }
+    }
+
+    /** Bright outer selection rings can mask the cloth at 6–9 of the
+     * usual votes. An independent warm face, dark shell and exterior are
+     * required even when the guide or red spot splits the centre peak. */
+    internal fun soloFace(f:Pixels,b:Bounds,x:Int,y:Int,surface:Cloth=Cloth()):Boolean {
+        val r=b.h*.0295
+        val pad=ceil(1.96*r).toInt()
+        if (r<7 || x !in pad until f.w-pad || y !in pad until f.h-pad) return false
+        var face=0
+        var edge=0
+        var cloth=0
+        var ring=0
+        var sectors=0
+        for ((i,v) in rimDirections.withIndex()) {
+            fun sample(k:Double)=f[x+(v.x*r*k).roundToInt(),y+(v.y*r*k).roundToInt()]
+            if (surface.matches(sample(1.96))) cloth++
+            if (neutral(sample(1.50))) ring++
+            val shadow=high(sample(1.04))<155 || high(sample(1.14))<155
+            if (shadow) edge++
+            var count=0
+            if (ivory(sample(.44))) count++
+            if (ivory(sample(.60))) count++
+            if (ivory(sample(.76))) count++
+            if (count>=2) {
+                face++
+                if (shadow) sectors=sectors or (1 shl (i/8))
+            }
+        }
+        return sectors==15 && face>=19 && edge>=19 && cloth>=12 &&
+            (ring>=10 || face>=23 && edge>=22 && cloth>=21)
     }
 
     internal fun selectionRim(f:Pixels,b:Bounds,x:Int,y:Int,surface:Cloth=Cloth()):Int {

@@ -89,8 +89,20 @@ def training_summary(record):
     pts = record['_video_pts']
     summary = {k: train[k] for k in ('game_id', 'session_id', 'shots', 'usable', 'winner', 'generation',
                                       'checkpoint_sha256', 'history', 'controllers', 'omitted_history', 'omitted_examples')}
-    if record.get('capture_settings', {}).get('training_drill') == 'SOLO':
+    settings = record.get('capture_settings', {})
+    if 'locked_pct' in settings:
+        summary['locked_pct'] = settings['locked_pct']
+    if settings.get('training_drill') == 'SOLO':
         summary['drill'] = 'SOLO'
+        summary['trigger'] = 'W' if settings.get('manual_solo') else 'AUTO'
+        # Only the retained details have a per-shot reason. Do not
+        # extrapolate those counts across the omitted part of a long clip.
+        rows = [dict(shot['solo_result'], end_ms=shot['t_ms'])
+                for shot in record.get('shot_records', []) if 'solo_result' in shot]
+        if rows:
+            summary['solo_results'] = rows
+            summary['retained_basis'] = dict(Counter(r['basis'] for r in rows))
+            summary['retained_skips'] = dict(Counter(r['reason'] for r in rows if r['basis'] == 'SKIP'))
     summary['examples'] = []
     for example in train['examples']:
         # A nearby frame is a navigation aid. Do not attribute the logged

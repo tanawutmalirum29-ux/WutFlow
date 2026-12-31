@@ -72,11 +72,25 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     private var soloSetupTried=false
     private var soloSetupAt=0L
     private data class SoloKey(val ball:Ball,val shot:Shot,val holes:List<V>,val model:Model,
-                               val speed:Double?,val expert:PoolExpertModel)
+                               val expert:PoolExpertModel)
     private val soloPredictions=linkedMapOf<SoloKey,Trace>()
     private val staleSolo=AtomicReference<LabAction?>()
     private var skipped=0
     val soloTraining get()=learning?.run?.drill==StudyDrill.SOLO
+    val manualSolo get()=learning?.run?.manualSolo==true
+    private data class ManualPull(val plan:PowerPlan,val pressed:Long?=null)
+    private val manual=AtomicReference<ManualPull?>()
+    fun manualReady(now:Long)=manualSolo && running && !busy && pending.get()==null &&
+        manual.get()?.let { it.pressed==null && now-it.plan.capturedAt in 0..200 }==true
+
+    // W authorizes just one verification on the next live frame. This
+    // button cannot arm a future shot while moving or before a plan exists.
+    fun pressW(now:Long):Boolean {
+        val ready=manual.get() ?: return false
+        if (!manualReady(now) || ready.pressed!=null || now-ready.plan.capturedAt !in 0..200) return false
+        return manual.compareAndSet(ready,ready.copy(pressed=now))
+    }
+
     private val drills get()=learning?.arranging==true && !soloTraining
     val continuousPractice get()=settings.untimed && settings.mode==LabMode.PLAY && learning==null
     private val setupPending get()=drills && stage==Stage.WAIT && setup?.ready!=true
@@ -142,7 +156,18 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (rings.observe(image,d)) updatedRings=true
     }
 
-    fun preview(d:Detection):PoolFocus? {
+    fun preview(d:Detection,expert:PoolExpertModel=PoolExpertModel()):PoolFocus? {
+        if (running && soloTraining && stage==Stage.WAIT && !d.ui.placing && !d.ui.aimOnly &&
+            d.ui.prohibited==null && d.pockets.size==6 && (d.ui.spin ?: V.ZERO)==V.ZERO) {
+            val b=d.balls.singleOrNull()?.takeIf { it.number==0 && !it.remembered && it.confidence>=.74 } ?: return null
+            val heading=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
+            val session=requireNotNull(learning)
+            val pct=session.run.lockedPower ?: practice.target
+            if (pct !in 10..100) return null
+            val body=Ball(0,b.center,b.radius)
+            val trace=soloPrediction(body,d.pockets,Shot(heading,pct*.01),session.controller,expert)
+            return PoolFocus.fromTrace(listOf(body),trace,pct,pockets=d.pockets)
+        }
         if (!running || stage!=Stage.AIM || updatedRings || d.ui.placing || d.ui.prohibited!=null) return null
         val solver=search ?: return null
         val c=solver.winner ?: return null
@@ -189,10 +214,12 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     }
 
     fun stop(reason:String,code:LabStop=LabStop.ENDED) {
+        manual.set(null)
         if (halt.compareAndSet(null,Halt(reason,code))) learning?.stop()
         pending.set(null)
     }
     fun claim(action:LabAction,now:Long):Boolean {
+        if (manualSolo && (action !is LabAction.Shoot || action.plan.target!=learning?.run?.lockedPower)) return false
         if (learning?.live(action.time,now)==false || !running || busy || !canAct || now-action.time !in 0..200 || !pending.compareAndSet(action,null)) return false
         busy=true
         rotating=action is LabAction.Rotate
@@ -538,13 +565,23 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         return step
     }
 
+    private fun soloPrediction(body:Ball,holes:List<V>,shot:Shot,m:Model,expert:PoolExpertModel):Trace {
+        val key=SoloKey(body,shot,holes,m,expert)
+        soloPredictions[key]?.let { return it }
+        val result=SoloPractice.predict(body,holes,shot,m,requireNotNull(learning).run.original.k.speed,expert)
+        if (soloPredictions.size>=6) soloPredictions.remove(soloPredictions.keys.first())
+        soloPredictions[key]=result
+        return result
+    }
+
     /** SOLO is a passive physics experiment: only the left force gauge is
      * used for a shot. Optional verified cue placement varies distance or
      * recovers a safe lane; never search/rotate aim or set spin. The actual
      * optical heading and position are the hypothesis for each shot. */
     private fun soloFrame(image:Pixels,s:LabScreen,at:Long,d:Detection?,idle:Boolean,stableFrame:Boolean,
-                          moving:Boolean,history:PullHistory,expert:PoolExpertModel):LabAction? {
+                          moving:Boolean,expert:PoolExpertModel):LabAction? {
         val session=requireNotNull(learning)
+        val input=if (manualSolo) manual.getAndSet(null) else null
         if (session.expired()) return abort("ครบเวลาฝึก",LabStop.LIMIT)
         if (!s.valid || image.w!=s.w || image.h!=s.h || screen?.let { it!=s }==true)
             return abort("เปิดเกมเต็มจอแนวนอน แล้วแชร์ทั้งหน้าจอ")
@@ -589,37 +626,65 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         val scheduled=session.nextLayout(false,0)
         val pct=requireNotNull(scheduled.soloPower)
         if (practice.target!=pct) practice.select(pct)
-        status="ฝึกดึงไม้ • $pct% • $shotLabel"
+        val progress=session.loop?.progress() ?: "ขาว"
+        status="$pct% $progress • $shotLabel"
         val plan=practice.currentPlan() ?: return null
         val angle=plan.angle ?: return null
         if (plan.frame!==d || !PoolAutoStroke.valid(plan,s,pct,angle,at,settings)) return null
+        val matched=!manualSolo || session.manualLayout(d,angle)
         val body=Ball(0,cue.center,cue.radius)
         val active=session.controller
         val shot=Shot(angle,pct*.01)
-        fun predict(m:Model):Trace {
-            val speed=if (m==active && m.practice==null) history.previewSpeed(pct,m.k.speed) else null
-            val key=SoloKey(body,shot,d.pockets,m,speed,expert)
-            // Reuse only identical observed geometry. The action itself
-            // still requires the current frame and current gauge plan.
-            soloPredictions[key]?.let { return it }
-            val result=PoolForecast.lab(d,listOf(body),m,shot,speed,expert,true)
-            if (soloPredictions.size>=6) soloPredictions.remove(soloPredictions.keys.first())
-            soloPredictions[key]=result
-            return result
-        }
+        fun predict(m:Model)=soloPrediction(body,d.pockets,shot,m,expert)
         val forecast=predict(active)
-        val paired=session.loop?.first!=null
+        val paired=matched && session.loop?.first!=null
+        if (manualSolo) {
+            if (d.ui.spin!=V.ZERO || d.ui.aimAngle==null || !forecast.stopped || 0 in forecast.potted) {
+                status=when {
+                    d.ui.spin!=V.ZERO -> "ตรวจสปินกลาง"
+                    d.ui.aimAngle==null -> "รอแนวเล็ง"
+                    else -> "เสี่ยงขาวตก • ปรับมุม"
+                }
+                return null
+            }
+            val press=input?.pressed
+            if (press==null) {
+                status=when {
+                    !matched -> {
+                        val heading=((scheduled.target-scheduled.cue).degrees()+360)%360
+                        "ซ้ำ %.0f,%.0f %.1f°".format(scheduled.cue.x*50,scheduled.cue.y*100,heading)+
+                            " • W $pct% เก็บระยะที่เลือกได้"
+                    }
+                    paired -> "W $pct% ยิงคู่"
+                    else -> "W $pct% $progress"
+                }
+                manual.set(ManualPull(plan))
+                return null
+            }
+            // A capture already in the worker at UP cannot authorize a pull.
+            if (at<press) {
+                status="ตรวจแนวก่อนยิง"
+                manual.set(input)
+                return null
+            }
+            val previous=input.plan
+            if (at-press>350 || previous.target!=pct || !sameTable(previous.frame,d) ||
+                (previous.frame.balls.single().center-cue.center).length()>.008 ||
+                abs(PoolAutoAim.error(requireNotNull(previous.angle),angle))>.30) {
+                status="ภาพเปลี่ยน • แตะ W ใหม่"
+                return null
+            }
+        }
         // If necessary, shift the cue to a safe lane or recover a comparable
         // paired distance. Only the recognized practice editor may move it.
         // A failed placement is not a reason to stop the training session.
-        if ((!forecast.stopped || 0 in forecast.potted || paired && !session.comparable(d)) &&
+        if (!manualSolo && (!forecast.stopped || 0 in forecast.potted || paired && !session.comparable(d)) &&
             !soloSetupTried && StudyTools.read(image,d.table)!=null) {
             soloSetupTried=true
             val desired=listOf(scheduled.cue,V(.55,.35),V(1.45,.65),V(.55,.65),V(1.45,.35))
             val next=desired.firstOrNull { point ->
-                (point-cue.center).length()>.03 && PoolPhysics.play(listOf(body.copy(p=point)),shot,
-                    active.k,holes=d.pockets,previewSpeed=if (active.practice==null)
-                    history.previewSpeed(pct,active.k.speed) else null,expert=expert,practice=active.practice)
+                (point-cue.center).length()>.03 && SoloPractice.predict(body.copy(p=point),d.pockets,
+                    shot,active,session.run.original.k.speed,expert)
                     .let { it.stopped && 0 !in it.potted }
             }
             if (next!=null) {
@@ -629,6 +694,10 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 soloSetupAt=at
                 return null
             }
+        }
+        if (0 in forecast.potted) {
+            status="เสี่ยงขาวตก • ปรับมุม"
+            return null
         }
         if (!forecast.stopped) {
             // A failed prediction is diagnostics, not a valid training
@@ -649,14 +718,14 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         reference=d
         tracking()
         first=at
-        status="รอไม้แรงซ้ายกลับ • $pct%"
+        status=if (manualSolo) "กำลังยิง $pct% • $shotLabel" else "$pct% $progress • รอไม้แรงซ้ายกลับ • $shotLabel"
         return offer(LabAction.Shoot(s,at,plan),choice,forecast=forecast,shadow=shadow,baseline=baseline)
     }
 
     fun frame(image:Pixels,s:LabScreen,at:Long,d:Detection?,idle:Boolean,stableFrame:Boolean,
               moving:Boolean,model:Model,history:PullHistory,expert:PoolExpertModel,patch:AimPatch?=null):LabAction? {
         if (!running) return null
-        if (soloTraining) return soloFrame(image,s,at,d,idle,stableFrame,moving,history,expert)
+        if (soloTraining) return soloFrame(image,s,at,d,idle,stableFrame,moving,expert)
         val active=learning?.controller ?: model
         if (learning!=null) {
             if (learning.expired()) return abort("ครบเวลาฝึก",LabStop.LIMIT)
@@ -968,8 +1037,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 aim=PoolAutoAim(calibration)
             }
             if (opening!=null) {
-                if (!opening.reaches(physicsFrame,settings.cap,active,history)) return abort("แรงไม่ถึงลูกหน้า • ลองเพิ่มแรง")
-                practice.select(settings.cap)
+                if (!opening.reaches(physicsFrame,settings.target,active,history)) return abort("แรงไม่ถึงลูกหน้า • ลองเพิ่มแรง")
+                practice.select(settings.target)
                 stage=Stage.AIM
             } else {
                 // Replanning after a release must not open the selector again.
@@ -981,7 +1050,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             }
         }
         if (opening!=null) {
-            status="เล็งเปิดโต๊ะ • ${settings.cap}%"
+            status="เล็งเปิดโต๊ะ • ${settings.target}%"
             when (val next=steer(d,s,at,felt,opening.angle,opening.target)) {
                 AimStep.Abort -> return aimFailed(d,opening=true)
                 AimStep.Wait -> return null
@@ -991,11 +1060,11 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             val plan=practice.currentPlan() ?: return null
             val contact=d.ui.contact ?: return null
             if ((contact-opening.ghost).length()>.012 || plan.frame!==d ||
-                !PoolAutoStroke.valid(plan,s,settings.cap,opening.angle,at,settings) ||
-                !opening.reaches(physicsFrame,settings.cap,active,history)) return abort("ยืนยันการชนลูกหน้าไม่ได้")
+                !PoolAutoStroke.valid(plan,s,settings.target,opening.angle,at,settings) ||
+                !opening.reaches(physicsFrame,settings.target,active,history)) return abort("ยืนยันการชนลูกหน้าไม่ได้")
             val spread=if (learning!=null) {
                 val disks=d.positionBodies()
-                val projected=PoolPhysics.play(disks,Shot(requireNotNull(plan.angle),settings.cap*.01,spin),
+                val projected=PoolPhysics.play(disks,Shot(requireNotNull(plan.angle),settings.target*.01,spin),
                     active.k,holes=d.pockets,expert=expert,practice=active.practice)
                 if (!projected.stopped || 0 in projected.potted || disks.indices.any { i ->
                         val b=d.balls[i]

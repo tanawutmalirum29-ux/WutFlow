@@ -14,6 +14,7 @@ import android.os.PowerManager
 import android.view.View
 import android.widget.CheckBox
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import com.wutflow.app.GameSession
 import com.wutflow.app.OverlayPanelViews
 import org.json.JSONObject
@@ -99,8 +100,9 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
         }
     }
     private fun change(next:Tab) { tab=next; confirm=null; message=""; redraw() }
-    fun openSolo() {
-        options=options.copy(role=StudyRole.TRAIN,drill=StudyDrill.SOLO,minutes=0,spin=false)
+    fun openSolo(manual:Boolean=false) {
+        options=options.copy(role=StudyRole.TRAIN,drill=StudyDrill.SOLO,minutes=0,spin=false,
+            manualSolo=manual,lockedPower=if (manual) SoloPractice.MIN_POWER else null)
         change(Tab.START)
         load()
     }
@@ -189,20 +191,61 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                 if (roles.size>1) button("ชุดข้อมูล • ${options.role}") {
                     options=options.copy(role=roles[(roles.indexOf(options.role)+1)%roles.size]);redraw()
                 } else note("TRAIN • ฝึกต่อจากผู้ชนะในเครื่อง เปลี่ยนรุ่นเฉพาะสนามฝึก")
-                if (options.role!=StudyRole.TRAIN) options=options.copy(drill=StudyDrill.GAME)
+                if (options.role!=StudyRole.TRAIN) options=options.copy(drill=StudyDrill.GAME,manualSolo=false,lockedPower=null)
                 else button("รูปแบบฝึก • ${options.drill.title}",options.drill!=StudyDrill.GAME) {
                     val modes=StudyDrill.entries
                     val next=modes[(options.drill.ordinal+1)%modes.size]
-                    options=options.copy(drill=next,spin=next==StudyDrill.SPIN ||
+                    options=options.copy(drill=next,manualSolo=false,spin=next==StudyDrill.SPIN ||
                         options.spin && next in listOf(StudyDrill.AUTO,StudyDrill.GAME))
                     redraw()
                 }
-                if (options.drill==StudyDrill.SOLO)
-                    note("เริ่ม 10% ทุกครั้ง • AI สลับแรงถึง ${options.cap}% และทวนช่วงที่พลาดมาก • วัดระยะหยุดกับการชิ่งด้วยขาวลูกเดียว สปินกลาง",true)
-                row(if (options.minutes==0) "จนกดหยุด" else "${options.minutes} นาที",{
+                if (options.drill==StudyDrill.SOLO) {
+                    row(if (options.manualSolo) "ยิงอัตโนมัติ" else "✓ ยิงอัตโนมัติ",{
+                        options=options.copy(manualSolo=false);redraw()
+                    },if (options.manualSolo) "✓ กด W ยิงเอง" else "กด W ยิงเอง",{
+                        options=options.copy(manualSolo=true,lockedPower=options.lockedPower ?: 10);redraw()
+                    })
+                    if (options.manualSolo) note("คุณวางขาว หมุนไม้ และแตะ W สีเขียวครั้งละช็อต • AI ทายก่อนยิงและบันทึกผล • สปินกลาง",true)
+                    else if (options.lockedPower==null) note("เริ่ม 10% • AI ไล่แรงและทวนระยะที่พลาด • ลูกขาวเดียว สปินกลาง",true)
+                    else note("AI ยิงตามแรงที่ล็อกตั้งแต่ช็อตแรก • ลูกขาวเดียว สปินกลาง",true)
+                }
+                if (options.role==StudyRole.TRAIN && !options.manualSolo) {
+                    row(if (options.lockedPower==null) "✓ แรงไม่เกิน" else "แรงไม่เกิน",{
+                        options=options.copy(lockedPower=null);redraw()
+                    },if (options.lockedPower!=null) "✓ ล็อกแรง" else "ล็อกแรง",{
+                        options=options.copy(lockedPower=options.lockedPower ?: 10);redraw()
+                    })
+                }
+                val locked=options.lockedPower
+                fun duration() {
                     val m=listOf(0,5,15,30,60,240,480,1440)
                     options=options.copy(minutes=m[(m.indexOf(options.minutes)+1)%m.size]);redraw()
-                },"แรง ≤ ${options.cap}%",{options=options.copy(cap=if (options.cap>=100) 20 else options.cap+10);redraw()})
+                }
+                val time=if (options.minutes==0) "จนกดหยุด" else "${options.minutes} นาที"
+                if (locked==null) row(time,::duration,"แรง ≤ ${options.cap}%",{
+                    options=options.copy(cap=if (options.cap>=100) 20 else options.cap+10);redraw()
+                }) else {
+                    fun title(pct:Int)="ล็อกแรง $pct% ทุกช็อต"
+                    val value=ui.note(title(locked),true)
+                    add(value)
+                    val slider=SeekBar(context).apply {
+                        min=SoloPractice.MIN_POWER
+                        max=100
+                        progress=locked
+                        contentDescription="แรงที่ล็อก 10 ถึง 100 เปอร์เซ็นต์"
+                        setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+                            override fun onProgressChanged(bar:SeekBar,v:Int,user:Boolean) {
+                                options=options.copy(lockedPower=v)
+                                value.text=title(v)
+                            }
+                            override fun onStartTrackingTouch(bar:SeekBar)=Unit
+                            override fun onStopTrackingTouch(bar:SeekBar)=Unit
+                        })
+                    }
+                    add(slider)
+                    row("− 1%",{slider.incrementProgressBy(-1)},"+ 1%",{slider.incrementProgressBy(1)})
+                    button(time,action=::duration)
+                }
                 row(if (options.spin) "สปินหลายทิศ" else "สปินกลาง",{
                     if (options.drill in listOf(StudyDrill.GAME,StudyDrill.AUTO)) {
                         options=options.copy(spin=!options.spin);redraw()
@@ -211,6 +254,8 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                     options=options.copy(quotaMb=if (options.quotaMb==2048) 256 else options.quotaMb*2);redraw()
                 })
                 if (options.drill==StudyDrill.GAME) note("เล่นตามโต๊ะจริง • เปิดให้เห็นปุ่มสามเหลี่ยม 15 ลูกตอนหมดโต๊ะ")
+                else if (options.manualSolo) note("วางขาวลูกเดียว • ไม่มีการจัดโต๊ะหรือยิงอัตโนมัติ • บันทึกทุกช็อตในเครื่องแม้ปิดอัดคลิป")
+                else if (options.drill==StudyDrill.SOLO) note("ตั้งมุมเอง • เปิดแถบจัดโต๊ะไว้เพื่อให้ AI ย้ายขาวเมื่อวิถีเสี่ยงหรือยิงคู่")
                 else note("บอทจัดลูกและตรวจจุดวางเองทุกช็อต • เปิดเครื่องมือจัดลูกค้างไว้ • โต๊ะเดิมอาจถูกล้าง • ใช้เฉพาะ TRAIN",true)
                 note("แตะแถบ WP เพื่อพัก • ใช้ ■ หยุดทันที")
                 add(ui.recordingCheckbox(prefs) {})
@@ -223,12 +268,13 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                     setText(com.wutflow.app.R.string.wp_drill_consent)
                     setTextColor(Color.WHITE)
                 }
-                if (options.role==StudyRole.TRAIN || s.pending!=null) add(editConsent)
+                if (options.role==StudyRole.TRAIN && !options.manualSolo || s.pending!=null && !s.pendingManual) add(editConsent)
                 if (options.drill==StudyDrill.GAME && options.role==StudyRole.TRAIN)
                     note("อนุญาตจัดลูกเพื่อสลับรุ่นยิงโจทย์ซ้ำเมื่อทำนายผ่าน • ถ้าไม่ติ๊กจะเล่นต่อโดยไม่จัดโจทย์")
                 fun confirmed(id:String?) {
                     val mode=if (id==null) options.drill else s.pendingDrill
-                    if (mode!=StudyDrill.GAME && !editConsent.isChecked) {
+                    val manual=if (id==null) options.manualSolo else s.pendingManual
+                    if (!manual && mode!=StudyDrill.GAME && !editConsent.isChecked) {
                         message="ยืนยันการจัดลูกอัตโนมัติก่อนเริ่มรอบจัดโจทย์"
                         redraw()
                     } else if (consent.isChecked) {
@@ -238,9 +284,11 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                     else { message="กรุณายืนยันสนามฝึกครั้งนี้ก่อนเริ่ม";redraw() }
                 }
                 if (!PoolPowerAccess.connected) button("เปิดสิทธิ์ W",true,access)
-                button("เริ่มฝึก • ${options.role}",true) { confirmed(null) }
+                button(if (options.manualSolo) "เริ่มบันทึก • กด W ยิงเอง" else "เริ่มฝึก • ${options.role}",true) { confirmed(null) }
                 if (s.pending!=null) {
-                    note("ฝึกต่อ • ${s.pendingDrill.title} • ใช้รุ่น ชุดข้อมูล และเวลาที่เหลือจากจุดพักเดิม")
+                    val mode=if (s.pendingManual) "กด W ยิงเอง" else "อัตโนมัติ"
+                    val power=s.pendingPower?.let { " • ล็อก $it%" }.orEmpty()
+                    note("ฝึกต่อ • ${s.pendingDrill.title} • $mode$power • ใช้รุ่นและเวลาที่เหลือจากจุดพักเดิม")
                     button("ยืนยันสนามและฝึกต่อ") { confirmed(s.pending) }
                     button("จบรอบที่พักไว้") { work({ repo.finishPaused(s.pending) }) { load("ปิดรอบแล้ว") } }
                 }
@@ -315,6 +363,8 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                     "คาด ${before.opt("cue_stop") ?: "–"} • วัด ${after?.opt("actual_stop") ?: "–"}\n"+
                     "แรง ${before.opt("target_pct") ?: "–"} → ${after?.opt("measured_pct") ?: "–"}% • Δ ${after?.opt("power_delta_pp") ?: "–"} จุด\n"+
                     "คลาด ${after?.opt("error_h") ?: "–"} H / ${after?.opt("error_px") ?: "–"} px")
+                if (after?.optBoolean("solo_endpoint")==true)
+                    note("ยืนยันจุดหยุด • ใช้ปรับระยะเท่านั้น • ไม่นับชิ่งหรือใช้เลื่อนรุ่น")
                 after?.optJSONObject("topics")?.let { topics ->
                     for (t in StudyTopic.entries) note("${t.title} • ${studyHint(topics.optString(t.key()))}")
                 }

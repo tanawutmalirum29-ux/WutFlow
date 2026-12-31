@@ -14,7 +14,7 @@ internal fun StudyTopic.key()=name.lowercase()
 
 internal data class EvidenceResult(val phase:String,val data:JSONObject) {
     val eligible get()=StudyTopic.entries.filter { data.optJSONObject("topics")?.optString(it.key())=="OK" }
-    val usable get()=data.optBoolean("solo_valid",true) && eligible.isNotEmpty()
+    val usable get()=(data.optBoolean("solo_valid",true) || data.optBoolean("solo_endpoint")) && eligible.isNotEmpty()
 }
 
 internal fun studyHint(reason:String):String=when (reason) {
@@ -64,6 +64,7 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
     private var pocket:Int?=null
     private var absentAfterEntry=0
     private var soloClean=origin.balls.size==1
+    private val endpoint=if (soloClean && origin.positionsOnly) SoloEndpoint(origin) else null
     private var cueMoved=false
     private var samples=0
     private var movingSince:Long?=null
@@ -77,6 +78,8 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
         if (first) movingSince=time
         val dt=time-prior
         prior=time
+        endpoint?.observe(d,time,dt,motion)
+        if (d!=null && d.balls.size>1) soloClean=false
         if (dt !in 1..350 || d==null || d.balls.isEmpty() || keys.size!=d.balls.size ||
             keys.distinct().size!=keys.size || d.balls.any { it.remembered }) {
             contacts.gap()
@@ -85,7 +88,6 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
             if (motion) gap=true
             return first
         }
-        if (d.balls.size!=1) soloClean=false
         val balls=JSONArray()
         val observed=mutableMapOf<Int,Ball>()
         d.balls.forEachIndexed { i,b ->
@@ -231,8 +233,12 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
         // A low-power free roll needs no impact. Evaluate the endpoint
         // independently of whether a rail was visible between frames.
         val solo=before.optJSONObject("layout")?.optString("drill")==StudyDrill.SOLO.name
-        val rejected=if (!solo) null else general ?: inputs ?: cue ?: when {
-            !soloClean || scratch!=false || out.optInt("actual_count")!=1 -> "SOLO_TABLE"
+        val endpointOnly=solo && cue=="GAP" && general==null && inputs==null && actual!=null &&
+            before.optString("partition")=="FIT" && before.has("solo_reference") &&
+            record.optString("stop_basis")=="LEFT_CONTROL" && pots?.length()==0 &&
+            endpoint?.confirmed(actual)==true && StudySignals.residual(out,before,requireNotNull(angle))!=null
+        val rejected=if (!solo) null else general ?: inputs ?: cue?.takeUnless { endpointOnly } ?: when {
+            !soloClean || scratch!=false && !endpointOnly || out.optInt("actual_count")!=1 -> "SOLO_TABLE"
             spin!=V.ZERO || setSpin!=V.ZERO -> "SPIN"
             measured==null || measured<SoloPractice.MIN_POWER || abs(measured-targetPct)>2.5 ||
                 measured>(before.optJSONObject("placement")?.optInt("cap",100) ?: 100) -> "SOLO_POWER"
@@ -240,7 +246,11 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
             else -> null
         }
         if (solo) {
-            out.put("solo_valid",rejected==null)
+            out.put("solo_valid",rejected==null && !endpointOnly)
+            if (endpointOnly && rejected==null) {
+                out.put("solo_endpoint",true)
+                out.put("signals",JSONObject().put("RESIDUAL",StudySignals.residual(out,before,requireNotNull(angle))))
+            }
             if (rejected!=null) for (topic in StudyTopic.entries) {
                 if (topics.optString(topic.key())=="OK") topics.put(topic.key(),rejected)
             }
@@ -257,7 +267,7 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
         }
         out.put("scratch",scratch ?: JSONObject.NULL).put("foul",foul ?: JSONObject.NULL)
             .put("success",success ?: JSONObject.NULL)
-        if (general==null && cue==null && actual!=null) {
+        if (general==null && (cue==null || out.optBoolean("solo_endpoint")) && actual!=null) {
             fun error(name:String,key:String) {
                 val end=before.optJSONArray(name) ?: return
                 val distance=(V(2*end.getDouble(0),end.getDouble(1))-actual).length()
@@ -278,8 +288,12 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
         // predicted frame or the fitted speed. Keep its score separate.
         if (general==null && cue==null && inputs==null && actual!=null && before.has("model") &&
             !origin.packed && measured!=null && angle!=null && spin!=null && spin.length()<=1) {
-            val replay=PoolForecast.lab(origin,origin.positionBodies(),before.optJSONObject("weights")?.let { PracticeVersion.read(it).model } ?: parseModel(before.getJSONObject("model")),
-                Shot(angle,measured*.01,spin),null,PoolExpertModel(),true)
+            val model=before.optJSONObject("weights")?.let { PracticeVersion.read(it).model } ?: parseModel(before.getJSONObject("model"))
+            val shot=Shot(angle,measured*.01,spin)
+            val replay=if (solo && before.has("solo_reference") && rejected==null)
+                SoloPractice.predict(origin.positionBodies().single(),origin.pockets,shot,model,
+                    before.getDouble("solo_reference"),PoolExpertModel())
+            else PoolForecast.lab(origin,origin.positionBodies(),model,shot,null,PoolExpertModel(),true)
             val end=replay.end.singleOrNull { it.id==0 && replay.stopped && 0 !in replay.potted }
             out.put("replay_measured",JSONObject().put("basis","POST_SHOT").put("cue_stop",end?.p?.xy())
                 .put("error_h",end?.let { (it.p-actual).length().rounded() }))

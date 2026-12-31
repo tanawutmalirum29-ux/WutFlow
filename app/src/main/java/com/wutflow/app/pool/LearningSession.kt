@@ -11,8 +11,14 @@ internal data class StudyRun(
     val candidate:StudyModel?, val duration:Long, val active:Long=0, val paused:Long=0,
     val trials:Int=0, val usable:Int=0, val board:String=studyId(), val quotaMb:Int=512,
     val controller:Model=original,val rackBlocked:Boolean=false,val drill:StudyDrill=StudyDrill.GAME,
-    val editor:Boolean=drill!=StudyDrill.GAME,val cap:Int=60
-)
+    val editor:Boolean=drill!=StudyDrill.GAME,val cap:Int=60,
+    val lockedPower:Int?=null,val manualSolo:Boolean=false
+) {
+    init {
+        require(lockedPower==null || role==StudyRole.TRAIN && lockedPower in SoloPractice.MIN_POWER..cap)
+        require(!manualSolo || drill==StudyDrill.SOLO && lockedPower!=null && editor)
+    }
+}
 internal interface StudyJournal {
     fun prepare(id:String,board:String,at:Long,hypothesis:JSONObject)
     fun event(id:String,at:Long,state:String)
@@ -26,18 +32,35 @@ internal interface StudyJournal {
  * track keys. No gesture or pre-pause coordinate is deserialised. */
 internal class LearningSession(val run:StudyRun,private val journal:StudyJournal,private val clock:()->Long) {
     val loop get()=journal.loop?.takeIf { run.role==StudyRole.TRAIN }
-    val controller get()=loop?.shooter(run.editor)?.model ?: run.controller
-    val opponent get()=loop?.opponent(run.editor)?.model ?: run.candidate?.model
+    private var matched=true
+    private val compare get()=run.editor && matched
+    val controller get()=loop?.shooter(compare)?.model ?: run.controller
+    val opponent get()=loop?.opponent(compare)?.model ?: run.candidate?.model
+
+    // Manual play never moves the cue for a comparison. Keep the original
+    // pair open and record other positions separately as winner-only FIT.
+    fun manualLayout(d:Detection,angle:Double):Boolean {
+        check(run.manualSolo && frozen==null)
+        val first=loop?.first
+        matched=first==null || comparable(d) && StudyLayout.read(first.getJSONObject("layout")).let {
+            it.matches(d) && it.soloPower==run.lockedPower &&
+                kotlin.math.abs(PoolAutoAim.error((it.target-it.cue).degrees(),angle))<=.30
+        }
+        return matched
+    }
     val arranging get()=run.role==StudyRole.TRAIN && run.editor &&
         (run.drill!=StudyDrill.GAME || loop?.paired==true)
+    private val reviews=SoloPractice.Reviews()
     fun nextLayout(spin:Boolean,skipped:Int):StudyLayout {
         check(arranging)
         val pending=loop?.first?.getJSONObject("layout")
         if (pending!=null) return StudyLayout.read(pending)
         val mode=if (run.drill==StudyDrill.GAME) StudyDrill.AUTO else run.drill
         val lesson=loop?.lessons ?: trials
-        val goal=if (mode==StudyDrill.SOLO) SoloPractice.choose(run.cap,trials==0,lesson,skipped,curriculum)
-            else StudyLayout.choose(mode,lesson+skipped,spin,curriculum)
+        val goal=if (mode==StudyDrill.SOLO) {
+            val level=SoloPractice.choose(run.cap,trials==0,lesson,skipped,curriculum,reviews)
+            run.lockedPower?.let { level.copy(level=it) } ?: level
+        } else StudyLayout.choose(mode,lesson+skipped,spin,curriculum)
         return if (loop?.paired==true) goal.copy(tolerance=StudyLayout.TOLERANCE/2) else goal
     }
     fun swipeProfile(screen:LabScreen,height:Int)=loop?.let {
@@ -144,6 +167,12 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
     fun prepare(action:LabAction,choice:LabChoice?,target:Int?,forecast:Trace?,shadow:Trace?,baseline:Trace?,unsafe:Boolean=false) {
         drain()
         check(frozen==null && stopped==null)
+        if (run.manualSolo) {
+            check(action is LabAction.Shoot)
+            if (compare && loop?.first!=null) check(comparable(action.plan.frame) &&
+                requireNotNull(layout).json().toString()==loop?.first?.getJSONObject("layout").toString())
+        }
+        if (action is LabAction.Shoot && run.lockedPower!=null) check(action.plan.target==run.lockedPower)
         val d=if (action is LabAction.Shoot) action.plan.frame else current
         val kind=when (action) {
             is LabAction.Shoot -> if (choice==null) "BREAK" else "SHOT"
@@ -177,7 +206,7 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
             is LabAction.Rack -> info.put("triangle",action.point.vector())
             is LabAction.Shoot -> {
                 val frame=action.plan.frame
-                check(forecast!=null && forecast.stopped && (run.drill==StudyDrill.SOLO || 0 !in forecast.potted))
+                check(forecast!=null && forecast.stopped && 0 !in forecast.potted)
                 check(frame.balls.none { it.remembered } && keys.size==frame.balls.size)
                 val cue=forecast.end.single { it.id==0 }.p
                 lesson=if (run.drill==StudyDrill.SOLO) "ชิ่ง" else choice?.let { studyLesson(it.route,it.spin) } ?: "เปิดโต๊ะ"
@@ -202,13 +231,19 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
                     .put("height_px",frame.table.h)
                 loop?.let { state ->
                     if (choice!=null) {
-                        val shooter=state.shooter(run.editor)
-                        info.put("partition",state.part(run.editor).name).put("shooter",shooter.id)
-                            .put("trial",state.candidate?.id).put("candidate_id",state.opponent(run.editor)?.id)
-                            .put("weights",shooter.json()).put("opponent",state.opponent(run.editor)?.json())
+                        val shooter=state.shooter(compare)
+                        info.put("partition",state.part(compare).name).put("shooter",shooter.id)
+                            .put("trial",state.candidate?.id).put("candidate_id",state.opponent(compare)?.id)
+                            .put("weights",shooter.json()).put("opponent",state.opponent(compare)?.json())
                             .put("placement",PracticeLoop.placement(frame,run.cap))
-                            .put("paired_with",state.first?.getString("shot_id"))
+                            .put("paired_with",state.first?.takeIf { compare }?.getString("shot_id"))
                     }
+                }
+                if (run.drill==StudyDrill.SOLO) {
+                    info.put("solo_reference",run.original.k.speed).put("manual_solo",run.manualSolo)
+                        .put("locked_pct",run.lockedPower)
+                    if (PoolMouths.read(frame.pockets)?.recessed==true)
+                        info.put("release_prior_h_s",SoloPractice.release(action.plan.target*.01,controller,run.original.k.speed))
                 }
                 track=StudyTrack(action.time,frame,keys,target)
             }
@@ -272,8 +307,22 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
         if (run.role==StudyRole.VALIDATION && run.candidate!=null && stopped==null && !expired())
             motion.curveReplay(pending,judged,run.candidate)
         val result=journal.finish(id,clock(),judged)
+        if (run.drill==StudyDrill.SOLO && pending.has("partition")) {
+            val data=result.data
+            val basis=when {
+                !result.usable -> "SKIP"
+                data.optBoolean("solo_endpoint") -> "STOP"
+                else -> "PATH"
+            }
+            record.put("solo_result",JSONObject().put("basis",basis).put("reason",data.getString("reason"))
+                .put("partition",pending.getString("partition")).put("target_pct",pending.getInt("target_pct"))
+                .put("measured_pct",data.opt("measured_pct")).put("cue_stop",pending.getJSONArray("cue_stop"))
+                .put("error_h",data.opt("error_h")).put("generation",loop?.generation ?: 0))
+        }
         recording?.shot(pending,result,requireNotNull(loop))
         if (sent) trials++
+        if (sent && run.drill==StudyDrill.SOLO && run.role==StudyRole.TRAIN && pending.optString("partition")=="FIT")
+            reviews.record(pending.getInt("target_pct"),result.data.optDouble("error_h").takeIf { result.usable })
         if (run.role==StudyRole.TRAIN && pending.optString("partition","FIT")=="FIT" && result.usable &&
             result.data.optJSONObject("topics")?.optString("cue_motion")=="OK" &&
             (run.drill!=StudyDrill.SOLO || result.data.optBoolean("solo_valid")) && result.data.has("error_h")) {
