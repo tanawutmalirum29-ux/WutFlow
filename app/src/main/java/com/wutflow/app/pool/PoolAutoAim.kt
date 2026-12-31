@@ -44,6 +44,15 @@ internal sealed interface AimStep {
 internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     companion object {
         const val TOLERANCE=.2
+        // The editor's finger pickup hit area is not the visible disk.
+        // Real practice clip: starts 3.2, 3.9 and 4.2 ball radii away
+        // still picked up the nearest blue, yellow and red balls.
+        // Reserve 5.5 radii plus capture-pixel uncertainty for every
+        // known/uncertain disk; scale with table height on any device.
+        private const val EDITOR_PICKUP_RADII=5.5
+        private fun pickupClearance(ball:Reading,table:Bounds)=
+            max(ball.radius,.0295)*EDITOR_PICKUP_RADII+3.0/table.h
+
         fun clearTurn(d:Detection,drag:LabDrag,patch:AimPatch?=null,practice:Boolean=d.positionsOnly):Boolean {
             val b=d.table
             if (b.h<=0 || b.w<=0 || d.ui.placing || d.balls.isEmpty()) return false
@@ -59,7 +68,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
                 if (practice) {
                     // The editor picks a ball only on pointer-down. Crossing
                     // one later, or lifting over it, does not change the drag.
-                    if (offset.length()<=ball.radius*1.35+2.0/b.h) return false
+                    if (offset.length()<=pickupClearance(ball,b)) return false
                     continue
                 }
                 val fraction=((offset dot chord)/square).coerceIn(.0,1.0)
