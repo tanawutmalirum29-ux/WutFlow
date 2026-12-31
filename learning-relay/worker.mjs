@@ -1,3 +1,4 @@
+import {wpAimReportRoute} from "./wp-aim-report.mjs";
 import {wpShotRoute} from "./wp-shot-stream.mjs";
 import {wpLabRoute} from "./wp-lab.mjs";
 import {largeVideoRoute,VIDEO_CHUNK as LARGE_CHUNK} from "./video-large.mjs";
@@ -39,6 +40,7 @@ export default {async fetch(req,env){
   if(path.startsWith('/v1/wp-lab/'))return wpLabRoute(req,env,{response,sha256});
   if(path==='/health' && req.method==='GET')return response(200,{service:'wutflow-learning',schema:1,mode:'private-inbox',ready:!!env.DB&&typeof env.ADMIN_TOKEN==='string'&&env.ADMIN_TOKEN.length>=32,max_bytes:MAX_PAYLOAD,video_max_bytes:VIDEO_MAX,video_chunk_bytes:VIDEO_CHUNK,large_video_ready:!!env.VIDEO_BUCKET,large_video_chunk_bytes:LARGE_CHUNK,submission_count_limited:false,large_video_app_size_limited:false});
   if(!env.DB || typeof env.ADMIN_TOKEN!=='string'||env.ADMIN_TOKEN.length<32)return response(503,{error:'not_ready'});
+  if(path.startsWith('/v1/wp-aim/')||path.startsWith('/review/v1/wp-aim/'))return wpAimReportRoute(req,env,{response,sha256,equal});
   if(path.startsWith('/v2/video/')||path.startsWith('/admin/v2/video/')||path.startsWith('/review/v2/video/'))return largeVideoRoute(req,env,{response,sha256,equal});
   if(path.startsWith('/v1/video/')||path.startsWith('/admin/v1/video/'))return videoRoute(req,env,{response,sha256,equal});
   if(path==='/v1/submit' && req.method==='POST'){

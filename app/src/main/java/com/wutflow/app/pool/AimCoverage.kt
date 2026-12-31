@@ -12,14 +12,17 @@ internal class AimCoverage(private val memory:JSONObject,private val lesson:AimL
     private val stats=source.optJSONObject(lesson.name) ?: JSONObject()
     private var next=0
     private var block=0
+    var lastExtra=false
+        private set
 
-    fun restart() { next=0;block=0 }
+    fun restart() { next=0;block=0;lastExtra=false }
 
     fun offset():Double {
+        lastExtra=false
         if(next==OFFSETS.size) {
             next=0
             block++
-            weakOffset()?.let { return it }
+            weakOffset()?.let { lastExtra=true;return it }
         }
         // Each full block has all 36 offsets; rotate its starting point so
         // early sessions don't always favour the same side of the table.
