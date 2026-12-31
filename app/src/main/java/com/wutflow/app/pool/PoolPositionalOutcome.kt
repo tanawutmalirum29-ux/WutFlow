@@ -13,7 +13,8 @@ internal object PoolPositionalOutcome {
         val trayAfter=after.optInt("tray",-1).takeIf { it in 0..15 }
         val rightAfter=after.optInt("group_right",-1).takeIf { it in 0..7 }
         val leftAfter=after.optInt("group_left",-1).takeIf { it in 0..7 }
-        val missing=end?.let { before.balls.size-it }
+        val visible=before.balls.count { !it.remembered }
+        val missing=end?.let { visible-it }
         val cueVisible=balls!=null && (0 until balls.length()).count {
             balls.getJSONArray(it).optInt(0,-1)==0 &&
                 balls.getJSONArray(it).optDouble(4,0.0)>=.74
@@ -21,9 +22,9 @@ internal object PoolPositionalOutcome {
         val consistent=missing!=null && missing>0 && cueVisible &&
             after.optJSONArray("holes")?.length()==6 && before.pockets.size==6 &&
             trayBefore!=null && trayAfter!=null &&
-            before.balls.size+trayBefore==16 && requireNotNull(end)+trayAfter==16 &&
+            visible+trayBefore==16 && requireNotNull(end)+trayAfter==16 &&
             trayAfter-trayBefore==missing
-        return JSONObject().put("before_count",before.balls.size).put("after_count",end)
+        return JSONObject().put("before_count",visible).put("after_count",end)
             .put("count_decrease",missing).put("cue_visible",cueVisible)
             .put("tray_before",trayBefore).put("tray_after",trayAfter)
             .put("group_left_before",before.surround.leftGroup).put("group_left_after",leftAfter)

@@ -247,7 +247,10 @@ internal class PoolObserver(
     private var traceReady=false
     private val traceCallbacks=mutableListOf<(String?)->Unit>()
     fun recordingStarted(tick:Long,wall:Long,w:Int,h:Int) {
-        if(!closed)GameSession.poolWorker.execute { clips?.started(tick,wall,w,h) }
+        if(!closed)GameSession.poolWorker.execute {
+            clips?.started(tick,wall,w,h)
+            if (clips!=null && lab!=null && lab.trace==null) lab.trace=PoolPlayTrace(tick)
+        }
     }
     fun close(done:(String?)->Unit={}) {
         if(traceReady) { done(finishedTrace);return }
@@ -262,7 +265,7 @@ internal class PoolObserver(
         GameSession.poolWorker.execute {
             routes.reset()
             runCatching { interrupt() }
-            val finished=runCatching { clips?.finish(lab?.stopCode) }.getOrNull()
+            val finished=runCatching { clips?.finish(lab?.stopCode,lab?.trace) }.getOrNull()
             clips=null
             tracker=null
             main.post {

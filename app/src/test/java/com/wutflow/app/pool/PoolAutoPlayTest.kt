@@ -20,15 +20,19 @@ class PoolAutoPlayTest {
     private val memory=PoolExperiment()
     private val saved=mutableListOf<LabTrial>()
     private val results=mutableListOf<LabResult>()
+    private var persisted:JSONObject?=null
     private val lab=PoolAutoPlay(settings,object:PoolAutoDataset {
+        override fun saveCueMemory(memory:PoolExperiment) { persisted=JSONObject(memory.state.toString()) }
         override fun memory()=this@PoolAutoPlayTest.memory
         override fun begin(trial:LabTrial,pixels:Pixels) { saved+=trial }
         override fun finish(trial:LabTrial,actual:JSONObject?,result:LabResult,memory:PoolExperiment) { results+=result }
     },practice)
+    private val clock=PoolTestClock()
     private var time=1000L
     private fun step(d:Detection?=frame,delay:Long=80,stable:Boolean=true,moving:Boolean=false,
                      idle:Boolean=true):LabAction? {
         time+=delay
+        clock.draw(pixels)
         practice.frame(d,gauge.takeIf { idle },stable,moving,time,time,1024,576,1024,576,PowerHistory(),null,null) { error("stale") }
         return lab.frame(pixels,screen,time,d,idle,stable,moving,PoolCourse.baseline,PullHistory(),PoolExpertModel())
     }
@@ -46,6 +50,117 @@ class PoolAutoPlayTest {
             .put("power_action",JSONObject().put("target_pct",t.choice.percent)
                 .put("status","MEASURED").put("measured_pct",t.choice.percent))
             .put("potted",JSONArray().put(1)).put("actual_results",PoolData.detection(after,1024,576))
+    }
+
+    @Test fun waitForMovingLeftClockEvenIfTheFirstTurnBelongsToTheOpponent() {
+        clock.left=false
+        val d=frame.copy(positionsOnly=true)
+        repeat(95) { assertNull(step(d,delay=145)) }
+        assertTrue(lab.running)
+        assertEquals("WAIT_TURN",lab.stageName)
+        clock.visible=false
+        repeat(8) { assertNull(step(d)) }
+        clock.left=true
+        clock.visible=true
+        clock.moving=false
+        repeat(14) { assertNull(step(d)) }
+        assertEquals("WAIT_TURN",lab.stageName)
+        clock.moving=true
+        repeat(4) { assertNull(step(d)) }
+        assertTrue((1..45).firstNotNullOfOrNull { step(d) } is LabAction.Shoot)
+    }
+
+    @Test fun unclaimedPowerIsCancelledOnTheFirstFrameOfAnotherTurn() {
+        val shot=shoot()
+        clock.left=false
+        assertNull(step())
+        assertFalse(lab.claim(shot,time))
+        assertFalse(lab.running)
+    }
+
+    @Test fun losingTheTimerRevokesEvenAnUnclaimedRotationAndClearsTheLock() {
+        val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=254.57,cueAngle=254.57))
+        val a=(1..30).firstNotNullOfOrNull { step(d) } as LabAction.Rotate
+        clock.visible=false
+        assertNull(step(d))
+        assertFalse(lab.claim(a,time))
+        assertEquals("WAIT_TURN",lab.stageName)
+        clock.visible=true
+        clock.left=false
+        repeat(20) { assertNull(step(d)) }
+        assertNull(persisted)
+        clock.left=true
+        repeat(4) { assertNull(step(d)) }
+        assertTrue((1..40).firstNotNullOfOrNull { step(d) } is LabAction.Rotate)
+    }
+
+    @Test fun replanningNeverResetsTheTurnBudgetOrReleasesAStaleShot() {
+        val base=frame.copy(positionsOnly=true)
+        val shifted=base.copy(balls=base.balls+Reading(null,V(.4,.4),.03,.35))
+        val trace=PoolPlayTrace(time)
+        lab.trace=trace
+        var changes=0
+        repeat(180) {
+            val change=lab.stageName=="AIM"
+            if (change) changes++
+            assertNull(step(if (change) shifted else base,delay=150))
+        }
+        assertTrue(changes>2)
+        assertEquals(LabStop.TIMEOUT,lab.stopCode)
+        assertTrue(trace.finish().getInt("count")>changes)
+        assertNull(persisted)
+    }
+
+    @Test fun positionalPlayPersistsFeedbackAndLogsEveryRotationIncludingTheLast() {
+        lab.trace=PoolPlayTrace(time)
+        var angle=253.38
+        var turns=0
+        repeat(50) {
+            val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=angle,cueAngle=angle))
+            when (val action=step(d,145)) {
+                is LabAction.Rotate -> {
+                    assertTrue(lab.claim(action,time))
+                    turns++
+                    angle+=JSONObject().also(lab::report).getDouble("lab_turn_deg")*.2
+                    lab.delivered(true,time+action.path.duration(screen))
+                }
+                is LabAction.Shoot -> {
+                    val events=requireNotNull(lab.trace).finish().getJSONArray("events")
+                    val actions=(0 until events.length()).map { events.getJSONObject(it) }
+                        .filter { it.getString("kind")!="TURN" }
+                    assertEquals("PLAN",actions.first().getString("kind"))
+                    assertEquals("SHOOT",actions.last().getString("kind"))
+                    assertFalse(actions.last().has("delivered"))
+                    assertEquals(turns+2,actions.size)
+                    for (i in 1..turns) {
+                        val row=actions[i]
+                        assertEquals("ROTATE",row.getString("kind"))
+                        assertTrue(row.getBoolean("delivered"))
+                        assertTrue(row.getBoolean("learned"))
+                        assertTrue(row.getLong("read_ms")-row.getLong("end_ms") in 80..1200)
+                    }
+                    assertEquals(.20,requireNotNull(PoolSwipeMemory(requireNotNull(persisted),screen,390).gain()),.0001)
+                    assertEquals(270.0,angle,PoolAutoAim.TOLERANCE)
+                    return
+                }
+                is LabAction.Spin -> fail("unexpected spin")
+                null -> Unit
+            }
+        }
+        fail(lab.label)
+    }
+
+    @Test fun timePressureNeverSkipsEitherPerturbationOrChangesThePowerCap() {
+        val solver=PoolShotOptimizer(frame.copy(positionsOnly=true),settings,PoolCourse.baseline,PullHistory(),
+            PoolExpertModel(),memory)
+        repeat(20) { if (!solver.done) solver.step(1200) }
+        assertTrue(solver.done)
+        assertTrue(solver.expedited)
+        val c=requireNotNull(solver.winner)
+        assertTrue(solver.simulations>=3)
+        assertTrue(c.stablePots>=2)
+        assertTrue(settings.allowsPower(c.percent))
+        assertNull(solver.freeze(frame.copy(ui=frame.ui.copy(prohibited=V(1.0,.31))),c))
     }
 
     @Test fun launchOnlyNeedsWpAccessAndLandscapeBeforeProjection() {
@@ -303,6 +418,10 @@ class PoolAutoPlayTest {
         assertEquals(6,inferred.getInt("group_right_after"))
         assertEquals("COUNT_DECREASE_UNCONFIRMED",inferred.getString("evidence"))
         assertTrue(inferred.isNull("corroborated_count"))
+        val hidden=start.copy(balls=end.balls+start.balls.last().copy(remembered=true))
+        val same=PoolPositionalOutcome.read(hidden,PoolData.detection(end,1024,576))
+        assertEquals(0,same.getInt("count_decrease"))
+        assertEquals("NO_CONFIRMED_POT",same.getString("evidence"))
         val confirmed=PoolPositionalOutcome.read(start,PoolData.detection(
             end.copy(surround=PoolSurround(tray=1,rightGroup=6)),1024,576))
         assertEquals("TRAY_CORROBORATED",confirmed.getString("evidence"))

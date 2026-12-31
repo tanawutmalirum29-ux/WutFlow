@@ -90,8 +90,7 @@ class PoolPowerAccess : AccessibilityService() {
         val duration=when {
             a==b -> 65L
             action is LabAction.Spin -> 180L
-            drag.retry>0 -> 160L+40L*drag.retry
-            else -> (90+190*(a-b).length()/s.sh).toLong().coerceAtMost(160L)
+            else -> drag.duration(s)
         }
         val stroke=GestureDescription.StrokeDescription(path,0,duration)
         val gesture=GestureDescription.Builder().addStroke(stroke).build()
