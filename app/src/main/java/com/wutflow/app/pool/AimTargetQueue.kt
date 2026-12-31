@@ -34,7 +34,7 @@ internal class AimTargetQueue {
     fun toggle(reading:Reading) {
         if(reading.number==0 || reading.remembered)return
         val existing=entries.indexOfFirst{(it.reading.center-reading.center).length()<reading.radius*.6}
-        if(existing>=0)entries.removeAt(existing) else if(entries.size<15)entries.add(Target(reading))
+        if(existing>=0)entries.removeAt(existing) else entries.add(Target(reading))
     }
     fun clearSelection() { entries.clear();active=null;cursor=0 }
     fun match(d:Detection,target:Target):Int? {

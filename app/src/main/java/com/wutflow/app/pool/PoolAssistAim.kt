@@ -12,7 +12,7 @@ internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection
             !screen.valid || d.table.h<260 -> "รอขนาดโต๊ะ"
             d.packed || d.missingBlockers -> "รอเห็นตำแหน่งลูก"
             PoolMouths.read(d.pockets)==null && !(ballDrill && editor && d.positionsOnly && (pocketSlots(d.pockets)?.size ?: 0)>=4) -> "รอขอบหลุมชัด"
-            d.balls.size !in 2..16 -> "รอเห็นลูกครบ"
+            (d.balls.size<2 || !ballDrill && d.balls.size>16) -> "รอเห็นลูกครบ"
             d.balls.singleOrNull{it.number==0}?.confidence?.let{it>=.74}!=true -> "รอเห็นลูกขาว"
             d.balls.any{it.remembered} -> "รอตำแหน่งลูกจากภาพใหม่"
             d.balls.any{it.radius !in .014.. .04 || it.center.x !in 0.0..2.0 || it.center.y !in 0.0..1.0} -> "รออ่านขอบลูก"

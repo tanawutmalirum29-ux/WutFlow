@@ -35,6 +35,30 @@ class AimTargetQueueTest {
         q.toggle(all[2])
         assertEquals(all.filterIndexed{i,_->i!=2}+all[2],q.targets.map{it.reading})
     }
+    @Test fun expandedRealPracticeLayoutSelectsBothSameColourDisksWithoutCountCap() {
+        // Actual 39.9-second 1.2.3 clip: 16 object outlines plus cue,
+        // including the editor's two green striped balls at right cushion.
+        val table=Bounds(122,136,901,525)
+        val points=listOf(781 to 163,218 to 186,251 to 431,711 to 468,841 to 474,
+            479 to 483,307 to 492,635 to 308,252 to 314,862 to 389,603 to 445,
+            467 to 284,889 to 333,167 to 398,889 to 438,549 to 270)
+        val objects=points.mapIndexed{i,p->Reading(null,table.point(p.first.toDouble(),p.second.toDouble()),
+            .0295,.35,tint=if(i in listOf(12,14))6 else null)}
+        val white=cue.copy(center=table.point(495.0,333.0))
+        val observed=d.copy(table=table,balls=listOf(white)+objects)
+        val f=frame(observed)
+        assertTrue(f.usable(true))
+        assertFalse(f.usable(false))
+        val drill=AimDrill(AimLesson.BALL,10,now,continuous=true,queued=true)
+        val controller=PoolAssistAim(drill)
+        controller.start(f,75,now)
+        objects.forEach{controller.tap(screen.project(GuideInk.pixel(table,it.center)),now)}
+        assertEquals(16,drill.queue!!.targets.size)
+        assertEquals(objects,drill.queue.targets.map{it.reading})
+        assertTrue(controller.confirmQueue(now))
+        assertEquals(objects.first(),controller.ball)
+        assertNotEquals(drill.queue.targets[12].reading.center,drill.queue.targets[14].reading.center)
+    }
     @Test fun onlyFreshTargetMatchesAndDeferredTargetReturnsAfterOthers() {
         val q=AimTargetQueue()
         listOf(a,b,c).forEach(q::toggle)
