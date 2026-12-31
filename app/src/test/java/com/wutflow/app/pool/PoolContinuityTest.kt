@@ -96,7 +96,7 @@ class PoolContinuityTest {
             return result
         }
         assertEquals(setOf(GuideInk.colour(3,0)),colors(roll).toSet())
-        assertEquals(colors(roll.copy(tint=3)),colors(roll))
+        assertTrue(colors(roll).size>colors(roll.copy(tint=3)).size)
         assertEquals(setOf(GuideInk.CUE),colors(roll.copy(ball=0)).toSet())
         assertEquals(setOf(GuideInk.PREDICTED),colors(roll.copy(tint=null)).toSet())
     }
