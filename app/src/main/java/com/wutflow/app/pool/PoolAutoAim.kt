@@ -12,6 +12,25 @@ internal data class LabDrag(val from:V,val to:V,val retry:Int=0,val hold:Int=ret
         }
     }
 }
+/** A touch-down in the practice editor can pick up a disk. A clear
+ * geometric path is insufficient if a disk was missed by vision. */
+internal class AimPatch(private val pixels:Pixels,private val felt:(Int)->Boolean) {
+    fun clear(from:V,table:Bounds):Boolean {
+        val x=from.x.roundToInt()
+        val y=from.y.roundToInt()
+        val r=max(4,(table.h*.032).roundToInt())
+        if (x-r<0 || y-r<0 || x+r>=pixels.w || y+r>=pixels.h || !felt(pixels[x,y])) return false
+        val step=max(1,r/6)
+        var count=0
+        var other=0
+        for (dy in -r..r step step) for (dx in -r..r step step) {
+            if (dx*dx+dy*dy>r*r) continue
+            count++
+            if (!felt(pixels[x+dx,y+dy])) other++
+        }
+        return other*20<=count
+    }
+}
 internal sealed interface AimStep {
     data object Wait:AimStep
     data object Locked:AimStep
@@ -24,6 +43,24 @@ internal sealed interface AimStep {
 internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     companion object {
         const val TOLERANCE=.2
+        fun clearTurn(d:Detection,drag:LabDrag,patch:AimPatch?=null):Boolean {
+            val b=d.table
+            if (b.h<=0 || b.w<=0 || d.ui.placing || d.balls.isEmpty()) return false
+            val from=b.point(drag.from.x,drag.from.y)
+            val to=b.point(drag.to.x,drag.to.y)
+            val chord=to-from
+            val square=chord dot chord
+            if (square<=0) return false
+            // Reserve an extra pickup margin at pointer-down, including
+            // unnumbered, uncertain and briefly occluded balls.
+            for (ball in d.balls) {
+                val offset=ball.center-from
+                if (d.positionsOnly && offset.length()<=max(.085,3*ball.radius)+2.0/b.h) return false
+                val fraction=((offset dot chord)/square).coerceIn(.0,1.0)
+                if ((offset-chord*fraction).length()<=2*ball.radius) return false
+            }
+            return patch?.clear(drag.from,b)!=false
+        }
         fun error(target:Double,actual:Double)=Math.IEEEremainder(target-actual,360.0)
         fun resolved(range:Double,height:Int)=height>=260 && range*height*tan(Math.toRadians(TOLERANCE))>=.5
         // A half-pixel error is larger on short cuts. Require an
@@ -60,7 +97,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     fun read(d:Detection,route:LabRoute)=read(d,route.angle,d.balls.indexOfFirst { it.number==route.ball },route.kick)
 
     fun read(d:Detection,angle:Double,target:Int,kick:Int?=null,shortCut:Boolean=false,
-             delivered:Boolean=false,onResponse:((Double,Boolean)->Unit)?=null):AimStep {
+             delivered:Boolean=false,patch:AimPatch?=null,onResponse:((Double,Boolean)->Unit)?=null):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
         val change=prior?.let { abs(error(actual,it)) }
@@ -184,13 +221,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             val hold=if (retry==0) profile?.hold(id) ?: 0 else retry
             val drag=LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry,hold)
             if ((drag.to-drag.from).length() !in .5..b.b*.38) continue
-            // Check the entire chord, including the space between samples.
-            val chord=to-from
-            if (d.balls.any {
-                val offset=it.center-from
-                val fraction=((offset dot chord)/(chord dot chord)).coerceIn(0.0,1.0)
-                (offset-chord*fraction).length()<it.radius*2
-            }) continue
+            if (!clearTurn(d,drag,patch)) continue
             attempted+=from
             moves++
             pending=Swipe(actual,turn,id,hold,supported && !d.ui.aimOnly)

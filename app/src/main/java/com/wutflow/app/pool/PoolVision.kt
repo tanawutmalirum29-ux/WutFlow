@@ -346,11 +346,10 @@ internal object PoolVision {
         val pale=neutral>f.w*f.h/34
         val surface=if (pale || blueCloth(cloth) && most>=f.w*f.h/1400) Cloth()
             else Cloth(clothTone(f) ?: return audit.reject(FrameIssue.CLOTH))
-        fun felt(x: Int, y: Int): Boolean {
-            val c=f[x,y]
-            return if (pale) low(c)>128 && high(c)-low(c)<42 && blue(c)>=red(c)
-                else surface.matches(c)
-        }
+        fun isFelt(c:Int)=if (pale) low(c)>128 && high(c)-low(c)<42 && blue(c)>=red(c)
+            else surface.matches(c)
+        audit.felt=::isFelt
+        fun felt(x:Int,y:Int)=isFelt(f[x,y])
         val rows = IntArray(f.h)
         val cols = IntArray(f.w)
         for (y in 0 until f.h step 2) for (x in 0 until f.w step 2) {

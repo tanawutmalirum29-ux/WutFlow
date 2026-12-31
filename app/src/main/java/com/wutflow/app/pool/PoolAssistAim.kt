@@ -163,7 +163,7 @@ internal class PoolAssistAim {
         state=State.VERIFYING
     }
 
-    fun observe(frame:AssistFrame?,signal:PoolTurnGuard.Signal,now:Long):AssistTurn? {
+    fun observe(frame:AssistFrame?,signal:PoolTurnGuard.Signal,now:Long,patch:AimPatch?=null):AssistTurn? {
         val ref=base ?: return null
         val last=live ?: return null
         if (frame==null || !frame.usable() || !ref.sameBoard(frame) ||
@@ -217,7 +217,7 @@ internal class PoolAssistAim {
             fail()
             return null
         }
-        when (val step=aim.read(d,goal,target,shortCut=true)) {
+        when (val step=aim.read(d,goal,target,shortCut=true,patch=patch.takeIf { frame.editor })) {
             AimStep.Abort -> fail()
             AimStep.Wait -> if (aligned) state=State.VERIFYING
             AimStep.Locked -> work=DirectShot(d,target,pocket,power,verify=true)

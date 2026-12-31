@@ -57,6 +57,33 @@ class PoolSwipeMemoryTest {
         assertTrue((start(blocked).from-drag.from).length()>20)
     }
 
+    @Test fun practiceRotationsRequireEmptyClothEvenWhenADiskWasMissed() {
+        val d=at(264.0)
+        val framePixels=Pixels(screen.w,screen.h,IntArray(screen.w*screen.h) { 0x137f8a })
+        val patch=AimPatch(framePixels,PoolVision.Cloth()::matches)
+        fun plan(board:Detection):AimStep {
+            val aim=PoolAutoAim()
+            assertEquals(AimStep.Wait,aim.read(board,270.0,1,patch=patch))
+            return aim.read(board,270.0,1,patch=patch)
+        }
+        val first=(plan(d) as AimStep.Turn).path
+        val point=d.table.point(first.from.x,first.from.y)
+        // Even a small, uncertain outline next to the proposed start is reserved.
+        val near=d.copy(balls=d.balls+Reading(null,point+V(.07,.0),.02,.35,remembered=true))
+        assertFalse(PoolAutoAim.clearTurn(near,first,patch))
+        assertNotEquals(first.from,(plan(near) as AimStep.Turn).path.from)
+        // A bright disk on the cloth, absent from the tracked balls.
+        val x=first.from.x.toInt()
+        val y=first.from.y.toInt()
+        for (row in y-9..y+9) framePixels.rgb.fill(0xffffff,row*screen.w+x-9,row*screen.w+x+10)
+        assertFalse(PoolAutoAim.clearTurn(d,first,patch))
+        val second=(plan(d) as AimStep.Turn).path
+        assertTrue(PoolAutoAim.clearTurn(d,second,patch))
+        assertNotEquals(first.from,second.from)
+        framePixels.rgb.fill(0xffffff)
+        assertEquals(AimStep.Abort,plan(d))
+    }
+
     @Test fun measuredSwipesReduceTurnsAndKeepTheSameOpticalLock() {
         fun align(p:PoolSwipeMemory):Int {
             var angle=253.38

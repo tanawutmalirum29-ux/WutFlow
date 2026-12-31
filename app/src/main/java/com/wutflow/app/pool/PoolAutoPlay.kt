@@ -463,14 +463,14 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         return matched.all { it }
     }
 
-    private fun steer(d:Detection,s:LabScreen,at:Long,goal:Double,target:Int,kick:Int?=null,
+    private fun steer(d:Detection,s:LabScreen,at:Long,patch:AimPatch?,goal:Double,target:Int,kick:Int?=null,
                       shortCut:Boolean=false):AimStep {
         val angle=requireNotNull(d.ui.aimAngle)
         // A stream may repeat a pre-swipe frame well after Android's
         // callback. React promptly to a change but never queue blind drags.
         if (d.positionsOnly && at-after<500 && aim.unchanged(angle)) return AimStep.Wait
         val verified=rotationEnd?.let { at-it in 80..1_200 }==true
-        val step=aim.read(d,goal,target,kick,shortCut,verified) { delta,learned ->
+        val step=aim.read(d,goal,target,kick,shortCut,verified,patch) { delta,learned ->
             trace?.response(at,delta,learned)
             rotationEnd=null
         }
@@ -482,7 +482,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     }
 
     fun frame(image:Pixels,s:LabScreen,at:Long,d:Detection?,idle:Boolean,stableFrame:Boolean,
-              moving:Boolean,model:Model,history:PullHistory,expert:PoolExpertModel):LabAction? {
+              moving:Boolean,model:Model,history:PullHistory,expert:PoolExpertModel,patch:AimPatch?=null):LabAction? {
         if (!running) return null
         val active=learning?.controller ?: model
         if (learning!=null) {
@@ -510,6 +510,15 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         }
         last=at
         if (first==0L) first=at
+        val felt=patch.takeIf { settings.untimed }
+        val queuedTurn=pending.get() as? LabAction.Rotate
+        if (settings.untimed && queuedTurn!=null && d!=null && reference?.let { !sameTable(it,d) }==true)
+            return abort("โต๊ะเปลี่ยนก่อนหมุนคิว",LabStop.MOVED)
+        if (settings.untimed && queuedTurn!=null && (moving || d==null ||
+            !PoolAutoAim.clearTurn(d,queuedTurn.path,felt)) && pending.compareAndSet(queuedTurn,null)) {
+            learning?.dispatched(false,at)
+            return recheck(reason="PLACEMENT")
+        }
         if (setupPending) return arrange(image,s,at,d,idle && stableFrame && !moving)
         if (stage==Stage.RACK) {
             // While the UI has not consumed this exact proposal, loss of
@@ -798,7 +807,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         }
         if (opening!=null) {
             status="เล็งเปิดโต๊ะ • ${settings.cap}%"
-            when (val next=steer(d,s,at,opening.angle,opening.target)) {
+            when (val next=steer(d,s,at,felt,opening.angle,opening.target)) {
                 AimStep.Abort -> return aimFailed(d,opening=true)
                 AimStep.Wait -> return null
                 is AimStep.Turn -> return offer(LabAction.Rotate(s,at,next.path))
@@ -871,7 +880,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             else "ปรับมุมครั้งที่ ${aim.moves} • ${c.percent}%"
         val target=optimizer.target(d,c) ?: return if (positional) recheck()
             else abort("ตำแหน่งลูกเป้าเปลี่ยน",LabStop.MOVED)
-        when (val next=steer(d,s,at,c.route.angle,target,c.route.kick,optimizer.shortCut(c.route))) {
+        when (val next=steer(d,s,at,felt,c.route.angle,target,c.route.kick,optimizer.shortCut(c.route))) {
             AimStep.Abort -> return if (optimizer.shortCut(c.route) && !aim.unresponsive) waitForRoute(d)
                 else aimFailed(d)
             AimStep.Wait -> return null

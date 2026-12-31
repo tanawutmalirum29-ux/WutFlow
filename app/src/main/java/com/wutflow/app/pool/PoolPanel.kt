@@ -203,11 +203,11 @@ internal class PoolObserver(
         return ok
     }
 
-    private fun assistFrame(f:AssistFrame?,signal:PoolTurnGuard.Signal,sample:FocusFrame?):Boolean {
+    private fun assistFrame(f:AssistFrame?,signal:PoolTurnGuard.Signal,sample:FocusFrame?,patch:AimPatch):Boolean {
         latest=f
         val a=assist
         if (a==null || !a.active) return drawGuide(sample)
-        val turn=a.observe(f,signal,SystemClock.elapsedRealtime())
+        val turn=a.observe(f,signal,SystemClock.elapsedRealtime(),patch)
         if (turn!=null) {
             val boxes=controls?.invoke()
             if (boxes==null || !PoolPowerAccess.rotate(this,turn,boxes.first,boxes.second)) a.fail()
@@ -259,7 +259,7 @@ internal class PoolObserver(
     }
     @Volatile private var closed=false
     private data class ObservedFrame(val sample:FocusFrame?,val status:String,val moving:Boolean,val issue:FrameIssue,val action:LabAction?,
-        val live:AssistFrame?,val signal:PoolTurnGuard.Signal)
+        val live:AssistFrame?,val signal:PoolTurnGuard.Signal,val patch:AimPatch)
     var frameIssue=FrameIssue.OK
         private set
     // Expose the same observed status already shown in the panel for the
@@ -353,9 +353,10 @@ internal class PoolObserver(
                 if (evidence.issue==FrameIssue.OVERLAY) overlayFrames++
                 else if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
                 item?.let(::save)
+                val patch=AimPatch(image,evidence.felt)
                 val action=lab?.frame(image,LabScreen(w,h,screenW,screenH),capturedTick,d,
                     d!=null && t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,t.moving,study?.controller ?: labModel ?: store.model().also { labModel=it },
-                    history ?: stats,expert ?: store.physicsExpert().also { expert=it })
+                    history ?: stats,expert ?: store.physicsExpert().also { expert=it },patch)
                 if (lab?.running==false) lab.interrupt()
                 val estimate=d?.ui?.pull?.let { stats.estimate(it) }
                 val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable • หน้าผลเกม $overlayFrames" else null
@@ -365,12 +366,12 @@ internal class PoolObserver(
                     t.moving,evidence.issue,action,
                     if (lab!=null || d==null || t.moving || item!=null || evidence.issue==FrameIssue.OVERLAY) null
                     else AssistFrame(LabScreen(w,h,screenW,screenH),capturedTick,d,
-                        t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,editor),signal)
+                        t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,editor),signal,patch)
             }
             frame.recycle()
             main.post {
                 if (closed) return@post
-                result.fold({ (sample,status,moving,issue,action,live,signal) ->
+                result.fold({ (sample,status,moving,issue,action,live,signal,patch) ->
                     if (epoch!=generation || com.wutflow.app.FloatingOverlayService.poolPaused()) {
                         if (epoch==generation && !com.wutflow.app.FloatingOverlayService.poolStripBusy())
                             lab?.stop("พักการอ่านภาพ")
@@ -385,7 +386,7 @@ internal class PoolObserver(
                         moving || sample?.focus!=null || sample?.detection?.ui?.meter!=null)
                     images.update(sample,moving)
                     val show=preferences.getBoolean("live-route",true)
-                    val drawn=assistFrame(live,signal,sample)
+                    val drawn=assistFrame(live,signal,sample,patch)
                     val d=sample?.detection
                     observationStatus=if (drawn) status else "แสดงวิถีบนจอไม่ได้ • ตรวจขนาดภาพและสิทธิ์หน้าต่างลอย"
                     update(d,observationStatus)
