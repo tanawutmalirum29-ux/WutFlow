@@ -29,6 +29,9 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private val worker=Executors.newSingleThreadExecutor()
     private val stability=WbStability()
     private var stabilityToken=Long.MIN_VALUE
+    private var wasStable=false
+    private var lastProposalAttempt=0L
+    private var proposalGeometry:WbGeometry?=null
     private var epoch=0L
     private var closed=false
     private var processing=false
@@ -97,7 +100,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         worker.execute {
             var owned:Bitmap?=null
             val result=runCatching {
-                if(stabilityToken!=token){stability.reset();stabilityToken=token}
+                if(stabilityToken!=token){stability.reset();stabilityToken=token;wasStable=false;lastProposalAttempt=0L;proposalGeometry=null}
                 val v=captured.geometry.viewport
                 // Crop inward: never retain pixels outside the confirmed game's window.
                 val x0=ceil(v.left*bitmap.width).toInt().coerceIn(0,bitmap.width)
@@ -110,22 +113,20 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 val viewport=WbRect(x0.toDouble()/bitmap.width,y0.toDouble()/bitmap.height,x1.toDouble()/bitmap.width,y1.toDouble()/bitmap.height)
                 val geometry=captured.geometry.copy(viewport=viewport)
                 val record=WbFrameCapture(geometry,bitmap.width,bitmap.height,stamp,captured.generation)
-                val factor=minOf(1.0,128.0/max(crop.width,crop.height))
-                val small=Bitmap.createScaledBitmap(crop,(crop.width*factor).roundToInt().coerceAtLeast(2),
-                    (crop.height*factor).roundToInt().coerceAtLeast(2),true)
-                val gray=try{
-                    val data=IntArray(small.width*small.height)
-                    small.getPixels(data,0,small.width,0,0,small.width,small.height)
-                    for(i in data.indices){
-                        val p=data[i]
-                        data[i]=((p shr 16 and 255)*77+(p shr 8 and 255)*150+(p and 255)*29) shr 8
-                    }
-                    WbGray(small.width,small.height,data)
-                }finally{if(small!==crop)small.recycle()}
-                val assessment=stability.assess(record,gray,age(stamp))
-                val proposal=if(assessment.state==WbFrameState.STABLE)
-                    WbBoardProposal.find(gray)?.relative?.let(viewport::within)?.takeUnless{it.overlaps(bubble)}
-                    else null
+                val (gw,gh,gdata)=grayscale(crop,128)
+                val assessment=stability.assess(record,WbGray(gw,gh,gdata),age(stamp))
+                val stable=assessment.state==WbFrameState.STABLE
+                if(!stable || proposalGeometry!=geometry){wasStable=false;lastProposalAttempt=0L}
+                // The 128px stability buffer cannot preserve faint real grid seams.
+                // Run a high-resolution geometry probe only on transitions to stable
+                // or at most every 5 seconds; never on every capture frame.
+                val attempt=stable && (!wasStable || stamp-lastProposalAttempt>=5000L)
+                val proposal=if(attempt){
+                    lastProposalAttempt=stamp
+                    val (pw,ph,pdata)=grayscale(crop,720)
+                    WbGridProposal.find(pw,ph,pdata)?.relative?.let(viewport::within)?.takeUnless{it.overlaps(bubble)}
+                }else null
+                wasStable=stable;proposalGeometry=geometry
                 Triple(record,assessment,proposal)
             }
             if(owned!==bitmap)bitmap.recycle()
@@ -153,8 +154,13 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     .put("viewport",metadata.geometry.viewport.toJson()).put("proposal",proposal?.toJson()?:JSONObject.NULL),sample=true)
                 if(assessment.state==WbFrameState.STABLE){
                     accepted++
-                    clearPreview();preview=WbPreview(metadata,frame,proposal,bubble)
-                    report(if(proposal!=null)"ภาพคงที่ • พบกรอบกระดานเสนอแนะ (ยังไม่ยืนยัน)"
+                    // Keep a proposed rectangle paired with the exact frame it
+                    // came from, rather than repainting it over a later frame.
+                    if(proposal!=null || preview?.proposal==null || preview?.capture?.geometry!=metadata.geometry ||
+                        preview?.bubble!=bubble){
+                        clearPreview();preview=WbPreview(metadata,frame,proposal,bubble)
+                    }else frame.recycle()
+                    report(if(preview?.proposal!=null)"ภาพคงที่ • พบกรอบกระดานเสนอแนะ (ยังไม่ยืนยัน)"
                         else "ภาพคงที่ • เปิด WB เพื่อกำหนดกรอบเอง")
                 }else{
                     frame.recycle()
@@ -169,6 +175,21 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 next(if(assessment.state==WbFrameState.STABLE)650L else 300L)
             }
         }
+    }
+    private fun grayscale(bitmap:Bitmap,limit:Int):Triple<Int,Int,IntArray>{
+        val factor=minOf(1.0,limit.toDouble()/max(bitmap.width,bitmap.height))
+        val w=(bitmap.width*factor).roundToInt().coerceAtLeast(2)
+        val h=(bitmap.height*factor).roundToInt().coerceAtLeast(2)
+        val image=Bitmap.createScaledBitmap(bitmap,w,h,true)
+        return try {
+            val data=IntArray(w*h)
+            image.getPixels(data,0,w,0,0,w,h)
+            for(i in data.indices){
+                val p=data[i]
+                data[i]=((p shr 16 and 255)*77+(p shr 8 and 255)*150+(p and 255)*29) shr 8
+            }
+            Triple(w,h,data)
+        }finally{if(image!==bitmap)image.recycle()}
     }
     fun logCalibration(profile:WbCalibration){
         val j=JSONObject()

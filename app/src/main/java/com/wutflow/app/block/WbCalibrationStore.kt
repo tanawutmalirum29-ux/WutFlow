@@ -8,7 +8,7 @@ import org.json.JSONObject
  * orientation form the identity. A manual save advances layout revision. */
 internal class WbCalibrationStore(context:Context) {
     private val prefs=context.getSharedPreferences("wb-calibration-v1",Context.MODE_PRIVATE)
-    private fun key(g:WbGeometry)=listOf(g.packageId,g.screenWidth,g.screenHeight,g.rotation).joinToString(":")
+    private fun key(g:WbGeometry)=listOf(g.packageId,g.screenWidth,g.screenHeight,g.rotation,g.viewport.left,g.viewport.top,g.viewport.right,g.viewport.bottom).joinToString(":")
     fun load(g:WbGeometry):WbCalibration?=runCatching {
         val json=JSONObject(prefs.getString(key(g),null)?:return null)
         require(json.getInt("schema_version")==1)

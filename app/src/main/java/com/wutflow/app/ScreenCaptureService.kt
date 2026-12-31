@@ -278,6 +278,7 @@ class ScreenCaptureService : Service() {
                 main.postDelayed(this,350);return
             }
             wbMissingWindow=0
+            if(wbTarget?.geometry?.let{it!=target.geometry}==true){fail("WB • ขนาด ทิศ หรือพื้นที่เกมเปลี่ยน • อนุญาตใหม่");return}
             if(!owner.captureReady()){main.postDelayed(this,350);return}
             val bubble=FloatingOverlayService.bubbleBounds()
             if(bubble==null){main.postDelayed(this,350);return}
