@@ -37,6 +37,8 @@ internal object WbCloudQueue {
     private const val MAX=48*1024
     private val io=Executors.newSingleThreadExecutor()
     private val scheduled=java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile var pairingError:String?=null
+        private set
     private val hash=Regex("[a-f0-9]{64}")
     private val uuid=Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
     private val tokenPattern=Regex("[A-Za-z0-9_-]{32,180}")
@@ -90,12 +92,19 @@ internal object WbCloudQueue {
     fun connect(c:Context,token:String,complete:(Boolean)->Unit){
         val app=c.applicationContext
         io.execute{
+            pairingError=null
             val good=runCatching{
                 require(tokenPattern.matches(token))
                 val conn=connection("session",token)
                 try{
                     check(conn.responseCode==200);val data=bounded(conn,4096)
                     val owner=data.getString("owner");require(uuid.matches(owner))
+                    // Local confirmation exports belong to the first paired principal.
+                    // Disconnect revokes the capability but never releases this binding.
+                    if(!WbCloudQueuePolicy.canBind(prefs(app).getString("owner",null),owner)){
+                        pairingError="บัญชี WB ไม่ตรงกับบัญชีที่ผูกไว้ • ไม่ส่งข้อมูลเดิม"
+                        error("owner_mismatch")
+                    }
                     val scopes=data.getJSONArray("scopes")
                     require((0 until scopes.length()).map{scopes.getString(it)}.containsAll(listOf("read","write")))
                     check(prefs(app).edit().putString("owner",owner).putString("capability",encrypt(token))
@@ -166,7 +175,10 @@ internal object WbCloudQueue {
     private fun sync(c:Context){
         val a=access(c)?:return
         val folder=dir(c,a.owner)
-        val queue=folder.listFiles()?.filter{it.extension=="json"&&hash.matches(it.nameWithoutExtension)&&!File(folder,it.nameWithoutExtension+".receipt").exists()}.orEmpty()
+        val queue=folder.listFiles()?.filter{file->
+            WbCloudQueuePolicy.canSend(file.name,File(folder,file.nameWithoutExtension+".receipt").exists(),
+                File(folder,file.nameWithoutExtension+".blocked").exists())
+        }?.sortedBy{it.name}.orEmpty()
         var sent=0
         var status="Cloud พร้อม"
         for(file in queue.take(16)){
@@ -186,7 +198,14 @@ internal object WbCloudQueue {
                     }
                     429->{status="Cloud เต็ม • เก็บในเครื่องและรอลองใหม่";break}
                     401,403->{status="Cloud ต้องเชื่อมสิทธิ์ใหม่ • ข้อมูลยังอยู่";break}
-                    400,409->{status="ข้อมูลต้องตรวจสอบ • เก็บในเครื่อง";break}
+                    400,409->{
+                        // Permanent validation/conflict errors are isolated; the
+                        // original JSON and confirmed local evidence stay intact.
+                        val marker=JSONObject().put("schema",1).put("id",id)
+                            .put("http_status",conn.responseCode).put("blocked_ms",System.currentTimeMillis())
+                        write(File(folder,"$id.blocked"),marker.toString().toByteArray())
+                        status="บางข้อมูลต้องตรวจสอบ • เก็บในเครื่อง"
+                    }
                     else->{status="Cloud ยังไม่พร้อม • รอลองใหม่";break}
                 }
             }catch(_:Exception){status="เครือข่ายขัดข้อง • ข้อมูลยังอยู่";break}
@@ -219,12 +238,24 @@ internal object WbCloudQueue {
             val next=data.getString("next");require(hash.matches(next)&&next>after);after=next
         }
     }
+    fun retryBlocked(c:Context,done:()->Unit={}){
+        val app=c.applicationContext;val a=access(app)?:return
+        io.execute{
+            if(authorized(app,a)){
+                dir(app,a.owner).listFiles()?.filter{it.extension=="blocked"&&hash.matches(it.nameWithoutExtension)}
+                    ?.forEach{AtomicFile(it).delete()}
+                kick(app)
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post{done()}
+        }
+    }
     fun status(c:Context):String {
         val a=access(c)?:return "Cloud ปิด • ข้อมูลในเครื่องไม่หาย"
         val folder=dir(c,a.owner);val files=folder.listFiles().orEmpty()
         val stored=files.count{it.extension=="receipt"}
-        val pending=files.count{it.extension=="json"&&hash.matches(it.nameWithoutExtension)&&!File(folder,it.nameWithoutExtension+".receipt").exists()}
-        return "${prefs(c).getString("status","Cloud พร้อม")} • ส่งแล้ว $stored • รอ $pending"
+        val blocked=files.count{it.extension=="blocked"&&hash.matches(it.nameWithoutExtension)&&File(folder,it.nameWithoutExtension+".json").exists()}
+        val pending=files.count{WbCloudQueuePolicy.canSend(it.name,File(folder,it.nameWithoutExtension+".receipt").exists(),File(folder,it.nameWithoutExtension+".blocked").exists())}
+        return "${prefs(c).getString("status","Cloud พร้อม")} • ส่งแล้ว $stored • รอ $pending • ต้องตรวจ $blocked"
     }
     fun controls(c:Context,ui:OverlayPanelViews,refresh:()->Unit)=LinearLayout(c).apply{
         orientation=LinearLayout.VERTICAL

@@ -33,10 +33,13 @@ class WbCloudSetupActivity:Activity(){
             token.text.clear()
             status.text="กำลังตรวจสิทธิ์…"
             WbCloudQueue.connect(applicationContext,value){ok->
-                if(!isDestroyed)status.text=if(ok)WbCloudQueue.status(this) else "เชื่อมไม่ได้ • ตรวจรหัสและเครือข่าย"
+                if(!isDestroyed)status.text=if(ok)WbCloudQueue.status(this) else WbCloudQueue.pairingError?:"เชื่อมไม่ได้ • ตรวจรหัสและเครือข่าย"
             }
         }
         body.addView(button)
+        body.addView(ui.button("ลองส่งรายการที่ต้องตรวจใหม่",OverlayPanelViews.SURFACE){
+            WbCloudQueue.retryBlocked(applicationContext){if(!isDestroyed)status.text=WbCloudQueue.status(this)}
+        })
         body.addView(ui.button("หยุดการซิงก์ (เก็บข้อมูลทั้งหมด)",OverlayPanelViews.SURFACE){
             WbCloudQueue.disconnect(applicationContext);status.text=WbCloudQueue.status(this)
         })
