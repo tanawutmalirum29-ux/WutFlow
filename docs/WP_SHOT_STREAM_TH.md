@@ -4,7 +4,7 @@ WP 1.1.0 เพิ่มทางเลือก ไม่เปลี่ยน�
 
 ## Gateway
 ใช้ `/v1/wp-shots/session` และ `PUT /v1/wp-shots/{session}/{sequence}/{shot}.mp4|json` ใน learning-relay Worker เดิม. ต้องตั้ง SHA-256 ของ capability เฉพาะผู้ใช้ใน secret `WP_SHOT_KEY_HASH` และ server-side credential `WP_LAB_GITHUB` ที่มี Contents write เฉพาะ private `tanawutmalirum29-ux/WutFlow-Learning` เท่านั้น. ไม่ใส่ credential ใน APK, source, dashboard output หรือ log. ตรวจสถานะ private ทุกครั้ง. ไม่ใช้ D1/R2 หรือ cache สำหรับเส้นทางนี้. GitHub สร้าง release shard ละ 300 shots โดยอัตโนมัติ; receipt และคู่ assets ไม่เกิน 900 assets, ต่ำกว่าขีดจำกัด 1000. Video ต้องมาก่อน JSON; SHA-256 จาก GitHub ต้องตรงทั้งคู่. Network retry ใช้ ID เดิม, ไม่ overwrite.
-ข้อจำกัดภายนอก: ขนาด request ของ Cloudflare ตามแพ็กเกจและ asset ของ GitHub <2GiB; หาก exceeds ต้องแก้การแบ่งสตรีมคลิปที่ยาวผิดปกติ ไม่ตัดทิ้งหรือส่งไปคลังพักเดิม.
+คลิปใหญ่กว่า 80 MiB จะส่งช่วงไบต์แยกใน release เฉพาะช็อต พร้อม manifest ตรวจแฮชทุกส่วนและประกอบเป็น MP4 เดิมเมื่อรีวิว; ไม่มีการบีบอัดซ้ำหรือพักใน Cloudflare. ขีดจำกัดภายนอกของ GitHub 1000 assets/release ยังใช้บังคับ.
 
 ## ผู้ตรวจ (GPT/AI)
 1. ตรวจ main และ PR ล่าสุดก่อนแก้. ใช้ GitHub CLI ที่เจ้าของอนุญาต: `python3 learning-relay/review_wp_shots.py list`. ไม่ใช้คลิปหรือภาพสังเคราะห์.

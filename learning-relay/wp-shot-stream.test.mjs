@@ -50,3 +50,19 @@ test("review receipt prevents raw re-upload after cleanup",async()=>{
   assert.equal((await call(m)).status,200);assert.equal((await call(m,"json","{}")).status,200);
   assert.equal(m.writes(),2);
 });
+
+test("large shots split at transport limit and report commits only after every part",async()=>{
+  const m=mock(),whole=await sha256(new TextEncoder().encode("ab"));
+  async function put(ext,body){
+    const req=new Request("https://worker/v1/wp-shots/"+session+"/4/"+id+"."+ext,{method:"PUT",headers:{
+      Authorization:"Bearer "+token,"Content-Length":String(body.length),"Content-Type":ext==="json"?"application/json":"application/octet-stream",
+      "X-WP-SHA256":await sha256(new TextEncoder().encode(body)),"X-WP-Parts":"2","X-WP-Video-SHA256":whole},body});
+    return wpShotRoute(req,env,{response,sha256,github:m.github});
+  }
+  assert.equal((await put("part-0","a")).status,201);
+  assert.equal((await put("json","{}")).status,409);
+  assert.equal((await put("part-1","b")).status,201);
+  assert.equal((await put("json","{}")).status,201);
+  assert.equal((await put("part-1","b")).status,200);
+  assert.equal(m.writes(),3);
+});

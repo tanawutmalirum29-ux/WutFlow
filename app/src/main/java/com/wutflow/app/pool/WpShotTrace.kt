@@ -31,7 +31,15 @@ internal class WpShotTrace(private val recorder:WpShotSink,private val settings:
         }else if(record!=null){begin(tick);outcome=record;if(gaugeRest)finish(tick,record,"SHOT")}
     }
     fun frame(tick:Long,d:Detection?,w:Int,h:Int,decision:JSONObject?,audit:FrameAudit,gaugeRest:Boolean=false) {
-        val row=JSONObject().put("elapsed_ms",tick).put("vision",d?.let{PoolData.detection(it,w,h)} ?: JSONObject.NULL)
+        val view=d?.let {
+            PoolData.detection(it,w,h)
+                .put("visual_tints",JSONArray(it.balls.filterNot{b->b.remembered}.map{b->
+                    JSONArray().put(b.number ?: JSONObject.NULL).put(b.tint ?: JSONObject.NULL).put(b.center.xy())
+                }))
+                .put("game_white_guide",it.ui.guide?.let{g->JSONObject().put("target_index",g.target)
+                    .put("centre",g.centre.xy()).put("cue_exit",g.cueExit?.vector()).put("object_exit",g.objectExit?.vector())})
+        }
+        val row=JSONObject().put("elapsed_ms",tick).put("vision",view ?: JSONObject.NULL)
             .put("decision",decision ?: JSONObject.NULL).put("issue",audit.issue.name).put("gauge_rest",gaugeRest)
         before.addLast(Frame(tick,row))
         while(before.first().tick<tick-2000)before.removeFirst()

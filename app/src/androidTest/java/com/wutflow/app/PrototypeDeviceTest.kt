@@ -1358,6 +1358,64 @@ class PrototypeDeviceTest {
     /** Exercise the real H.264 encoder, a private display, the live guide view,
      * and switches to and from an AI ImageReader. No external app or recording
      * permission is used for the synthetic display. */
+    /** Synthetic display is only a codec/segmentation fixture. Never enters the learning queue. */
+    @Test fun wpShotStreamCodec() {
+        val w=640;val h=352
+        val reports=java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+        val bad=java.util.concurrent.atomic.AtomicBoolean(false)
+        val recorder=com.wutflow.app.pool.WpShotRecorder(context,w,h) { file, report ->
+            try {
+                assertTrue(file.length()>0)
+                assertTrue(report.getLong("video_duration_ms")>0)
+                reports.add(report)
+            } finally { file.delete() }
+        }
+        val dm=context.getSystemService(android.hardware.display.DisplayManager::class.java)
+        val monitor=android.media.ImageReader.newInstance(w,h,android.graphics.PixelFormat.RGBA_8888,2)
+        var vd:android.hardware.display.VirtualDisplay?=null
+        var window:android.app.Presentation?=null
+        lateinit var scene:android.view.View
+        var started=false
+        try {
+            val display=requireNotNull(dm.createVirtualDisplay("WP stream codec QA",w,h,160,monitor.surface,
+                android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
+                    android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY))
+            vd=display
+            instrumentation.runOnMainSync {
+                window=android.app.Presentation(context,display.display)
+                scene=android.view.View(requireNotNull(window).context)
+                requireNotNull(window).setContentView(scene)
+                requireNotNull(window).show()
+            }
+            recorder.start { bad.set(true) };started=true
+            display.surface=null;display.surface=recorder.surface
+            fun frames(n:Int,base:Int) {
+                repeat(n) { i->
+                    instrumentation.runOnMainSync { scene.setBackgroundColor(0xff003000.toInt() or ((base+i*7) shl 16)) }
+                    Thread.sleep(100)
+                }
+            }
+            frames(20,10)
+            repeat(2) { shot->
+                recorder.begin(android.os.SystemClock.elapsedRealtime())
+                frames(12,20+shot*40)
+                recorder.end(android.os.SystemClock.elapsedRealtime(),org.json.JSONObject().put("test_only",true))
+                frames(10,40+shot*40)
+            }
+            display.surface=null
+            recorder.finish();started=false
+            assertFalse(bad.get())
+            assertEquals(2,reports.size)
+            assertEquals(listOf(0,1),reports.map { it.getInt("sequence") })
+            assertTrue(reports.all{it.getBoolean("test_only") && it.getInt("encoded_frames")>1})
+        } finally {
+            runCatching { vd?.surface=null }
+            if(started)runCatching{recorder.finish()}
+            instrumentation.runOnMainSync { window?.dismiss() }
+            vd?.release();monitor.close()
+        }
+    }
+
     @Test fun recordingWithGuides() {
         val width = 640
         val height = 352
@@ -1478,6 +1536,7 @@ class PrototypeDeviceTest {
             (saved ?: movie.finish())?.let { context.contentResolver.delete(it,null,null) }
             cleanup()
         }
+        if(android.os.Build.VERSION.SDK_INT>=35)wpShotStreamCodec()
     }
 
     /** The production panel remains attached while the layer behind it is

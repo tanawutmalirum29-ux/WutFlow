@@ -24,7 +24,8 @@ internal interface WpShotSink {
     fun end(at:Long,report:JSONObject)
 }
 
-internal class WpShotRecorder(private val context:Context,private val w:Int,private val h:Int):CaptureMovie,WpShotSink {
+internal class WpShotRecorder(private val context:Context,private val w:Int,private val h:Int,
+    private val publish:(File,JSONObject)->Unit={file,report->WpShotInbox.publish(context,file,report)}):CaptureMovie,WpShotSink {
     private data class Packet(val bytes:ByteArray,val pts:Long,val flags:Int,val tick:Long) {
         val key get()=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
     }
@@ -40,6 +41,8 @@ internal class WpShotRecorder(private val context:Context,private val w:Int,priv
     private lateinit var thread:Thread
     private val session=UUID.randomUUID().toString()
     private var sequence=0
+    private val seal=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var error:()->Unit={}
     private var format:MediaFormat?=null
     private val ring=ArrayDeque<Packet>()
     private var startedAt:Long?=null
@@ -60,6 +63,7 @@ internal class WpShotRecorder(private val context:Context,private val w:Int,priv
         }
     }
     override fun start(onError:()->Unit) {
+        error=onError
         codec=MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         try {
             val f=MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,w,h)
@@ -107,19 +111,26 @@ internal class WpShotRecorder(private val context:Context,private val w:Int,priv
         val ok=runCatching { clip.muxer.stop();clip.count>1 }.getOrDefault(false)
         runCatching{clip.muxer.release()}
         if(!ok || unsafe){clip.file.delete();return}
-        val verify=MediaMetadataRetriever()
-        try {
+        val number=sequence++
+        // Closing and hashing an MP4 is IO, not encoder work. Continue
+        // draining live frames while the finished pair is queued.
+        seal.execute {
+          runCatching {
+          val verify=MediaMetadataRetriever()
+          try {
             verify.setDataSource(clip.file.absolutePath)
             check(verify.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)=="yes")
             val duration=requireNotNull(verify.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
             check(duration>0)
             val report=JSONObject(end.report).put("schema",1).put("game_id","pool")
                 .put("source","real_screen").put("session_id",session).put("shot_id",UUID.randomUUID().toString())
-                .put("sequence",sequence++).put("video_start_elapsed_ms",clip.first.tick)
+                .put("sequence",number).put("video_start_elapsed_ms",clip.first.tick)
                 .put("encoded_frames",clip.count).put("video_duration_ms",duration).put("video_end_elapsed_ms",clip.first.tick+(clip.last-clip.first.pts)/1000)
                 .put("video_resolution",org.json.JSONArray(listOf(w,h)))
-            WpShotInbox.publish(context,clip.file,report)
-        } finally { verify.release() }
+            publish(clip.file,report)
+          } finally { verify.release() }
+          }.onFailure { error() }
+        }
     }
     private fun command(c:Command) {
         when(c) {
@@ -189,6 +200,8 @@ internal class WpShotRecorder(private val context:Context,private val w:Int,priv
     override fun finish():Uri? {
         queue.offer(Command.Stop)
         thread.join(8000)
+        seal.shutdown()
+        seal.awaitTermination(30,java.util.concurrent.TimeUnit.SECONDS)
         return null // there is no session movie, each pair was queued separately
     }
 }

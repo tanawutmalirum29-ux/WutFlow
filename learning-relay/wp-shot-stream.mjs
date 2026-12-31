@@ -16,15 +16,19 @@ export async function wpShotRoute(req,env,{response,sha256,github=fetch}) {
     if(!info.ok || (await info.json()).private!==true) return fail(503,"private_repo_required");
     const path=new URL(req.url).pathname;
     if(path==="/v1/wp-shots/session" && req.method==="GET")return response(200,{ready:true,game_id:"pool"});
-    const m=path.match(/^\/v1\/wp-shots\/([a-f0-9-]+)\/(\d{1,8})\/([a-f0-9-]+)\.(mp4|json)$/);
+    const m=path.match(/^\/v1\/wp-shots\/([a-f0-9-]+)\/(\d{1,8})\/([a-f0-9-]+)\.(mp4|json|part-\d{1,4})$/);
     if(!m || !UUID.test(m[1]) || !UUID.test(m[3]) || req.method!=="PUT")return fail(404,"route");
     const [,session,seq,id,ext]=m;
     const digest=req.headers.get("X-WP-SHA256"),size=Number(req.headers.get("content-length"));
     if(!HASH.test(digest||"") || !Number.isSafeInteger(size) || size<=0 || size>=2147483648 || !req.body)return fail(400,"metadata");
-    const type=ext==="mp4"?"video/mp4":"application/json";
+    const parts=Number(req.headers.get("X-WP-Parts")||0),whole=req.headers.get("X-WP-Video-SHA256")||"";
+    const part=ext.startsWith("part-");
+    if(!Number.isSafeInteger(parts)||parts<0||parts>998||parts>0&&!HASH.test(whole)||
+        part&&(parts===0||Number(ext.slice(5))>=parts)||ext==="mp4"&&parts>0)return fail(400,"parts");
+    const type=part?"application/octet-stream":ext==="mp4"?"video/mp4":"application/json";
     if(req.headers.get("content-type")!==type)return fail(415,"content_type");
     // <=900 assets per release including review receipts, deterministically partitioned; never store clips in Git history.
-    const tag="wp-shots-"+session+"-"+Math.floor(Number(seq)/300);
+    const tag="wp-shots-"+session+"-"+(parts>0?seq+"-large":Math.floor(Number(seq)/300));
     let rr=await api("/releases/tags/"+tag);
     if(rr.status===404){
       rr=await json("/releases",{tag_name:tag,name:"Private WP shots "+session+" / "+Math.floor(Number(seq)/300),prerelease:true,make_latest:"false",body:"Real game clips awaiting review."});
@@ -47,7 +51,7 @@ export async function wpShotRoute(req,env,{response,sha256,github=fetch}) {
     const reviewed=list.find(a=>a.name==="wp-"+id+".reviewed.json" && a.state==="uploaded");
     if(reviewed) {
       const [videoHash,reportHash]=(reviewed.label||"").split(":");
-      if((ext==="mp4"?videoHash:reportHash)===digest)
+      if((part?videoHash===whole:(ext==="mp4"?videoHash:reportHash)===digest))
         return response(200,{stored:true,sha256:digest,reviewed:true});
       return fail(409,"reviewed_conflict");
     }
@@ -58,7 +62,11 @@ export async function wpShotRoute(req,env,{response,sha256,github=fetch}) {
       const deleted=await api("/releases/assets/"+existing.id,{method:"DELETE"});
       if(!deleted.ok)return fail(502,"retry");
     }
-    if(ext==="json" && !list.some(a=>a.name==="wp-"+id+".mp4" && a.state==="uploaded"))return fail(409,"video_first");
+    if(ext==="json"){
+      const required=parts>0?Array.from({length:parts},(_,i)=>"wp-"+id+".part-"+i):["wp-"+id+".mp4"];
+      const uploaded=new Set(list.filter(a=>a.state==="uploaded").map(a=>a.name));
+      if(!required.every(n=>uploaded.has(n)))return fail(409,"video_first");
+    }
     // Stream the request directly to GitHub. GitHub computes/checks the uploaded digest.
     const upload="https://uploads.github.com/repos/"+REPO+"/releases/"+release.id+"/assets?name="+encodeURIComponent(name);
     let body=req.body, pumping;
