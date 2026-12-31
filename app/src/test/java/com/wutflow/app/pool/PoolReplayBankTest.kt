@@ -116,4 +116,111 @@ class PoolReplayBankTest {
             assertTrue(t.stopped && (t.stop()-V(.167,.661)).length()<.35)
         }
     }
+
+    @Test fun fullDriveClearsStationaryDiskAfterFourthRailOnEitherSideOfSlideTransition() {
+        for (hz in listOf(240,360,720,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            val right=if (mirror) 0 else 1
+            fun run(x:Double,y:Double,deg:Double,blocker:V):Trace {
+                val objectBall=Ball(1,blocker,.0295)
+                val balls=listOf(objectBall,Ball(0,point(x,y),.0295))
+                val shot=Shot(if (mirror) 180-deg else deg,1.0)
+                val t=PoolPhysics.play(balls,shot,model,hz,holes,full)
+                assertEquals(t,PoolPhysics.play(balls,shot,model,hz,holes,previewSpeed=full.speed))
+                assertEquals(objectBall,t.end.first())
+                assertTrue(t.stopped && t.potted.isEmpty())
+                assertTrue(t.events.all { it.kind==Impact.CUSHION && it.outgoing.length()<=it.incoming.length() })
+                assertEquals(listOf(right,3,right xor 1,2,right,3),t.rails().take(6))
+                return t
+            }
+            val rolling=run(.99872,.50129,19.782811,point(1.04236,.59897))
+            assertTrue(rolling.events[4].contact.y in .48.. .61)
+            assertTrue((rolling.stop()-point(.049,.147)).length()<.10)
+            val sliding=run(.94736,.40874,22.470364,point(1.10912,.19023))
+            assertTrue(sliding.events[4].contact.y in .67.. .80)
+            assertTrue((sliding.stop()-point(.044,.087)).length()<.08)
+        }
+    }
+
+    @Test fun nearlyStraightReturnKeepsTheRealCornerScratchAndTheShortRollSeparate() {
+        for (hz in listOf(240,360,720,1200)) {
+            fun run(x:Double,y:Double,deg:Double)=
+                PoolPhysics.play(listOf(ball(0,x,y)),Shot(deg,1.0),model,hz,holes,full)
+            val clear=run(.99872,.49614,4.001785)
+            assertEquals(listOf(1,0,1,3,0),clear.rails())
+            // One ball diameter on the recorded table.
+            assertTrue((clear.stop()-V(.213,.810)).length()<2*clear.end.single().radius)
+            val graze=run(.57252,.47301,354.894450)
+            assertTrue(graze.stopped && graze.potted.isEmpty())
+            assertEquals(listOf(1,0,2,1),graze.rails().take(4))
+            val scratch=run(1.00128,.49871,5.024186)
+            assertEquals(listOf(1,0),scratch.rails())
+            assertEquals(setOf(0),scratch.potted)
+            assertEquals(5,scratch.events.last().other)
+        }
+    }
+
+    @Test fun anEndBevelDeflectsTheDriveIntoTheAdjacentCushion() {
+        for (hz in listOf(240,360,1200)) for (top in listOf(false,true)) {
+            val cue=ball(0,.1335,if (top) .19794 else .80206)
+            val shot=Shot(if (top) -3.847062 else 3.847062,1.0)
+            val t=PoolPhysics.play(listOf(cue),shot,model,hz,holes,full)
+            val near=if (top) 2 else 3
+            assertEquals(listOf(1,near,0,near xor 1,1,near),t.rails())
+            assertTrue(t.events[1].contact.x in 1.75..1.88)
+            assertTrue(t.stopped && t.potted.isEmpty())
+            assertTrue((t.stop()-V(.531,if (top) .524 else .476)).length()<.20)
+        }
+    }
+
+    @Test fun diagonalReturnsMissTheRedOnBothSidesOfTheTable() {
+        for (hz in listOf(240,360,720,1200)) for (mirror in listOf(false,true)) {
+            fun at(id:Int,x:Double,y:Double)=ball(id,if (mirror) 2-x else x,y)
+            fun run(cue:Ball,target:Ball,angle:Double):Trace {
+                val shot=Shot(if (mirror) 180-angle else angle,1.0)
+                val t=PoolPhysics.play(listOf(cue,target),shot,model,hz,holes,full)
+                assertEquals(target,t.end.last())
+                assertTrue(t.stopped && t.potted.isEmpty() && t.events.none { it.kind==Impact.BALL })
+                return t
+            }
+            val quick=run(at(0,1.59692,.27249),at(1,.29526,.70951),58.194092)
+            assertTrue((quick.stop()-at(0,1.682,.902).p).length()<.15)
+            val across=run(at(0,.98074,.20051),at(1,.29782,.71208),58.331823)
+            assertTrue((across.stop()-at(0,1.255,.568).p).length()<.12)
+        }
+    }
+
+    @Test fun aCutCanSendTheWhiteOffTheFarSideLipInsteadOfTheStraightRail() {
+        for (hz in listOf(240,360,720,1200)) for (mirror in listOf(false,true)) {
+            fun at(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            fun axis(x:Double,y:Double)=V(if (mirror) -x else x,y)
+            val balls=listOf(Ball(0,at(.52888,.65553),.0295),Ball(1,at(.89602,.59897),.0295))
+            val guide=FirstWhiteContact(1,at(.84356,.62691),axis(.45733,.8893),axis(.88587,-.46394))
+            val shot=Shot(if (mirror) 180-354.803865 else 354.803865,1.0)
+            val t=PoolPhysics.play(balls,shot,model,hz,holes,full,guide)
+            val rail=t.events.first { it.id==0 && it.kind==Impact.CUSHION }
+            assertEquals(3,rail.other)
+            assertEquals(at(1.059,1.0).x,rail.contact.x,.001)
+            assertTrue(rail.incoming.x*rail.outgoing.x<0 && rail.outgoing.y<0)
+            assertEquals(if (mirror) 1 else 0,t.rails()[1])
+            assertTrue(t.stopped && 0 !in t.potted)
+        }
+    }
+
+    @Test fun fastOppositeBankAfterACutAndReturnOfTheObjectAreDifferentPaths() {
+        val quick=listOf(ball(0,.13094,.16452),ball(1,.45186,.18509))
+        val near=FirstWhiteContact(1,V(.41178,.13886),V(.75014,-.66127),V(.65899,.75215))
+        val crossing=listOf(ball(0,.04364,.14653),ball(1,1.04750,.59640))
+        val guide=FirstWhiteContact(1,V(1.01766,.54162),V(.90137,-.43306),V(.43241,.90168))
+        for (hz in listOf(240,360,720,1200)) {
+            val t=PoolPhysics.play(quick,Shot(354.778147,1.0),model,hz,holes,full,near)
+            assertEquals(listOf(2,3,1),t.rails().take(3))
+            assertTrue((t.stop()-V(.529,.656)).length()<.10)
+            val run=PoolPhysics.play(crossing,Shot(22.079212,1.0),model,hz,holes,full,guide)
+            val hits=run.events.filter { it.kind==Impact.BALL }
+            assertTrue(hits.size>=2 && hits[1].ms in 630..780)
+            assertTrue(hits[1].outgoing.x>0)
+            assertTrue(run.stopped && run.stop().x<1)
+        }
+    }
 }

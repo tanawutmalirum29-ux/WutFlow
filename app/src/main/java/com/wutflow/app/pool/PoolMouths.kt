@@ -55,27 +55,52 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
         return minOf(edge(p.x,v.x,2.0),edge(p.y,v.y,1.0))
     }
 
+    /** A near-square drive can just miss the corner opening and roll
+     * off the rounded end of the short cushion. Use the same bevel
+     * allowance as entry(), evaluated at the crossing, before overshoot.
+     * The centre stays on the cushion line for this small deflection. */
+    fun endNormal(p:V,dir:V,r:Double):V? {
+        if (!recessed) return null
+        val left=p.x<1
+        val top=p.y<.5
+        val dx=if (left) -dir.x else dir.x
+        val dy=if (top) -dir.y else dir.y
+        if (dx<=0 || dy<=0 || dy>.30) return null
+        val depth=if (left) p.x else 2-p.x
+        val offset=(if (top) p.y else 1-p.y)+dy*(r-depth)/dx
+        val width=CORNER_WIDTH+.15*r
+        if (offset !in CORNER_WIDTH..width) return null
+        val tip=V(if (left) .0 else 2.0,if (top) width else 1-width)
+        val side=((p-tip) dot dir.normal())/r
+        if (abs(side)>=1) return null
+        return dir.normal()*side-dir*sqrt(1-side*side)
+    }
+
     /** After a missed side pocket, the ball can reach the round
      * end of the cushion. Only allow travel
      * inside that gap when the swept disk actually intersects the lip
      * before its centre can leave the cloth. */
-    fun sideJaw(p:V,dir:V,r:Double,nearLip:Boolean=false):V? {
+    fun sideJaw(p:V,dir:V,r:Double,nearLip:Boolean=false,farLip:Boolean=false):V? {
         val top=p.y<.5
         val outward=if (top) -dir.y else dir.y
         if (!recessed) return null
         val middle=holes[slots[if (top) 1 else 4]].x
-        // A steep drive cutting back into the opening can catch
-        // the near bevel before the opposite lip. Test where the centre
-        // crossed the rail line, independently of the tick overshoot.
+        // A steep drive can catch the near bevel when cutting into the
+        // opening or the far lip when moving away from the centre after
+        // a cut or bank. Test the actual crossing, before tick overshoot.
         val depth=if (top) p.y else 1-p.y
-        if (nearLip && outward>0 && outward>=abs(dir.x)) {
+        if ((nearLip || farLip) && outward>0 && outward>=abs(dir.x)) {
             val offset=p.x-middle-dir.x*(r-depth)/outward
-            val width=SIDE_WIDTH+.10*r
-            if (abs(offset)<width && offset*dir.x<0) {
+            val width=when {
+                nearLip && offset*dir.x<0 -> SIDE_WIDTH+.10*r
+                farLip && offset*dir.x>0 -> SIDE_WIDTH+r/30
+                else -> .0
+            }
+            if (abs(offset)<width) {
                 val tip=V(middle+if (offset<0) -width else width,if (top) .0 else 1.0)
                 val side=((p-tip) dot dir.normal())/r
                 if (abs(side)<1) {
-                    // The near-lip fit describes returns to the cloth.
+                    // The curved lip fit describes returns to the cloth.
                     // A glancing deflection into the well would otherwise
                     // hit a phantom straight rail inside the gap next tick.
                     val approach=sqrt(1-side*side)
