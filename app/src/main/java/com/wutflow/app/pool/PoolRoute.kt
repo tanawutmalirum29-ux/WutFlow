@@ -74,7 +74,8 @@ internal data class RouteDrawing(val table:Bounds,val width:Int,val height:Int,
     val aim:List<V> = emptyList(),val others:List<List<V>> = emptyList(),
     val rolls:List<RollGuide> = emptyList(),val cueTail:List<V> = emptyList(),val guideCentre:V?=null,
     val pockets:List<V> = emptyList(),val numbers:List<Int?> = emptyList(),
-    val primaryNumber:Int?=null,val byBall:Boolean=false,val disks:List<Reading> = emptyList()) {
+    val primaryNumber:Int?=null,val byBall:Boolean=false,val disks:List<Reading> = emptyList(),
+    val selected:Reading?=null,val selectedPocket:V?=null) {
     val hasMotion get()=measured.size>1 || others.isNotEmpty()
 }
 

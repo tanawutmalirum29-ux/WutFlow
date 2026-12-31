@@ -360,6 +360,29 @@ class PrototypeDeviceTest {
             assertTrue(ScreenCaptureService.active)
             assertFalse(FloatingOverlayService.poolPaused())
             shot("wp-drag-w")
+            val aimSelector=By.descStartsWith("WP ช่วยเล็ง")
+            val cross=requireNotNull(device.wait(Until.findObject(aimSelector),5000)).visibleBounds
+            assertTrue(bar.contains(cross) && cross.centerX()>bar.centerX())
+            val fixedW=device.findObject(shotSelector).visibleBounds
+            val travel=device.displayWidth/8
+            assertTrue(device.swipe(bar.centerX(),bar.centerY(),bar.centerX()-travel,bar.centerY(),24))
+            assertTrue("Crosshair follows the strip while W stays put",eventually {
+                val moved=wpBubble().visibleBounds
+                val button=device.findObject(aimSelector)?.visibleBounds ?: return@eventually false
+                moved.contains(button) && moved.left<bar.left-travel/2 &&
+                    abs((bar.right-cross.right)-(moved.right-button.right))<=1 &&
+                    device.findObject(shotSelector)?.visibleBounds==fixedW
+            })
+            // No power permission or game on this device. The tap must
+            // fail closed while keeping the original recording alive.
+            assertTrue(eventually { !FloatingOverlayService.poolPaused() })
+            device.findObject(aimSelector).click()
+            assertTrue(eventually {
+                owner.get()?.assist?.state==PoolAssistAim.State.FAILED &&
+                    device.hasObject(shotSelector) && ScreenCaptureService.active &&
+                    FloatingOverlayService.poolObserver()===owner.get()
+            })
+            shot("wp-assist-strip")
             wpBubble().click()
             assertTrue(device.wait(Until.gone(shotSelector),5000))
             click("แรง 50%")

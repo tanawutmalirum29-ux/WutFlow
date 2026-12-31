@@ -7,6 +7,9 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.os.Build
 import android.util.DisplayMetrics
 import android.view.Gravity
@@ -36,18 +39,24 @@ internal class GuidePainter {
 
     fun draw(canvas:Canvas,d:RouteDrawing) {
         val width=GuideInk.width(d.table).toFloat()
-        // Dashes describe a provisional direction or rolling continuation.
-        // The ball's solid/stripe identity has no effect on the stroke.
         val dash=if (d.board!=null && d.rolls.isEmpty()) null
             else DashPathEffect(floatArrayOf(width*4,width*3),0f)
+        GuideInk.lines(d) { a,b,color ->
+            pen.color=color
+            pen.strokeWidth=GuideInk.strokeWidth(d.table,color).toFloat()
+            val mark=color==GuideInk.SELECTED || color==GuideInk.SELECTED_POCKET
+            if (!mark) pen.alpha=(255*GuideInk.OPACITY/GuideInk.WINDOW_OPACITY+.5f).toInt()
+            pen.pathEffect=if (mark || color==GuideInk.OBSERVED) null else dash
+            canvas.drawLine(a.x.toFloat(),a.y.toFloat(),b.x.toFloat(),b.y.toFloat(),pen)
+        }
+        pen.pathEffect=null
         var last:V?=null
         var ink=0
         fun flush() {
             if (last==null) return
-            pen.pathEffect=if (ink==GuideInk.OBSERVED) null else dash
-            pen.guideStroke(ink,GuideInk.width(d.table,ink).toFloat()) { canvas.drawPath(path,pen) }
+            pen.guideStroke(ink,GuideInk.rimWidth(d.table).toFloat()) { canvas.drawPath(path,pen) }
         }
-        GuideInk.segments(d) { a,b,color ->
+        GuideInk.pocketArcs(d) { a,b,color ->
             if (last!=a || ink!=color) {
                 flush()
                 path.rewind()
@@ -61,8 +70,8 @@ internal class GuidePainter {
     }
 }
 
-/** Display-only surface. No input listener, accessibility actions or
- * injected touches. Remove the window on pause, expiry and session end. */
+/** Normally display-only. During an explicit pick, shrink this same window
+ * to the measured cloth and wells. A drag or second finger is consumed too. */
 @SuppressLint("ViewConstructor")
 internal class PoolGuideWindow(context:Context):View(context) {
     private val wm=requireNotNull(context.getSystemService(WindowManager::class.java))
@@ -76,32 +85,62 @@ internal class PoolGuideWindow(context:Context):View(context) {
     @Volatile var recent=emptyList<RouteDrawing>()
         private set
 
+    private var picking:Rect?=null
+    private var tapped:((V)->Unit)?=null
+    private val touch=ShotTouch(ViewConfiguration.get(context).scaledTouchSlop)
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event:MotionEvent):Boolean {
+        val tap=tapped ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> touch.down(event.rawX,event.rawY)
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                for (i in 0 until event.historySize)
+                    touch.move(event.getHistoricalX(i)+event.rawX-event.x,event.getHistoricalY(i)+event.rawY-event.y)
+                touch.move(event.rawX,event.rawY)
+                if (event.actionMasked==MotionEvent.ACTION_UP && touch.up())
+                    tap(V(event.rawX.toDouble(),event.rawY.toDouble()))
+            }
+            else -> touch.cancel()
+        }
+        return true
+    }
+
     @Suppress("DEPRECATION")
-    fun update(next:RouteDrawing?):Boolean {
+    fun update(next:RouteDrawing?,region:Rect?=null,onTap:((V)->Unit)?=null):Boolean {
         if (next==null) { hide(); return true }
         wm.defaultDisplay.getRealMetrics(metrics)
         val sx=metrics.widthPixels.toFloat()/next.width
         val sy=metrics.heightPixels.toFloat()/next.height
         if (abs(sx/sy-1f)>.012f) { hide(); return false }
-        if (!added) {
-            val params=LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT,
-                LayoutParams.TYPE_APPLICATION_OVERLAY,LayoutParams.FLAG_NOT_TOUCHABLE or
+        if (!added || picking!=region) {
+            val params=LayoutParams(region?.width() ?: LayoutParams.MATCH_PARENT,region?.height() ?: LayoutParams.MATCH_PARENT,
+                LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    (if (region==null) LayoutParams.FLAG_NOT_TOUCHABLE else LayoutParams.FLAG_NOT_TOUCH_MODAL) or
                     LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     LayoutParams.FLAG_LAYOUT_NO_LIMITS,PixelFormat.TRANSLUCENT).apply {
                 // Below Android 12's maximum obscuring opacity for pass-through.
-                alpha=GuideInk.OPACITY
+                x=region?.left ?: 0
+                y=region?.top ?: 0
+                alpha=GuideInk.WINDOW_OPACITY
                 gravity=Gravity.TOP or Gravity.LEFT
                 if (Build.VERSION.SDK_INT>=28) layoutInDisplayCutoutMode=LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 if (Build.VERSION.SDK_INT>=30) setFitInsetsTypes(0)
                 title="WP trajectory"
             }
-            if (runCatching { wm.addView(this,params) }.isFailure) return false
+            if (runCatching {
+                if (added) wm.updateViewLayout(this,params) else wm.addView(this,params)
+            }.isFailure) { hide();return false }
             added=true
+            picking=region
+            touch.cancel()
         }
+        tapped=onTap
         recent=if (next==shown) listOf(next) else listOfNotNull(next,shown)
         shown=next
         removeCallbacks(expire)
-        postDelayed(expire,450)
+        // The assist watchdog owns expiry while the player is picking.
+        if (region==null) postDelayed(expire,450)
         invalidate()
         return true
     }
@@ -109,6 +148,9 @@ internal class PoolGuideWindow(context:Context):View(context) {
     fun hide() {
         removeCallbacks(expire)
         shown=null
+        picking=null
+        tapped=null
+        touch.cancel()
         recent=emptyList()
         if (added) {
             added=false

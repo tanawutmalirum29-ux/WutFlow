@@ -21,10 +21,10 @@ class PoolGuideInkTest {
         for (slot in PoolPhysics.pockets) {
             val outward=V(slot.x-1,slot.y*2-1).unit()
             val well=slot+outward*.04
-            val d=pot(well,listOf(11))
+            val d=pot(well,listOf(3))
             val center=GuideInk.pixel(d.table,well)
             val bounds=GuideInk.bounds(d)
-            val half=GuideInk.width(d.table)*GuideInk.OUTLINE_SCALE/2
+            val half=GuideInk.rimWidth(d.table)*GuideInk.OUTLINE_SCALE/2
             var count=0
             GuideInk.segments(d) { a,b,ink ->
                 assertEquals(GuideInk.colour(3,0),ink)
@@ -68,7 +68,7 @@ class PoolGuideInkTest {
         val pixels=Pixels(d.width,d.height,IntArray(d.width*d.height) { bg })
         val outside=57*d.width+500
         val opening=100*d.width+500
-        pixels.rgb[outside]=composite(bg,GuideInk.CUE)
+        pixels.rgb[outside]=composite(bg,GuideInk.CUE,GuideInk.WINDOW_OPACITY)
         pixels.rgb[opening]=pixels.rgb[outside]
         val original=pixels.rgb.copyOf()
         val mask=GuideMask()
@@ -79,12 +79,12 @@ class PoolGuideInkTest {
         assertArrayEquals(original,pixels.rgb)
     }
 
-    private fun composite(background:Int,ink:Int):Int {
+    private fun composite(background:Int,ink:Int,opacity:Float=GuideInk.OPACITY):Int {
         var pixel=0xff000000.toInt()
         for (shift in 0..16 step 8) {
             val base=background shr shift and 255
             val delta=(ink shr shift and 255)-base
-            pixel=pixel or ((base+delta*GuideInk.OPACITY).roundToInt() shl shift)
+            pixel=pixel or ((base+delta*opacity).roundToInt() shl shift)
         }
         return pixel
     }
@@ -97,17 +97,29 @@ class PoolGuideInkTest {
             }
             return .2126*channel(16)+.7152*channel(8)+.0722*channel(0)
         }
-        assertTrue(GuideInk.OPACITY<.8f)
+        assertTrue(GuideInk.WINDOW_OPACITY<.8f)
         for (ink in inks) {
             val edge=GuideInk.outline(ink)
             val a=luminance(ink)+.05
-            val b=luminance(composite(ink,edge))+.05
+            val b=luminance(composite(ink,edge,GuideInk.WINDOW_OPACITY))+.05
             assertTrue("ink ${ink.toUInt().toString(16)}",maxOf(a,b)/minOf(a,b)>=3.0)
             assertNotEquals(-1,edge)
         }
     }
 
-    @Test fun cleansBothStrokeLayersButPreservesDiskFacesAndRestoresTheCapture() {
+    @Test fun liveStrokesUse109OpacityAndWidth() {
+        assertEquals(.65f,GuideInk.OPACITY,0f)
+        assertEquals(.76f,GuideInk.WINDOW_OPACITY,0f)
+        assertEquals(150.0,GuideInk.RIM_SWEEP,0.0)
+        assertEquals(3.6,GuideInk.rimWidth(table),1e-6)
+        assertEquals(1.8f,GuideInk.OUTLINE_SCALE,0f)
+        assertEquals(2.4,GuideInk.width(table),1e-6)
+        assertEquals(1.5,GuideInk.width(Bounds(0,0,400,200)),1e-6)
+        for (ink in inks) assertEquals(if (ink==GuideInk.PREDICTED) 2.4 else 2.4*.72,
+            GuideInk.strokeWidth(table,ink),1e-6)
+    }
+
+    @Test fun cleansSingleStrokeButPreservesDiskFacesAndRestoresTheCapture() {
         val points=listOf(V(.2,.5),V(1.8,.5))
         val disk=Reading(0,V(1.0,.5),.03,.99)
         val mask=GuideMask()
@@ -120,22 +132,17 @@ class PoolGuideInkTest {
             val bg=0xff3488ba.toInt()
             val pixels=Pixels(800,400,IntArray(800*400) { bg })
             val center=200*800+300
-            val edge=composite(bg,GuideInk.outline(ink))
             pixels.rgb[center]=composite(bg,ink)
-            val mix=((ink and 0xfefefe) ushr 1)+((GuideInk.outline(ink) and 0xfefefe) ushr 1)
-            pixels.rgb[center+2*800]=composite(bg,mix)
-            pixels.rgb[center+3*800]=edge
-            pixels.rgb[center+100+3*800]=edge // inside the clipped disk
+            pixels.rgb[center+100]=pixels.rgb[center] // inside the clipped disk
+            pixels.rgb[center+3*800]=pixels.rgb[center] // outside the thin stroke
             pixels.rgb[center+4]=-1 // real white guide
-            if (number==2) pixels.rgb[center+8]=pixels.rgb[center] // blue patch without the outline
             val before=pixels.rgb.copyOf()
             mask.clean(pixels,listOf(drawing))
-            assertEquals(bg,pixels.rgb[center])
-            assertEquals(bg,pixels.rgb[center+2*800])
-            assertEquals(bg,pixels.rgb[center+3*800])
-            assertEquals(edge,pixels.rgb[center+100+3*800])
+            // Low contrast blue on blue lacks independent evidence.
+            assertEquals(if (number==2) before[center] else bg,pixels.rgb[center])
+            assertEquals(before[center+3*800],pixels.rgb[center+3*800])
+            assertEquals(before[center+100],pixels.rgb[center+100])
             assertEquals(-1,pixels.rgb[center+4])
-            assertEquals(before[center+8],pixels.rgb[center+8])
             mask.restore(pixels)
             assertArrayEquals(before,pixels.rgb)
         }

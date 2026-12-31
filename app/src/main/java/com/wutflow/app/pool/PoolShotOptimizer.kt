@@ -57,6 +57,45 @@ internal fun matchingDisk(frame:Detection,base:Reading,turningFrom:Detection?=nu
     }
 }
 
+private fun Detection.positionBodies():List<Ball> {
+    var slot=0
+    return balls.map { Ball(if (it.number==0) 0 else ++slot,it.center,it.radius) }
+}
+
+/** A single nominated shot at the manual WP power. Never instantiate the
+ * multi-shot search or allow it to fall back to another ball, bank or hit. */
+internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val percent:Int,
+                          val verify:Boolean=false) {
+    fun solve(model:Model,history:PullHistory,expert:PoolExpertModel):Double? {
+        if (frame.packed || frame.missingBlockers || PoolMouths.read(frame.pockets)==null) return null
+        val balls=frame.positionBodies()
+        val route=PoolShotPlanner.direct(balls,frame.pockets,target,pocket) ?: return null
+        if (!PoolAutoAim.shortRange(route.approach,frame.table.h)) return null
+        val spin=frame.ui.spin ?: V.ZERO
+        val speed=history.previewSpeed(percent,model.k.speed)
+        fun makes(angle:Double):Boolean {
+            val shot=Shot(angle,percent*.01,spin)
+            val trace=PoolForecast.lab(frame,balls,model,shot,speed,expert,verify)
+            if (!trace.stopped || !PoolUncertainty.pot(trace,route)) return false
+            val id=route.ball
+            val first=trace.events.firstOrNull() ?: return false
+            if (first.kind!=Impact.BALL || !(first.id==0 && first.other==id ||
+                first.id==id && first.other==0)) return false
+            // A coincidental pot after a rail or another collision is not direct.
+            val next=trace.events.drop(1).firstOrNull { it.id==id || it.kind==Impact.BALL && it.other==id }
+            return next?.kind==Impact.POCKET && next.other==pocket
+        }
+        if (verify) return frame.ui.aimAngle?.takeIf(::makes)
+        if (makes(route.angle)) return route.angle
+        // Small symmetric corrections for cut throw, in cloth units at contact.
+        for (offset in doubleArrayOf(.0015,-.0015,.003,-.003,.005,-.005)) {
+            val angle=(route.angle+Math.toDegrees(atan2(offset,route.approach))+360)%360
+            if (makes(angle)) return angle
+        }
+        return null
+    }
+}
+
 /** One bounded search per stationary table. Expand in small batches so
  * fresh frames can veto the entire search before any device action. */
 internal class PoolShotOptimizer(private val d:Detection,private val settings:LabSettings,
@@ -67,10 +106,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     // object gets a temporary slot, unrelated to its printed number. Do
     // not export those slots as labels or pass them to the learner.
     val byPosition=d.positionsOnly || !d.ready
-    private val bodies=if (byPosition) {
-        var slot=0
-        d.balls.map { Ball(if (it.number==0) 0 else ++slot,it.center,it.radius) }
-    } else d.known
+    private val bodies=if (byPosition) d.positionBodies() else d.known
     private val play=settings.mode==LabMode.PLAY && d.positionsOnly
     // Reserve legal first contacts and continuations by observed location.
     // Unlit bodies still block paths and participate in every collision.

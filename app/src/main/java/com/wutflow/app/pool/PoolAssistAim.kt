@@ -1,0 +1,230 @@
+package com.wutflow.app.pool
+
+import kotlin.math.abs
+
+internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection,
+                               val idle:Boolean,val stable:Boolean) {
+    fun usable():Boolean {
+        val u=d.ui
+        return screen.valid && d.table.h>=260 && !d.packed && !d.missingBlockers &&
+            PoolMouths.read(d.pockets)!=null && d.balls.size in 2..16 &&
+            d.balls.singleOrNull { it.number==0 }?.confidence?.let { it>=.74 }==true &&
+            d.balls.all { !it.remembered && it.radius in .014.. .04 &&
+                it.center.x in 0.0..2.0 && it.center.y in 0.0..1.0 } &&
+            idle && !u.placing && !u.aimOnly && u.meter!=null && (u.pull ?: 0.0) in 0.0.. .015 &&
+            u.aimAngle!=null && u.aimAngle in 0.0..360.0 && u.cueAngle!=null && u.cueAngle in 0.0..360.0 &&
+            (u.spin ?: V.ZERO).length()<=1
+    }
+
+    fun sameBoard(other:AssistFrame):Boolean {
+        val current=other.d
+        val a=d.table
+        val b=current.table
+        if (screen!=other.screen || maxOf(abs(a.l-b.l),abs(a.r-b.r),abs(a.t-b.t),abs(a.b-b.b))>3 ||
+            d.pockets.any { hole -> current.pockets.singleOrNull { (it-hole).length()<.012 }==null } ||
+            d.balls.size!=current.balls.size || ((d.ui.spin ?: V.ZERO)-(current.ui.spin ?: V.ZERO)).length()>.05)
+            return false
+        val seen=BooleanArray(d.balls.size)
+        for (ball in d.balls) {
+            val i=matchingDisk(current,ball) ?: return false
+            val now=current.balls[i]
+            if (seen[i] || ball.number!=null && now.number!=null && ball.number!=now.number) return false
+            seen[i]=true
+        }
+        return true
+    }
+
+    fun point(raw:V):V {
+        val scale=minOf(screen.w.toDouble()/screen.sw,screen.h.toDouble()/screen.sh)
+        return d.table.point(raw.x*scale+(screen.w-screen.sw*scale)/2,
+            raw.y*scale+(screen.h-screen.sh*scale)/2)
+    }
+}
+
+/** The only output capable of touching the game. No spin, tap or pull variant. */
+internal class AssistTurn(val screen:LabScreen,val at:Long,val drag:LabDrag)
+
+/** Main-thread state. Worker calculations and gesture callbacks have one-use
+ * identities. Neither can restart a cancelled session or initiate a shot. */
+internal class PoolAssistAim {
+    enum class State(val text:String) {
+        IDLE("พร้อมช่วยเล็ง"), SELECT_BALL("เลือกลูกบอล"), SELECT_POCKET("เลือกหลุม"),
+        CALCULATING("กำลังคำนวณ"), AIMING("กำลังเล็ง"), VERIFYING("กำลังปรับมุม"),
+        READY("เล็งเสร็จแล้ว"), FAILED("อ่านภาพไม่ชัด"), CANCELLED("ยกเลิกแล้ว")
+    }
+
+    var state=State.IDLE
+        private set
+    private var error:String?=null
+    val label get()=error ?: state.text
+    val selecting get()=state==State.SELECT_BALL || state==State.SELECT_POCKET
+    val active get()=base!=null
+    val blocksShot get()=active && state!=State.READY
+    private var base:AssistFrame?=null
+    private var live:AssistFrame?=null
+    var ball:Reading?=null
+        private set
+    var hole:V?=null
+        private set
+    private var aim=PoolAutoAim()
+    private var power=0
+    private var goal=0.0
+    private var until=0L
+    private var after=0L
+    private var turnSeen=false
+    private var pending:AssistTurn?=null
+    var work:DirectShot?=null
+        private set
+
+    fun reset(next:State=State.IDLE) {
+        base=null
+        live=null
+        ball=null
+        hole=null
+        pending=null
+        work=null
+        error=null
+        state=next
+        turnSeen=false
+        after=0
+        aim=PoolAutoAim()
+    }
+
+    fun fail(message:String=State.FAILED.text) {
+        reset(State.FAILED)
+        error=message
+    }
+
+    fun start(frame:AssistFrame?,percent:Int,now:Long) {
+        if (active) return reset(State.CANCELLED)
+        if (frame==null || !frame.stable || !frame.usable() || now-frame.at !in 0..500) return fail()
+        reset(State.SELECT_BALL)
+        power=percent
+        base=frame
+        live=frame
+        until=now+30_000
+    }
+
+    fun checkTime(now:Long) {
+        val f=live ?: return
+        if (now>until || now-f.at !in 0..800 || pending?.let { now-it.at>1000 }==true) {
+            if (state==State.READY) reset() else fail()
+        }
+    }
+
+    fun tap(raw:V,now:Long) {
+        checkTime(now)
+        if (!selecting) return
+        val f=live ?: return
+        if (now-f.at>500) return fail()
+        val point=f.point(raw)
+        val nearest=f.d.balls.minByOrNull { (it.center-point).length() } ?: return
+        if ((nearest.center-point).length()<=nearest.radius*1.25) {
+            if (nearest.number!=0) {
+                ball=nearest
+                state=State.SELECT_POCKET
+            }
+            return
+        }
+        val target=ball ?: return
+        val pocket=f.d.pockets.singleOrNull { (it-point).length()<=GuideInk.POCKET_RADIUS } ?: return
+        val index=matchingDisk(f.d,target) ?: return fail()
+        if (!f.stable) return fail()
+        hole=pocket
+        base=f
+        state=State.CALCULATING
+        until=now+18_000
+        after=now
+        work=DirectShot(f.d,index,f.d.pockets.indexOf(pocket),power)
+    }
+
+    fun solved(job:DirectShot,angle:Double?,now:Long) {
+        checkTime(now)
+        if (job!==work) return
+        work=null
+        if (angle==null) return fail("ไม่พบวิถียิงตรง")
+        if (job.verify) {
+            state=State.READY
+            until=Long.MAX_VALUE
+        } else {
+            goal=angle
+            state=State.AIMING
+        }
+    }
+
+    fun owns(turn:AssistTurn)=pending===turn
+
+    fun delivered(turn:AssistTurn,ok:Boolean,now:Long) {
+        if (!owns(turn)) return
+        pending=null
+        if (!ok || now-turn.at !in 0..1000) return fail()
+        after=now
+        state=State.VERIFYING
+    }
+
+    fun observe(frame:AssistFrame?,signal:PoolTurnGuard.Signal,now:Long):AssistTurn? {
+        val ref=base ?: return null
+        val last=live ?: return null
+        if (frame==null || !frame.usable() || !ref.sameBoard(frame) ||
+            frame.at-last.at !in 1..800 || now-frame.at !in 0..500 || now>until) {
+            if (state==State.READY) reset() else fail()
+            return null
+        }
+        live=frame
+        val d=frame.d
+        val actual=requireNotNull(d.ui.aimAngle)
+        val aligned=abs(PoolAutoAim.error(goal,actual))<=PoolAutoAim.TOLERANCE
+        if (state==State.READY) {
+            if (!aligned || d.ui.prohibited!=null || d.ui.contact==null) reset()
+            return null
+        }
+        if (signal==PoolTurnGuard.Signal.RIGHT || turnSeen && signal!=PoolTurnGuard.Signal.LEFT) {
+            fail("รอเทิร์นเรา")
+            return null
+        }
+        if (selecting || frame.at<=after) return null
+        if (signal!=PoolTurnGuard.Signal.LEFT) {
+            if (frame.at-after>1600) fail("รอกรอบเขียวฝั่งซ้าย")
+            return null
+        }
+        turnSeen=true
+        val target=ball?.let { matchingDisk(d,it) }
+        val pocket=hole?.let { p -> d.pockets.indices.singleOrNull { (d.pockets[it]-p).length()<.012 } }
+        if (target==null || pocket==null || d.ui.prohibited!=null && aligned && work?.verify!=false) {
+            fail()
+            return null
+        }
+        if (work?.verify==true && (!aligned || d.ui.contact==null || PoolFocus.direction(d)?.target!=target)) {
+            fail()
+            return null
+        }
+        if (!frame.stable || now-frame.at>200) {
+            aim.resetLock()
+            return null
+        }
+        if (work!=null || pending!=null || frame.at-after<100 ||
+            frame.at-after<600 && aim.unchanged(actual)) return null
+        // A silent device or a lagging compositor must not collect blind retries.
+        if (aim.unchanged(actual)) {
+            fail()
+            return null
+        }
+        when (val step=aim.read(d,goal,target,shortCut=true)) {
+            AimStep.Abort -> fail()
+            AimStep.Wait -> if (aligned) state=State.VERIFYING
+            AimStep.Locked -> work=DirectShot(d,target,pocket,power,verify=true)
+            is AimStep.Turn -> {
+                val meter=requireNotNull(d.ui.meter)
+                val t=d.table
+                // The entire straight chord must be inside the cloth and
+                // clear of the observed power control even on a bad layout.
+                val safe=listOf(step.path.from,step.path.to).all { p ->
+                    p.x>maxOf(t.l,meter.r)+3 && p.x<t.r-3 && p.y>t.t+3 && p.y<t.b-3
+                }
+                if (aim.moves>20 || !safe) fail()
+                else return AssistTurn(frame.screen,frame.at,step.path).also { pending=it }
+            }
+        }
+        return null
+    }
+}

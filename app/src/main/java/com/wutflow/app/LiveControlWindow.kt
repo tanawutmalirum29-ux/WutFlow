@@ -33,6 +33,11 @@ internal class LiveControlWindow(context: Context) : FrameLayout(context) {
         return super.dispatchTouchEvent(event)
     }
 
+    /** A click confined to a stationary child doesn't move or expand the strip. */
+    fun resumeAfterTap() {
+        if (!fingerDown) settledAt=0L
+    }
+
     fun sample(ready: () -> Unit): Boolean {
         if (!isAttachedToWindow || sampling || restoring || busy || width == 0 || height == 0) return false
         serial++

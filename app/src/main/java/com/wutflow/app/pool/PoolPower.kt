@@ -250,6 +250,7 @@ internal class PowerPractice(target:Int,private val cap:Int?=null) {
         val read=if (a==null) lastResult else if (a.samples>=2) "%.1f%%".format(a.pct) else ""
         return "$state • เป้า $target% • วัด ${read.ifEmpty { "–" }}"
     }
+    @Synchronized fun shotInProgress()=active!=null
     @Synchronized fun currentPlan()=ready?.takeIf { active==null }
     @Synchronized fun available()=ready!=null && active==null
     @Synchronized fun canTap()=cap==null && (manual!=null || available())

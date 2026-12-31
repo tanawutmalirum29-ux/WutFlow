@@ -341,7 +341,8 @@ class FloatingOverlayService : Service() {
             }
             if (pool) {
                 wp=PoolPanel(overlayContext,ui,::showOverlay,
-                    { expanded=true; showOverlay() },{ expanded=false; showOverlay() }) {
+                    { expanded=true; showOverlay() },{ expanded=false; showOverlay() },
+                    { controlWindow?.resumeAfterTap() }) {
                     monitorPosition=null
                     expanded=false
                     openOwn(CaptureConsentActivity::class.java,observePool=true)

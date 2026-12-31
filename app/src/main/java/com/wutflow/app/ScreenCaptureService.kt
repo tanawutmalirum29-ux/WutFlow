@@ -660,10 +660,14 @@ class ScreenCaptureService : Service() {
                 val stamp=if (lastLiveStamp>0) lastLiveStamp/1_000_000 else android.os.SystemClock.elapsedRealtime()
                 val warm=Build.VERSION.SDK_INT>=29 &&
                     (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0)>=PowerManager.THERMAL_STATUS_MODERATE
+                // A live assist turn must see the newest processed table.
+                // Remember which frame owns the timer even across cancellation.
+                val capacity=if (observer.assist?.blocksShot==true) 1 else observer.cadence.capacity
+                val waitForResult=poolPending+1>=capacity
                 if (observer.share) {
                     poolPending++
                     poolDue=android.os.SystemClock.uptimeMillis()+observer.cadence.recordDelay(warm,poolPending)
-                    if (poolPending<observer.cadence.capacity) main.postAtTime(poolFrame,poolDue)
+                    if (!waitForResult) main.postAtTime(poolFrame,poolDue)
                 }
                 observer.receive(frame,stamp,blank,sourceWidth,sourceHeight) { delay ->
                     if (!cancelled && !destroyed && observer===poolObserver) {
@@ -671,7 +675,8 @@ class ScreenCaptureService : Service() {
                         else if (observer.share) {
                             // Only the transition out of backpressure needs
                             // to resume capture. Never queue two timers.
-                            if (poolPending-- == observer.cadence.capacity) main.postAtTime(poolFrame,poolDue)
+                            poolPending--
+                            if (waitForResult) main.postAtTime(poolFrame,poolDue)
                         } else main.postDelayed(poolFrame,if (warm) delay*3 else delay)
                     }
                 }
