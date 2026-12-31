@@ -184,13 +184,18 @@ internal class PoolObserver(
     }
 
     private fun drawGuide(sample:FocusFrame?):Boolean {
-        val drawing=sample?.guide?.takeIf { preferences.getBoolean("live-route",false) }
+        val drawing=sample?.guide?.takeIf { drill==null && preferences.getBoolean("live-route",false) }
         val a=assist
         if (sample==null || a==null || !a.active) return guide.update(drawing)
         val d=sample.detection
         val shown=drawing ?: RouteDrawing(d.table,sample.pixels.w,sample.pixels.h,
             PoolRoute(emptyList(),"PICK"),disks=d.balls)
-        return guide.update(shown.copy(selected=a.ball,selectedPocket=a.hole),
+        val axis=if (drill==null) null else a.ball?.let { ball ->
+            val from=d.ui.contact?.takeIf { (it-ball.center).length()<3*ball.radius }
+                ?: d.balls.singleOrNull { it.number==0 }?.center
+            from?.let { (it-ball.center).unit() }
+        }
+        return guide.update(shown.copy(selected=a.ball,selectedPocket=a.hole,selectionAxis=axis),
             region.takeIf { a.selecting },if (a.selecting) ::pick else null)
     }
 
@@ -364,7 +369,7 @@ internal class PoolObserver(
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,activeModel,
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
                     leftControlRestOnly=drill!=null || lab?.soloTraining==true || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
-                    soloTraining=lab?.soloTraining==true,expert={ activeExpert() }) { history }.also { tracker=it }
+                    soloTraining=lab?.soloTraining==true,aimDrill=drill!=null,expert={ activeExpert() }) { history }.also { tracker=it }
                 study?.let { t.practiceModel(it.controller) }
                 val stats=history ?: store.pulls().also { history=it }
                 val target=practice.target
@@ -388,7 +393,9 @@ internal class PoolObserver(
                     lab?.stop(evidence.issue.label,LabStop.VISION)
                 lab?.sample(capturedTick,d,t.trackKeys,t.moving,t.settledResult)
                 lab?.observeRings(image,d)
-                val routesOn=(showRoutes || preferences.getBoolean("live-route",false)) && lab?.selectingSpin!=true
+                // A saved preference for normal play must never paint over the
+                // game's contact ring or pocket rims during a rotation drill.
+                val routesOn=drill==null && (showRoutes || preferences.getBoolean("live-route",false)) && lab?.selectingSpin!=true
                 val planned=if (routesOn && d!=null && !t.moving && item==null) lab?.preview(d,activeExpert()) else null
                 val focus=planned ?: if (routesOn || drill==null && lab==null) tracker?.preview(target,item) else null
                 val observed=if (clips!=null && drill==null) tracker?.focus(item,estimate=false) else null

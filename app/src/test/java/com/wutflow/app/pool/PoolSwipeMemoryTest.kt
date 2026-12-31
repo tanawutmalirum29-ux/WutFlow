@@ -140,6 +140,35 @@ class PoolSwipeMemoryTest {
         assertEquals(60.0,angle,PoolAutoAim.TOLERANCE)
     }
 
+    @Test fun oneBackwardsReadingDoesNotReverseAConfirmedHeldTurn() {
+        val cue=frame.balls.first().center
+        val first=requireNotNull(PracticeSweep.make(at(237.219),cue,324.388,237.219,56.0,-145.0,.31))
+        val second=requireNotNull(first.follow(at(269.208),true))
+        val fine=requireNotNull(second.follow(at(322.304),true))
+        assertEquals(1.758,fine.turn,.01)
+        val next=requireNotNull(fine.follow(at(321.708),true))
+        assertTrue(next.turn>0 && next.turn<=3)
+        assertEquals(fine.points.last(),next.points.first())
+        // A genuinely inverted device is allowed to establish negative gain.
+        val inverted=requireNotNull(first.follow(at(220.0),true))
+        assertTrue(inverted.turn<0)
+    }
+
+    @Test fun inconsistentIntermediateResponseCannotTrainTheNextDrag() {
+        val p=PoolSwipeMemory(state,screen,390,fit=true)
+        val aim=PoolAutoAim(p)
+        fun read(angle:Double,ms:Long)=aim.read(at(angle),270.0,1,delivered=true,at=ms,recoverOversteer=true)
+        assertEquals(AimStep.Wait,read(250.0,100))
+        val first=(read(250.0,220) as AimStep.Turn).path.sweep!!
+        fun part(before:Double,turn:Double,index:Int)=requireNotNull(
+            PracticeSweep.make(at(before),first.cue,270.0,before,turn,-90.0,.31,index))
+        aim.continued(part(266.0,2.0,1))
+        aim.continued(part(265.4,4.6,2))
+        repeat(4) { read(270.0,1200L+it*120) }
+        assertFalse(p.dirty)
+        assertFalse(state.has("swipes_v1"))
+    }
+
     @Test fun heldSwipeNeedsFreshMovementOnTheOriginalBoard() {
         val d=at(320.0)
         val first=requireNotNull(PracticeSweep.make(d,d.balls.first().center,250.0,320.0,-24.0,.0,.31))

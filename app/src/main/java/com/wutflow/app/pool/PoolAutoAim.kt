@@ -84,7 +84,10 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         fun uncertainty(range:Double,height:Int)=max(TOLERANCE,Math.toDegrees(atan2(.5,range*height)))
     }
     private data class Swipe(val before:Double,val turn:Double,val lane:Int,val hold:Int,val supported:Boolean,
-                             val at:Long,val gap:Double,val parts:Int=1,val commanded:Double=.0,val observed:Double=.0)
+                             val at:Long,val gap:Double,val parts:Int=1,val commanded:Double=.0,val observed:Double=.0,
+                             val firstGain:Double?=null) {
+        fun consistent(ratio:Double)=firstGain==null || firstGain*ratio>=0
+    }
     private var gain=profile?.gain()
     @Volatile private var pending:Swipe?=null
     val sensitivity get()=gain
@@ -105,9 +108,11 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
     fun continued(part:PracticeSweep) {
         val p=pending ?: return
         val moved=error(part.before,p.before)
+        val ratio=moved/p.turn
         pending=p.copy(before=part.before,turn=part.turn,parts=p.parts+1,
             commanded=p.commanded+p.turn,observed=p.observed+moved,
-            supported=p.supported && part.index==p.parts && abs(moved/p.turn) in .01..2.0)
+            firstGain=p.firstGain ?: ratio,
+            supported=p.supported && part.index==p.parts && abs(ratio) in .01..2.0 && p.consistent(ratio))
     }
 
     fun resetLock() {
@@ -123,7 +128,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
 
     fun read(d:Detection,angle:Double,target:Int,kick:Int?=null,shortCut:Boolean=false,
              delivered:Boolean=false,patch:AimPatch?=null,practice:Boolean=d.positionsOnly,at:Long=0,resetAngle:Boolean=false,
-             recoverOversteer:Boolean=false,
+             recoverOversteer:Boolean=false,ballDrill:Boolean=false,
              onResponse:((Double,Boolean,Double,Double)->Unit)?=null):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
@@ -147,7 +152,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             val coherent=swipe.parts==1 || (abs(response)<=.35 ||
                 abs(response-swipe.turn*(swipe.observed/swipe.commanded))<=max(.35,abs(response)*.35))
             val plausible=abs(ratio) in .01..8.0
-            val learn=delivered && coherent && (!recoverOversteer || plausible) &&
+            val learn=delivered && coherent && swipe.consistent(ratio) && (!recoverOversteer || plausible) &&
                 (!silent || swipe.parts>1 && abs(diff)<=TOLERANCE) &&
                 supported && swipe.supported && !d.ui.aimOnly && !d.ui.placing && d.ui.prohibited==null &&
                 profile?.record(swipe.lane,command,observed,swipe.hold,swipe.parts,swipe.gap,diff,at-swipe.at)==true
@@ -158,7 +163,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
                     return AimStep.Abort
                 }
             } else if (!silent && abs(diff)>TOLERANCE) {
-                if (!plausible) {
+                if (!plausible || recoverOversteer && !swipe.consistent(ratio)) {
                     if (!recoverOversteer) return AimStep.Abort
                     // A tiny final segment can receive the delayed response
                     // to an earlier segment. Do not train on that ratio, and
@@ -209,10 +214,12 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
                 val ghost=d.ui.contact ?: run { quiet=0;return AimStep.Wait }
                 val ray=ghost-cue.center
                 val guide=d.ui.guide
-                val supported=shortCut && d.positionsOnly && shortRange(ray.length(),d.table.h) &&
+                val inRange=if (ballDrill && practice && supported)
+                    AimDrill.ballRange(ray.length(),d.table.h,cue.radius) else shortRange(ray.length(),d.table.h)
+                val confirmedContact=shortCut && d.positionsOnly && inRange &&
                     guide?.target==target && (guide.centre-ghost).length()*d.table.h<=1.0 &&
                     (guide.objectExit!=null || d.ui.cueAngle!=null)
-                if (!resolved(ray.length(),d.table.h) && !supported ||
+                if (!resolved(ray.length(),d.table.h) && !confirmedContact ||
                     abs(error(ray.degrees(),actual))>.25 || focus.target!=target) return AimStep.Abort
             }
             return if (++quiet>=3) AimStep.Locked else AimStep.Wait

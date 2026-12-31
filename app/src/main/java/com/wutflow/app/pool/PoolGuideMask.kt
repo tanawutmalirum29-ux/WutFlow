@@ -179,7 +179,13 @@ internal object GuideInk {
         d.selected?.let { disk ->
             val center=pixel(t,disk.center)
             val radius=t.h*disk.radius*FACE_CLEARANCE+width(t)
-            for (i in 1 until ring.size) draw(center+ring[i-1]*radius,center+ring[i]*radius,SELECTED)
+            // Two side arcs keep the game's contact ring and outgoing ray
+            // visible. The screen painter and cleanup mask share these gaps.
+            val axis=d.selectionAxis
+            for (i in 1 until ring.size) {
+                if (axis!=null && abs(((ring[i-1]+ring[i])*.5) dot axis)>.65) continue
+                draw(center+ring[i-1]*radius,center+ring[i]*radius,SELECTED)
+            }
         }
         d.selectedPocket?.let { well ->
             val center=pixel(t,well)

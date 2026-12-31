@@ -140,6 +140,84 @@ class AimDrillTest {
         assertFalse(drill.report(studyId()).has("swipes_v1"))
     }
 
+    @Test fun shortCentreDrillNeedsRealContactAndDoesNotRelaxPocketAiming() {
+        // 389 px cloth, 77 px centre distance, 54 px to the ghost ring.
+        val white=cue.copy(center=V(1.0,.50),radius=.0295)
+        val red=target.copy(center=V(1.0,.302),radius=.0295)
+        val contact=V(1.0,.361)
+        val near=d.copy(table=Bounds(122,136,901,525),balls=listOf(white,red),
+            ui=d.ui.copy(contact=contact,guide=WhiteContact(1,contact,null,null)))
+        assertEquals(270.0,requireNotNull(AimDrill.centre(near,1)),.001)
+        fun step(sample:Detection,ball:Boolean):AimStep {
+            val aim=PoolAutoAim()
+            fun read()=aim.read(sample,270.0,1,shortCut=true,ballDrill=ball)
+            repeat(3) { assertNotEquals(AimStep.Locked,read()) }
+            return read()
+        }
+        assertEquals(AimStep.Abort,step(near,false))
+        assertEquals(AimStep.Abort,step(near.copy(ui=near.ui.copy(guide=null)),true))
+        assertEquals(AimStep.Abort,step(near.copy(ui=near.ui.copy(cueAngle=null)),true))
+        assertEquals(AimStep.Locked,step(near,true))
+
+        val drill=AimDrill(AimLesson.BALL,1,tick)
+        val a=PoolAssistAim(drill)
+        val view=frame().copy(d=near)
+        a.start(view,75,tick)
+        a.tap(screen.project(GuideInk.pixel(near.table,red.center)),tick)
+        repeat(4) {
+            tick+=120
+            assertNull(a.observe(view.copy(at=tick),PoolTurnGuard.Signal.UNKNOWN,tick))
+        }
+        assertEquals(PoolAssistAim.State.READY,a.state)
+        assertTrue(a.blocksShot)
+        assertEquals(1,drill.report(studyId()).getInt("aligned"))
+    }
+
+    @Test fun invalidSelectionExplainsTheObstacleWithoutOpeningARound() {
+        val drill=AimDrill(AimLesson.BALL,10,tick,continuous=true)
+        var starts=0
+        drill.shotBegin={ starts++ }
+        val a=PoolAssistAim(drill)
+        fun reject(extra:Reading,message:String) {
+            a.start(frame().copy(d=d.copy(balls=d.balls+extra)),75,tick)
+            a.tap(screen.project(GuideInk.pixel(d.table,extra.center)),tick)
+            assertEquals(message,a.label)
+            assertFalse(a.active)
+            assertNull(a.turnFrame)
+        }
+        reject(target.copy(center=V(1.0,.69)),"ขยับลูกให้ห่างขึ้น")
+        reject(target.copy(center=V(1.0,.11)),"มีลูกขวางแนวเล็ง")
+        assertEquals(0,starts)
+        assertEquals(0,drill.report(studyId()).getInt("rounds"))
+    }
+
+    @Test fun centreTurnToleratesOnePartlyCoveredRimButNeverAnotherBoard() {
+        val base=frame()
+        fun shifted(vararg offsets:Pair<Int,Double>):AssistFrame {
+            val holes=d.pockets.toMutableList()
+            for ((i,px) in offsets) holes[i]+=V(px/d.table.h,.0)
+            return base.copy(d=base.d.copy(pockets=holes.reversed()))
+        }
+        val rim=shifted(5 to 6.1)
+        assertTrue(rim.usable())
+        assertFalse(base.sameBoard(rim))
+        assertTrue(base.sameBoard(rim,ballDrill=true))
+        assertFalse(base.sameBoard(rim.copy(editor=false),ballDrill=true))
+        assertFalse(base.sameBoard(shifted(1 to 5.0,5 to 6.1),true))
+        assertFalse(base.sameBoard(shifted(4 to 11.0),true))
+        assertFalse(base.sameBoard(rim.copy(d=rim.d.copy(pockets=d.pockets.dropLast(1))),true))
+        assertFalse(base.sameBoard(rim.copy(d=rim.d.copy(balls=listOf(cue,target.copy(center=V(1.0,.27))))),true))
+        assertFalse(base.sameBoard(rim.copy(d=rim.d.copy(table=d.table.copy(l=126))),true))
+        val a=PoolAssistAim(AimDrill(AimLesson.BALL,10,tick,continuous=true))
+        select(a,AimLesson.BALL)
+        repeat(2) {
+            tick+=120
+            val turn=a.observe(rim.copy(at=tick),PoolTurnGuard.Signal.UNKNOWN,tick)
+            if (it==1) assertNotNull(turn)
+        }
+        assertTrue(a.active && a.blocksShot)
+    }
+
     @Test fun repeatedPracticeOnBothLessonsAdaptsAfterSensitivityChangesAndReopens() {
         for (stage in AimLesson.entries) {
             var profile="{}"
@@ -172,6 +250,65 @@ class AimDrillTest {
         }
     }
 
+    @Test fun nearHorizontalTurnVerifiesAfterReleaseEvenWithOneOffsetCorner() {
+        // Recreate the last nomination and the measured one-pixel shifts.
+        val white=cue.copy(center=V(1.26830,.68123),radius=.0295)
+        val orange=target.copy(center=V(.73428,.71722),radius=.0295)
+        val view=d.copy(table=Bounds(122,136,901,525),balls=listOf(white,orange),
+            ui=d.ui.copy(aimAngle=185.318,cueAngle=185.0,contact=V(.03166,.56613)))
+        val drill=AimDrill(AimLesson.BALL,10,tick,continuous=true)
+        val a=PoolAssistAim(drill)
+        a.start(frame().copy(d=view),75,tick)
+        a.tap(screen.project(GuideInk.pixel(view.table,orange.center)),tick)
+        assertEquals(176.144,drill.targetAngle,.01)
+        fun see(board:Detection):AssistTurn? {
+            tick+=120
+            return a.observe(frame().copy(d=board),PoolTurnGuard.Signal.UNKNOWN,tick)
+        }
+        assertNull(see(view))
+        val turn=requireNotNull(see(view))
+        drill.trace.pressed(tick)
+        val end=view.copy(balls=listOf(white.copy(center=V(1.26830,.67866)),orange.copy(center=V(.73170,.71722))),
+            pockets=view.pockets.mapIndexed { i,h -> if (i==5) h+V(.013,.009) else h },
+            ui=view.ui.copy(aimAngle=176.074,cueAngle=176.0,contact=V(.79350,.71125)))
+        assertNull(see(end))
+        assertTrue(a.owns(turn))
+        a.delivered(turn,true,tick)
+        repeat(4) { assertNull(see(end)) }
+        assertEquals(1,drill.report(studyId()).getInt("locked"))
+        assertTrue(a.active && a.blocksShot && drill.resetting)
+    }
+
+    @Test fun opticalBlinkNeedsNewLockEvidenceAndCannotAcceptAStalePick() {
+        val drill=AimDrill(AimLesson.BALL,10,tick,continuous=true)
+        val a=PoolAssistAim(drill)
+        val idle=PoolTurnGuard.Signal.UNKNOWN
+        angle=270.0
+        a.start(frame(),75,tick)
+        tick+=120
+        assertNull(a.observe(null,idle,tick))
+        fun tap()=a.tap(screen.project(GuideInk.pixel(d.table,target.center)),tick)
+        tap()
+        assertTrue(a.selecting)
+        assertNull(a.ball)
+        fun see() {
+            tick+=120
+            assertNull(a.observe(frame(),idle,tick))
+        }
+        see()
+        tap()
+        repeat(3) { see() }
+        assertEquals(0,drill.report(studyId()).getInt("rounds"))
+        tick+=120
+        assertNull(a.observe(frame().copy(idle=false),idle,tick))
+        assertEquals("รอภาพโต๊ะนิ่ง",a.label)
+        repeat(3) { see() }
+        assertEquals(0,drill.report(studyId()).getInt("rounds"))
+        see()
+        assertEquals(1,drill.report(studyId()).getInt("aligned"))
+        assertTrue(a.blocksShot && drill.resetting)
+    }
+
     @Test fun continuousDrillRecordsFailureAndCyclesBeyondTenWithoutStopping() {
         val drill=AimDrill(AimLesson.BALL,10,tick,continuous=true)
         val a=PoolAssistAim(drill)
@@ -181,6 +318,11 @@ class AimDrillTest {
         assertNull(a.observe(null,PoolTurnGuard.Signal.UNKNOWN,tick))
         assertTrue(a.active)
         tick+=120
+        assertNull(a.observe(frame(),PoolTurnGuard.Signal.UNKNOWN,tick))
+        assertTrue(a.active)
+        assertEquals(0,drill.report(studyId()).getInt("failed"))
+        // A prolonged loss still ends the trial on the next confirmed frame.
+        tick+=900
         assertNull(a.observe(frame(),PoolTurnGuard.Signal.UNKNOWN,tick))
         assertTrue(a.active)
         assertEquals(1,drill.report(studyId()).getInt("failed"))

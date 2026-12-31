@@ -3,12 +3,12 @@ package com.wutflow.app.pool
 /** Keep geometry for a stationary turn. A covered object remains on
  * the cloth. Only measured disks can acquire a position or an identity. */
 internal class PoolTurnMemory {
-    private data class Spot(val disk:Reading,val confirmed:Boolean)
+    private data class Spot(val disk:Reading,val confirmed:Boolean,val vacantFrames:Int=0)
     private var spots=emptyList<Spot>()
 
     fun reset() { spots=emptyList() }
 
-    fun project(d:Detection):Detection {
+    fun project(d:Detection,drill:AimDrillVision?=null):Detection {
         if (!d.positionsOnly || d.ui.placing ||
             (d.ui.meter==null && d.ui.aimAngle==null && d.ui.cueAngle==null)) {
             reset()
@@ -27,10 +27,12 @@ internal class PoolTurnMemory {
                 disk.copy(tint=near.disk.tint) else disk
             next+=Spot(paint,near!=null)
         }
-        val hidden=available.filter { spot ->
-            spot.confirmed && d.balls.none {
+        val hidden=available.mapNotNull { spot ->
+            if (!spot.confirmed || d.balls.any {
                 (it.center-spot.disk.center).length()<.85*(it.radius+spot.disk.radius)
-            }
+            }) return@mapNotNull null
+            val clear=if (drill?.vacant(d,spot.disk)==true) spot.vacantFrames+1 else 0
+            if (clear>=3) null else spot.copy(vacantFrames=clear)
         }
         // Never displace a visible disk with remembered geometry.
         if (d.balls.size+hidden.size>16) {

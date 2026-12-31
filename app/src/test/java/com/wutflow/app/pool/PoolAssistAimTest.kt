@@ -299,4 +299,24 @@ class PoolAssistAimTest {
         }
         assertEquals(setOf(GuideInk.SELECTED,GuideInk.SELECTED_POCKET),colors)
     }
+
+    @Test fun drillMarkerLeavesBothEndsOfTheContactAxisClear() {
+        val marker=RouteDrawing(d.table,screen.w,screen.h,PoolRoute(emptyList(),"PICK"),
+            disks=d.balls,selected=target)
+        for (degrees in 0 until 180 step 5) {
+            val axis=V.direction(degrees.toDouble())
+            val sides=mutableSetOf<Boolean>()
+            val contact=GuideInk.pixel(d.table,target.center+axis*(2*target.radius))
+            GuideInk.segments(marker.copy(selectionAxis=axis)) { p,q,ink ->
+                assertEquals(GuideInk.SELECTED,ink)
+                for (end in listOf(p,q)) {
+                    assertTrue((contact-end).length()>d.table.h*cue.radius+GuideInk.strokeWidth(d.table,ink)/2)
+                    val dir=(end-GuideInk.pixel(d.table,target.center)).unit()
+                    assertTrue(abs(dir dot axis)<.8)
+                    sides+= (dir dot axis.normal())>0
+                }
+            }
+            assertEquals(setOf(true,false),sides)
+        }
+    }
 }

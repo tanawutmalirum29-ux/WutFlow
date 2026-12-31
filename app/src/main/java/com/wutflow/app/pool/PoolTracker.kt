@@ -10,6 +10,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
                            private val positionsOnly:Boolean=false,
                            private val leftControlRestOnly:Boolean=false,
                            private val soloTraining:Boolean=false,
+                           private val aimDrill:Boolean=false,
                            private val calibration:()->PullHistory?={ null }) {
     private var preview=PoolPreview(model)
     fun practiceModel(next:Model) {
@@ -102,11 +103,13 @@ internal class PoolTracker(private val app: String, private var model: Model,
             raw.copy(ui=raw.ui.copy(meter=slot,power=reading.power,verifiedPower=reading.power,
                 pull=(reading.tip-reading.rest.t).toDouble()/reading.rest.h))
         } else raw
-        return observe(enriched,ms,wall,f.w,f.h,reading)
+        val optics=if (aimDrill && enriched!=null) AimDrillVision(f,audit.felt) else null
+        val measured=if (optics!=null && enriched!=null) optics.read(enriched) else enriched
+        return observe(measured,ms,wall,f.w,f.h,reading,optics)
     }
 
     internal fun observe(raw:Detection?,ms:Long,wall:Long,width:Int,height:Int,
-                         reading:GaugeSample?=null):JSONObject? {
+                         reading:GaugeSample?=null,optics:AimDrillVision?=null):JSONObject? {
         settledResult=false
         gauge=reading
         val dt=ms-lastMs
@@ -123,7 +126,8 @@ internal class PoolTracker(private val app: String, private var model: Model,
         // A visible table with no readable disks is also a gap. Keep
         // the previous matches privately, never draw them on this frame.
         if (!same || moving) turn.reset()
-        val layout=if (raw==null || raw.balls.isEmpty() || moving || !raw.positionsOnly) raw else turn.project(raw)
+        val layout=if (raw==null || raw.balls.isEmpty() || moving || !raw.positionsOnly) raw
+            else turn.project(raw,optics.takeIf { idle })
         val measured=if (layout==null || layout.balls.isEmpty()) layout else tracks.update(layout,ms,moving)
         if (tracks.moved) turn.reset()
         // Never carry a solved aim across a gap, motion or a new outline.
