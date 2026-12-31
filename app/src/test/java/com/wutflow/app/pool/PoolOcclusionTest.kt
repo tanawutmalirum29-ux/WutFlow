@@ -15,6 +15,19 @@ class PoolOcclusionTest {
         }
     }
 
+    @Test fun nearlyFullOverlapNeedsAnAlignedObjectRayForRotationOnly() {
+        val cue=Reading(0,table.point(440.0,240.0),.0295,.8)
+        val target=Reading(null,table.point(472.0,236.0),.0295,.35)
+        val ring=table.point(450.0,240.0)
+        val g=WhiteContact(1,ring,null,V.direction(-9.0))
+        fun match(guide:WhiteContact)=PoolVision.singleExitAligned(cue,target,guide,V.direction(0.0))
+        assertTrue(match(g))
+        assertFalse(match(g.copy(objectExit=null)))
+        assertFalse(match(g.copy(objectExit=V.direction(26.0))))
+        assertFalse(match(g.copy(centre=ring+V(.0,.014))))
+        assertFalse(match(g.copy(centre=cue.center)))
+    }
+
     @Test fun hangingCueIsDistinctFromColourWhiteRimAndEmptyPocket() {
         val x=840; val y=429
         fun cue()=PoolVision.lipDisk(frame,table,emptyList(),true)

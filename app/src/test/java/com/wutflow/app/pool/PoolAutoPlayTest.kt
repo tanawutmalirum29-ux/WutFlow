@@ -71,6 +71,26 @@ class PoolAutoPlayTest {
         paint(383,65,20,15,0x1b8012)
     }
 
+    @Test fun movingStatusDiscardsPreDragPowerAndRequiresFreshFrames() {
+        drawEditor()
+        val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
+        val d=frame.copy(positionsOnly=true)
+        val stale=(1..55).firstNotNullOfOrNull { step(d,engine=auto) } as LabAction.Shoot
+        auto.stripTouched()
+        assertFalse(auto.claim(stale,time))
+        assertNull(step(d,delay=2600,engine=auto))
+        repeat(2) { assertNull(step(d,engine=auto)) }
+        val next=(1..55).firstNotNullOfOrNull { step(d,engine=auto) } as LabAction.Shoot
+        assertTrue(auto.claim(next,time))
+        auto.delivered(true,time)
+        auto.stripTouched()
+        assertNull(step(d,delay=2100,engine=auto))
+        assertEquals("TRACK",auto.stageName)
+        auto.stop("tap",LabStop.USER)
+        auto.stripTouched()
+        assertFalse(auto.running)
+    }
+
     @Test fun practiceWaitsForEditorWithoutAClockAndRevokesUnclaimedPower() {
         val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
         val d=frame.copy(positionsOnly=true)

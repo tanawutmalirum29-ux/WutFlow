@@ -183,6 +183,25 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         }
     }
 
+    // Worker thread, ordered after the last frame preceding the touch.
+    // Drop unclaimed controls. Never repeat an already dispatched stroke
+    // or rack tap just because the status strip moved.
+    fun stripTouched() {
+        if (!running) return
+        val queued=pending.getAndSet(null)
+        rack.reset()
+        previousSpin=null
+        editorVisible=false
+        if (queued!=null || stage!=Stage.TRACK && stage!=Stage.RACK && !selectingSpin) {
+            if (queued is LabAction.Shoot) interrupt()
+            if (queued is LabAction.Spin && queued.selection==null) spinCommanded=false
+            recheck(reason="CONTROL")
+        }
+        // The capture service intentionally pauses frames during a drag.
+        // Keep the clock deadline and the normal gap check on later frames.
+        last=0L
+    }
+
     fun interrupt() {
         persistSwipes()
         val t=trial ?: return

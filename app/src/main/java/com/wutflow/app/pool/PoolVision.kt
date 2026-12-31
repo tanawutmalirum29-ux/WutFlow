@@ -1590,6 +1590,13 @@ internal object PoolVision {
                 if (refined.target==guide.target && refined.cueExit!=null && refined.objectExit!=null)
                     return ui.copy(aimAngle=angle,contact=point,guide=refined)
             }
+            // Near a full hit the white's exit can end inside the ring.
+            // The object ray confirms contact, not the incoming angle.
+            // Use only the measured stick to turn away. Never arm power.
+            val target=balls[guide.target]
+            if (ui.meter!=null && overlap.heading!=null &&
+                singleExitAligned(cue,target,guide,axis))
+                return ui.copy(aimAngle=angle,cueAngle=angle,contact=overlap.ring,guide=guide,aimOnly=true)
             return null
         }
         val ghost=ghostRing(f,b,x,y,r,angle,null,true,overlap=true) ?: return null
@@ -1597,6 +1604,16 @@ internal object PoolVision {
         if (guide.cueExit==null || guide.objectExit==null ||
             ((ghost-cue.center).unit() dot V.direction(angle))<.96) return null
         return ui.copy(aimAngle=angle,contact=ghost,guide=guide)
+    }
+
+    internal fun singleExitAligned(cue:Reading,target:Reading,guide:WhiteContact,axis:V):Boolean {
+        val ray=guide.objectExit ?: return false
+        val delta=guide.centre-cue.center
+        val normal=target.center-guide.centre
+        return guide.cueExit==null && (delta dot axis) in 0.0..cue.radius*1.12 &&
+            abs(delta dot axis.normal())<=cue.radius*.35 &&
+            abs(normal.length()-cue.radius-target.radius)<=cue.radius*.28 &&
+            (normal.unit() dot ray)>.985 && (ray dot axis)>.95
     }
 
     /** Search the real outlined contact circle near the measured shaft.

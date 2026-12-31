@@ -45,7 +45,8 @@ internal class PoolObserver(
             when {
                 !lab.running -> Unit
                 !PoolPowerAccess.connected -> lab.stop("เปิดสิทธิ์ WutFlow • WP ฝึกแรง อีกครั้ง",LabStop.CONTROL)
-                com.wutflow.app.FloatingOverlayService.poolPaused() -> lab.stop("แตะแถบ WP",LabStop.USER)
+                com.wutflow.app.FloatingOverlayService.poolStripBusy() -> lastFrame=SystemClock.elapsedRealtime()
+                com.wutflow.app.FloatingOverlayService.poolPaused() -> lab.stop("เปิดเมนู WP",LabStop.USER)
                 SystemClock.elapsedRealtime()-lastFrame>1800 -> lab.stop("ภาพขาดช่วง • แชร์ทั้งหน้าจออีกครั้ง",LabStop.VISION)
             }
             if (lab.running) main.postDelayed(this,350) else update(null,lab.label)
@@ -342,7 +343,8 @@ internal class PoolObserver(
                 if (closed) return@post
                 result.fold({ (sample,status,moving,issue,action,live,signal) ->
                     if (epoch!=generation || com.wutflow.app.FloatingOverlayService.poolPaused()) {
-                        lab?.stop("พักการอ่านภาพ")
+                        if (epoch==generation && !com.wutflow.app.FloatingOverlayService.poolStripBusy())
+                            lab?.stop("พักการอ่านภาพ")
                         cancelAssist()
                         guide.hide()
                         next(200L)
@@ -380,6 +382,15 @@ internal class PoolObserver(
     fun mark(frame:Long,kind:String,point:V?) {
         if (!share || closed) return
         GameSession.poolWorker.execute { clips?.mark(frame,kind,point) }
+    }
+
+    // ACTION_DOWN cannot distinguish a tap from a drag. The existing
+    // click handler stops on a tap. Ignore any pre-drag worker result.
+    fun stripTouched() {
+        val auto=lab ?: return
+        generation++
+        guide.hide()
+        GameSession.poolWorker.execute { auto.stripTouched() }
     }
 
     fun flush() {
