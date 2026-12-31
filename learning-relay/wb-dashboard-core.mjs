@@ -59,7 +59,8 @@ export function wbDashboardCore(){
     if(!modes.includes(v.mode)||!integer(v.games,1,10000000)||!integer(v.seed,0,2147483647)||!integer(v.maxBatches,1,1000)||!integer(v.beam,1,512)||!integer(v.checkpoint,1,1000000)||!integer(v.evalGames,1,1000000))fail('training settings');
     // Do NOT interpolate file paths or user-supplied shell fragments.
     return [
-      '# ใช้ registry.json และ observations.json ที่มีหลักฐานจริง',
+      '# ใช้ registry.json, raw.json และ decisions.json ที่ตรวจหลักฐานจริง',
+      'python -m tools.wb.training curate-observations --raw raw.json --decisions decisions.json --profile "$WB_PROFILE" --out observations.json',
       'python -m tools.wb.training build-dataset --registry registry.json --observations observations.json --profile "$WB_PROFILE" --out corpus.json',
       'python -m tools.wb.training validate --dataset corpus.json',
       'python -m tools.wb.training train --dataset corpus.json --out run-dir --games '+v.games+' --seed '+v.seed+' --mode '+v.mode+' --max-batches '+v.maxBatches+' --beam '+v.beam+' --checkpoint-every '+v.checkpoint+' --eval-games '+v.evalGames+(v.resume?' --resume':''),
@@ -108,6 +109,34 @@ export function wbDashboardCore(){
     if(new Set(items.map(i=>i.id)).size!==items.length)fail('observation duplicate');
     return {owner:v.owner,items,next:v.next};
   }
+  function reviewCandidate(o){
+    if(!o||o.review_status!=='candidate'||o.verified!==false||!o.payload||o.payload.profile_id!==o.profile||o.payload.source!=='real')fail('candidate provenance');
+    const p=o.payload;
+    if(o.kind==='batch'){
+      if(p.provenance!=='observed_full_tray'||!isHash(p.capture_sha256)||typeof p.session_id!=='string'||!Array.isArray(p.masks)||p.masks.length!==3)fail('batch candidate');
+      p.masks.forEach(mask);
+      return {capture:[p.capture_sha256],board:fromHex(p.board),masks:p.masks,transition:null};
+    }
+    if(o.kind==='transition'){
+      if(p.provenance!=='inferred_unique_rule_match'||!isHash(p.before_capture_sha256)||!isHash(p.after_capture_sha256)||typeof p.session_id!=='string'||!integer(p.slot,0,2)||!Array.isArray(p.before_tray)||p.before_tray.length!==3||!Array.isArray(p.after_tray)||p.after_tray.length!==3||p.before_tray[p.slot]!==p.mask)fail('transition candidate');
+      p.before_tray.filter(v=>v!==null).forEach(mask);p.after_tray.filter(v=>v!==null).forEach(mask);
+      const b=fromHex(p.before),t=place(b,p.mask,p.x,p.y);
+      const rows=t.rows.reduce((n,i)=>n|(1<<i),0),cols=t.columns.reduce((n,i)=>n|(1<<i),0);
+      if(toHex(t.after)!==p.after||rows!==p.candidate_cleared_rows_mask||cols!==p.candidate_cleared_cols_mask||p.row_count!==t.rows.length||p.col_count!==t.columns.length||p.candidate_after_placement&&toHex(t.placed)!==p.candidate_after_placement)fail('transition hypothesis does not replay');
+      return {capture:[p.before_capture_sha256,p.after_capture_sha256],board:b,masks:p.before_tray.filter(v=>v!==null),transition:t};
+    }
+    if(o.kind==='game_over'){
+      if(p.provenance!=='observed_game_over'||p.ui_proof_type!=='verified_template'||!isHash(p.capture_sha256)||!isHash(p.ui_template_sha256)||!isHash(p.ui_region_sha256)||p.candidate_has_legal_move!==false||!Array.isArray(p.remaining_masks)||!integer(p.remaining_masks.length,1,3))fail('game-over candidate');
+      const b=fromHex(p.board);for(const m of p.remaining_masks){const spec=mask(m);for(let y=0;y<=8-spec.h;y++)for(let x=0;x<=8-spec.w;x++)if(spec.cells.every(([dx,dy])=>b[y+dy][x+dx]===0))fail('candidate still has legal placement');}
+      return {capture:[p.capture_sha256],board:b,masks:p.remaining_masks,transition:null};
+    }
+    fail('unknown candidate kind');
+  }
+  function decision(o,reviewer,attested){
+    if(attested!==true||typeof reviewer!=='string'||!reviewer.trim()||reviewer.length>100||/[\x00-\x1f\x7f]/u.test(reviewer))fail('review attestation');
+    const r=reviewCandidate(o);
+    return {id:o.id,decision:'verified',attestation:'actual_visible_evidence_reviewed',reviewer:reviewer.trim(),capture_sha256:r.capture};
+  }
   function finite(v){return typeof v==='number'&&Number.isFinite(v)?v:null;}
   function importSummary(a){
     const fields=[];
@@ -147,5 +176,5 @@ export function wbDashboardCore(){
     return {type:bounded(type)?type:'WB JSON artifact',schema,source:bounded(a.source)?a.source:null,
       keys:Object.keys(a).slice(0,40),payload:a,summary:importSummary(a)};
   }
-  return {mask,validateBoard,place,shapeRecord,page,library,crop,commands,inspectArtifact,trace,toHex,fromHex,observationPage,importSummary};
+  return {mask,validateBoard,place,shapeRecord,page,library,crop,commands,inspectArtifact,trace,toHex,fromHex,observationPage,importSummary,reviewCandidate,decision};
 }

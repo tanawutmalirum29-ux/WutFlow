@@ -11,8 +11,8 @@ const crop_sha256=hash(Buffer.from(crop_png,'base64'));
 const profile='com.example.synthetic_test';
 const id=hash(profile+'\0'+'11');
 const record={id,profile,mask:'11',crop_sha256,confirmed_ms:1,status:'confirmed',provenance:'owner_confirmed',verified:false};
-const payload_text=JSON.stringify({source:'real',profile_id:profile,example:'SYNTHETIC TEST FIXTURE'});
-const obs={id:hash(payload_text),kind:'transition',profile,received_ms:1,review_status:'candidate',verified:false,payload:JSON.parse(payload_text),payload_text};
+const payload_text=JSON.stringify({source:'real',profile_id:profile,provenance:'observed_full_tray',session_id:'synthetic-only',capture_sha256:hash('synthetic capture'),board:'0000000000000000',masks:['11','1','1/1'],example:'SYNTHETIC TEST FIXTURE'});
+const obs={id:hash(payload_text),kind:'batch',profile,received_ms:1,review_status:'candidate',verified:false,payload:JSON.parse(payload_text),payload_text};
 const server=createServer(async(req,res)=>{
   try{
     const url=new URL(req.url,'http://localhost');
@@ -43,6 +43,16 @@ try{
     await p.getByText('SHA-256 ตรงกับคลัง Cloudflare').waitFor();
     await p.locator('#load-observations').click();
     await p.waitForFunction(()=>document.getElementById('observation-count').textContent==='1');
+    await p.getByText('ตรวจหลักฐานจริงและเตรียมชุดฝึก',{exact:true}).click();
+    await p.locator('#review-select').selectOption(obs.id);
+    await p.locator('#reviewer').fill('Synthetic QA');
+    await p.locator('#review-accept').click();
+    assert.equal(await p.locator('#review-count').textContent(),'0');
+    await p.locator('#review-attest').check();
+    await p.locator('#review-accept').click();
+    assert.equal(await p.locator('#review-count').textContent(),'1');
+    const reviewed=p.waitForEvent('download');await p.locator('#export-decisions').click();
+    assert.equal((await reviewed).suggestedFilename(),'decisions.json');
     await p.locator('#paint').click();
     await p.locator('#board button').nth(0).click();
     assert.equal(await p.locator('#board .filled').count(),2);

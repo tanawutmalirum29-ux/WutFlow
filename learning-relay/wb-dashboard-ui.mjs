@@ -4,11 +4,11 @@ export function wbDashboardUI(core){
   const text=(el,v)=>el.textContent=String(v);
   const element=(tag,value,cls)=>{const n=document.createElement(tag);if(value!==undefined)text(n,value);if(cls)n.className=cls;return n;};
   const status=(id,v,kind='')=>{const el=$(id);text(el,v);el.className='notice '+kind;};
-  let observations=[],observationLoaded=false,registry=[],owner=null,token='',clock=0,selected=null,artifact=null,currentTrace=null,traceIndex=0,tracePlanIndex=0;
+  let observations=[],observationLoaded=false,reviewDecisions=new Map(),registry=[],owner=null,token='',clock=0,selected=null,artifact=null,currentTrace=null,traceIndex=0,tracePlanIndex=0;
   let board=Array.from({length:8},()=>Array(8).fill(0)),history=[],paint=true,last=null;
   const controller=()=>new AbortController();
   let abort=controller();
-  const reset=()=>{clock++;abort.abort();abort=controller();registry=[];observations=[];observationLoaded=false;owner=null;token='';selected=null;renderLibrary();renderObservations();$('artifact-latest').replaceChildren();status('export-message','');status('observations-message','ยังไม่ได้โหลดประวัติ');};
+  const reset=()=>{clock++;abort.abort();abort=controller();registry=[];observations=[];observationLoaded=false;reviewDecisions.clear();owner=null;token='';selected=null;renderLibrary();renderObservations();$('artifact-latest').replaceChildren();status('export-message','');status('observations-message','ยังไม่ได้โหลดประวัติ');};
   async function get(path,bearer,signal,plain=false){
     const response=await fetch(path,{headers:{Authorization:'Bearer '+bearer,Accept:'application/json'},cache:'no-store',credentials:'omit',redirect:'error',signal});
     if(!response.ok)throw new Error(response.status===401||response.status===403?'สิทธิ์ WB ไม่ถูกต้อง':response.status===503?'บริการ WB ยังไม่พร้อม':'HTTP '+response.status);
@@ -110,7 +110,7 @@ export function wbDashboardUI(core){
     finally{if(epoch===clock)button.disabled=false;}
   }
   function renderObservations(){
-    $('export-observations').disabled=!observationLoaded;
+    $('export-observations').disabled=!observationLoaded;$('review-select').disabled=!observationLoaded;refreshReview();
     const host=$('observation-list');host.replaceChildren();
     if(!observationLoaded){text($('observation-count'),'—');return;}
     text($('observation-count'),observations.length);
@@ -122,6 +122,37 @@ export function wbDashboardUI(core){
       const d=element('details');d.append(element('summary',o.kind+' · '+new Date(o.received_ms).toLocaleString('th-TH')),element('p',o.profile+' · candidate • ยังไม่ผ่านการตรวจ'),element('pre',JSON.stringify(o.payload,null,2)));
       host.append(d);
     }
+  }
+  function refreshReview(){
+    const sel=$('review-select'),previous=sel.value,profile=$('sim-profile').value;
+    sel.replaceChildren(element('option','เลือกหลักฐาน'));sel.firstChild.value='';
+    observations.filter(o=>o.profile===profile).forEach(o=>{const opt=element('option',new Date(o.received_ms).toLocaleString('th-TH')+' · '+o.kind+' · '+o.id.slice(0,9)+(reviewDecisions.has(o.id)?' ✓':''));opt.value=o.id;sel.append(opt);});
+    if([...sel.options].some(o=>o.value===previous))sel.value=previous;
+    renderReview();
+  }
+  function renderReview(){
+    const host=$('review-detail');host.replaceChildren();$('review-attest').checked=false;$('review-accept').disabled=true;
+    const profile=$('sim-profile').value,o=observations.find(o=>o.id===$('review-select').value&&o.profile===profile);
+    const count=[...reviewDecisions.values()].filter(d=>observations.some(o=>o.id===d.id&&o.profile===profile)).length;
+    text($('review-count'),count);$('export-decisions').disabled=count===0;
+    if(!o)return;
+    try{
+      const r=core.reviewCandidate(o);host.append(element('p','ตรวจความสอดคล้องของกติกาจำลองเบื้องต้นผ่าน • ยังไม่ยืนยันหลักฐานจากภาพจริง'),element('div'));boardView(host.lastChild,r.board,null,null);
+      const pieces=element('div',undefined,'row');r.masks.forEach(m=>pieces.append(drawMask(m)));host.append(pieces,element('p','ภาพอ้างอิง SHA-256: '+r.capture.join(' / ')));
+      if(r.transition){host.append(element('h3','หลังวาง / แนวที่คาดว่าแตก'),element('div'));boardView(host.lastChild,r.transition.placed,null,r.transition);host.append(element('h3','หลังแตกตามข้อมูล candidate'),element('div'));boardView(host.lastChild,r.transition.after,null,null);}
+      if(reviewDecisions.has(o.id)){const remove=element('button','ยกเลิกการยืนยัน');remove.type='button';remove.addEventListener('click',()=>{reviewDecisions.delete(o.id);refreshReview();});host.append(remove);}
+      $('review-accept').disabled=false;
+    }catch(e){host.append(element('p','ยังยืนยันรายการนี้ไม่ได้: '+e.message,'bad'));}
+  }
+  function acceptReview(){
+    const o=observations.find(o=>o.id===$('review-select').value&&o.profile===$('sim-profile').value);
+    try{const d=core.decision(o,$('reviewer').value,$('review-attest').checked);reviewDecisions.set(d.id,d);status('review-message','บันทึกการตรวจไว้ในหน้านี้ • Curator จะตรวจหลักฐานอีกครั้ง','good');refreshReview();}
+    catch(e){status('review-message','ต้องระบุผู้ตรวจและยืนยันว่าได้ตรวจภาพจริงก่อน','bad');}
+  }
+  function exportDecisions(){
+    const profile=$('sim-profile').value;
+    const ids=new Set(observations.filter(o=>o.profile===profile).map(o=>o.id)),decisions=[...reviewDecisions.values()].filter(d=>ids.has(d.id));
+    if(decisions.length)download('decisions.json',JSON.stringify({schema:1,profile_id:profile,decisions,reviewed_game_over:[]},null,2));
   }
   async function loadObservations(){
     if(owner===null)return;const epoch=clock,signal=abort.signal,button=$('load-observations');
@@ -140,7 +171,7 @@ export function wbDashboardUI(core){
         }
         cursor=p.next;if(items.length>4096||bytes>48*1024*1024||seen.size>128)throw Error('เกินขนาดการโหลดประวัติ');
       }while(cursor!==null);
-      if(epoch!==clock)return;observations=items;observationLoaded=true;renderObservations();status('observations-message','โหลด '+items.length+' หลักฐาน candidate • ยังไม่ใช้ฝึก','good');
+      if(epoch!==clock)return;observations=items;observationLoaded=true;reviewDecisions.clear();renderObservations();status('observations-message','โหลด '+items.length+' หลักฐาน candidate • ยังไม่ใช้ฝึก','good');
     }catch(e){if(epoch===clock){observations=[];observationLoaded=false;renderObservations();status('observations-message','อ่านประวัติไม่ได้: '+e.message,'bad');}}
     finally{if(epoch===clock)button.disabled=false;}
   }
@@ -172,7 +203,7 @@ export function wbDashboardUI(core){
     registry.filter(v=>v.profile===p.value).forEach(v=>{const o=element('option',v.mask);o.value=v.id;host.append(o);});
     if([...host.options].some(o=>o.value===old))host.value=old;
     if(!host.value&&host.options.length===2)host.selectedIndex=1;
-    drawBoard();
+    drawBoard();refreshReview();
   }
   function boardView(host,b,click,clears){
     host.replaceChildren();host.className='board';
@@ -252,8 +283,15 @@ export function wbDashboardUI(core){
   }
   $('connect-form').addEventListener('submit',connect);$('disconnect').addEventListener('click',logout);
   $('load-observations').addEventListener('click',loadObservations);
-  $('export-observations').addEventListener('click',()=>{if(observationLoaded)download('wb-observation-candidates.json',JSON.stringify({schema:1,source:'cloud_observation_candidates',retrieved_at:new Date().toISOString(),items:observations},null,2));});
+  $('export-observations').addEventListener('click',()=>{if(observationLoaded){
+    const profile=$('sim-profile').value;
+    if(!profile){status('observations-message','เลือกโปรไฟล์เกมที่ส่วนจำลองก่อน','bad');return;}
+    download('raw.json',JSON.stringify({schema:1,source:'cloud_observation_candidates',retrieved_at:new Date().toISOString(),profile,complete:true,next:null,items:observations.filter(o=>o.profile===profile)},null,2));
+  }});
   $('load-artifacts').addEventListener('click',loadLatest);
+  $('review-select').addEventListener('change',renderReview);
+  $('review-accept').addEventListener('click',acceptReview);
+  $('export-decisions').addEventListener('click',exportDecisions);
   $('search').addEventListener('input',renderFilters);$('profile').addEventListener('change',renderFilters);$('export-registry').addEventListener('click',exportRegistry);
   $('sim-profile').addEventListener('change',refreshPlayShapes);
   $('paint').addEventListener('click',()=>{paint=!paint;drawBoard();});

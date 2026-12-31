@@ -53,6 +53,14 @@ test('candidate observations preserve raw payload, not verification',()=>{
   assert.equal(p.items[0].payload_text,payload_text);
   assert.throws(()=>c.observationPage({schema:1,owner:'test',items:[{...obs,verified:true}],next:null}));
 });
+test('candidate review never auto-approves hash or simulator match',()=>{
+  const p={source:'real',profile_id:'com.example.synthetic_test',provenance:'observed_full_tray',session_id:'test',capture_sha256:h,board:'0000000000000000',masks:['1','11','1/1']};
+  const o={id:h,kind:'batch',profile:p.profile_id,review_status:'candidate',verified:false,payload:p};
+  assert.deepEqual(c.reviewCandidate(o).capture,[h]);
+  assert.throws(()=>c.decision(o,'fixture reviewer',false));
+  assert.throws(()=>c.decision(o,'',true));
+  assert.equal(c.decision(o,'fixture reviewer',true).attestation,'actual_visible_evidence_reviewed');
+});
 test('actual-import artifact summary does not manufacture absent metrics',()=>{
   const result=c.importSummary({schema:1,champion:{mean_placements:5},candidate:{mean_placements:6},source:'simulation'});
   assert.deepEqual(result.comparison,[{metric:'mean_placements',champion:5,candidate:6}]);
