@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urlencode, quote
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from .corpus import canonical, digest, load_json, validate, build_dataset, evidence, valid_sha
+from .corpus import canonical, digest, load_json, validate, build_dataset, evidence, valid_sha, verified_corpus_manifest
 from .curation import curate
 from .engine import atomic_json, seed_for, sample, simulate, evaluated, training, request_stop, MAX_BATCHES, MAX_GAMES
 from .simulator import Policy, DEFAULT_WEIGHTS, FEATURES, validate_weights, from_hex, to_hex
@@ -200,7 +200,8 @@ def run(args):
         corpus=validate(value)
         atomic_json(args.out,value)
         return corpus.report()
-    corpus=validate(load_json(args.dataset),args.synthetic_test_only)
+    dataset=load_json(args.dataset)
+    corpus=validate(dataset,args.synthetic_test_only)
     if args.action=="validate":return corpus.report()
     if args.action=="explore":
         if not corpus.masks or not 1<=args.games<=10000 or not 1<=args.max_batches<=MAX_BATCHES:
@@ -216,7 +217,7 @@ def run(args):
         raise ValueError("dataset gate not ready: "+"; ".join(corpus.blockers))
     if args.action=="dataset-manifest":
         if corpus.fixture:raise ValueError("synthetic fixture never emits a verified dataset manifest")
-        value={"schema":1,"profile_id":corpus.profile,"validation_status":"verified",**corpus.report()}
+        value=verified_corpus_manifest(dataset,corpus)
         atomic_json(args.out,value);return value
     if args.action=="train":
         signal.signal(signal.SIGINT,request_stop);signal.signal(signal.SIGTERM,request_stop)
