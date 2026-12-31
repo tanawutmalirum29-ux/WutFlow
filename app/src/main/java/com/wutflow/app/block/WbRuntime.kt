@@ -17,7 +17,10 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-internal data class WbPreview(val capture:WbFrameCapture,val bitmap:Bitmap,val proposal:WbRect?,val bubble:WbRect?)
+internal data class WbPreview(val capture:WbFrameCapture,val bitmap:Bitmap,val proposal:WbRect?,val bubble:WbRect?,
+    val regions:Map<WbRegion,WbRect> = emptyMap())
+private data class WbAnalysis(val capture:WbFrameCapture,val assessment:WbFrameAssessment,val attempted:Boolean,
+    val regions:Map<WbRegion,WbRect>)
 internal data class WbCaptureTarget(val geometry:WbGeometry,val generation:Long)
 
  /** Read-only WB owner. Exactly one frame in flight; no gesture or solver API.
@@ -28,6 +31,13 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private val main=Handler(Looper.getMainLooper())
     private val worker=Executors.newSingleThreadExecutor()
     private val stability=WbStability()
+    private val proof=WbAutoCalibration()
+    private val store=WbCalibrationStore(context)
+    private var calibration:WbCalibration?=null
+    private var latestComplete=false
+    val hasCalibration get()=calibration!=null
+    val frameCount get()=frames
+    val acceptedCount get()=accepted
     private var stabilityToken=Long.MIN_VALUE
     private var wasStable=false
     private var lastProposalAttempt=0L
@@ -50,23 +60,23 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
             .put("mode","OBSERVE").put("schema_version",1).put("ai_version",JSONObject.NULL))
     }
     private fun report(message:String){
-        status="$message • ภาพที่อ่าน $frames • คงที่ $accepted"; update(status)
+        status=message; update(status)
     }
     fun target():WbCaptureTarget?=HarvestAccess.wbTarget(packageId)
     fun captureReady():Boolean=!closed && !processing && !paused && !FloatingOverlayService.wbPaused() && target()!=null
-    fun pause(){if(!closed && !paused){epoch++;paused=true;report("พัก • แก้กรอบจากภาพก่อนหน้า")}}
+    fun pause(){if(!closed && !paused){epoch++;paused=true;proof.reset();report("พักการอ่านภาพ")}}
     fun resume():Boolean {
-        if(closed || processing || target()==null)return false
-        epoch++;paused=false;report("รอภาพใหม่");return true
+        if(closed || target()==null)return false
+        epoch++;paused=false;proof.reset();report("กำลังอ่านภาพ… เล่นได้ตามปกติ");return true
     }
     fun close(){
         if(closed)return
-        closed=true;epoch++;clearPreview();worker.shutdown()
+        closed=true;epoch++;proof.reset();clearPreview();worker.shutdown()
     }
     private fun clearPreview(){preview?.bitmap?.recycle();preview=null}
     fun invalidateFrame(message:String){
         if(closed)return
-        epoch++;clearPreview();report(message)
+        epoch++;proof.reset();latestComplete=false;clearPreview();report(message)
         trace.event("frame_rejected",null,JSONObject().put("reason",message),sample=true)
     }
     private fun age(stamp:Long):Long=if(stamp<=0)Long.MAX_VALUE else
@@ -90,6 +100,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
             bitmap.recycle();invalidateFrame("ภาพหมดอายุหรือเจ้าของหน้าต่างเปลี่ยน");next(500L);return
         }
         val token=epoch
+        val alreadyCalibrated=hasCalibration
         val bubble=FloatingOverlayService.bubbleBounds()?.let{
             WbRect(it.left.toDouble()/sw,it.top.toDouble()/sh,it.right.toDouble()/sw,it.bottom.toDouble()/sh)
         }?.takeIf{it.valid}
@@ -117,17 +128,26 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 val assessment=stability.assess(record,WbGray(gw,gh,gdata),age(stamp))
                 val stable=assessment.state==WbFrameState.STABLE
                 if(!stable || proposalGeometry!=geometry){wasStable=false;lastProposalAttempt=0L}
-                // The 128px stability buffer cannot preserve faint real grid seams.
-                // Run a high-resolution geometry probe only on transitions to stable
-                // or at most every 5 seconds; never on every capture frame.
-                val attempt=stable && (!wasStable || stamp-lastProposalAttempt>=5000L)
-                val proposal=if(attempt){
+                // Geometry probes use real grayscale edges and observed tray
+                // groups; partial trays abstain. Two distinct stable probes
+                // confirm calibration, then reduce probe cadence.
+                val delay=if(alreadyCalibrated)5000L else 1400L
+                val attempt=stable && (!wasStable || stamp-lastProposalAttempt>=delay)
+                val regions=if(attempt){
                     lastProposalAttempt=stamp
                     val (pw,ph,pdata)=grayscale(crop,720)
-                    WbGridProposal.find(pw,ph,pdata)?.relative?.let(viewport::within)?.takeUnless{it.overlaps(bubble)}
-                }else null
+                    val board=WbGridProposal.find(pw,ph,pdata)?.relative
+                    val screenBoard=board?.let(viewport::within)?.takeUnless{it.overlaps(bubble)}
+                    if(board==null || screenBoard==null)emptyMap()
+                    else {
+                        val tray=WbTrayProposal.find(pw,ph,pdata,board)
+                        val core=tray?.regions(board)?.mapValues{(_,r)->viewport.within(r)}
+                        if(core!=null && WbCalibration(geometry,1,core).issue(bubble)==null)core
+                        else mapOf(WbRegion.BOARD to screenBoard)
+                    }
+                }else emptyMap()
                 wasStable=stable;proposalGeometry=geometry
-                Triple(record,assessment,proposal)
+                WbAnalysis(record,assessment,attempt,regions)
             }
             if(owned!==bitmap)bitmap.recycle()
             main.post {
@@ -146,30 +166,56 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 if(frame==null || analysis==null){
                     frame?.recycle();invalidateFrame("อ่านภาพไม่สำเร็จ");next(600L);return@post
                 }
-                val (metadata,assessment,proposal)=analysis
+                val (metadata,assessment,attempted,regions)=analysis
+                val proposal=regions[WbRegion.BOARD]
+                val regionJson=JSONObject()
+                regions.forEach{(kind,r)->regionJson.put(kind.name,r.toJson())}
                 trace.event("wb_frame",null,JSONObject().put("schema_version",1).put("stamp_ms",stamp)
                     .put("state",assessment.state.name).put("difference",assessment.difference)
                     .put("captured_width",metadata.capturedWidth).put("captured_height",metadata.capturedHeight)
                     .put("source_width",sw).put("source_height",sh).put("rotation",metadata.geometry.rotation)
-                    .put("viewport",metadata.geometry.viewport.toJson()).put("proposal",proposal?.toJson()?:JSONObject.NULL),sample=true)
+                    .put("viewport",metadata.geometry.viewport.toJson()).put("regions",regionJson),sample=true)
                 if(assessment.state==WbFrameState.STABLE){
                     accepted++
-                    // Keep a proposed rectangle paired with the exact frame it
-                    // came from, rather than repainting it over a later frame.
-                    if(proposal!=null || preview?.proposal==null || preview?.capture?.geometry!=metadata.geometry ||
-                        preview?.bubble!=bubble){
-                        clearPreview();preview=WbPreview(metadata,frame,proposal,bubble)
+                    val geometry=metadata.geometry
+                    if(calibration?.geometry!=geometry)calibration=null
+                    if(attempted){
+                        val current=WbCalibration(geometry,1,regions)
+                        latestComplete=current.issue(bubble)==null
+                        if(latestComplete && calibration?.let{!WbAutoCalibration.compatible(it,current)}==true)calibration=null
+                        val confirmed=if(latestComplete)proof.offer(geometry,regions,bubble,stamp)else{proof.reset();null}
+                        if(confirmed!=null){
+                            val saved=store.load(geometry)
+                            if(saved!=null && WbAutoCalibration.compatible(saved,confirmed))calibration=saved
+                            else {
+                                val updated=store.save(geometry,confirmed.regions)
+                                if(updated!=null){calibration=updated;logCalibration(updated)}
+                            }
+                        }
+                    }
+                    // Don't repaint a prior proposal over a later frame. A failed
+                    // probe also replaces the old proposal; a non-probe may keep it.
+                    if(attempted || preview==null || preview?.capture?.geometry!=geometry || preview?.bubble!=bubble){
+                        clearPreview();preview=WbPreview(metadata,frame,proposal,bubble,regions)
                     }else frame.recycle()
-                    report(if(preview?.proposal!=null)"ภาพคงที่ • พบกรอบกระดานเสนอแนะ (ยังไม่ยืนยัน)"
-                        else "ภาพคงที่ • เปิด WB เพื่อกำหนดกรอบเอง")
+                    report(when {
+                        latestComplete && calibration!=null -> "กรอบพร้อม ✓ เล่นต่อได้ตามปกติ"
+                        latestComplete -> "พบกระดานและบล็อกครบ 3 ชิ้น • กำลังยืนยัน"
+                        preview?.proposal!=null -> "พบกระดาน • เล่นต่อให้บล็อกชุดใหม่ครบ 3 ชิ้น"
+                        else -> "ยังไม่พบกระดาน • เปิดเกมให้เห็นทั้งกระดาน"
+                    })
                 }else{
                     frame.recycle()
-                    if(assessment.state!=WbFrameState.UNCHANGED_TOO_LONG)clearPreview()
+                    if(assessment.state!=WbFrameState.UNCHANGED_TOO_LONG){
+                        proof.reset();latestComplete=false;clearPreview()
+                    }
                     report(when(assessment.state){
-                        WbFrameState.BLACK_OR_FLAT -> "ภาพดำหรือไม่มีรายละเอียด"
-                        WbFrameState.STALE -> "ภาพไม่ใหม่"
-                        WbFrameState.UNCHANGED_TOO_LONG -> "ภาพไม่เปลี่ยนนาน • แยกเกมนิ่งกับภาพค้างไม่ได้"
-                        else -> "รอภาพคงที่"
+                        WbFrameState.BLACK_OR_FLAT -> "ภาพดำ • กลับเข้าเกมที่เปิดไว้"
+                        WbFrameState.STALE -> "กำลังรอภาพใหม่"
+                        WbFrameState.UNCHANGED_TOO_LONG -> if(preview?.proposal!=null && calibration==null)
+                            "พบกระดาน • เล่นต่อให้บล็อกชุดใหม่ครบ 3 ชิ้น"
+                            else "ภาพนิ่งนาน • เล่นเกมต่อได้ตามปกติ"
+                        else -> "กำลังอ่านภาพ… เล่นต่อได้ตามปกติ"
                     })
                 }
                 next(if(assessment.state==WbFrameState.STABLE)650L else 300L)
@@ -192,6 +238,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         }finally{if(image!==bitmap)image.recycle()}
     }
     fun logCalibration(profile:WbCalibration){
+        calibration=profile
         val j=JSONObject()
         profile.regions.forEach{(region,r)->j.put(region.name,r.toJson())}
         trace.event("calibration_saved",null,JSONObject().put("schema_version",1).put("layout_revision",profile.layoutRevision).put("regions",j))
