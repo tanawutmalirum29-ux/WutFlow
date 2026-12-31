@@ -1,6 +1,7 @@
 package com.wutflow.app.pool
 
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 /** The camera measures dark centres behind the cushions. Map the six
  * supported openings to their actual indices (a recovered one can be last).
@@ -54,15 +55,36 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
         return minOf(edge(p.x,v.x,2.0),edge(p.y,v.y,1.0))
     }
 
-    /** After a missed side pocket, a shallow approach can reach the
-     * round end of the cushion, not the straight rail. Only allow travel
+    /** After a missed side pocket, the ball can reach the round
+     * end of the cushion. Only allow travel
      * inside that gap when the swept disk actually intersects the lip
      * before its centre can leave the cloth. */
-    fun sideJaw(p:V,dir:V,r:Double):V? {
+    fun sideJaw(p:V,dir:V,r:Double,nearLip:Boolean=false):V? {
         val top=p.y<.5
         val outward=if (top) -dir.y else dir.y
         if (!recessed) return null
         val middle=holes[slots[if (top) 1 else 4]].x
+        // A steep drive cutting back into the opening can catch
+        // the near bevel before the opposite lip. Test where the centre
+        // crossed the rail line, independently of the tick overshoot.
+        val depth=if (top) p.y else 1-p.y
+        if (nearLip && outward>0 && outward>=abs(dir.x)) {
+            val offset=p.x-middle-dir.x*(r-depth)/outward
+            val width=SIDE_WIDTH+.10*r
+            if (abs(offset)<width && offset*dir.x<0) {
+                val tip=V(middle+if (offset<0) -width else width,if (top) .0 else 1.0)
+                val side=((p-tip) dot dir.normal())/r
+                if (abs(side)<1) {
+                    // The near-lip fit describes returns to the cloth.
+                    // A glancing deflection into the well would otherwise
+                    // hit a phantom straight rail inside the gap next tick.
+                    val approach=sqrt(1-side*side)
+                    val normal=dir.normal()*side-dir*approach
+                    val reflected=dir+normal*(2*approach)
+                    if (if (top) reflected.y>0 else reflected.y<0) return tip
+                }
+            }
+        }
         if (abs(p.x-middle)>=SIDE_WIDTH) return null
         // Keep the same curved boundary on the way back out of the gap.
         val left=if (outward>0) dir.x<0 else p.x<middle
@@ -73,7 +95,6 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
         // opening. If even the full gap allows less than 1/6 radius of
         // penetration, use the straight cushion normal. A tiny error in
         // the fitted centre must not turn a graze into a cross-table bank.
-        val depth=if (top) p.y else 1-p.y
         if (depth>=r*5/6 && 2*SIDE_WIDTH*outward<abs(dir.x)*r/6) return null
         val offset=tip-p
         // The first intersection lies on the cloth side of this lip.

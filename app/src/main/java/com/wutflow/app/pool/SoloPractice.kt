@@ -33,7 +33,7 @@ internal object SoloPractice {
         require(cue.id==0 && shot.spin==V.ZERO)
         val speed=if (PoolMouths.read(holes)?.recessed==true) release(shot.power,model,reference) else null
         return PoolPhysics.play(listOf(cue),shot,model.k,holes=holes,expert=expert,
-            practice=model.practice,soloRelease=speed)
+            practice=model.practice,releaseSpeed=speed)
     }
 
     // Per-level evidence avoids repeatedly scheduling the first power

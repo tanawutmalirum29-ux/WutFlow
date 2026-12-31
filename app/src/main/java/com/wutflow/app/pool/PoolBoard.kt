@@ -1,5 +1,11 @@
 package com.wutflow.app.pool
 
+/** A centre hit on the recessed cloth has a known, nonlinear release
+ * curve. Keep this display prior separate from measured intervals. */
+private fun PoolMouths.previewRelease(shot:Shot,model:Model):Double? =
+    if (recessed && model.practice==null && shot.spin==V.ZERO && shot.power in .10..1.0)
+        SoloPractice.nominal(shot.power) else null
+
 /** Display coordinates are attached to this frame's list indices, never
  * painted numbers. No calculated endpoint enters an observation or a label. */
 internal data class BoardLine(val index:Int,val cue:Boolean,val radius:Double,
@@ -55,7 +61,8 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
             val pull=d.ui.pull?.takeIf { it in .035..1.0 } ?: return null
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
             val holes=d.pockets+listOfNotNull(previousPocket)
-            if (d.packed || d.missingBlockers || PoolMouths.read(holes)==null || d.balls.size !in 1..16) return null
+            val mouths=PoolMouths.read(holes) ?: return null
+            if (d.packed || d.missingBlockers || d.balls.size !in 1..16) return null
             val cue=d.balls.indexOfFirst { it.number==0 && it.confidence>=.74 }
             if (cue<0) return null
             var next=1
@@ -66,7 +73,9 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
             // Only simultaneous optical tip + colour evidence can override
             // raw shaft travel. A button request or pointer is never force.
             val force=d.ui.verifiedPower ?: pull
-            val trace=PoolPhysics.play(balls,Shot(angle,force,d.ui.spin ?: V.ZERO),model.k,holes=holes,white=white)
+            val shot=Shot(angle,force,d.ui.spin ?: V.ZERO)
+            val release=if (d.ui.verifiedPower!=null) mouths.previewRelease(shot,model) else null
+            val trace=PoolPhysics.play(balls,shot,model.k,holes=holes,white=white,releaseSpeed=release)
             return if (trace.stopped) fromTrace(balls,trace,false,pockets=holes) else null
         }
     }
@@ -79,7 +88,7 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
 internal class PoolPreview(private val model:Model) {
     private data class Input(val balls:List<Ball>,val shot:Shot,val holes:List<V>,val white:FirstWhiteContact?,
                              val percent:Int,val speed:Double?,val packed:Boolean,val table:Bounds,
-                             val target:Int?)
+                             val target:Int?,val recessed:Boolean)
     private var last:Input?=null
     private var cached:PoolFocus?=null
     private var aim:PoolAim?=null
@@ -90,7 +99,7 @@ internal class PoolPreview(private val model:Model) {
         val f=cached ?: return null
         if (input==old) return f
         if (input.table!=old.table || input.percent!=old.percent || input.speed!=old.speed ||
-            input.packed!=old.packed || input.shot.spin!=old.shot.spin ||
+            input.packed!=old.packed || input.recessed!=old.recessed || input.shot.spin!=old.shot.spin ||
             input.balls.size!=old.balls.size || (input.white==null)!=(old.white==null)) return null
         val delta=kotlin.math.abs(Math.IEEEremainder(input.shot.angle-old.shot.angle,360.0))
         val cue=old.balls.single { it.id==0 }
@@ -161,7 +170,8 @@ internal class PoolPreview(private val model:Model) {
         }==true
         val marked=d.ui.prohibited!=null && direction.target!=null &&
             PoolProhibition.target(d)==d.balls[direction.target]
-        if (d.missingBlockers || holes.size!=6 || PoolMouths.read(holes)==null || direction.end=="UNCERTAIN" ||
+        val mouths=PoolMouths.read(holes) ?: return direction
+        if (d.missingBlockers || direction.end=="UNCERTAIN" ||
             direction.end=="BALL" && direction.route==null && !d.packed && d.ui.guide?.target!=direction.target &&
             !touching && !marked)
             return direction
@@ -175,12 +185,15 @@ internal class PoolPreview(private val model:Model) {
         val spin=d.ui.spin ?: V.ZERO
         if (spin.length()>1.00001 || balls.any { it.radius !in .014.. .04 ||
             it.p.x !in 0.0..2.0 || it.p.y !in 0.0..1.0 }) return direction
-        val speed=if (model.practice==null) history?.previewSpeed(percent,model.k.speed) else null
         val shot=Shot(angle,percent/100.0,spin)
-        val input=Input(balls,shot,holes,white,percent,speed,d.packed,d.table,direction.target)
+        val prior=mouths.previewRelease(shot,model)
+        val speed=if (model.practice==null)
+            history?.previewSpeed(percent,model.k.speed,extrapolate=prior==null) else null
+        val input=Input(balls,shot,holes,white,percent,speed,d.packed,d.table,direction.target,mouths.recessed)
         reuse(input,pixels)?.let { return it }
         val trace=PoolPhysics.play(balls,shot,model.k,holes=holes,white=white,
-            previewSpeed=speed,firstContactOnly=input.packed,practice=model.practice)
+            previewSpeed=speed,firstContactOnly=input.packed,practice=model.practice,
+            releaseSpeed=if (speed==null) prior else null)
         val opening=input.packed && trace.events.lastOrNull()?.kind==Impact.BALL
         if (!trace.stopped && !opening) return direction
         val result=PoolFocus.fromTrace(balls,trace,percent,speed!=null,holes)
