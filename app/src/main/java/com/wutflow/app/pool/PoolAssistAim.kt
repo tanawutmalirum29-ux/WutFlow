@@ -82,9 +82,10 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
     private var pending:AssistTurn?=null
     private var lastPart:PracticeSweep?=null
     private var deliveredAt:Long?=null
-    val turnFrame get()=live?.takeIf { pending!=null && control==Control.EDITOR && it.editor }
+    private var readableTurnFrame=true
+    val turnFrame get()=live?.takeIf { readableTurnFrame && pending!=null && control==Control.EDITOR && it.editor }
         ?.let { PoolAutoPlay.TurnFrame(it.at,it.d) }
-    private val gestureLimit get()=if (drill!=null) 4200L else 1000L
+    private val gestureLimit get()=if (drill!=null) 7800L else 1000L
     var work:DirectShot?=null
         private set
 
@@ -97,6 +98,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         ball=null
         hole=null
         pending=null
+        readableTurnFrame=true
         work=null
         error=null
         state=next
@@ -220,12 +222,24 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
     fun observe(frame:AssistFrame?,signal:PoolTurnGuard.Signal,now:Long,patch:AimPatch?=null):AssistTurn? {
         val ref=base ?: return null
         val last=live ?: return null
+        // The guideline can disappear for a single frame during rotation.
+        // With a held editor gesture, wait for a fresh usable frame rather
+        // than cancel on that one sample. Never expose the prior frame as
+        // current feedback; actual placement, turn loss or timeout still stop.
+        if (drill!=null && pending!=null && control==Control.EDITOR &&
+            (frame==null || !frame.usable())) {
+            readableTurnFrame=false
+            if (frame?.d?.ui?.placing==true || signal!=PoolTurnGuard.Signal.UNKNOWN ||
+                now-last.at !in 0..800 || now>until) fail()
+            return null
+        }
         if (frame==null || !frame.usable() || !ref.sameBoard(frame) ||
             frame.at-last.at !in 1..800 || now-frame.at !in 0..500 || now>until) {
             if (state==State.READY) reset() else fail()
             return null
         }
         live=frame
+        readableTurnFrame=true
         val d=frame.d
         val actual=requireNotNull(d.ui.aimAngle)
         val aligned=abs(PoolAutoAim.error(goal,actual))<=PoolAutoAim.TOLERANCE
