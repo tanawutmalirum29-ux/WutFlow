@@ -172,6 +172,47 @@ class AimDrillTest {
         }
     }
 
+    @Test fun continuousDrillRecordsFailureAndCyclesBeyondTenWithoutStopping() {
+        val drill=AimDrill(AimLesson.BALL,10,tick,continuous=true)
+        val a=PoolAssistAim(drill)
+        select(a,drill.lesson)
+        // Missing optical samples must not end a live nomination or emit a gesture.
+        tick+=120
+        assertNull(a.observe(null,PoolTurnGuard.Signal.UNKNOWN,tick))
+        assertTrue(a.active)
+        tick+=120
+        assertNull(a.observe(frame(),PoolTurnGuard.Signal.UNKNOWN,tick))
+        assertTrue(a.active)
+        assertEquals(1,drill.report(studyId()).getInt("failed"))
+        repeat(1600) {
+            tick+=120
+            val cmd=a.observe(frame(),PoolTurnGuard.Signal.UNKNOWN,tick)
+            assertTrue(a.active && a.blocksShot)
+            if(cmd!=null) {
+                drill.trace.pressed(tick)
+                var sweep=requireNotNull(cmd.drag.sweep)
+                while(true) {
+                    angle=(angle+sweep.turn*.5+360)%360
+                    tick+=145
+                    val f=frame()
+                    assertNull(a.observe(f,PoolTurnGuard.Signal.UNKNOWN,tick))
+                    assertTrue(a.owns(cmd))
+                    val next=sweep.follow(requireNotNull(a.turnFrame?.detection)) ?: break
+                    a.continued(cmd,next,tick-10,tick)
+                    sweep=next
+                }
+                a.delivered(cmd,true,tick+10)
+            }
+            if(drill.report(studyId()).getInt("locked")>=12) {
+                assertTrue(drill.report(studyId()).getInt("rounds")>10)
+                a.reset(PoolAssistAim.State.CANCELLED)
+                assertFalse(a.active)
+                return
+            }
+        }
+        fail("continuous drill did not progress")
+    }
+
     @Test fun cancelledTouchCannotLearnOrContinueOnAnotherTarget() {
         val drill=AimDrill(AimLesson.BALL,5,tick)
         val a=PoolAssistAim(drill)

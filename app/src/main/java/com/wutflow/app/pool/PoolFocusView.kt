@@ -287,13 +287,13 @@ private fun FocusFrame.description():String {
 }
 
 /** Full-size review is mounted only in the expanded, paused WP window. */
-internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,share:Boolean,
+internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,share:Boolean,showPrediction:Boolean,
                          leave:()->Unit,resume:()->Unit,submit:(String,V?)->Unit):View {
     val content=LinearLayout(context).apply {
         orientation=LinearLayout.VERTICAL
         setBackgroundColor(OverlayPanelViews.INSET)
     }
-    val board=FocusTable(context,frame)
+    val board=FocusTable(context,frame).apply { showLines=showPrediction }
     val status=TextView(context).apply {
         gravity=Gravity.CENTER
         textSize=13f
@@ -323,13 +323,8 @@ internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,s
         board.pick=null
         hint.text=legend
         button("กลับ",action=leave)
-        button(if (board.showLines) "ซ่อนเส้น" else "แสดงเส้น") {
-            board.showLines=!board.showLines
-            normal()
-        }
         if (share) button("ให้ข้อมูล") {
             toolbar.removeAllViews()
-            board.showLines=true
             hint.text="เลือกสิ่งที่จะตรวจ • เมื่อยืนยันจะส่งกับคลิปชิ้นถัดไป"
             button("ยกเลิก") { normal() }
             fun choose(kind:String,prompt:String) {
