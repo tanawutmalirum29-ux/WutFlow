@@ -612,9 +612,9 @@ internal class PoolPanel(
                 d==null -> observer?.frameIssue?.takeUnless { it==FrameIssue.OK }?.label ?: "รอโต๊ะ"
                 plan?.previewPct!=null -> {
                     val type=if (plan.contactOnly) "ชนแรก" else "ทาย"
-                    "$type ${plan.previewPct}% • ${d.balls.size} ลูก"
+                    "$type ${plan.previewPct}%"
                 }
-                else -> "บนโต๊ะ ${d.balls.size} • หลุม ${d.pockets.size}/6"
+                else -> "หลุม ${d.pockets.size}/6"
             }
             if (compact!=line || detail!=info) {
                 compact=line
@@ -823,8 +823,8 @@ internal class PoolPanel(
                 if (d==null) note("ยังไม่มีภาพโต๊ะที่ตรวจได้")
                 else {
                     val cue=if (d.balls.any { it.number==0 }) "เห็นลูกขาว" else "รอลูกขาว"
-                    note("$origin • ${d.table.w} × ${d.table.h} px\nบนโต๊ะ ${d.balls.size} ลูก • $cue • หลุม ${d.pockets.size}/6")
-                    if (origin!="สนามฝึก") {
+                    note("$origin • ${d.table.w} × ${d.table.h} px\n$cue • หลุม ${d.pockets.size}/6")
+                    if (origin!="สนามฝึก" && !d.positionsOnly) {
                         val s=d.surround
                         note("รางขวา ${s.tray ?: "–"} • ไอคอนบนซ้าย ${s.leftGroup ?: "–"} ขวา ${s.rightGroup ?: "–"}\n"+
                             "ไอคอนกลุ่มไม่นับเพิ่ม • – ยังอ่านไม่ได้")

@@ -66,7 +66,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     } else d.known
     private val obstacles=if (byPosition) bodies.indices.filter { i ->
         val b=d.balls[i]
-        if (b.darkDisk || b.number==8) bodies.size>2
+        if (b.darkDisk || b.number==8) d.balls.any { it!==b && it.number!=0 }
         else settings.group!=LabGroup.OPEN && b.number?.let { settings.group.accepts(it) }!=true
     }.mapTo(mutableSetOf()) { bodies[it].id } else null
 
@@ -81,7 +81,9 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         if (c.route.ball in denied) return null
         val base=bodies.indexOfFirst { it.id==c.route.ball }
         if (base<0) return null
-        return matchingDisk(frame,d.balls[base])?.takeIf { frame.balls.size==2 || !frame.balls[it].darkDisk }
+        return matchingDisk(frame,d.balls[base])?.takeIf { i ->
+            !frame.balls[i].darkDisk || frame.balls.none { it!==frame.balls[i] && it.number!=0 }
+        }
     }
     private fun legal(trace:Trace,c:LabChoice)=c.route.ball !in denied &&
         PoolUncertainty.safe(trace,c.route,settings.group,obstacles)
@@ -240,14 +242,14 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     fun freeze(frame:Detection,c:LabChoice):Trace? {
         if (frame.ui.placing || frame.ui.aimOnly || frame.ui.prohibited!=null || c.route.ball in denied) return null
         val shot=Shot(requireNotNull(frame.ui.aimAngle),c.percent*.01,requireNotNull(frame.ui.spin))
-        val aligned=arrayOfNulls<Ball>(bodies.size)
-        if (frame.balls.size!=bodies.size) return null
+        val aligned=arrayOfNulls<Ball>(frame.balls.size)
         for (i in bodies.indices) {
             val j=matchingDisk(frame,d.balls[i]) ?: return null
             val b=frame.balls[j]
             if (aligned[j]!=null || !byPosition && b.number!=bodies[i].id) return null
             aligned[j]=Ball(bodies[i].id,b.center,b.radius)
         }
+        if (aligned.any { it==null }) return null
         // Bank nominations use the original pocket order, even if a
         // re-detected well now appears last. Use fresh coordinates only.
         val current=if (play && c.route.bank) frame.copy(pockets=d.pockets.map { hole ->

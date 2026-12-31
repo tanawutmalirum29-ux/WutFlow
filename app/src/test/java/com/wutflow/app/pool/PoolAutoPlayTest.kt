@@ -592,6 +592,51 @@ class PoolAutoPlayTest {
         fail(lab.label)
     }
 
+    @Test fun positionPlayTriesDistinctPathsThenWatchesForMovementAndReplans() {
+        val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=254.57,cueAngle=254.57))
+        val attempts=mutableListOf<LabDrag>()
+        repeat(140) {
+            val a=step(d,145) ?: return@repeat
+            assertTrue(a is LabAction.Rotate)
+            val path=(a as LabAction.Rotate).path
+            assertEquals(attempts.size,path.retry)
+            assertTrue(attempts.none { (path.from-it.from).length()<60 })
+            attempts+=path
+            assertTrue(lab.claim(a,time))
+            lab.delivered(true,time+120)
+        }
+        assertTrue(lab.running)
+        assertEquals(4,attempts.size)
+        assertEquals("WAIT_AIM",lab.stageName)
+        assertEquals("AIM_RESPONSE",JSONObject().also(lab::report).getString("lab_wait"))
+        // A stale or noisy image cannot arm a shot or restart a swipe loop.
+        repeat(10) { assertNull(step(d.copy(ui=d.ui.copy(aimAngle=254.62)))) }
+        assertNull(step(frame.copy(positionsOnly=true)))
+        assertEquals("WAIT",lab.stageName)
+        repeat(3) { assertNull(step(frame.copy(positionsOnly=true))) }
+        assertEquals("WAIT",lab.stageName)
+        assertTrue((1..60).firstNotNullOfOrNull { step(frame.copy(positionsOnly=true)) } is LabAction.Shoot)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun delayedAimResponseAfterTwoSilentDragsCanLockWithoutRestartingTheSession() {
+        val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=254.57,cueAngle=254.57))
+        var turns=0
+        repeat(70) {
+            val a=step(if (turns<3) d else frame.copy(positionsOnly=true),145) ?: return@repeat
+            if (a is LabAction.Shoot) {
+                assertEquals(3,turns)
+                assertTrue(lab.running)
+                return
+            }
+            assertTrue(a is LabAction.Rotate)
+            assertTrue(lab.claim(a,time))
+            lab.delivered(true,time+140)
+            turns++
+        }
+        fail(lab.label)
+    }
+
     @Test fun twoUnansweredSwipesStopWithoutShootingAndPreserveTheReason() {
         val d=frame.copy(ui=frame.ui.copy(aimAngle=269.0,cueAngle=269.0))
         var moves=0
