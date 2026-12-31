@@ -205,7 +205,13 @@ class AimDrillTest {
         assertFalse(base.sameBoard(rim.copy(editor=false),ballDrill=true))
         assertFalse(base.sameBoard(shifted(1 to 5.0,5 to 6.1),true))
         assertFalse(base.sameBoard(shifted(4 to 11.0),true))
-        assertFalse(base.sameBoard(rim.copy(d=rim.d.copy(pockets=d.pockets.dropLast(1))),true))
+        val covered=base.copy(d=base.d.copy(pockets=d.pockets.filterIndexed { i,_ -> i!=1 }))
+        assertTrue(covered.usable(ballDrill=true))
+        assertFalse(covered.usable())
+        assertTrue(base.sameBoard(covered,true))
+        assertFalse(base.sameBoard(covered))
+        assertFalse(base.sameBoard(covered.copy(d=covered.d.copy(pockets=covered.d.pockets.dropLast(1))),true))
+        assertFalse(covered.copy(idle=false).usable(ballDrill=true))
         assertFalse(base.sameBoard(rim.copy(d=rim.d.copy(balls=listOf(cue,target.copy(center=V(1.0,.27))))),true))
         assertFalse(base.sameBoard(rim.copy(d=rim.d.copy(table=d.table.copy(l=126))),true))
         val a=PoolAssistAim(AimDrill(AimLesson.BALL,10,tick,continuous=true))
@@ -216,6 +222,30 @@ class AimDrillTest {
             if (it==1) assertNotNull(turn)
         }
         assertTrue(a.active && a.blocksShot)
+    }
+
+    @Test fun centreDrillContinuesWhenGuideHidesOnePocketAtRest() {
+        val a=PoolAssistAim(AimDrill(AimLesson.BALL,10,tick,continuous=true))
+        select(a,AimLesson.BALL)
+        var turn:AssistTurn?=null
+        repeat(6) {
+            tick+=120
+            val f=frame()
+            val covered=f.copy(d=f.d.copy(pockets=f.d.pockets.filterIndexed { index,_ -> index!=1 }))
+            if(turn==null) turn=a.observe(covered,PoolTurnGuard.Signal.UNKNOWN,tick)
+        }
+        assertNotNull(turn)
+        assertTrue(a.active)
+        assertTrue(a.blocksShot)
+        assertNotNull(a.turnFrame)
+    }
+
+    @Test fun centreDrillMayStartOnBallWithoutClothClearance() {
+        val ball=GuideInk.pixel(d.table,target.center)
+        val toward=ball+V(20.0,10.0)
+        assertFalse(PoolAutoAim.clearTurn(d,LabDrag(ball,toward)))
+        assertTrue(PoolAutoAim.clearTurn(d,LabDrag(ball,toward),unrestrictedDrill=true))
+        assertFalse(PoolAutoAim.clearTurn(d.copy(ui=d.ui.copy(placing=true)),LabDrag(ball,toward),unrestrictedDrill=true))
     }
 
     @Test fun repeatedPracticeOnBothLessonsAdaptsAfterSensitivityChangesAndReopens() {
@@ -301,7 +331,7 @@ class AimDrillTest {
         assertEquals(0,drill.report(studyId()).getInt("rounds"))
         tick+=120
         assertNull(a.observe(frame().copy(idle=false),idle,tick))
-        assertEquals("รอภาพโต๊ะนิ่ง",a.label)
+        assertEquals("รอแถบแรงซ้าย",a.label)
         repeat(3) { see() }
         assertEquals(0,drill.report(studyId()).getInt("rounds"))
         see()

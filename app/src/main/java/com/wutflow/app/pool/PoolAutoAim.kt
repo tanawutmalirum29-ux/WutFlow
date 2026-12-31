@@ -53,7 +53,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         private fun pickupClearance(ball:Reading,table:Bounds)=
             max(ball.radius,.0295)*EDITOR_PICKUP_RADII+3.0/table.h
 
-        fun clearTurn(d:Detection,drag:LabDrag,patch:AimPatch?=null,practice:Boolean=d.positionsOnly):Boolean {
+        fun clearTurn(d:Detection,drag:LabDrag,patch:AimPatch?=null,practice:Boolean=d.positionsOnly,unrestrictedDrill:Boolean=false):Boolean {
             val b=d.table
             if (b.h<=0 || b.w<=0 || d.ui.placing || d.balls.isEmpty()) return false
             val from=b.point(drag.from.x,drag.from.y)
@@ -61,6 +61,9 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
             val chord=to-from
             val square=chord dot chord
             if (square<=0) return false
+            // User-controlled rotation training: a touch can start on a ball.
+            // Still keep gestures on the table and outside control windows.
+            if (unrestrictedDrill) return true
             // Reserve an extra pickup margin at pointer-down, including
             // unnumbered, uncertain and briefly occluded balls.
             for (ball in d.balls) {
@@ -88,7 +91,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
                              val firstGain:Double?=null) {
         fun consistent(ratio:Double)=firstGain==null || firstGain*ratio>=0
     }
-    private var gain=profile?.gain()
+    private var gain=profile?.gain() ?: profile?.initialDrillGain()
     @Volatile private var pending:Swipe?=null
     val sensitivity get()=gain
     var fromMemory=gain!=null
@@ -128,7 +131,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
 
     fun read(d:Detection,angle:Double,target:Int,kick:Int?=null,shortCut:Boolean=false,
              delivered:Boolean=false,patch:AimPatch?=null,practice:Boolean=d.positionsOnly,at:Long=0,resetAngle:Boolean=false,
-             recoverOversteer:Boolean=false,ballDrill:Boolean=false,
+             recoverOversteer:Boolean=false,ballDrill:Boolean=false,unrestrictedDrill:Boolean=false,
              onResponse:((Double,Boolean,Double,Double)->Unit)?=null):AimStep {
         val actual=d.ui.aimAngle?.takeIf { it in 0.0..360.0 } ?: return AimStep.Abort
         val cue=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 } ?: return AimStep.Abort
@@ -287,7 +290,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
                 sweep.drag(retry,hold)
             } else LabDrag(GuideInk.pixel(b,from),GuideInk.pixel(b,to),retry,hold)
             if ((drag.to-drag.from).length() !in .5..b.b*.38) continue
-            if (!clearTurn(d,drag,patch,practice)) continue
+            if (!clearTurn(d,drag,patch,practice,unrestrictedDrill)) continue
             attempted+=from
             moves++
             pending=Swipe(actual,turn,id,hold,supported && !d.ui.aimOnly,at,diff)

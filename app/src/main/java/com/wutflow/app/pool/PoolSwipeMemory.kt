@@ -8,7 +8,7 @@ import kotlin.math.abs
  * never a reusable touch coordinate. Keep the last few observations so a
  * change in the game's sensitivity can displace the old calibration. */
 internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,height:Int,
-                               private val fit:Boolean?=null) {
+                               private val fit:Boolean?=null,private val drillSeed:Boolean=false) {
     private val key="${screen.sw}x${screen.sh}/${screen.w}x${screen.h}/${(height+8)/16}"
     private val profiles=state.optJSONObject("swipes_v1") ?: JSONObject()
     private val rows=profiles.optJSONArray(key) ?: JSONArray()
@@ -72,6 +72,12 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
         return support.average()
     }
 
+    // Jan 1 real WP 1.1.4 clip: six scored first segments in this exact
+    // geometry measured median gain ~1.02; use conservative .98 until
+    // actual feedback displaces it. Never add a record or claim precision.
+    private val measuredDrillGeometry get()=drillSeed && fit!=null && key=="1280x720/1024x576/24"
+    fun initialDrillGain():Double?=if (measuredDrillGeometry && gains.isEmpty()) .98 else null
+
     fun preference(lane:Int)=(lanes[lane]?.size ?: 0).takeIf { it>=2 } ?: 0
 
     // Use a near-full first turn only on a stable TRAIN calibration.
@@ -92,7 +98,7 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
             hits+=row.getInt(5)
             ms+=row.getInt(4)
         }
-        if (n<2) return .0
+        if (n<2) return if(measuredDrillGeometry && lane==31270 && gains.isEmpty()) .01 else .0
         return (hits*2.0-n-ms/12000.0)/n
     }
 

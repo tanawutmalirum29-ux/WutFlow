@@ -64,8 +64,12 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     fun aim(f:AssistFrame,angle:Double):PoolAutoAim {
         targetAngle=angle
         current?.put("goal_deg",angle)
-        return PoolAutoAim(PoolSwipeMemory(memory,f.screen,f.d.table.h,fit=true))
+        return PoolAutoAim(PoolSwipeMemory(memory,f.screen,f.d.table.h,fit=true,drillSeed=true))
     }
+
+    // The return/setup turns are unscored, but can reuse a calibrated lever
+    // instead of probing from scratch each round. fit=false never records.
+    fun setupAim(f:AssistFrame)=PoolAutoAim(PoolSwipeMemory(memory,f.screen,f.d.table.h,fit=false,drillSeed=true))
 
     fun feedback() { save(memory.toString()) }
     fun miss(cancel:Boolean,at:Long) {
