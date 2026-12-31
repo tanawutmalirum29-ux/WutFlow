@@ -1,0 +1,238 @@
+package com.wutflow.app.block
+
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import android.util.Base64
+import android.widget.LinearLayout
+import com.wutflow.app.OverlayPanelViews
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** Private, owner-scoped WB queue. No network defaults. A confirmed local
+ * shape is the only caller input; failed sync never deletes original evidence. */
+internal object WbCloudQueue {
+    private const val BASE="https://wutflow-learning-inbox.tanawutmalirum29.workers.dev/v1/wb/"
+    private const val ALIAS="wutflow.wb.cloud.v1"
+    private const val JOB=924081
+    private const val MAX=48*1024
+    private val io=Executors.newSingleThreadExecutor()
+    private val scheduled=java.util.concurrent.atomic.AtomicBoolean(false)
+    private val hash=Regex("[a-f0-9]{64}")
+    private val uuid=Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+    private val tokenPattern=Regex("[A-Za-z0-9_-]{32,180}")
+    private data class Access(val owner:String,val token:String)
+    private fun prefs(c:Context)=c.getSharedPreferences("wb-cloud-v1",Context.MODE_PRIVATE)
+    private fun scheduler(c:Context)=c.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+    private fun sha(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it.toInt() and 255)}
+    private fun key(generate:Boolean):SecretKey {
+        val ks=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+        (ks.getKey(ALIAS,null) as? SecretKey)?.let{return it}
+        check(generate)
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").apply{
+            init(KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+    private fun encrypt(token:String):String {
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key(true))
+        return Base64.encodeToString(cipher.iv+cipher.doFinal(token.toByteArray()),Base64.NO_WRAP)
+    }
+    private fun access(c:Context):Access?=runCatching {
+        val p=prefs(c)
+        if(!p.getBoolean("enabled",false))return null
+        val owner=p.getString("owner",null)?:return null
+        require(uuid.matches(owner))
+        val blob=Base64.decode(p.getString("capability",null)?:return null,Base64.NO_WRAP)
+        require(blob.size>28)
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,blob.copyOfRange(0,12)))
+        val token=cipher.doFinal(blob.copyOfRange(12,blob.size)).decodeToString()
+        require(tokenPattern.matches(token));Access(owner,token)
+    }.getOrNull()
+    private fun connection(path:String,token:String)= (URL(BASE+path).openConnection() as HttpURLConnection).apply {
+        connectTimeout=8000;readTimeout=12000;instanceFollowRedirects=false;useCaches=false
+        setRequestProperty("Authorization","Bearer $token")
+    }
+    private fun bounded(conn:HttpURLConnection,max:Int=120000):JSONObject {
+        val bytes=conn.inputStream.use{input->
+            val dst=ByteArrayOutputStream();val b=ByteArray(8192)
+            while(true){val n=input.read(b);if(n<0)break;check(dst.size()+n<=max);dst.write(b,0,n)}
+            dst.toByteArray()
+        }
+        return JSONObject(bytes.decodeToString())
+    }
+    private fun authorized(c:Context,a:Access)=access(c)==a
+    private fun dir(c:Context,owner:String)=File(c.filesDir,"wb-cloud/$owner").apply{mkdirs()}
+    private fun write(file:File,bytes:ByteArray){
+        val atom=AtomicFile(file);val stream=atom.startWrite()
+        try{stream.write(bytes);atom.finishWrite(stream)}catch(e:Exception){atom.failWrite(stream);throw e}
+    }
+    fun connect(c:Context,token:String,complete:(Boolean)->Unit){
+        val app=c.applicationContext
+        io.execute{
+            val good=runCatching{
+                require(tokenPattern.matches(token))
+                val conn=connection("session",token)
+                try{
+                    check(conn.responseCode==200);val data=bounded(conn,4096)
+                    val owner=data.getString("owner");require(uuid.matches(owner))
+                    val scopes=data.getJSONArray("scopes")
+                    require((0 until scopes.length()).map{scopes.getString(it)}.containsAll(listOf("read","write")))
+                    check(prefs(app).edit().putString("owner",owner).putString("capability",encrypt(token))
+                        .putBoolean("enabled",true).putString("status","เชื่อม Cloud แล้ว").commit())
+                }finally{conn.disconnect()}
+                true
+            }.getOrDefault(false)
+            if(good)kick(app)
+            android.os.Handler(android.os.Looper.getMainLooper()).post{complete(good)}
+        }
+    }
+    fun disconnect(c:Context){
+        prefs(c).edit().putBoolean("enabled",false).remove("capability").putString("status","หยุดซิงก์ Cloud").apply()
+        scheduler(c).cancel(JOB)
+    }
+    private fun cropForCloud(bytes:ByteArray):ByteArray?=runCatching {
+        if(bytes.size in 45..MAX)return bytes
+        require(bytes.size<=2*1024*1024)
+        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+        require(bounds.outWidth in 8..1024&&bounds.outHeight in 8..1024)
+        val source=BitmapFactory.decodeByteArray(bytes,0,bytes.size)?:return null
+        try{
+            // Keep actual cropped evidence, not a synthetic mask render.
+            for(limit in listOf(256,192,128,96)){
+                val factor=minOf(1.0,limit.toDouble()/maxOf(source.width,source.height))
+                val scaled=Bitmap.createScaledBitmap(source,(source.width*factor).toInt().coerceAtLeast(8),(source.height*factor).toInt().coerceAtLeast(8),true)
+                val out=ByteArrayOutputStream()
+                try{check(scaled.compress(Bitmap.CompressFormat.PNG,100,out))}finally{if(scaled!==source)scaled.recycle()}
+                if(out.size()<=MAX)return out.toByteArray()
+            }
+            null
+        }finally{source.recycle()}
+    }.getOrNull()
+    /** Called after durable owner-confirmation only. Copies input before async
+     * job. Re-enqueue of previously confirmed local records is idempotent. */
+    fun enqueue(c:Context,profile:String,mask:String,cropPng:ByteArray){
+        val app=c.applicationContext
+        val a=access(app)?:return
+        val copy=cropPng.copyOf()
+        io.execute{
+            if(!authorized(app,a))return@execute
+            runCatching{
+                require(WbGeometry.packageAllowed(profile))
+                require(mask.length in 1..71 && mask.all{it in "01/"})
+                val id=sha((profile+"\u0000"+mask).toByteArray())
+                val folder=dir(app,a.owner)
+                if(File(folder,"$id.receipt").isFile||File(folder,"$id.json").isFile)return@runCatching
+                val png=cropForCloud(copy)?:error("crop")
+                val json=JSONObject().put("schema",1).put("game_id","wb").put("profile",profile).put("mask",mask)
+                    .put("status","confirmed").put("crop_png",Base64.encodeToString(png,Base64.NO_WRAP))
+                    .put("crop_sha256",sha(png))
+                write(File(folder,"$id.json"),json.toString().toByteArray())
+            }.onFailure{prefs(app).edit().putString("status","เก็บต้นฉบับในเครื่อง • ยังส่งภาพไม่ได้").apply()}
+            kick(app)
+        }
+    }
+    fun kick(c:Context){
+        val app=c.applicationContext
+        if(!prefs(app).getBoolean("enabled",false))return
+        if(scheduler(app).getPendingJob(JOB)==null)scheduler(app).schedule(JobInfo.Builder(JOB,ComponentName(app,WbCloudJob::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
+            .setPeriodic(15*60*1000L).build())
+        // One foreground immediate attempt, periodic job handles restart and outages.
+        if(scheduled.compareAndSet(false,true))io.execute{try{sync(app)}finally{scheduled.set(false)}}
+    }
+    internal fun runJob(c:Context,done:()->Unit){io.execute{try{sync(c.applicationContext)}finally{done()}}}
+    private fun sync(c:Context){
+        val a=access(c)?:return
+        val folder=dir(c,a.owner)
+        val queue=folder.listFiles()?.filter{it.extension=="json"&&hash.matches(it.nameWithoutExtension)&&!File(folder,it.nameWithoutExtension+".receipt").exists()}.orEmpty()
+        var sent=0
+        var status="Cloud พร้อม"
+        for(file in queue.take(16)){
+            if(!authorized(c,a))return
+            val id=file.nameWithoutExtension;val conn=connection("shapes",a.token)
+            try{
+                check(file.length() in 1..(68*1024L))
+                conn.requestMethod="POST";conn.doOutput=true;conn.setRequestProperty("Content-Type","application/json")
+                conn.setRequestProperty("Idempotency-Key",id)
+                conn.outputStream.use{it.write(file.readBytes())}
+                when(conn.responseCode){
+                    200->{
+                        val receipt=bounded(conn,4096)
+                        check(receipt.getString("id")==id&&receipt.getString("owner")==a.owner&&receipt.getString("status")=="confirmed")
+                        check(!receipt.getBoolean("verified"))
+                        write(File(folder,"$id.receipt"),receipt.toString().toByteArray());sent++
+                    }
+                    429->{status="Cloud เต็ม • เก็บในเครื่องและรอลองใหม่";break}
+                    401,403->{status="Cloud ต้องเชื่อมสิทธิ์ใหม่ • ข้อมูลยังอยู่";break}
+                    400,409->{status="ข้อมูลต้องตรวจสอบ • เก็บในเครื่อง";break}
+                    else->{status="Cloud ยังไม่พร้อม • รอลองใหม่";break}
+                }
+            }catch(_:Exception){status="เครือข่ายขัดข้อง • ข้อมูลยังอยู่";break}
+            finally{conn.disconnect()}
+        }
+        if(authorized(c,a)){
+            prefs(c).edit().putString("status",status).apply()
+            if(sent>0||queue.isEmpty())runCatching{download(c,a,folder)}
+        }
+    }
+    private fun download(c:Context,a:Access,folder:File){
+        var after="";val all=org.json.JSONArray()
+        repeat(9){
+            if(!authorized(c,a))return
+            val conn=connection("shapes"+if(after.isEmpty())"" else "?after=$after",a.token)
+            val data=try{check(conn.responseCode==200);bounded(conn)}finally{conn.disconnect()}
+            check(data.getString("owner")==a.owner&&data.getInt("schema")==1)
+            val part=data.getJSONArray("items")
+            for(i in 0 until part.length()){val item=part.getJSONObject(i)
+                require(item.getString("status")=="confirmed"&&!item.getBoolean("verified"))
+                all.put(item)}
+            if(data.isNull("next")){
+                if(authorized(c,a))write(File(folder,"registry.json"),all.toString().toByteArray())
+                return
+            }
+            val next=data.getString("next");require(hash.matches(next)&&next>after);after=next
+        }
+    }
+    fun status(c:Context):String {
+        val a=access(c)?:return "Cloud ปิด • ข้อมูลในเครื่องไม่หาย"
+        val folder=dir(c,a.owner);val files=folder.listFiles().orEmpty()
+        val stored=files.count{it.extension=="receipt"}
+        val pending=files.count{it.extension=="json"&&hash.matches(it.nameWithoutExtension)&&!File(folder,it.nameWithoutExtension+".receipt").exists()}
+        return "${prefs(c).getString("status","Cloud พร้อม")} • ส่งแล้ว $stored • รอ $pending"
+    }
+    fun controls(c:Context,ui:OverlayPanelViews,refresh:()->Unit)=LinearLayout(c).apply{
+        orientation=LinearLayout.VERTICAL
+        addView(ui.note(status(c)))
+        addView(ui.button("ตั้งค่า Cloud WB",OverlayPanelViews.SURFACE){
+            c.startActivity(Intent(c,WbCloudSetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        })
+    }
+}
+class WbCloudJob:JobService(){
+    override fun onStartJob(params:JobParameters):Boolean{
+        WbCloudQueue.runJob(this){android.os.Handler(mainLooper).post{jobFinished(params,false)}};return true
+    }
+    override fun onStopJob(params:JobParameters)=true
+}
