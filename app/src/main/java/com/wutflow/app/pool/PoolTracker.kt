@@ -55,6 +55,9 @@ internal class PoolTracker(private val app: String, private val model: Model,
     private var lastPixels: Pixels?=null
     private var cached: Detection?=null
     private var cachedAudit=FrameAudit()
+    // True only when the tracker observed a settled end on this frame.
+    var settledResult=false
+        private set
     var audit=FrameAudit()
         private set
     private var retries=0
@@ -87,6 +90,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
 
     internal fun observe(raw:Detection?,ms:Long,wall:Long,width:Int,height:Int,
                          reading:GaugeSample?=null):JSONObject? {
+        settledResult=false
         gauge=reading
         val dt=ms-lastMs
         val prior=last
@@ -296,6 +300,7 @@ internal class PoolTracker(private val app: String, private val model: Model,
                 stable=0
                 confirmed=null
             }
+            settledResult=settled
             return finish(!settled)
         }
         return null

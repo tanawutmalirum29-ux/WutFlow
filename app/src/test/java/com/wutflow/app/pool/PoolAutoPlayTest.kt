@@ -91,19 +91,54 @@ class PoolAutoPlayTest {
         assertFalse(auto.running)
     }
 
-    @Test fun practiceWaitsForEditorWithoutAClockAndRevokesUnclaimedPower() {
+    @Test fun practiceConsentNeedsNoTopBarButLosingTheTableRevokesUnclaimedPower() {
         val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
         val d=frame.copy(positionsOnly=true)
-        repeat(15) { assertNull(step(d,engine=auto)) }
-        assertEquals("WAIT_TURN",auto.stageName)
-        drawEditor()
         repeat(180) { assertNull(step(d,delay=150,idle=false,engine=auto)) }
         assertTrue(auto.running)
         val shot=(1..55).firstNotNullOfOrNull { step(d,engine=auto) } as LabAction.Shoot
-        pixels.rgb.fill(0)
-        assertNull(step(d,engine=auto))
+        assertNull(step(null,engine=auto))
         assertFalse(auto.claim(shot,time))
         assertEquals(LabStop.CONTROL,auto.stopCode)
+    }
+
+    @Test fun practiceCanShootWithTheWholeTopBarHidden() {
+        val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
+        val d=frame.copy(positionsOnly=true)
+        val shot=(1..55).firstNotNullOfOrNull { step(d,engine=auto) } as LabAction.Shoot
+        assertTrue(auto.claim(shot,time))
+    }
+
+    // Isolated blue control and white disks in the proportions of the reference.
+    // No palette, other controls or clock.
+    private fun drawRackButton(img:Pixels,scale:Int,diamond:Boolean=false) {
+        for (y in 47*scale..95*scale) for (x in 621*scale..687*scale) {
+            val dx=x.toDouble()/scale-654
+            val dy=y.toDouble()/scale-71
+            val disk=(0..4).any { col ->
+                val n=if (diamond) minOf(col,4-col) else col
+                (0..n).any { row ->
+                    val u=dx-(-12+col*6)
+                    val v=dy-(row*6-n*3)
+                    u*u+v*v<=8.5
+                }
+            }
+            img.rgb[y*img.w+x]=if (disk) 0xffffff else 0x0061bd
+        }
+    }
+
+    @Test fun emptyTableRequiresOnlyTheBlueFifteenBallButton() {
+        for (scale in 1..2) {
+            val img=Pixels(1024*scale,576*scale,IntArray(1024*576*scale*scale))
+            val table=Bounds(122*scale,136*scale,902*scale,526*scale)
+            drawRackButton(img,scale,diamond=true)
+            assertNull(PoolPracticeToolbar.triangle(img,table))
+            drawRackButton(img,scale)
+            assertFalse(PoolPracticeToolbar.visible(img,table))
+            assertEquals(V(654.0*scale,71.0*scale),PoolPracticeToolbar.triangle(img,table))
+            for (y in 76*scale..95*scale) img.rgb.fill(0,y*img.w+621*scale,y*img.w+687*scale)
+            assertNull(PoolPracticeToolbar.triangle(img,table))
+        }
     }
 
     @Test fun practiceCanFinishOnBlackPastTheLimitAndBreakTheNextRack() {
@@ -111,7 +146,6 @@ class PoolAutoPlayTest {
         assertEquals(LabGroup.OPEN,config.group)
         assertEquals(LabMode.PLAY,config.mode)
         val auto=PoolAutoPlay(config,dataset,practice)
-        drawEditor()
         val cue=frame.balls.first()
         val dark=frame.balls.last().copy(number=null,confidence=.35,darkDisk=true)
         val d=frame.copy(positionsOnly=true,balls=listOf(cue,dark))
@@ -131,12 +165,15 @@ class PoolAutoPlayTest {
         play(cleared)
         val trace=PoolPlayTrace(time)
         auto.trace=trace
+        repeat(25) { assertNull(step(cleared,engine=auto)) }
+        drawRackButton(pixels,1)
         repeat(12) { assertNull(step(cleared,engine=auto)) }
         val tap=(1..6).firstNotNullOfOrNull { step(cleared,engine=auto) } as LabAction.Rack
         assertEquals(V(654.0,71.0),tap.point)
         assertTrue(auto.claim(tap,time))
         assertFalse(auto.claim(tap,time))
         auto.delivered(true,time)
+        pixels.rgb.fill(0)
         repeat(20) { assertNull(step(cleared,engine=auto)) }
         val next=rack().copy(positionsOnly=true)
         repeat(10) { assertNull(step(next.copy(balls=next.balls.dropLast(1)),engine=auto)) }
@@ -279,6 +316,7 @@ class PoolAutoPlayTest {
         repeat(50) {
             val d=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=angle,cueAngle=angle))
             when (val action=step(d,145)) {
+                is LabAction.Edit -> fail("ordinary play cannot edit the table")
                 is LabAction.Rotate -> {
                     assertTrue(lab.claim(action,time))
                     turns++
@@ -897,6 +935,7 @@ class PoolAutoPlayTest {
         repeat(90) {
             val d=frame.copy(balls=anonymous,positionsOnly=true,ui=frame.ui.copy(aimAngle=angle,cueAngle=angle))
             when (val action=step(d,delay=145)) {
+                is LabAction.Edit -> fail("ordinary play cannot edit the table")
                 is LabAction.Rotate -> {
                     assertTrue(lab.claim(action,time))
                     val report=JSONObject().also(lab::report)

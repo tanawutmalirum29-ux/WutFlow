@@ -2,16 +2,17 @@ package com.wutflow.app.pool
 
 import kotlin.math.roundToInt
 
-/** Positive evidence for the untimed ball editor. An absent clock
- * by itself never authorises a gesture. */
+/** Practice checks only the requested rack control on a cleared table.
+ * The separate manual aim assistant can still identify the whole editor. */
 internal object PoolPracticeToolbar {
     // The 15-ball icon points left. Its lower right corner is white
     // where the adjacent 9-ball diamond is blue. Never use a screen
     // coordinate alone to identify this tap.
     fun triangle(image:Pixels,table:Bounds):V? {
-        if (!visible(image,table)) return null
+        if (table.h<260) return null
         val scale=table.h/390.0
         val centre=V((table.l+table.r)*.5+142*scale,table.t-65*scale)
+        if (!rackButton(image,centre,scale)) return null
         fun white(xs:IntRange,ys:IntRange):Int {
             var count=0
             for (j in ys) for (i in xs) {
@@ -23,8 +24,25 @@ internal object PoolPracticeToolbar {
             }
             return count
         }
-        return centre.takeIf { white(-18..-12,-4..4)>=9 && white(9..16,-4..4)>=12 &&
+        return centre.takeIf { white(-17..-10,-4..4)>=9 && white(9..16,-4..4)>=12 &&
             white(9..16,10..17)>=14 && white(-17..-10,10..17)<=5 }
+    }
+
+    private fun rackButton(image:Pixels,centre:V,scale:Double):Boolean {
+        var blue=0
+        var white=0
+        for (dy in -11..17 step 2) for (dx in -28..28 step 2) {
+            val x=(centre.x+dx*scale).roundToInt()
+            val y=(centre.y+dy*scale).roundToInt()
+            if (x !in 0 until image.w || y !in 0 until image.h) return false
+            val c=image[x,y]
+            val r=c shr 16
+            val g=c shr 8 and 255
+            val b=c and 255
+            if (r<50 && g in 58..132 && b>g+54) blue++
+            if (dx in -18..18 && minOf(r,g,b)>195) white++
+        }
+        return blue in 240..390 && white in 28..165
     }
 
     fun visible(image:Pixels,table:Bounds):Boolean {
@@ -38,20 +56,7 @@ internal object PoolPracticeToolbar {
             val v=(table.t+y*scale).roundToInt()
             return if (u in 0 until image.w && v in 0 until image.h) image[u,v] else 0
         }
-        fun rack(x:Int):Boolean {
-            var blue=0
-            var white=0
-            for (y in -76..-48 step 2) for (dx in -28..28 step 2) {
-                val c=pixel(x+dx,y)
-                val r=c shr 16
-                val g=c shr 8 and 255
-                val b=c and 255
-                if (r<50 && g in 58..132 && b>g+54) blue++
-                if (dx in -18..18 && minOf(r,g,b)>195) white++
-            }
-            // White rack glyph inside a blue control, not a solid patch.
-            return blue in 240..390 && white in 28..165
-        }
+        fun rack(x:Int)=rackButton(image,V(centre+x*scale,table.t-65*scale),scale)
         if (!rack(142) || !rack(232)) return false
         // Both edges of the orange clear button and the red/green balls
         // in separate positions of the editor's ball palette.

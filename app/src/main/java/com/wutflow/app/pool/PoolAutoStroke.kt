@@ -16,6 +16,8 @@ internal sealed class LabAction(val screen:LabScreen,val time:Long) {
     class Rotate(s:LabScreen,t:Long,val path:LabDrag):LabAction(s,t)
     // Opening the selector is a tap. Only the drag carries a selection.
     class Spin(s:LabScreen,t:Long,val path:LabDrag,val selection:V?=null):LabAction(s,t)
+    class Edit(s:LabScreen,t:Long,val path:LabDrag,val kind:TableEdit,val layout:StudyLayout,
+               val before:Detection,val tools:StudyTools):LabAction(s,t)
     class Rack(s:LabScreen,t:Long,val point:V):LabAction(s,t)
     class Shoot(s:LabScreen,t:Long,val plan:PowerPlan):LabAction(s,t)
 }

@@ -10,10 +10,11 @@ import org.json.JSONObject
 /** Only a completed simulation advances the seed. Process death during a
  * calculation leaves the previous checkpoint ready to replay. */
 internal class PoolStore(context: Context,dbName:String="pool.db") :
-    SQLiteOpenHelper(context.applicationContext,dbName,null,2) {
+    SQLiteOpenHelper(context.applicationContext,dbName,null,3) {
     private val folder=context.applicationContext.filesDir
     private val assets=context.applicationContext.assets
     override fun onCreate(db: SQLiteDatabase) {
+        LearningStore.create(db)
         db.execSQL("CREATE TABLE state (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE records (
             seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, summary TEXT NOT NULL,
@@ -22,7 +23,11 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         db.execSQL("CREATE TABLE outbox (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
     }
     override fun onUpgrade(db: SQLiteDatabase,oldVersion: Int,newVersion: Int) {
-        check(oldVersion==1 && newVersion==2)
+        require(oldVersion in 1..2 && newVersion==3)
+        if (oldVersion==1) migrateRecords(db)
+        LearningStore.create(db)
+    }
+    private fun migrateRecords(db:SQLiteDatabase) {
         // Do not depend on SQLite JSON1 (older Android). Keep every payload,
         // batch digest, pending upload and receipt byte-for-byte.
         db.execSQL("ALTER TABLE records ADD COLUMN source TEXT NOT NULL DEFAULT 'unknown'")
@@ -50,6 +55,16 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
 
     fun model()=read("current")?.let(::parseModel) ?: PoolCourse.baseline
     fun officialVersion()=read("official")?.getString("version") ?: PoolCourse.baseline.version
+    // Only a verified install or the embedded baseline can supply Original.
+    // A locally trained "current" can reuse an official version number.
+    fun original():Model {
+        val version=officialVersion()
+        val snapshot=read("wp-original-$version") ?: return PoolCourse.baseline
+        val data=snapshot.getString("payload")
+        return if (data.toByteArray().sha256()==snapshot.optString("digest"))
+            parseModel(JSONObject(data)).takeIf { it.version==version } ?: PoolCourse.baseline
+        else PoolCourse.baseline
+    }
     fun progress()=Progress(read("progress") ?: JSONObject())
     fun comparison()=read("comparison")
     fun history()=readableDatabase.rawQuery(
@@ -224,6 +239,9 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
                 read(historyKey)?.getString("sha256")?.let{it!=verified.sha256}==true) false else {
                 activate(old,new,scores)
                 val marker=JSONObject().put("version",new.version).put("sha256",verified.sha256)
+                val payload=new.json().toString()
+                write("wp-original-${new.version}",JSONObject().put("payload",payload)
+                    .put("digest",payload.toByteArray().sha256()))
                 write("official",marker)
                 write(historyKey,marker)
                 true

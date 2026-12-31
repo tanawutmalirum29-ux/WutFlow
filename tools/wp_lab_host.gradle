@@ -1,0 +1,34 @@
+// Optional JVM run of the Android SQLite tests without packaging an APK.
+// ./gradlew -I tools/wp_lab_host.gradle :app:testDebugUnitTest --tests '*LearningStorageTest*'
+allprojects { project ->
+    project.pluginManager.withPlugin("com.android.application") {
+        def generated = project.layout.buildDirectory.dir("generated/wpLabHost")
+        def generate = project.tasks.register("generateLabStorageHostTest", Copy) {
+            from(project.file("src/androidTest/java/com/wutflow/app/pool")) {
+                include "LearningStorageTest.kt", "PoolRemoteStoreTest.kt"
+            }
+            into(generated)
+            filteringCharset = "UTF-8"
+            filter { line ->
+                line.replace('import androidx.test.ext.junit.runners.AndroidJUnit4',
+                        'import org.robolectric.RobolectricTestRunner\nimport org.robolectric.annotation.Config')
+                    .replace('@RunWith(AndroidJUnit4::class)',
+                        '@RunWith(RobolectricTestRunner::class)\n@Config(sdk=[35],manifest=Config.NONE)')
+                    .replace('class LearningStorageTest {',
+                        'class LearningStorageTest {\n    @org.junit.Before fun freeSpace() { org.robolectric.shadows.ShadowStatFs.registerStats(context.filesDir.absolutePath,2000000,1000000,900000) }')
+            }
+        }
+        project.androidComponents.finalizeDsl { android ->
+            android.sourceSets.test.kotlin.srcDir(generated.get().asFile)
+            project.dependencies.add("testImplementation","org.robolectric:robolectric:4.18.1")
+        }
+        project.tasks.matching { it.name == "compileDebugUnitTestKotlin" }.configureEach { dependsOn(generate) }
+        project.tasks.withType(Test).configureEach {
+            systemProperty "robolectric.dependency.repo.url","https://repo.maven.apache.org/maven2"
+            for (String key : ["https.proxyHost","https.proxyPort","javax.net.ssl.trustStore"]) {
+                if (System.getProperty(key)) systemProperty key, System.getProperty(key)
+            }
+            maxHeapSize='2g'
+        }
+    }
+}

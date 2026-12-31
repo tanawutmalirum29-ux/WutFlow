@@ -703,16 +703,15 @@ class FloatingOverlayService : Service() {
         val bubble = if (!farm) 48 else if (harvest != null) listOf(72, 80, 88)[scale] else listOf(48, 56, 64)[scale]
         val watching=pool && wp?.observer!=null
         val strip=watching && !expanded
-        // Auto Play must see the spin marker above the right rail. Keep
-        // its status between the middle pocket and the right player area.
+        // Leave the spin marker, rack button and editor's left palette clear.
         val autoStrip=strip && wp?.observer?.lab!=null
-        val width = if (autoStrip) min(dp(212),screenWidth/4)
-            else if (strip) min(dp(252),screenWidth*38/100) else
+        val width = if (autoStrip) min(dp(148),screenWidth/5)
+            else if (strip) min(dp(186),screenWidth*27/100) else
             min(screenWidth, dp(if (expanded) listOf(280, 316, 356)[scale] else bubble))
         val homeHeight=if(videoOffer==null)wp?.homeHeightDp else null
         val height = min(screenHeight,dp(when {
             expanded -> homeHeight ?: listOf(382,416,456)[scale]
-            strip -> 34
+            strip -> if (autoStrip) 24 else 28
             else -> bubble
         }))
         val bounds = OverlayBounds(screenWidth, screenHeight, width, height)
@@ -721,7 +720,7 @@ class FloatingOverlayService : Service() {
         // Leave both top corners, the side pocket and the left cue free.
         // Moving the observer strip should not move the ordinary WP menu.
         val point = if (strip) monitorPosition?.let(bounds::project)
-            ?: bounds.clamp(if (autoStrip) screenWidth*52/100 else screenWidth*3/4-width/2,0) else bounds.project(p)
+            ?: bounds.clamp(screenWidth*45/100-width/2,0) else bounds.project(p)
         val layout = WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             (if (typing) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -805,7 +804,8 @@ class FloatingOverlayService : Service() {
         val bubble=button(if (pool) "WP" else if(gardens) "WG" else "W", ink) {
             expanded = true
             if (wp?.observer?.lab!=null) {
-                wp?.endObservation("หยุด • เปิดเมนู WP")
+                wp?.endObservation(if (wp?.observer?.lab?.learning!=null) "พักห้องฝึก • ยืนยันใหม่เพื่อฝึกต่อ"
+                    else "หยุด • เปิดเมนู WP")
                 ScreenCaptureService.stopSession(this)
                 return@button
             }
@@ -818,10 +818,12 @@ class FloatingOverlayService : Service() {
             setTextColor(OverlayPanelViews.ACCENT)
             contentDescription = if (pool) "WP เปิดแผงควบคุม ลากเพื่อย้าย" else tr("WutFlow เปิดแผงควบคุม ลากเพื่อย้าย", "WutFlow open controls, drag to move")
             if (pool && wp?.observer!=null) {
-                if (wp?.observer?.lab!=null) contentDescription="WP แตะเพื่อหยุด ลากเพื่อย้ายแถบสถานะ"
+                if (wp?.observer?.lab!=null) contentDescription=if (wp?.observer?.lab?.learning!=null)
+                    "WP แตะเพื่อพัก ลากเพื่อย้ายแถบสถานะ" else "WP แตะเพื่อหยุด ลากเพื่อย้ายแถบสถานะ"
                 setPadding(dp(4),0,dp(4),0)
-                isSingleLine=false
-                maxLines=2
+                isSingleLine=true
+                maxLines=1
+                ellipsize=android.text.TextUtils.TruncateAt.END
                 includeFontPadding=false
                 textSize=11f
                 setAutoSizeTextTypeUniformWithConfiguration(8,12,1,android.util.TypedValue.COMPLEX_UNIT_SP)

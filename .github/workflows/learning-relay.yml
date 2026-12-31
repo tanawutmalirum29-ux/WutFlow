@@ -4,6 +4,7 @@ on:
     paths: &relay
       - 'learning-relay/**'
       - 'tools/*pool*'
+      - 'tools/*wp_lab*'
       - '.github/workflows/learning-relay.yml'
   push:
     branches: [main]
@@ -22,12 +23,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
             learning-relay
             tools
+            pool-vision
+            wutflow-vision/release-public-v3.der
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
-      - run: node --test learning-relay/worker.test.mjs
+      - run: node --test learning-relay/*.test.mjs
+      - run: python3 -m unittest discover -s tools -p 'test_review_wp_lab.py'
       - run: python3 -m unittest discover -s tools -p 'test_train_pool.py'
       - run: python3 -m unittest discover -s learning-relay -p 'test_video_publish.py'

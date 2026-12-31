@@ -21,3 +21,24 @@ New confirmed crop JSON is an asset in the private monthly `learning-crops-YYYY-
 WP and WF use the existing V2 queue. New clips stay in private R2 and their exact trace in D1. `GET /review/v2/video/{hayday|pool}/list`, `/ID/trace` and `/ID/chunk/N` use separately provisioned `WF_REVIEW_TOKEN` or `WP_REVIEW_TOKEN` (owner admin works for owner only); no mutating action is exposed. The listing returns paginated metadata, newest first, and separates `source=screen` from simulator for WP. Unqueued, mismatched and synthetic integration fixtures are excluded. Existing historic GitHub assets remain private. Crop intake and signed releases are unchanged. See [owner/reviewer instructions](../docs/CLIP_REVIEW_TH.md).
 
 WG (Gardenscapes) uses the shared video V2 inbox with game_id `gardenscapes`, mode `WG_SESSION`. For isolated review use the game-specific `WG_REVIEW_TOKEN` when the updated Worker is deployed, or the authorized Wrangler flow in `review_cloudflare_login.py --game gardenscapes`.
+
+## WP Self-Learning Lab
+
+API แยกจากคลิปและระบบคิวเดิม ใช้ `/v1/wp-lab` ผ่าน HTTPS บัญชีเดียวต่อ capability ไม่มีสิทธิ์โดยปริยาย ระบบตอบ 503 หากยังไม่กำหนดค่าบริการ ไม่มีการสำรองหรือเผยแพร่เมื่อเปิดแอป
+
+1. สร้าง R2 ส่วนตัวต่างหาก ผูกเป็น `WP_LAB_BUCKET` ปิดการเข้าถึงสาธารณะ กำหนดสิทธิ์และอายุข้อมูลกับเจ้าของก่อนเปิดใช้
+2. ตั้ง secret `WP_LAB_KEYS` ให้เป็น JSON object ที่แมป SHA-256 แบบ hex พิมพ์เล็กของ bearer token สุ่มไปยัง object มีฟิลด์ `owner` เป็น UUID ตัวพิมพ์เล็กและ `scopes` เป็นอาร์เรย์ของสิทธิ์ ออกคนละ token สำหรับผู้ส่งและผู้ตรวจ ลบรายการเพื่อเพิกถอนสิทธิ์ ห้ามใส่ token จริงใน Git, APK, log หรือ ZIP
+3. การเสนอรุ่นต้องตั้ง `WP_LAB_REPOSITORY` เป็น `เจ้าของ/WutFlow-Learning` แบบ private และ secret `WP_LAB_GITHUB` ที่มีสิทธิ์ Contents เฉพาะคลังดังกล่าว ระบบยืนยันสถานะ private ก่อนเขียนเฉพาะ schema, game_id, id และ sha256 ที่ `wp-lab-review/<id>.json` ไม่มีคำสั่งลงนาม
+4. ทดสอบด้วยบัญชีทดสอบแยกก่อนเปิดจริง ใช้ `node --test learning-relay/*.test.mjs` สำหรับสัญญากับ R2 และ GitHub จำลอง การเพิ่มไฟล์นี้ไม่ได้ติดตั้ง Worker หรือจัดสรรสิทธิ์
+
+| คำขอ | สิทธิ์และเนื้อหา |
+|---|---|
+| GET /session | ยืนยัน Authorization แบบ Bearer แล้วส่งกลับเจ้าของและรายการสิทธิ์ |
+| PUT /numeric/{id} | numeric รับ JSON schema 1, game_id pool และ items 1–256 แถว แต่ละแถวเป็น fingerprint, UUID กลุ่ม, แรงที่วัดเป็นเปอร์เซ็นต์, ความเร็ว H/s, ระยะคลาด H |
+| PUT /backup/{id} และ GET /backup/{id} | backup เก็บหรือดึง ZIP ของเจ้าของ |
+| PUT /proposal/{id} | proposal เก็บ ZIP และยืนยันดัชนีส่วนตัว |
+| GET /review/{id} | review อ่านข้อเสนอของเจ้าของรายเดียวกัน ผู้ตรวจต้องรับสิทธิ์แยก |
+
+ทุก path ในตารางอยู่ต่อจาก `/v1/wp-lab` และใช้ Bearer โทเค็นผู้ตรวจแทนโทเค็นผู้ส่งไม่ได้ ขนาดไม่เกิน 8 MiB คำขอ PUT ต้องระบุ `X-WP-Owner` และ `X-WP-SHA256` ระบบเก็บตามเจ้าของ วัตถุประสงค์ และ UUID แบบสร้างครั้งเดียว การลองใหม่ต้องใช้ id กับไบต์เดิม 200 STORED ส่งคืน schema, owner, purpose, id, sha256 และ stored_ms ส่วน 202 QUEUED หมายถึงรอยืนยันดัชนีส่วนตัว การใช้ id เดิมกับข้อมูลต่างกันได้ 409 การอ่าน ZIP คืนส่วนหัว X-WP-SHA256 ตรวจอีกครั้งก่อนเปิด
+
+ตัวรับตรวจขนาด แฮช ลักษณะ ZIP เบื้องต้น และรูปแบบตัวเลข การตรวจไฟล์ภายในเป็นหน้าที่ของแอปและ `tools/review_wp_lab.py` ตั้ง `WP_LAB_REVIEW_KEY` ผ่านตัวจัดการความลับของผู้ตรวจเมื่อต้องใช้ `--id` การอ่านในเครื่องไม่ต้องใช้สิทธิ์ Cloud ผลตรวจไม่เปลี่ยนช่องดาวน์โหลดทางการ

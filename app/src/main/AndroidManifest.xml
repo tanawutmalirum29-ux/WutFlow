@@ -40,6 +40,7 @@
             android:theme="@style/Theme.WutFlow.CaptureConsent"
             android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.capture" />
+        <activity android:name=".pool.StudyTransferActivity" android:exported="false" />
         <activity android:name=".pool.research.ResearchActivity" android:exported="false"
             android:taskAffinity="${applicationId}.research" android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|keyboardHidden" />

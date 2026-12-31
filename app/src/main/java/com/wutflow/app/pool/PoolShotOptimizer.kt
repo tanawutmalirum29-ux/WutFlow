@@ -61,7 +61,7 @@ internal fun matchingDisk(frame:Detection,base:Reading,turningFrom:Detection?=nu
 // A numbered cue can also look dark under a hand or guide.
 internal val Reading.blackCandidate get()=number!=0 && (darkDisk || number==8 || tint==8)
 
-private fun Detection.positionBodies():List<Ball> {
+internal fun Detection.positionBodies():List<Ball> {
     var slot=0
     return balls.map { Ball(if (it.number==0) 0 else ++slot,it.center,it.radius) }
 }
@@ -112,7 +112,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
 internal class PoolShotOptimizer(private val d:Detection,private val settings:LabSettings,
     val model:Model,private val history:PullHistory,private val expert:PoolExpertModel,
     private val memory:PoolExperiment,prohibited:List<Reading> = emptyList(),
-    highlighted:List<Reading> = emptyList()) {
+    highlighted:List<Reading> = emptyList(),private val layout:StudyLayout?=null) {
     // The solver needs distinct keys for contacts. In position mode each
     // object gets a temporary slot, unrelated to its printed number. Do
     // not export those slots as labels or pass them to the learner.
@@ -150,7 +150,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     }
     fun shortCut(r:LabRoute)=lit?.contains(r.ball)==true && !r.indirect && r.pocket!=null &&
         !PoolAutoAim.resolved(r.approach,d.table.h) && PoolAutoAim.shortRange(r.approach,d.table.h)
-    private fun allowed(r:LabRoute)=r.ball !in denied &&
+    private fun allowed(r:LabRoute)=r.ball !in denied && layout?.accepts(r)!=false &&
         (PoolAutoAim.resolved(r.approach,d.table.h) || shortCut(r))
 
     fun target(frame:Detection,c:LabChoice):Int? {
@@ -163,13 +163,21 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
                 frame.balls.none { it!==seen && it.number!=0 }
         }
     }
-    private fun legal(trace:Trace,c:LabChoice)=c.route.ball !in denied &&
-        PoolUncertainty.safe(trace,c.route,settings.group,obstacles,black)
+    private val railOnly=layout?.cueOnly==true
+    private fun legal(trace:Trace,c:LabChoice):Boolean {
+        if (railOnly) {
+            // Solo practice measures the first rail without nominating a pot.
+            val first=trace.events.firstOrNull() ?: return false
+            return trace.stopped && trace.potted.isEmpty() && first.kind==Impact.CUSHION && first.id==0 &&
+                first.other==c.route.kick && trace.end.singleOrNull()?.id==0
+        }
+        return c.route.ball !in denied && PoolUncertainty.safe(trace,c.route,settings.group,obstacles,black)
+    }
 
     fun safe(trace:Trace,c:LabChoice)=legal(trace,c) &&
-        (!(c.route.indirect || shortCut(c.route)) || PoolUncertainty.pot(trace,c.route))
+        (railOnly || !(c.route.indirect || shortCut(c.route)) || PoolUncertainty.pot(trace,c.route))
 
-    private val exploring=memory.explore(settings)
+    private val exploring=if (settings.learning) memory.state.has("curriculum") else memory.explore(settings)
     private val candidates=ArrayDeque<LabChoice>()
     private data class Evaluated(val choice:LabChoice,val trace:Trace)
     private val ranked=mutableListOf<Evaluated>()
@@ -199,9 +207,11 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     }
 
     init {
-        require(!d.packed && bodies.size in 2..16 && bodies.count { it.id==0 }==1)
-        val routes=PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles,
-            bankRatio=ratio,includeBanks=!play).filter(::allowed)
+        require(layout==null || settings.learning && settings.untimed && layout.matches(d))
+        require(!d.packed && (if (railOnly) bodies.size==1 else bodies.size in 2..16) && bodies.count { it.id==0 }==1)
+        val routes=if (railOnly) listOf(requireNotNull(layout).railRoute(d)).filter(::allowed)
+            else PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles,
+            bankRatio=ratio,includeBanks=!play || settings.learning).filter(::allowed)
         // Cover distinct targets before taking alternate routes.
         val shortlist=(routes.distinctBy { it.ball }+routes.take(4)+routes.filter { it.bank }.take(2)).distinct()
         enqueue(shortlist)
@@ -228,6 +238,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             add(V(.25,0.0))
             add(V(0.0,-.25))
             add(V(0.0,.25))
+            if (settings.learning) for (x in listOf(-.22,.22)) for (y in listOf(-.22,.22)) add(V(x,y))
             if (recessed) {
                 add(V(0.0,-.55))
                 add(V(0.0,.55))
@@ -246,7 +257,9 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         for (r in ordered) {
             // Fixed power restricts the actual candidates. Perturbations in
             // refine() are simulations only and can never replace a candidate.
-            val levels=if (settings.fixed) listOf(settings.cap) else {
+            val levels=if (settings.fixed) listOf(settings.cap) else if (layout!=null) {
+                listOf(100,85,70,95).map { it*settings.cap/100 }.filter { it>=10 }.distinct()
+            } else {
                 val desired=(.55+.42*r.distance+.2*r.cut).coerceAtMost(2.5)
                 val mid=(memory.curve.at(desired,true)?.percent?.roundToInt()
                     ?: (100*desired/model.k.speed).roundToInt()).coerceAtLeast(15).coerceAtMost(settings.cap)
@@ -256,7 +269,8 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             // Compare spin at the working speed, then sample alternative
             // powers without multiplying the entire search by seven.
             val working=if (levels.size==1 || r.indirect) levels.first() else levels[1]
-            for (power in levels) for (s in if (power==working && (vary==null || r in vary)) spins else listOf(spin)) {
+            for (power in levels) for (s in if ((layout!=null || power==working) && (vary==null || r in vary)) spins else listOf(spin)) {
+                if (layout!=null && (layout.spin-s).length()>.10) continue
                 val key=memory.key(r,power,s)
                 val choice=LabChoice(r,power,s,0.0,key,exploring)
                 if (play && (power!=working || s!=spin)) variants+=choice else candidates+=choice
@@ -289,7 +303,10 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             made -> 4.0
             else -> 0.0
         }
-        val score=potScore+
+        val priority=if (settings.learning && exploring)
+            StudyPlan.priority(memory.state.getJSONObject("curriculum"),c) else .0
+        val powerReview=if (layout!=null && c.percent==listOf(100,85,70,95)[layout.level]*settings.cap/100) 8.0 else 0.0
+        val score=potScore+priority+powerReview+
             PoolUncertainty.next(trace,d.pockets,settings.group,obstacles)-c.route.difficulty-c.percent*.035-turnCost-
             (if (play) memory.cuePenalty(c.key) else 0.0)+
             if (exploring) 45*novelty+min(6,trace.events.size) else -3*novelty
@@ -318,7 +335,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         }
         // Keep an indirect route only when the exact sequence pots on
         // the nominal shot and at least one side. Both sides must be legal.
-        if ((indirect || shortCut(c.route)) && pots<2) return
+        if (!railOnly && (indirect || shortCut(c.route)) && pots<2) return
         if (!indirect && made) directPot=true
         var depth=1
         while (depth<settings.depth && trace.potted.any(::canStart)) {
@@ -392,7 +409,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         }
         // Defer indirect routes until the direct shortlist fails or
         // the user chose to explore in the physics lab.
-        if (!searchedChains && (!directPot || exploring) && (play || !byPosition)) {
+        if (layout==null && !searchedChains && (!directPot || exploring) && (play || !byPosition)) {
             searchedChains=true
             refining=false
             val banks=if (play) PoolShotPlanner.routes(bodies,d.pockets,settings.group,obstacles,bankRatio=ratio)
@@ -400,7 +417,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             enqueue(banks+combinations())
             if (candidates.isNotEmpty()) return
         }
-        if (play && winner==null && !contactOnly) {
+        if (layout==null && play && winner==null && !contactOnly) {
             // Try a bounded set of direct hits only after the pocket search
             // fails. Use the same power, perturbation and final shot gates.
             contactOnly=true
@@ -433,7 +450,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
             lines=board.lines.map { it.copy(index=map[it.index]) }))
     }
 
-    fun freeze(frame:Detection,c:LabChoice):Trace? {
+    fun freeze(frame:Detection,c:LabChoice,other:Model?=null):Trace? {
         if (frame.ui.placing || frame.ui.aimOnly || frame.ui.prohibited!=null || c.route.ball in denied) return null
         val shot=Shot(requireNotNull(frame.ui.aimAngle),c.percent*.01,requireNotNull(frame.ui.spin))
         val aligned=arrayOfNulls<Ball>(frame.balls.size)
@@ -449,6 +466,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         val current=if (c.route.indirect) frame.copy(pockets=d.pockets.map { hole ->
             frame.pockets.singleOrNull { (it-hole).length()<.018 } ?: return null
         }) else frame
-        return PoolForecast.lab(current,aligned.requireNoNulls().toList(),model,shot,speed(c.percent),expert,true)
+        return PoolForecast.lab(current,aligned.requireNoNulls().toList(),other ?: model,shot,
+            if (other==null) speed(c.percent) else null,expert,true)
     }
 }
