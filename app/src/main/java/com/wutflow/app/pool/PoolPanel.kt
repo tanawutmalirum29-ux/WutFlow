@@ -1243,13 +1243,16 @@ internal class PoolPanel(
                 note("วางลูก → เลือกขั้น → แตะปุ่มเป้า • ■ จบ")
                 add(ui.recordingCheckbox(prefs) {})
                 shotUploadOption()
-                note("ฝึกต่อเนื่องจนกด ■ • พลาดเก็บผลแล้วลองรอบใหม่")
+                note("ฝึก 360° ต่อเนื่องจนกด ■ • เพิ่มรอบมุมที่ยังอ่อน")
                 if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ควบคุม WP") { access() }
                 action("1   เลือกลูก • หันเข้ากลางลูก",PoolPowerAccess.connected,true) { beginAim(AimLesson.BALL) }
                 action("2   เลือกลูกและหลุม • ฝึกแนวลง",PoolPowerAccess.connected) { beginAim(AimLesson.POCKET) }
                 note("สนามฝึกฟรี • หันคิวอย่างเดียว ไม่แทงจริง • ขั้น 2 จำลองแรง $targetPct%")
                 note("หมุนคิวกลับหาเป้าเดิมอัตโนมัติ • แตะปุ่มเป้าเพื่อยกเลิก")
-                aimMemory().optJSONObject("last")?.let { last ->
+                val aimProfile=aimMemory()
+                note("เลือกลูก: "+AimCoverage(aimProfile,AimLesson.BALL).summary())
+                note("เลือกหลุม: "+AimCoverage(aimProfile,AimLesson.POCKET).summary())
+                aimProfile.optJSONObject("last")?.let { last ->
                     val delta=if (last.has("error_deg")) "คลาด ${last.getDouble("error_deg")}°" else "ยังไม่ยืนยันมุม"
                     note("ล่าสุด $delta • ${last.optInt("drags")} ลาก • ${last.optLong("elapsed_ms")} ms")
                 }

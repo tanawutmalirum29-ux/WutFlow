@@ -19,6 +19,8 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     private val attempts=ArrayDeque<JSONObject>()
     private var current:JSONObject?=null
     private var start=0L
+    private val coverage=AimCoverage(memory,lesson)
+    private var startTravel=0.0
     private var downs=0
     private var parts=0
     private var locked=0
@@ -47,6 +49,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     fun select(f:AssistFrame,ball:Reading,pocket:V?,at:Long) {
         require((lesson==AimLesson.POCKET)==(pocket!=null))
         rep=1
+        coverage.restart()
         begin(f,ball,pocket,at)
     }
     private fun begin(f:AssistFrame,ball:Reading,pocket:V?,at:Long) {
@@ -56,6 +59,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         shotBegin?.invoke(at)
         downs=trace.drags
         parts=trace.parts
+        startTravel=trace.turnTravelPx
         current=JSONObject().put("round",number).put("repeat",rep).put("t_ms",(at-origin).coerceAtLeast(0))
             .put("cue",f.d.balls.single { it.number==0 }.center.xy()).put("target",ball.center.xy())
             .put("pocket",pocket?.xy()).put("before_deg",f.d.ui.aimAngle)
@@ -81,6 +85,11 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     private fun finish(row:JSONObject,status:String,at:Long) {
         row.put("status",status).put("elapsed_ms",(at-start).coerceAtLeast(0))
             .put("drags",trace.drags-downs).put("parts",trace.parts-parts)
+        if(continuous && row.has("before_deg") && row.has("goal_deg")) {
+            coverage.record(row.getDouble("before_deg"),row.getDouble("goal_deg"),status,
+                row.getLong("elapsed_ms"),row.getInt("drags"),(trace.turnTravelPx-startTravel).coerceAtLeast(0.0),
+                row.optDouble("error_deg").takeIf { it.isFinite() })
+        }
         if (attempts.size>=32) attempts.removeFirst()
         attempts.addLast(row)
         shotFinish?.invoke(start,at,JSONObject(row.toString()))
@@ -110,7 +119,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         // Legacy report schema remains compatible: repeat is the position
         // inside a rotating block of ten; rounds is the unbounded total.
         val offsets=doubleArrayOf(20.0,-35.0,55.0,-80.0,12.0,-25.0,40.0,-65.0,90.0,-20.0)
-        val offset=offsets[(rep-1).coerceIn(offsets.indices)]
+        val offset=if(continuous) coverage.offset() else offsets[(rep-1).coerceIn(offsets.indices)]
         rep=rep%repetitions+1
         resetting=true
         return (targetAngle+offset+360)%360

@@ -376,7 +376,12 @@ class AimDrillTest {
                 a.delivered(cmd,true,tick+10)
             }
             if(drill.report(studyId()).getInt("locked")>=12) {
-                assertTrue(drill.report(studyId()).getInt("rounds")>10)
+                val report=drill.report(studyId())
+                assertTrue(report.getInt("rounds")>10)
+                val turns=report.getJSONArray("attempts").objects().filter { it.optString("status")=="LOCKED" }
+                    .map { PoolAutoAim.error(it.getDouble("goal_deg"),it.getDouble("before_deg")) }
+                assertTrue("actual back turn CW: $turns",turns.any { it>=160 })
+                assertTrue("actual back turn CCW: $turns",turns.any { it<=-160 })
                 a.reset(PoolAssistAim.State.CANCELLED)
                 assertFalse(a.active)
                 return
