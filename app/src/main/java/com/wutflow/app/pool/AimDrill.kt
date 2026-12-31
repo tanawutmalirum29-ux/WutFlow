@@ -36,7 +36,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     var result=""
         private set
     val progress get()=if (continuous) {
-        if (resetting) "ตั้งมุม • รอบ $number" else "เล็ง • รอบ $number"
+        if (resetting) "ตั้งมุมรอบ $number" else "เล็งรอบ $number"
     } else if (resetting) "ตั้งมุม $rep/$repetitions" else "เล็ง $rep/$repetitions"
     fun recording(at:Long) {
         check(number==1 && current==null)
@@ -138,14 +138,25 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     }
 
     companion object {
-        fun centre(d:Detection,index:Int):Double? {
+        // BALL practice only measures a turn. Keep four cue radii of
+        // visible travel and enough pixels for a distinct shaft and ring.
+        fun ballRange(reach:Double,height:Int,radius:Double)=
+            PoolAutoAim.shortRange(reach,height) || height>=260 && reach*height>=48 && reach>=4*radius
+
+        fun centre(d:Detection,index:Int,rejected:(String)->Unit={}):Double? {
             val bodies=d.positionBodies()
             val cue=bodies.singleOrNull { it.id==0 } ?: return null
             val target=bodies.getOrNull(index)?.takeIf { it.id!=0 } ?: return null
             val v=target.p-cue.p
             val reach=v.length()-cue.radius-target.radius
-            if (!PoolAutoAim.shortRange(reach,d.table.h) ||
-                !PoolShotPlanner.clear(bodies,cue.p,cue.p+v.unit()*reach,cue.radius,target.id,true)) return null
+            if (!ballRange(reach,d.table.h,cue.radius)) {
+                rejected("ขยับลูกให้ห่างขึ้น")
+                return null
+            }
+            if (!PoolShotPlanner.clear(bodies,cue.p,cue.p+v.unit()*reach,cue.radius,target.id,true)) {
+                rejected("มีลูกขวางแนวเล็ง")
+                return null
+            }
             return (v.degrees()+360)%360
         }
 

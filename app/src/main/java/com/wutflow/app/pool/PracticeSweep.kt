@@ -38,7 +38,11 @@ internal class PracticeSweep private constructor(
         val prior=PoolAutoAim.error(goal,before)
         val left=PoolAutoAim.error(goal,angle)
         val measured=moved/turn
-        val plausible=abs(moved)>=.12 && abs(measured) in .01..2.0
+        // A delayed frame can look like the game reversed its sensitivity
+        // mid-drag. A real overshoot changes the sign of the remaining angle,
+        // not the sign of the measured response per degree commanded.
+        val plausible=abs(moved)>=.12 && abs(measured) in .01..2.0 &&
+            (feedbackGain==null || measured*feedbackGain>0)
         if (abs(left)<=PoolAutoAim.TOLERANCE) return null
         if (!continueUntilAligned && (!plausible || left*prior<=0 || abs(left)>=abs(prior))) return null
         // Do not learn from a delayed/outlier delta. If we already measured
