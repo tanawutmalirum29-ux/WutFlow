@@ -161,7 +161,7 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
             db.scalar("SELECT phase FROM sl_action WHERE run=? AND kind='RACK' ORDER BY rowid DESC LIMIT 1",id)
                 ?.let { it!="RACKED" } ?: false,drill,editor,plan.getInt("cap"))
         require(role==StudyRole.TRAIN || run.drill==StudyDrill.GAME)
-        val memory=if (role==StudyRole.TRAIN) StudyPlan.build(shelf.trainCases(original)) else null
+        val memory=if (role==StudyRole.TRAIN) StudyPlan.build(shelf.trainCases(original),run.group) else null
         val session=LearningSession(run,Journal(run,archive,loop),SystemClock::elapsedRealtime)
         session.curriculum=memory
         session to LabSettings(cap=plan.getInt("cap"),untimed=true,learning=true,spin=plan.getBoolean("spin"))

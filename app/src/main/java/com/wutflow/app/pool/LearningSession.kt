@@ -250,6 +250,11 @@ internal class LearningSession(val run:StudyRun,private val journal:StudyJournal
         if (run.role==StudyRole.TRAIN && pending.optString("partition","FIT")=="FIT" && result.usable && result.data.has("error_h")) {
             curriculum?.let { plan ->
                 val key=StudyPlan.key(lesson,pending.getInt("target_pct"))
+                // Only a new run can add a group. Reopening a paused one
+                // keeps the original group and advances the lesson ages.
+                for (topic in plan.keys()) plan.optJSONObject(topic)?.let { item ->
+                    item.put("since",item.optInt("since")+1)
+                }
                 val row=plan.optJSONObject(key) ?: JSONObject().put("groups",0)
                 val value=result.data.getDouble("error_h")
                 if (!row.optBoolean("current")) row.put("current",true).put("groups",row.optInt("groups")+1)
