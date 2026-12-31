@@ -11,6 +11,8 @@ internal class PoolPlayTrace(private val start:Long) {
     private val aiming=PracticeAimReport()
     val drags get()=aiming.drags
     val parts get()=aiming.parts
+    @get:Synchronized var turnTravelPx=0.0
+        private set
     fun abandon()=aiming.abandon()
     private var total=0
     private var gesture:JSONObject?=null
@@ -78,6 +80,16 @@ internal class PoolPlayTrace(private val start:Long) {
     }
 
     @Synchronized fun delivered(at:Long,ok:Boolean) {
+        val row=gesture
+        if(ok && row!=null && !row.has("delivered") && row.optString("kind")=="ROTATE" && !row.optBoolean("reset")) {
+            // Count the actual dispatched arc length, once per completed
+            // segment; a rejected/uncalled or setup movement is not proof.
+            val path=row.optJSONArray("path_px")
+            if(path!=null) for(i in 1 until path.length()) {
+                val a=path.getJSONArray(i-1);val b=path.getJSONArray(i)
+                turnTravelPx+=kotlin.math.hypot(b.getDouble(0)-a.getDouble(0),b.getDouble(1)-a.getDouble(1))
+            }
+        }
         gesture?.put("delivered",ok)?.put("end_ms",(at-start).coerceAtLeast(0))
         if (!ok || gesture?.optString("kind")!="ROTATE") gesture=null
     }
