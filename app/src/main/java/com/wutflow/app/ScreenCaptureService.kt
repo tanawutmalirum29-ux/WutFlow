@@ -41,6 +41,7 @@ class CaptureConsentActivity : Activity() {
         const val EXTRA_FROM_OVERLAY = "wutflow.capture.fromOverlay"
         const val EXTRA_TEACH = "wutflow.capture.teach"
         const val EXTRA_GARDENS = "wutflow.capture.gardens"
+        const val EXTRA_BLOCKS = "wutflow.capture.blocks"
         const val EXTRA_RESEARCH = "wutflow.capture.research"
         const val EXTRA_POOL = "wutflow.capture.pool"
         const val EXTRA_HARVEST = "wutflow.capture.harvest"
@@ -83,13 +84,17 @@ class CaptureConsentActivity : Activity() {
         val teaching = intent.getBooleanExtra(EXTRA_TEACH,false)
         val pool=intent.getBooleanExtra(EXTRA_POOL,false)
         val gardens=intent.getBooleanExtra(EXTRA_GARDENS,false)
+        val blocks=intent.getBooleanExtra(EXTRA_BLOCKS,false)
         val research=intent.getBooleanExtra(EXTRA_RESEARCH,false)
-        if (research && (gardens || pool || debug || teaching || live || ResearchCapture.pending==null ||
+        if (research && (gardens || blocks || pool || debug || teaching || live || ResearchCapture.pending==null ||
                 Game.selected(this)!=Game.POOL || ScreenCaptureService.active || ResearchCapture.finalizing)) {
             closeConsent()
             return
         }
-        if(gardens && (pool || debug || teaching || live || !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) || FloatingOverlayService.wgRuntime()==null || ScreenCaptureService.active)){closeConsent();return}
+        if(gardens && (blocks || pool || debug || teaching || live || !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) || FloatingOverlayService.wgRuntime()==null || ScreenCaptureService.active)){closeConsent();return}
+        if(blocks && (gardens || research || pool || debug || teaching || live ||
+            !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) || Game.selected(this)!=Game.BLOCK ||
+            FloatingOverlayService.wbRuntime()==null || ScreenCaptureService.active)){closeConsent();return}
         if (pool && (debug || teaching || live || !intent.getBooleanExtra(EXTRA_FROM_OVERLAY,false) ||
                 FloatingOverlayService.poolObserver()==null || ScreenCaptureService.active)) {
             closeConsent()
@@ -113,13 +118,14 @@ class CaptureConsentActivity : Activity() {
         val mode = when {
             research -> CaptureMode.RESEARCH
             gardens -> CaptureMode.GARDENS
+            blocks -> CaptureMode.BLOCK
             pool -> CaptureMode.POOL
             teaching -> CaptureMode.TEACH
             live -> CaptureMode.HARVEST
             debug -> CaptureMode.DEBUG
             else -> CaptureMode.NORMAL
         }
-        if (!research && !live && !pool && !gardens && ScreenCaptureService.requestShot(this,mode)) {
+        if (!research && !live && !pool && !gardens && !blocks && ScreenCaptureService.requestShot(this,mode)) {
             closeConsent()
             return
         }
@@ -204,7 +210,7 @@ class ScreenCaptureService : Service() {
         }
         val active: Boolean get() = sessionReady
         fun requestShot(context: Context, mode: CaptureMode = CaptureMode.NORMAL): Boolean {
-            if (!sessionReady || mode==CaptureMode.RESEARCH || mode == CaptureMode.HARVEST || mode == CaptureMode.POOL || mode == CaptureMode.GARDENS) return false
+            if (!sessionReady || mode==CaptureMode.RESEARCH || mode == CaptureMode.HARVEST || mode == CaptureMode.POOL || mode == CaptureMode.GARDENS || mode==CaptureMode.BLOCK) return false
             if (mode == CaptureMode.TEACH && FloatingOverlayService.liveTeacher() == null) return false
             val token = lease.reserve(mode)
             if (token == null) {
@@ -254,6 +260,33 @@ class ScreenCaptureService : Service() {
     private var captureMode = CaptureMode.NORMAL
     private var research:ResearchCapture?=null
     private var runner: HarvestRunner? = null
+    private var wbOwner:com.wutflow.app.block.WbRuntime?=null
+    private var wbTarget:com.wutflow.app.block.WbCaptureTarget?=null
+    private var wbBubble:android.graphics.Rect?=null
+    private var wbMovieFinalizing=false
+    private var wbMissingWindow=0
+    private val wbTimeout=Runnable { if(!received && !cancelled)fail(if(blankFrames>0)"WB • ภาพดำหรือว่าง • หยุดอ่านภาพ" else "WB • ไม่พบภาพใหม่ • หยุดอ่านภาพ") }
+    private val wbFrame=object:Runnable {
+        override fun run(){
+            if(cancelled || destroyed)return
+            val owner=wbOwner
+            if(owner==null || owner!==FloatingOverlayService.wbRuntime()){fail("WB หยุดแล้ว");return}
+            val target=owner.target()
+            if(target==null){
+                owner.invalidateFrame("ยังยืนยันเกมด้านหน้าไม่ได้")
+                if(++wbMissingWindow>=8){fail("WB • เกมไม่อยู่ด้านหน้าหรือมีหน้าต่างอื่นทับ");return}
+                main.postDelayed(this,350);return
+            }
+            wbMissingWindow=0
+            if(wbTarget?.geometry?.let{it!=target.geometry}==true){fail("WB • ขนาด ทิศ หรือพื้นที่เกมเปลี่ยน • อนุญาตใหม่");return}
+            if(!owner.captureReady()){main.postDelayed(this,350);return}
+            val bubble=FloatingOverlayService.bubbleBounds()
+            if(bubble==null){main.postDelayed(this,350);return}
+            received=false;blankFrames=0;wbTarget=target;wbBubble=android.graphics.Rect(bubble)
+            main.postDelayed(wbTimeout,3500)
+            beginFrame()
+        }
+    }
     private var wgOwner:com.wutflow.app.gardens.WgRuntime?=null
     private var wgCaptureEpoch=0L
     private val wgTimeout=Runnable { if(!received && !cancelled) fail("WG • ไม่พบภาพใหม่") }
@@ -337,6 +370,7 @@ class ScreenCaptureService : Service() {
             }
             val ownerValid=recordingOwnerValid()
             if (!ownerValid || realMetrics().let { it.widthPixels != sourceWidth || it.heightPixels != sourceHeight }) {
+                if(captureMode==CaptureMode.BLOCK)(recording as? GameRecording)?.discard()
                 fail("หยุดอัดวิดีโอ • เกมไม่อยู่ด้านหน้าหรือขนาดจอเปลี่ยน")
                 return
             }
@@ -392,6 +426,10 @@ class ScreenCaptureService : Service() {
         }
         leaseToken = token
         captureMode = mode
+        if (mode==CaptureMode.BLOCK) {
+            wbOwner=FloatingOverlayService.wbRuntime()
+            if(wbOwner==null || Game.selected(this)!=Game.BLOCK){fail("WB หยุดแล้ว");return START_NOT_STICKY}
+        }
         if (mode==CaptureMode.GARDENS) {
             wgOwner=FloatingOverlayService.wgRuntime()
             if(wgOwner==null){fail("WG หยุดแล้ว");return START_NOT_STICKY}
@@ -470,6 +508,9 @@ class ScreenCaptureService : Service() {
                 research=owner
                 owner.start()
                 display?.surface=owner.surface
+            } else if(mode==CaptureMode.BLOCK) {
+                FloatingOverlayService.restoreAfterCapture(this)
+                main.postDelayed(wbFrame,500)
             } else if(mode==CaptureMode.GARDENS) {
                 FloatingOverlayService.restoreAfterCapture(this)
                 main.postDelayed(wgFrame,500)
@@ -553,7 +594,7 @@ class ScreenCaptureService : Service() {
         val limit = when (captureMode) {
             CaptureMode.RESEARCH -> 960.0
             CaptureMode.HARVEST -> if(liveRequest?.mode==HarvestMode.SCAN)640.0 else 1024.0
-            CaptureMode.POOL, CaptureMode.TEACH, CaptureMode.GARDENS -> 1024.0
+            CaptureMode.POOL, CaptureMode.TEACH, CaptureMode.GARDENS, CaptureMode.BLOCK -> 1024.0
             else -> 2560.0
         }
         val ratio = min(1.0,limit/max(d.widthPixels,d.heightPixels))
@@ -565,7 +606,7 @@ class ScreenCaptureService : Service() {
             height=portraitWidth
         }
         if (captureMode==CaptureMode.RESEARCH || liveRequest?.record == true || captureMode==CaptureMode.POOL ||
-            captureMode==CaptureMode.GARDENS && wgOwner?.record==true) {
+            captureMode==CaptureMode.GARDENS && wgOwner?.record==true || captureMode==CaptureMode.BLOCK && wbOwner?.record==true) {
             // H.264 encoders on cloud Android commonly require macroblock alignment.
             width = (width / 16).coerceAtLeast(1) * 16
             height = (height / 16).coerceAtLeast(1) * 16
@@ -600,11 +641,23 @@ class ScreenCaptureService : Service() {
             shotFailed("ขนาดหน้าจอเปลี่ยนระหว่างแคป กรุณาลองใหม่"); return
         }
         val image = try { source.acquireLatestImage() } catch(e: Exception) { null } ?: return
+        if(captureMode==CaptureMode.BLOCK){
+            if(wbTarget==null || wbOwner?.target()!=wbTarget || image.timestamp<=0L){
+                image.close();fail("WB • หน้าต่างเกมหรือเวลาภาพเปลี่ยนระหว่างจับภาพ");return
+            }
+            if(wbBubble!=FloatingOverlayService.bubbleBounds()){
+                image.close();detachReader();main.removeCallbacks(wbTimeout)
+                if(recording!=null)(recording as? GameRecording)?.discard()
+                if(recording!=null)fail("WB • ปุ่มลอยย้ายระหว่างอัดคลิป")
+                else main.postDelayed(wbFrame,350)
+                return
+            }
+        }
         var bitmap: Bitmap? = null
         var readFailed = false
         var blank=false
         try {
-            if ((captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH || captureMode==CaptureMode.POOL || captureMode==CaptureMode.GARDENS) && image.timestamp > 0) {
+            if ((captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH || captureMode==CaptureMode.POOL || captureMode==CaptureMode.GARDENS || captureMode==CaptureMode.BLOCK) && image.timestamp > 0) {
                 if (image.timestamp <= lastLiveStamp) return
                 lastLiveStamp = image.timestamp
             }
@@ -638,6 +691,28 @@ class ScreenCaptureService : Service() {
         if(cancelled) { frame.recycle(); return }
         received = true
         if (captureMode!=CaptureMode.POOL || poolObserver?.share==true) detachReader()
+        if(captureMode==CaptureMode.BLOCK) {
+            main.removeCallbacks(wbTimeout)
+            val owner=wbOwner
+            val target=wbTarget
+            val stamp=lastLiveStamp/1_000_000
+            fun again(delay:Long){if(!cancelled && !destroyed && owner===wbOwner)main.postDelayed(wbFrame,delay)}
+            if(owner==null || owner!==FloatingOverlayService.wbRuntime() || target==null){
+                frame.recycle();fail("WB หยุดแล้ว")
+            }else if(!owner.matches(target,stamp,sourceWidth,sourceHeight)){
+                frame.recycle()
+                owner.invalidateFrame("ภาพหมดอายุหรือเจ้าของหน้าต่างเปลี่ยน")
+                if(recording!=null){(recording as? GameRecording)?.discard();fail("WB • หยุดคลิปที่ไม่ยืนยัน")}
+                else again(500L)
+            }else{
+                val firstMovie=owner.record && recording==null
+                if(owner.record && (!owner.prepareRecording(target,stamp,sourceWidth,sourceHeight) || !resumeMovie())){
+                    frame.recycle();(recording as? GameRecording)?.discard();fail("WB • ไม่สามารถยืนยันคลิปเกมเต็มจอ")
+                }else if(firstMovie){frame.recycle();again(400L)}
+                else owner.receive(frame,stamp,sourceWidth,sourceHeight,target,::again)
+            }
+            return
+        }
         if(captureMode==CaptureMode.GARDENS) {
             main.removeCallbacks(wgTimeout)
             val owner=wgOwner
@@ -757,6 +832,7 @@ class ScreenCaptureService : Service() {
     private fun recordingOwnerValid():Boolean=when(captureMode) {
         CaptureMode.POOL -> poolObserver?.let { it.share && it===FloatingOverlayService.poolObserver() }==true
         CaptureMode.GARDENS -> wgOwner?.let { it.record && it===FloatingOverlayService.wgRuntime() && (HarvestAccess.wgForeground() || FloatingOverlayService.wgPaused() && HarvestAccess.ownWindow()) }==true
+        CaptureMode.BLOCK -> wbOwner?.let{it===FloatingOverlayService.wbRuntime() && it.recordingSafe()}==true
         CaptureMode.HARVEST -> liveRequest?.let { it===FloatingOverlayService.harvestRequest() && HarvestAccess.foreground() }==true
         else -> false
     }
@@ -781,6 +857,7 @@ class ScreenCaptureService : Service() {
                     CaptureMode.HARVEST -> liveRequest?.trace?.recordingStarted()
                     CaptureMode.POOL -> poolObserver?.recordingStarted(android.os.SystemClock.elapsedRealtime(),System.currentTimeMillis(),width,height)
                     CaptureMode.GARDENS -> wgOwner?.recordingStarted()
+                    CaptureMode.BLOCK -> wbOwner?.recordingStarted()
                     else -> Unit
                 }
                 main.post(movieGuard)
@@ -835,6 +912,8 @@ class ScreenCaptureService : Service() {
         val app = applicationContext
         val pool=poolObserver.takeIf { captureMode==CaptureMode.POOL }
         val wg=wgOwner.takeIf { captureMode==CaptureMode.GARDENS }
+        val wb=wbOwner.takeIf{captureMode==CaptureMode.BLOCK}
+        if(wb!=null){wbMovieFinalizing=true;if(!wb.recordingSafe())(movie as? GameRecording)?.discard()}
         val request=liveRequest.takeIf { captureMode==CaptureMode.HARVEST }
         if(pool!=null)poolMovieFinalizing=true
         if(wg!=null)wgMovieFinalizing=true
@@ -857,11 +936,17 @@ class ScreenCaptureService : Service() {
         var traceDone=false
         fun deliver() {
             if(!movieDone || !traceDone)return
-            val result=if(trace==null)null else uri?.let { RecordedClip.inspect(app,it,requireNotNull(trace)) }
+            var result=if(trace==null)null else uri?.let { RecordedClip.inspect(app,it,requireNotNull(trace)) }
             val finishedUri=uri
-            if(finishedUri!=null)GameRecording.remember(app,finishedUri)
+            if(wb!=null){
+                if(result==null || !com.wutflow.app.block.WbClipStore.remember(app,requireNotNull(result))){
+                    if(finishedUri!=null)runCatching{app.contentResolver.delete(finishedUri,null,null)}
+                    result=null
+                }
+            }else if(finishedUri!=null)GameRecording.remember(app,finishedUri)
             if(pool!=null) FloatingOverlayService.poolMovieFinished(pool,result)
             else if(wg!=null) FloatingOverlayService.wgMovieFinished(wg,result)
+            else if(wb!=null) FloatingOverlayService.wbMovieFinished(wb,result)
             else if(request!=null) FloatingOverlayService.movieFinished(request,result)
             val thai=request?.thai!=false
             Toast.makeText(app,if(result!=null) {
@@ -871,6 +956,7 @@ class ScreenCaptureService : Service() {
         if(pool!=null)pool.close { value -> trace=value;traceDone=true;deliver() }
         else {
             trace=if(wg!=null)runCatching{wg.recordingFinished()}.getOrNull()
+            else if(wb!=null)runCatching{wb.recordingFinished()}.getOrNull()
             else request?.let { it.trace.event("recording_finished",it.plotNumber);runCatching{it.trace.snapshot()}.getOrNull() }
             traceDone=true
         }
@@ -892,6 +978,7 @@ class ScreenCaptureService : Service() {
             .setContentText(when (captureMode) {
                 CaptureMode.RESEARCH -> "WP • Physics Research • แตะเพื่อดูสถานะ"
                 CaptureMode.GARDENS -> if(wgOwner?.record==true) "WG • อัดหน้าจอจริง • แตะหยุดเพื่อบันทึก" else "WG • อ่านภาพในเครื่อง • แตะหยุดเพื่อปิด"
+                CaptureMode.BLOCK -> "WB • อ่านภาพเกมที่ยืนยัน • แตะหยุดเพื่อปิด"
                 CaptureMode.POOL -> if (poolObserver?.share==true) "WP • อัดหน้าจอพร้อมกรอบ AI • แตะหยุดเพื่อบันทึก"
                     else "WP • อ่านทั้งจอในเครื่อง • แตะหยุดเพื่อปิด"
                 CaptureMode.TEACH -> "สอน AI สด • อ่านหน้าจอเมื่อสั่งให้ทาย"
@@ -919,7 +1006,7 @@ class ScreenCaptureService : Service() {
     }
     private fun shotFailed(message: String) {
         if(cancelled || leaseToken == 0L || writing) return
-        if (captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH || captureMode==CaptureMode.POOL || captureMode==CaptureMode.GARDENS) { fail(message); return }
+        if (captureMode == CaptureMode.HARVEST || captureMode == CaptureMode.TEACH || captureMode==CaptureMode.POOL || captureMode==CaptureMode.GARDENS || captureMode==CaptureMode.BLOCK) { fail(message); return }
         CaptureStore.setStatus(this,message)
         Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
         finishShot()
@@ -927,6 +1014,7 @@ class ScreenCaptureService : Service() {
     private fun fail(message: String) {
         if(cancelled) return
         endStatus = message
+        if(captureMode==CaptureMode.BLOCK && message!="หยุดเซสชันแคปภาพแล้ว")(recording as? GameRecording)?.discard()
         cancelled = true
         runner?.close()
         sessionReady = false
@@ -962,6 +1050,7 @@ class ScreenCaptureService : Service() {
         if(CaptureStore.status(this).startsWith("กำลัง")) CaptureStore.setStatus(this,"หยุดเซสชันแคปภาพแล้ว")
         val hadPoolMovie=captureMode==CaptureMode.POOL && (recording!=null || poolMovieFinalizing)
         val hadWgMovie=captureMode==CaptureMode.GARDENS && (recording!=null || wgMovieFinalizing)
+        val hadWbMovie=captureMode==CaptureMode.BLOCK && (recording!=null || wbMovieFinalizing)
         releaseProjection()
         if (lease.releaseActive(leaseToken)) FloatingOverlayService.restoreAfterCapture(this)
         leaseToken = 0L
@@ -972,6 +1061,14 @@ class ScreenCaptureService : Service() {
             if(it.record && !hadWgMovie) FloatingOverlayService.wgMovieFinished(it,null)
         }
         wgOwner=null
+        main.removeCallbacks(wbFrame)
+        main.removeCallbacks(wbTimeout)
+        wbOwner?.let{
+            FloatingOverlayService.wbEnded(it,endStatus)
+            if(it.record && !hadWbMovie)FloatingOverlayService.wbMovieFinished(it,null)
+            it.close()
+        }
+        wbOwner=null;wbTarget=null;wbBubble=null
         main.removeCallbacks(poolFrame)
         main.removeCallbacks(poolTimeout)
         main.removeCallbacks(poolRefresh)

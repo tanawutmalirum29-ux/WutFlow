@@ -187,6 +187,14 @@ internal class PowerPractice(target:Int,private val cap:Int?=null,private val so
         return true
     }
 
+    /** The nominated-pocket solver publishes the exact predicted force.
+     * This only changes the next manual W pull and never releases a shot. */
+    @Synchronized fun selectAimPower(percent:Int):Boolean {
+        if(cap!=null || active!=null || percent !in 1..100)return false
+        select(percent)
+        return true
+    }
+
     private var ready:PowerPlan?=null
     private var manual:PowerPlan?=null
     private var active:Attempt?=null

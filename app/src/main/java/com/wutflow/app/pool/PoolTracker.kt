@@ -352,7 +352,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
 
     /** A user-selected strength can preview a fresh aiming frame immediately.
      * It cannot arm the gate, create observations or replace the frozen draft. */
-    fun preview(percent:Int,finished:JSONObject?=null):PoolFocus? {
+    fun preview(percent:Int,finished:JSONObject?=null,exact:Boolean=false):PoolFocus? {
         val d=latest
         if (finished!=null || moving || d==null || d.ui.placing || audit.issue==FrameIssue.OVERLAY ||
             percent !in 1..100) {
@@ -360,7 +360,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
             return null
         }
         val plan=if (d.ui.spin==null && selectedSpin!=null) d.copy(ui=d.ui.copy(spin=selectedSpin)) else d
-        return preview.update(plan,percent,previousPocket,calibration(),lastPixels)
+        return preview.update(plan,percent,previousPocket,calibration(),lastPixels,exact)
     }
 
     fun focus(finished:JSONObject?=null,estimate:Boolean=true):PoolFocus? {

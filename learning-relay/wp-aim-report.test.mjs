@@ -21,6 +21,12 @@ test('independent proof verifies 108 distinct measured turns, rejects missing or
     const r=report();f(r);assert.equal(validAimMastery(r),false);
   }
 });
+test('pocket mastery may carry only a verified numeric power and route type',()=>{
+  const r=report();r.stage='POCKET';r.power_pct=60;r.route_kind='bank';
+  assert.equal(validAimMastery(r),true);
+  r.power_pct=101;assert.equal(validAimMastery(r),false);
+  r.power_pct=60;r.route_kind='anything';assert.equal(validAimMastery(r),false);
+});
 test('write-only intake, idempotent retry, private review and acknowledgement',async()=>{
   const rows=new Map(),token='a'.repeat(40);
   const env={ADMIN_TOKEN:token,WP_REVIEW_TOKEN:'b'.repeat(40),DB:{prepare(sql){let args=[];return {

@@ -76,6 +76,47 @@ class HarvestAccess : AccessibilityService() {
         // methods and never dispatches outside the selected Gardenscapes window.
         @Volatile private var wgWindowEpoch=0L
         internal fun wgGeneration()=wgWindowEpoch
+        /** WB reads only current window ownership and geometry, never child node text.
+         * The caller must explicitly confirm the displayed package before capture.
+         * Known other WutFlow games/system apps are not eligible. */
+        internal fun wbTarget(expected:String?):com.wutflow.app.block.WbCaptureTarget? {
+            val service=instance.get()?:return null
+            if(GameSession.switching || Game.selected(service)!=Game.BLOCK)return null
+            val epoch=wgWindowEpoch
+            return runCatching {
+                val root=service.rootInActiveWindow?:return null
+                val id=root.packageName?.toString()?:return null
+                if((expected!=null && expected!=id) || !com.wutflow.app.block.WbGeometry.packageAllowed(id))return null
+                val app=service.packageManager.getApplicationInfo(id,0)
+                if((app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                    service.packageManager.getLaunchIntentForPackage(id)==null)return null
+                val windows=service.windows
+                val active=windows.firstOrNull{it.id==root.windowId && it.type==AccessibilityWindowInfo.TYPE_APPLICATION}
+                    ?:return null
+                val rect=Rect();root.getBoundsInScreen(rect)
+                val manager=service.getSystemService(android.view.WindowManager::class.java)?:return null
+                val metrics=android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                manager.defaultDisplay.getRealMetrics(metrics)
+                @Suppress("DEPRECATION")
+                val rotation=manager.defaultDisplay.rotation
+                val w=metrics.widthPixels;val h=metrics.heightPixels
+                if(w<=0 || h<=0 || rect.width()<w*.88 || rect.height()<h*.82 ||
+                    rect.left<0 || rect.top<0 || rect.right>w || rect.bottom>h)return null
+                if(windows.any{window->
+                    if(window.id==active.id || window.layer<=active.layer)false
+                    else {
+                        val other=Rect();window.getBoundsInScreen(other)
+                        Rect.intersects(rect,other) && window.root?.packageName?.toString()!=service.packageName
+                    }
+                })return null
+                if(epoch!=wgWindowEpoch)return null
+                val viewport=com.wutflow.app.block.WbRect(rect.left.toDouble()/w,rect.top.toDouble()/h,
+                    rect.right.toDouble()/w,rect.bottom.toDouble()/h)
+                val geometry=com.wutflow.app.block.WbGeometry(id,w,h,rotation,viewport)
+                com.wutflow.app.block.WbCaptureTarget(geometry,epoch).takeIf{geometry.valid}
+            }.getOrNull()
+        }
         internal fun wgForeground(): Boolean {
             val service=instance.get() ?: return false
             if(GameSession.switching || Game.selected(service)!=Game.GARDENSCAPES)return false

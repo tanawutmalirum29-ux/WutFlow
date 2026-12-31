@@ -23,6 +23,9 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     private val mastery=AimMastery()
     private var plannedBand:Int?=null
     private var extra=false
+    private var plannedPower:Int?=null
+    private var routeKind:String?=null
+    fun plannedPocket(percent:Int,kind:String) { if(lesson==AimLesson.POCKET){ plannedPower=percent;routeKind=kind } }
     val mastered get()=continuous && mastery.complete
     private val reportId=UUID.randomUUID().toString()
     private var startTravel=0.0
@@ -43,7 +46,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     var result=""
         private set
     val progress get()=if (continuous) {
-        (if (resetting) "ตั้งมุมรอบ $number" else "เล็งรอบ $number")+" • "+mastery.progress
+        (if (resetting) "ตั้งมุมรอบ $number" else "เล็งรอบ $number")+(plannedPower?.let{" $it%"} ?: "")+" • "+mastery.progress
     } else if (resetting) "ตั้งมุม $rep/$repetitions" else "เล็ง $rep/$repetitions"
     fun recording(at:Long) {
         check(number==1 && current==null)
@@ -58,6 +61,8 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         mastery.restart()
         plannedBand=null
         extra=false
+        plannedPower=null
+        routeKind=null
         begin(f,ball,pocket,at)
     }
     private fun begin(f:AssistFrame,ball:Reading,pocket:V?,at:Long) {
@@ -163,6 +168,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
             .put("stage",lesson.name).put("rounds",number-1).put("locked",locked).put("aligned",aligned)
             .put("failed",failed).put("cancelled",cancelled).put("evaluated_blocks",mastery.evaluated)
             .put("proofs",mastery.evidence()).put("bands",mastery.statistics())
+            .put("power_pct",plannedPower).put("route_kind",routeKind)
     }
 
     fun report(session:String):JSONObject {

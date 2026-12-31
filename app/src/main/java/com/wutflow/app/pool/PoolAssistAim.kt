@@ -87,17 +87,18 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         READY("เล็งเสร็จแล้ว"), FAILED("อ่านภาพไม่ชัด"), CANCELLED("ยกเลิกแล้ว")
     }
 
-    var state=State.IDLE
+    @Volatile var state=State.IDLE
         private set
     private var error:String?=null
     val label get()=error ?: when {
-        drill==null -> state.text
+        drill==null -> state.text+(if(chosenRoute!=null && state in listOf(State.AIMING,State.VERIFYING,State.READY)) " $power%" else "")
         state==State.IDLE -> "แตะเป้าเลือกลูก"
         active && !readableTurnFrame -> waitLabel
         state==State.READY -> drill.result
         state==State.AIMING || state==State.VERIFYING -> drill.progress
         else -> state.text
     }
+    val exactPrediction get()=state==State.VERIFYING || state==State.READY
     val selecting get()=state==State.SELECT_BALL || state==State.SELECT_POCKET
     val active get()=base!=null
     val blocksShot get()=drill!=null || active && state!=State.READY
@@ -110,6 +111,11 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
     private var aim=PoolAutoAim()
     private var power=0
     private var goal=0.0
+    private val failedHeadings=mutableListOf<Pair<Double,Int>>()
+    private var chosenRoute:LabRoute?=null
+    private var autoPower=true
+    val plannedPower get()=power
+    val routeKind get()=chosenRoute?.kind
     private var until=0L
     private var after=0L
     private enum class Control { LEFT_CLOCK, EDITOR }
@@ -133,6 +139,9 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
 
     fun reset(next:State=State.IDLE) {
         drill?.miss(next!=State.FAILED,live?.at ?: 0)
+        failedHeadings.clear()
+        chosenRoute=null
+        autoPower=true
         deliveredAt=null
         lastPart=null
         base=null
@@ -150,6 +159,36 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         control=null
         after=0
         aim=PoolAutoAim()
+    }
+
+    fun previewAgrees(frame:Detection,focus:PoolFocus?):Boolean? {
+        if(drill!=null || state!=State.READY)return null
+        val board=focus?.board ?: return null
+        if(board.contactOnly)return null
+        val target=ball?.let{matchingDisk(frame,it)} ?: return null
+        val pocket=hole ?: return null
+        val line=board.lines.firstOrNull{it.index==target} ?: return false
+        return board.target==target && line.potted && line.pocket?.let{(it-pocket).length()<.012}==true
+    }
+
+    /** The actual post-turn forecast missed. Keep the nominated pair and
+     * try another physics-proven angle, not the same rejected heading. */
+    fun replanPrediction(frame:AssistFrame,now:Long) {
+        val index=ball?.let{matchingDisk(frame.d,it)}
+        val pocket=hole?.let{p->frame.d.pockets.indices.singleOrNull{(frame.d.pockets[it]-p).length()<.012}}
+        val angle=frame.d.ui.aimAngle
+        if(drill!=null || index==null || pocket==null || angle==null || !frame.stable || !frame.usable() ||
+            now-frame.at !in 0..500)return fail("แนวทำนายยังไม่ลงหลุม")
+        failedHeadings.add(goal to power)
+        failedHeadings.add(angle to power)
+        base=frame
+        aim=PoolAutoAim()
+        deliveredAt=null
+        lastPart=null
+        after=now
+        until=now+18_000
+        state=State.CALCULATING
+        work=DirectShot(frame.d,index,pocket,power,excludedShots=failedHeadings.toList(),autoPower=autoPower,allowIndirect=true)
     }
 
     fun fail(message:String=State.FAILED.text) {
@@ -184,6 +223,8 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
     fun changeManualPower(percent:Int,now:Long) {
         if (!canChangeManualPower || power==percent) return
         power=percent
+        failedHeadings.clear()
+        autoPower=false
         if (!active || selecting) return
         val f=live ?: return fail("เปลี่ยนแรงแล้ว • เลือกเป้าใหม่")
         val target=ball?.let { matchingDisk(f.d,it) }
@@ -200,7 +241,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         after=now
         until=now+18_000
         state=State.CALCULATING
-        work=DirectShot(f.d,target,pocket,percent)
+        work=DirectShot(f.d,target,pocket,percent,allowIndirect=true)
     }
 
     fun checkTime(now:Long) {
@@ -255,7 +296,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         state=State.CALCULATING
         until=now+18_000
         after=now
-        work=DirectShot(f.d,index,f.d.pockets.indexOf(pocket),power)
+        work=DirectShot(f.d,index,f.d.pockets.indexOf(pocket),power,autoPower=autoPower)
     }
 
     fun solved(job:DirectShot,angle:Double?,now:Long) {
@@ -266,12 +307,18 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
             val f=live
             if (continuous && job.verify && f!=null && f.stable && f.usable() && now-f.at in 0..200)
                 retry(f,now,"แนวไม่ตรง • ลองใหม่")
+            else if(drill==null && job.verify && f!=null) replanPrediction(f,now)
             else fail("ไม่พบวิถียิงตรง")
             return
         }
         if (job.verify) ready(requireNotNull(live),now)
         else {
             goal=angle
+            job.solution?.let { plan ->
+                power=plan.percent
+                chosenRoute=plan.route
+                drill?.plannedPocket(power,plan.route.kind)
+            }
             if (drill!=null) aim=drill.aim(requireNotNull(live),angle)
             state=State.AIMING
         }
@@ -469,7 +516,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
             return null
         }
         if (state==State.READY) {
-            if (!aligned || d.ui.prohibited!=null || d.ui.contact==null) reset()
+            if (!aligned || d.ui.prohibited!=null || chosenRoute?.kick==null && d.ui.contact==null) reset()
             return null
         }
         if (selecting || frame.at<=after) return null
@@ -491,7 +538,8 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
             if (continuous && target!=null && frame.stable && pending==null) retry(frame,now,"แนวถูกบัง • ลองใหม่") else if (!continuous || target==null) fail()
             return null
         }
-        if (work?.verify==true && (!aligned || d.ui.contact==null || PoolFocus.direction(d)?.target!=target)) {
+        if (work?.verify==true && (!aligned || if(chosenRoute?.kick!=null)
+                PoolFocus.direction(d)?.end!="LIMIT" else d.ui.contact==null || PoolFocus.direction(d)?.target!=target)) {
             if (continuous && frame.stable && pending==null) retry(frame,now,"ผลแนวไม่ตรง • ลองใหม่") else if (!continuous) fail()
             return null
         }
@@ -507,7 +555,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
             return null
         }
         val verified=deliveredAt?.let { frame.at-it in 80..1200 }==true
-        val step=aim.read(d,goal,target,shortCut=true,patch=patch.takeIf { frame.editor },practice=frame.editor,
+        val step=aim.read(d,goal,target,kick=chosenRoute?.kick,shortCut=true,patch=patch.takeIf { frame.editor },practice=frame.editor,
             delivered=verified,at=frame.at,resetAngle=drill?.resetting==true,recoverOversteer=continuous,
             ballDrill=ballDrill,unrestrictedDrill=drill!=null) { delta,learned,command,observed ->
             drill?.trace?.response(frame.at,delta,learned,command,observed)
@@ -527,7 +575,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
                     state=State.AIMING
                 }
                 drill?.lesson==AimLesson.BALL -> ready(frame,now)
-                else -> work=DirectShot(d,target,requireNotNull(pocket),power,verify=true)
+                else -> work=DirectShot(d,target,requireNotNull(pocket),power,verify=true,chosen=chosenRoute)
             }
             is AimStep.Turn -> {
                 val meter=requireNotNull(d.ui.meter)
