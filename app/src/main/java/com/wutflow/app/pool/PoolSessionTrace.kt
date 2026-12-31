@@ -14,12 +14,14 @@ internal class PoolSessionTrace(private val store:PoolStore,private val settings
     private var start:Long?=null
     private var index=0L
     private var last=0L
-    fun started(tick:Long,wall:Long,w:Int,h:Int) {
+    fun started(tick:Long,wall:Long,w:Int,h:Int,promoted:PracticeVersion?=null) {
         if(item!=null)return
         start=tick
         val id=studyId()
         study?.recordingStarted(id,tick)
-        item=PoolData.base(BuildConfig.VERSION_NAME,model ?: store.model(),"screen",w,h,wall)
+        if (study?.run?.drill==StudyDrill.SOLO) settings.put("training_drill","SOLO")
+        promoted?.let { settings.put("practice_winner",it.json()) }
+        item=PoolData.base(BuildConfig.VERSION_NAME,promoted?.model ?: model ?: store.model(),"screen",w,h,wall)
             .put("usable",false).put("failed_cases","uncertain")
             .put("session_id",id).put("part",0)
             .put("session_ms",0).put("first_frame",0).put("capture_settings",settings)

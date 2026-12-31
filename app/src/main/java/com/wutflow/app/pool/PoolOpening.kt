@@ -38,7 +38,8 @@ internal data class PoolOpening(val target:Int,val angle:Double,val ghost:V) {
         // The second body is a temporary collision partner, not a label.
         val trace=PoolPhysics.play(listOf(cue,Ball(1,apex.center,apex.radius)),
             Shot(angle,percent*.01,requireNotNull(d.ui.spin)),model.k,holes=d.pockets,
-            previewSpeed=history.previewSpeed(percent,model.k.speed),firstContactOnly=true,practice=model.practice)
+            previewSpeed=if (model.practice==null) history.previewSpeed(percent,model.k.speed) else null,
+            firstContactOnly=true,practice=model.practice)
         return trace.events.firstOrNull()?.kind==Impact.BALL
     }
 }

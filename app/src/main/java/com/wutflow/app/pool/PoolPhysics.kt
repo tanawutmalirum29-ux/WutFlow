@@ -337,6 +337,10 @@ internal object PoolPhysics {
         val dragFits=if (expert==null) emptySet() else bodies.filter { expert.has(ExpertKind.DRAG,it.start.id) }.toSet()
         val cue = bodies.single { it.start.id == 0 }
         val measured=launch?.speed ?: previewSpeed
+        // Free, centre-struck white on the recessed editor cloth. Keep
+        // these interval fits out of cuts, explicit drag and expert banks.
+        val solo=screenRoll && measured!=null && bodies.size==1 && white==null && shot.spin==V.ZERO &&
+            expert?.has(ExpertKind.NORMAL,0)!=true && expert?.has(ExpertKind.TANGENT,0)!=true
         // CueMotion measures the interval between two post-release
         // frames. In the lower part of the calibrated centre-strike band
         // a late interval misses up to ~60 ms of slide deceleration.
@@ -349,7 +353,11 @@ internal object PoolPhysics {
             val direct=if (white==null) ramp((shot.power-.65)/.08)*ramp((.85-shot.power)/.10)*
                 ramp((measured-2.4)/.18) else .0
             fun missedSlide(anchor:Double)=((anchor-measured)*.8).coerceIn(.0,.060*CENTRE_SLIDE_DRAG)
-            val missed=missedSlide(1.42)+direct*missedSlide(2.7)
+            // Near 75% small interval variation can put the first bank
+            // on the wrong side of the slide transition. Shrink the high
+            // side toward the same free-roll anchor, with bounded influence.
+            val excess=if (solo) .4*(measured-2.7).coerceIn(.0,.2)*ramp((3.3-measured)/.4) else .0
+            val missed=missedSlide(1.42)+direct*(missedSlide(2.7)-excess)
             // On a softer pull the first measured interval can already
             // be rolling. Undo at most the sphere's 5/7 slide loss before
             // integrating it. Blend back into the 1.10 anchor monotonically.
@@ -651,6 +659,27 @@ internal object PoolPhysics {
                         cueBank(before,n,edge,events,speedAtRelease,(b.p-b.start.p).length(),r,rollingRail,
                             bankFit,light,if (fitBanks) fast else .0,time) else null
                     var rebound=if (bank==null) base+side else base+(bank.velocity-base)*bank.weight
+                    if (solo && jaw==null && b===cue) {
+                        // A near-square first bank at three-quarter power
+                        // carries ~.80 of the tangent into the next rail.
+                        val square=ramp((-vn/before.length()-.94)/.035)
+                        if (events.isEmpty() && fast>0) {
+                            val parallel=(before dot tangent)*IMPACT_TANGENT
+                            rebound+=tangent*((parallel-(rebound dot tangent))*fast*square)
+                        }
+                        // Full, still sliding: end rail, adjacent skim, then
+                        // the opposite end. The two observed returns reach
+                        // the fourth rail with a steeper slope. Transfer part
+                        // of the normal speed to the tangent only here. The
+                        // speed cap below still applies before integration.
+                        if (freeDrive>0 && !rollingRail && events.size==2 && events[0].other==(edge xor 1) &&
+                            (events[1].other<2)!=(edge<2)) {
+                            val skim=events[1].ms-events[0].ms
+                            val weight=freeDrive*square*ramp((450.0-skim)/200)*ramp((before.length()-2.3)/.5)
+                            val returned=n*(-vn*.72)+tangent*((before dot tangent)*1.15)
+                            rebound+=(returned-rebound)*weight
+                        }
+                    }
                     if (expert!=null && jaw==null && rollingRail && shot.spin==V.ZERO &&
                         (b.rolling-before).length()<1e-6) {
                         val speed=before.length()

@@ -85,6 +85,7 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
         if (resume==null) {
             require(options.role==StudyRole.TRAIN || options.drill==StudyDrill.GAME)
             require(options.drill!=StudyDrill.SPIN || options.spin)
+            if (options.drill==StudyDrill.SOLO) require(!options.spin && options.cap in 20..100)
             val group=studyId()
             val original=store.original()
             val candidate=options.candidateId?.takeUnless { options.role==StudyRole.TRAIN }?.let { requireNotNull(shelf.get(it)) }
@@ -211,6 +212,7 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
             val final=if (!duplicate) result else EvidenceResult("INSUFFICIENT",result.data.put("reason","DUPLICATE")
                 .put("topics",JSONObject().apply { StudyTopic.entries.forEach { put(it.key(),"DUPLICATE") } }))
             val o=final.data
+            if (duplicate && o.has("solo_valid")) o.put("solo_valid",false)
             val summary=JSONObject().put("id",id).put("group",run.group).put("role",run.role.name)
                 .put("partition",before.opt("partition")).put("shooter",before.opt("shooter"))
                 .put("lesson",before.optString("lesson")).put("target_pct",before.optInt("target_pct"))
@@ -220,8 +222,18 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
             for (key in listOf("fingerprint","measured_pct","speed_h_s","error_h","candidate_error_h","baseline_error_h",
                 "power_delta_pp","angle_delta_deg","error_px","object_error_h","object_error_px","candidate_error_px",
                 "candidate_object_error_h","candidate_object_error_px","baseline_error_px",
-                "curve_error_h","curve_replay_us","curve_basis","topics","signals","success","scratch","foul")) {
+                "solo_valid","curve_error_h","curve_replay_us","curve_basis","topics","signals","success","scratch","foul")) {
                 if (o.has(key)) summary.put(key,o.get(key))
+            }
+            if (archive!=null && before.has("partition") && final.phase !in setOf("INTERRUPTED","CANCELLED")) {
+                val next=PracticeLoop.read(JSONObject(requireNotNull(loop).json().toString()))
+                next.advance(before,o,run.group,run.editor)
+                archive.save(run.id,next,next.event,id)
+                if (run.drill==StudyDrill.SOLO) o.put("progress",JSONObject()
+                    .put("winner",next.winner.json()).put("generation",next.generation)
+                    .put("event",next.event).put("shadow",next.shadow).put("live",next.live)
+                    .put("decision",next.decision?.takeIf { it.optInt("shot")==next.shots }))
+                publish(next)
             }
             val raw=o.toString()
             val encoded=summary.toString()
@@ -234,12 +246,6 @@ internal class LearningStore(private val context:Context,val store:PoolStore) {
                 }
             }
             db.execSQL("INSERT INTO sl_event VALUES(?,?,?)",arrayOf<Any?>(id,at,final.phase))
-            if (archive!=null && before.has("partition") && final.phase !in setOf("INTERRUPTED","CANCELLED")) {
-                val next=PracticeLoop.read(JSONObject(requireNotNull(loop).json().toString()))
-                next.advance(before,o,run.group,run.editor)
-                archive.save(run.id,next,next.event,id)
-                publish(next)
-            }
             return final
         }
 

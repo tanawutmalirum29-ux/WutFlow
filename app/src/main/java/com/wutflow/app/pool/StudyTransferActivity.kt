@@ -24,17 +24,32 @@ class StudyTransferActivity:Activity() {
     private lateinit var body:LinearLayout
     private var saving:File?=null
     private var busy=false
+    private var choosingSolo=false
+    override fun onSaveInstanceState(state:Bundle) {
+        state.putBoolean("choosing_solo",choosingSolo)
+        super.onSaveInstanceState(state)
+    }
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         body=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(32,64,32,96) }
         setContentView(ScrollView(this).apply { setBackgroundColor(OverlayPanelViews.INK);addView(body) })
-        refresh()
+        choosingSolo=state?.getBoolean("choosing_solo")==true
+        if (!choosingSolo) {
+            if (state==null && intent.getBooleanExtra("solo_export",false)) exportSolo() else refresh()
+        }
+    }
+    @Suppress("DEPRECATION")
+    private fun exportSolo() {
+        if (busy || choosingSolo) return
+        choosingSolo=true
+        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/x-ndjson")
+            .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"WP-Solo-${System.currentTimeMillis()}.jsonl"),3)
     }
     override fun onDestroy() {
+        super.onDestroy()
         io.execute { store.close() }
         io.shutdown()
-        super.onDestroy()
     }
     private fun row(view:View) { body.addView(view,LinearLayout.LayoutParams(-1,-2).apply { topMargin=12 }) }
     private fun note(s:String) { row(ui.note(s)) }
@@ -88,7 +103,8 @@ class StudyTransferActivity:Activity() {
     private fun show(message:String,list:List<StudyUpload>,files:List<Pair<File,String>>) {
         row(ui.note("WP • สำรองและส่งตรวจ",true))
         if (message.isNotEmpty()) note(message)
-        note("ข้อมูลฝึกอัตโนมัติส่งกับคลิปหลังหยุดเท่านั้น ไม่ต้องเชื่อมคลังสำเนา")
+        note("ส่งกับคลิปหลังหยุดได้ตามเดิม • บันทึกข้อมูลลูกเปล่าในเครื่องได้แม้ไม่ได้อัด")
+        action("บันทึกผลยิงลูกเปล่าทุกครั้ง • JSONL") { exportSolo() }
         action("กลับห้องฝึก") { finish() }
         action("คืนสำเนาจาก ZIP ในเครื่อง") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/zip")
@@ -146,8 +162,15 @@ class StudyTransferActivity:Activity() {
     @Deprecated("Activity document picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
-        val uri=data?.data?.takeIf { resultCode==RESULT_OK } ?: return
+        if (requestCode==3) choosingSolo=false
+        val uri=data?.data?.takeIf { resultCode==RESULT_OK } ?: run { refresh();return }
         when (requestCode) {
+            3 -> refresh {
+                val count=requireNotNull(contentResolver.openOutputStream(uri,"wt")).use {
+                    SoloExport.write(store.writableDatabase,it)
+                }
+                if (count==0) "ยังไม่มีช็อตลูกเปล่า • ไฟล์ว่าง" else "บันทึกผลลูกเปล่า $count ช็อตแล้ว"
+            }
             1 -> {
                 val file=saving ?: return
                 refresh {

@@ -76,7 +76,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         val route=PoolShotPlanner.direct(balls,frame.pockets,target,pocket) ?: return null
         if (!PoolAutoAim.shortRange(route.approach,frame.table.h)) return null
         val spin=frame.ui.spin ?: V.ZERO
-        val speed=history.previewSpeed(percent,model.k.speed)
+        val speed=if (model.practice==null) history.previewSpeed(percent,model.k.speed) else null
         fun makes(angle:Double):Boolean {
             val shot=Shot(angle,percent*.01,spin)
             val trace=PoolForecast.lab(frame,balls,model,shot,speed,expert,verify)
@@ -167,9 +167,9 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     private fun legal(trace:Trace,c:LabChoice):Boolean {
         if (railOnly) {
             // Solo practice measures the first rail without nominating a pot.
-            val first=trace.events.firstOrNull() ?: return false
-            return trace.stopped && trace.potted.isEmpty() && first.kind==Impact.CUSHION && first.id==0 &&
-                first.other==c.route.kick && trace.end.singleOrNull()?.id==0
+            if (!trace.stopped || trace.potted.isNotEmpty() || trace.end.singleOrNull()?.id!=0) return false
+            val first=trace.events.firstOrNull() ?: return layout?.soloPower!=null
+            return first.kind==Impact.CUSHION && first.id==0 && first.other==c.route.kick
         }
         return c.route.ball !in denied && PoolUncertainty.safe(trace,c.route,settings.group,obstacles,black)
     }
@@ -202,12 +202,15 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         private set
 
     fun speed(pct:Int):Double? {
+        // A measured-history override would mask the approved launch
+        // curve and give the two sides of a comparison different inputs.
+        if (model.practice!=null) return null
         if (pct !in speeds) speeds[pct]=memory.curve.at(pct.toDouble())?.speed ?: history.previewSpeed(pct,model.k.speed)
         return speeds[pct]
     }
 
     init {
-        require(model.practice==null || settings.learning && settings.untimed)
+        require(model.practice==null || settings.untimed)
         require(layout==null || settings.learning && settings.untimed && layout.matches(d))
         require(!d.packed && (if (railOnly) bodies.size==1 else bodies.size in 2..16) && bodies.count { it.id==0 }==1)
         val routes=if (railOnly) listOf(requireNotNull(layout).railRoute(d)).filter(::allowed)
@@ -258,7 +261,10 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         for (r in ordered) {
             // Fixed power restricts the actual candidates. Perturbations in
             // refine() are simulations only and can never replace a candidate.
-            val levels=if (settings.fixed) listOf(settings.cap) else if (layout!=null) {
+            val levels=layout?.soloPower?.let {
+                require(settings.allowsPower(it))
+                listOf(it)
+            } ?: if (settings.fixed) listOf(settings.cap) else if (layout!=null) {
                 listOf(100,85,70,95).map { it*settings.cap/100 }.filter { it>=10 }.distinct()
             } else {
                 val desired=(.55+.42*r.distance+.2*r.cut).coerceAtMost(2.5)
@@ -306,7 +312,7 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
         }
         val priority=if (settings.learning && exploring)
             StudyPlan.priority(memory.state.getJSONObject("curriculum"),c) else .0
-        val powerReview=if (layout!=null && c.percent==listOf(100,85,70,95)[layout.level]*settings.cap/100) 8.0 else 0.0
+        val powerReview=if (layout!=null && layout.soloPower==null && c.percent==listOf(100,85,70,95)[layout.level]*settings.cap/100) 8.0 else 0.0
         val score=potScore+priority+powerReview+
             PoolUncertainty.next(trace,d.pockets,settings.group,obstacles)-c.route.difficulty-c.percent*.035-turnCost-
             (if (play) memory.cuePenalty(c.key) else 0.0)+

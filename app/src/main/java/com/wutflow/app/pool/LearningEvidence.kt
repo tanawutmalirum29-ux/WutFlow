@@ -14,7 +14,7 @@ internal fun StudyTopic.key()=name.lowercase()
 
 internal data class EvidenceResult(val phase:String,val data:JSONObject) {
     val eligible get()=StudyTopic.entries.filter { data.optJSONObject("topics")?.optString(it.key())=="OK" }
-    val usable get()=eligible.isNotEmpty()
+    val usable get()=data.optBoolean("solo_valid",true) && eligible.isNotEmpty()
 }
 
 internal fun studyHint(reason:String):String=when (reason) {
@@ -30,6 +30,9 @@ internal fun studyHint(reason:String):String=when (reason) {
     "SETUP" -> "จัดโจทย์อัตโนมัติ • ไม่นับเป็นช็อต"
     "BREAK","RACK" -> "แยกการเปิดและจัดโต๊ะจากช็อตเดี่ยว"
     "INTERRUPTED" -> "ถูกขัดจังหวะ • ยืนยันสนามใหม่"
+    "SOLO_TABLE" -> "ต้องเห็นขาวลูกเดียวตลอดช็อต"
+    "SOLO_POWER" -> "แรงที่วัดได้ต่ำกว่า 10% หรือไม่ตรงโจทย์"
+    "SOLO_ANGLE" -> "มุมปล่อยคลาดเกิน 0.30°"
     "NO_EVENT" -> "ยังไม่เห็นเหตุการณ์ชัดพอ"
     else -> reason
 }
@@ -60,6 +63,7 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
     private var lastTarget:V?=null
     private var pocket:Int?=null
     private var absentAfterEntry=0
+    private var soloClean=origin.balls.size==1
     private var cueMoved=false
     private var samples=0
     private var movingSince:Long?=null
@@ -81,6 +85,7 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
             if (motion) gap=true
             return first
         }
+        if (d.balls.size!=1) soloClean=false
         val balls=JSONArray()
         val observed=mutableMapOf<Int,Ball>()
         d.balls.forEachIndexed { i,b ->
@@ -223,9 +228,27 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
             !lostTarget && !objectMoved && origin.balls.size==2 -> true
             else -> null
         }
+        // A low-power free roll needs no impact. Evaluate the endpoint
+        // independently of whether a rail was visible between frames.
+        val solo=before.optJSONObject("layout")?.optString("drill")==StudyDrill.SOLO.name
+        val rejected=if (!solo) null else general ?: inputs ?: cue ?: when {
+            !soloClean || scratch!=false || out.optInt("actual_count")!=1 -> "SOLO_TABLE"
+            spin!=V.ZERO || setSpin!=V.ZERO -> "SPIN"
+            measured==null || measured<SoloPractice.MIN_POWER || abs(measured-targetPct)>2.5 ||
+                measured>(before.optJSONObject("placement")?.optInt("cap",100) ?: 100) -> "SOLO_POWER"
+            abs(out.optDouble("angle_delta_deg"))>.30 -> "SOLO_ANGLE"
+            else -> null
+        }
+        if (solo) {
+            out.put("solo_valid",rejected==null)
+            if (rejected!=null) for (topic in StudyTopic.entries) {
+                if (topics.optString(topic.key())=="OK") topics.put(topic.key(),rejected)
+            }
+        }
         val success=when {
             foul==true -> false
             foul==null -> null
+            solo -> true.takeIf { out.optBoolean("solo_valid") }
             rail -> contacts.result().optJSONArray(0)?.let { it.getInt(1)==Impact.CUSHION.ordinal &&
                 it.getInt(2)==0 && it.getInt(3)==2 }
             seenPocket!=null -> seenPocket==(before.optJSONObject("layout")?.optInt("pocket",seenPocket) ?: seenPocket)
@@ -262,12 +285,13 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
                 .put("error_h",end?.let { (it.p-actual).length().rounded() }))
         }
         // Directly measured interval speed, independent of final cue position.
-        if (general==null && cue==null && inputs==null && spin==V.ZERO && setSpin==V.ZERO)
+        val eligible=rejected==null
+        if (eligible && general==null && cue==null && inputs==null && spin==V.ZERO && setSpin==V.ZERO)
             stroke?.optDouble("speed")?.takeIf { it in .03..10.0 }?.let { out.put("speed_h_s",it) }
-        if (general==null && inputs==null && cue==null && stroke!=null && spin!=null && angle!=null)
+        if (eligible && general==null && inputs==null && cue==null && stroke!=null && spin!=null && angle!=null)
             out.put("signals",StudySignals.measure(out,before,spin,stroke,angle))
-        val valid=StudyTopic.entries.any { topics.optString(it.key())=="OK" }
-        val reason=general ?: if (!valid) inputs ?: cue ?: "NO_EVENT" else "OK"
+        val valid=eligible && StudyTopic.entries.any { topics.optString(it.key())=="OK" }
+        val reason=rejected ?: general ?: if (!valid) inputs ?: cue ?: "NO_EVENT" else "OK"
         // Exclude UUIDs, track keys, frame timing and detector ordering so
         // a derivative of the same measured shot cannot cross splits.
         fun signature(observation:JSONObject?):JSONArray {

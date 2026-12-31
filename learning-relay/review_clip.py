@@ -81,6 +81,7 @@ def training_info(trace):
     if state['session_id']!=session or state['winner']['id']!=t['winner'] or state['generation']!=t['generation']:
         raise ValueError('training checkpoint mismatch')
     result={k:t[k] for k in ('session_id','shots','winner','generation','checkpoint_sha256')}
+    if data['capture_settings'].get('training_drill')=='SOLO':result['drill']='SOLO'
     aim=data.get('lab_control',{}).get('aim')
     if aim is not None:result['aim']=aim
     return result
