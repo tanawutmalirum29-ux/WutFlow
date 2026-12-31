@@ -27,3 +27,5 @@ The original owner-supplied game-only image crops are private, not included or c
 
 ## Limitations / next gate
 Theme-specific geometric assumptions (square board with coherent seams, relatively uniform low-texture board background, visibly raised blocks and three complete, aligned tray components). A new theme, insufficient contrast, occluded or near-full board, partially consumed tray, split/merged shapes, animation, arbitrary unrelated graphics, or wrong orientation can abstain or misclassify. No validated coverage or probability calibration. Need multiple real stable/unstable frames, empty slot and full board examples and exact manual-to-Android calibration before porting, plus foreground/permission/freshness gates and actual transition tests. No raw image upload, app integration, cloud action, or auto-play in this prototype.
+
+Public GitHub CI runs the six synthetic tests only; four private replay methods intentionally skip because raw screenshots are not distributed. No APK, signing, Cloudflare or model promotion jobs are part of this workflow.

@@ -1,0 +1,32 @@
+name: WB offline geometry research
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/wb/research/**'
+      - '.github/workflows/wb-research.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/wb/research/**'
+      - '.github/workflows/wb-research.yml'
+permissions:
+  contents: read
+concurrency:
+  group: wb-research-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install isolated research dependencies
+        run: |
+          python3 -m venv .wb-ci
+          .wb-ci/bin/python -m pip install --disable-pip-version-check -r tools/wb/research/requirements.txt
+      - name: Synthetic geometry tests (no private images)
+        working-directory: tools/wb/research
+        run: ../../../.wb-ci/bin/python -m unittest -v test_wb_geometry.py
