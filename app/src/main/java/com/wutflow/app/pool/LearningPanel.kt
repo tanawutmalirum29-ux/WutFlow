@@ -99,6 +99,11 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
         }
     }
     private fun change(next:Tab) { tab=next; confirm=null; message=""; redraw() }
+    fun openSolo() {
+        options=options.copy(role=StudyRole.TRAIN,drill=StudyDrill.SOLO,minutes=0,spin=false)
+        change(Tab.START)
+        load()
+    }
     private fun start(resume:String?) {
         val problem=poolAutoStartProblem(PoolPowerAccess.connected,
             context.resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE)
@@ -192,6 +197,8 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                         options.spin && next in listOf(StudyDrill.AUTO,StudyDrill.GAME))
                     redraw()
                 }
+                if (options.drill==StudyDrill.SOLO)
+                    note("เริ่ม 10% ทุกครั้ง • AI สลับแรงถึง ${options.cap}% และทวนช่วงที่พลาดมาก • วัดระยะหยุดกับการชิ่งด้วยขาวลูกเดียว สปินกลาง",true)
                 row(if (options.minutes==0) "จนกดหยุด" else "${options.minutes} นาที",{
                     val m=listOf(0,5,15,30,60,240,480,1440)
                     options=options.copy(minutes=m[(m.indexOf(options.minutes)+1)%m.size]);redraw()
@@ -239,6 +246,10 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                 }
             }
             Tab.REPORT -> {
+                button("บันทึกผลยิงลูกเปล่าทุกครั้ง • JSONL") {
+                    context.startActivity(Intent(context,StudyTransferActivity::class.java)
+                        .putExtra("solo_export",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
                 button("รุ่น • เปรียบเทียบ • ส่งออก") { change(Tab.MODELS) }
                 note(StudyTopic.entries.joinToString(" • ") { "${it.title} ${s.topics[it.key()] ?: 0}" })
                 note("รวมช็อตไม่ซ้ำ • ตัด ${s.attempts-s.usable}/${s.attempts} • ${s.runs} กลุ่ม")

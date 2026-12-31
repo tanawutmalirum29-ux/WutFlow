@@ -5,7 +5,7 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-/** Extra weights are private to TRAIN. Model.json() remains the signed five-value format. */
+/** Extra weights belong to local practice. Model.json() remains the signed five-value format. */
 internal data class PracticeTune(val friction:Double=1.0,val follow:Double=1.0,
                                  val bend:Double=.0,val residual:Double=.0) {
     init {

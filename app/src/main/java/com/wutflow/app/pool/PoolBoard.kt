@@ -164,12 +164,12 @@ internal class PoolPreview(private val model:Model) {
         val spin=d.ui.spin ?: V.ZERO
         if (spin.length()>1.00001 || balls.any { it.radius !in .014.. .04 ||
             it.p.x !in 0.0..2.0 || it.p.y !in 0.0..1.0 }) return direction
-        val speed=history?.previewSpeed(percent,model.k.speed)
+        val speed=if (model.practice==null) history?.previewSpeed(percent,model.k.speed) else null
         val shot=Shot(angle,percent/100.0,spin)
         val input=Input(balls,shot,holes,white,percent,speed,d.packed,d.table,direction.target)
         reuse(input,pixels)?.let { return it }
         val trace=PoolPhysics.play(balls,shot,model.k,holes=holes,white=white,
-            previewSpeed=speed,firstContactOnly=input.packed)
+            previewSpeed=speed,firstContactOnly=input.packed,practice=model.practice)
         val opening=input.packed && trace.events.lastOrNull()?.kind==Impact.BALL
         if (!trace.stopped && !opening) return direction
         val result=PoolFocus.fromTrace(balls,trace,percent,speed!=null,holes)

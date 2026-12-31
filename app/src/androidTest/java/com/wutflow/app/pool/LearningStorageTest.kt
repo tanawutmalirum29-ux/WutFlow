@@ -255,4 +255,54 @@ class LearningStorageTest {
             }
         } finally { context.deleteDatabase(name) }
     }
+    @Test fun soloExportStreamsOnlySentTrainingShotsWithTheCommittedModelAndObservedMotion() {
+        val name="study-${studyId()}.db"
+        try {
+            PoolStore(context,name).use { store ->
+                val repo=LearningStore(context,store)
+                val s=repo.start(StudyOptions(drill=StudyDrill.SOLO)).first
+                val goal=s.nextLayout(false,0)
+                assertEquals(10,goal.soloPower)
+                val meter=Bounds(39,195,43,474)
+                val d=Detection(Bounds(122,136,902,526),PoolPhysics.pockets,
+                    listOf(Reading(0,goal.cue,.03,.99)),Indicators(270.0,270.0,goal.target,
+                        spin=V.ZERO,meter=meter,pull=.0),positionsOnly=true)
+                var t=android.os.SystemClock.elapsedRealtime()
+                val plan=PowerPlan(10,1024,576,1024,576,41,195,222,600,180,80,80,false,270.0,d,
+                    GaugeSample(meter,195,true,null),t)
+                val forecast=Trace(emptyList(),emptyList(),listOf(Ball(0,V(.54,.40))),emptySet(),2000,true)
+                s.layout=goal
+                s.sample(t,d,listOf(1),false,false)
+                s.prepare(LabAction.Shoot(LabScreen(1024,576,1024,576),t,plan),
+                    LabChoice(goal.railRoute(d),10,V.ZERO,.0,"key",true),null,forecast,null,forecast)
+                s.dispatched(true,t)
+                s.callback(true,t+5)
+                var frame=d
+                for (i in 1..6) {
+                    t+=80
+                    frame=d.copy(balls=listOf(d.balls.single().copy(center=goal.cue+V(.0,-.02*i))))
+                    s.sample(t,frame,listOf(1),true,false)
+                }
+                s.sample(t+80,frame,listOf(1),false,true)
+                val record=JSONObject().put("source","observation").put("observations",PoolData.detection(d,1024,576))
+                    .put("power_action",JSONObject().put("target_pct",10).put("measured_pct",10.3)
+                        .put("samples",3).put("status","MEASURED"))
+                    .put("actual_results",PoolData.detection(frame,1024,576))
+                    .put("stroke",JSONObject().put("cue_continuous",true).put("speed",.26).put("samples",6))
+                assertTrue(requireNotNull(s.complete(record)).data.getBoolean("solo_valid"))
+                s.close("STOPPED","test")
+                val out=java.io.ByteArrayOutputStream()
+                assertEquals(1,SoloExport.write(repo.db,out))
+                val row=JSONObject(out.toString("UTF-8"))
+                assertEquals(10,row.getJSONObject("before").getInt("target_pct"))
+                assertEquals(10.3,row.getJSONObject("after").getDouble("measured_pct"),.001)
+                assertEquals(7,row.getJSONObject("after").getJSONArray("samples").length())
+                assertEquals(s.controller,PracticeVersion.read(row.getJSONObject("after")
+                    .getJSONObject("progress").getJSONObject("winner")).model)
+                assertFalse(row.getJSONObject("before").has("controls"))
+                repo.db.execSQL("UPDATE sl_run SET role='TEST'")
+                assertEquals(0,SoloExport.write(repo.db,java.io.ByteArrayOutputStream()))
+            }
+        } finally { context.deleteDatabase(name) }
+    }
 }

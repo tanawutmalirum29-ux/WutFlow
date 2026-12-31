@@ -56,7 +56,11 @@ internal object StudySignals {
         val ms=event.getInt(0)
         val i=(2 until samples.length()-2).firstOrNull { samples.getJSONArray(it).getInt(0)==ms } ?: return out
         val window=(i-2..i+2).map { point(it) ?: return out }
-        if (window.zipWithNext().any { (a,b)->b.ms-a.ms !in 15..125 } ||
+        // A 7 Hz capture has ~143 ms between frames. Only an isolated
+        // cue may use PoolContacts' full 200 ms window. Still require all
+        // five centres, one event and a reversal of the normal component.
+        val limit=if (data.optBoolean("solo_valid") && event.getInt(1)==Impact.CUSHION.ordinal) 200 else 125
+        if (window.zipWithNext().any { (a,b)->b.ms-a.ms !in 15..limit } ||
             (0 until events.length()).any { it!=hit && events.getJSONArray(it).getInt(0) in window.first().ms..window.last().ms }) return out
         val (a,b,c,d,e)=window
         val incoming=(b.cue-a.cue)*(1000.0/(b.ms-a.ms))

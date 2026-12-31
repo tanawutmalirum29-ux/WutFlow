@@ -89,6 +89,8 @@ def training_summary(record):
     pts = record['_video_pts']
     summary = {k: train[k] for k in ('game_id', 'session_id', 'shots', 'usable', 'winner', 'generation',
                                       'checkpoint_sha256', 'history', 'controllers', 'omitted_history', 'omitted_examples')}
+    if record.get('capture_settings', {}).get('training_drill') == 'SOLO':
+        summary['drill'] = 'SOLO'
     summary['examples'] = []
     for example in train['examples']:
         # A nearby frame is a navigation aid. Do not attribute the logged

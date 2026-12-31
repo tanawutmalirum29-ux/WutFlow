@@ -269,6 +269,11 @@ test('WP TRAIN checkpoint travels with its screen clip, survives retry and obeys
    const bad=structuredClone(report);mutate(bad.events[0].data);
    assert.equal((await send(bad)).status,400);
  }
+ for(const patch of [{training_drill:'INVALID'}, {training_drill:'SOLO',lab:{untimed:true,spin:true,cap:60}}]){
+   const bad=structuredClone(fixture);
+   Object.assign(bad.events[0].data.capture_settings,patch);
+   assert.equal((await send(bad)).status,400);
+ }
  const invalid=structuredClone(report),t=invalid.events[0].data.training;
  t.checkpoint=JSON.stringify({...JSON.parse(t.checkpoint),swipes_v1:{secret:[[31000,.5,0,1,680,1]]}});
  t.checkpoint_bytes=Buffer.byteLength(t.checkpoint);

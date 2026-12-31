@@ -23,6 +23,7 @@ function version(v){
   if(v.tune)check(v.tune[0]>=.8&&v.tune[0]<=1.2&&v.tune[1]>=.7&&v.tune[1]<=1.3&&Math.abs(v.tune[2])<=.6&&Math.abs(v.tune[3])<=.05);
   model(v.model);
 }
+export {version as validatePracticeVersion};
 function stats(s){
   check(s&&Object.keys(s).every(k=>['attempts','pairs','log_e','log_loss','sum_h','mean_h','net_success','error_delta_h'].includes(k)
     &&Number.isFinite(s[k])));
@@ -103,11 +104,20 @@ export function validateTraining(data){
   if(c.previous)version(c.previous);
   if(c.candidate){version(c.candidate);check(c.candidate.parent===c.winner.id);}
   if(c.paired)check(c.candidate);
+  // v1 represents a free white as a centre-tip BANK with a power
+  // level. Older BANK recordings do not have the SOLO discriminator.
+  const solo=data.capture_settings.training_drill==='SOLO';
+  if('training_drill' in data.capture_settings) {
+    const {lab}=data.capture_settings;
+    check(solo && c.drill==='BANK' && lab.cap===c.cap && c.cap>=20 && lab.spin===false);
+  }
   if(c.first){
     fields(c.first,'shooter error success layout placement shot_id');
     check(c.paired&&c.first.shooter===c.winner.id&&uuid.test(c.first.shot_id)&&Number.isFinite(c.first.error)&&typeof c.first.success==='boolean');
     placement(c.first.placement);
     const l=c.first.layout;
+    if(solo)check(l.drill==='BANK' && l.cue_only===true && count(l.level) && l.level>=10 && l.level<=c.cap &&
+      c.first.placement.balls.length===1 && c.first.placement.cap===c.cap);
     fields(l,'drill cue target cue_only level spin tolerance_h','pocket');
     check(['DIRECT','CUT','BANK','SPIN'].includes(l.drill)&&vector(l.cue,2)&&vector(l.target,2)&&vector(l.spin,2)
       &&typeof l.cue_only==='boolean'&&count(l.level)&&l.tolerance_h>0&&l.tolerance_h<=.01&&(!('pocket' in l)||count(l.pocket)));
@@ -167,6 +177,9 @@ export function validateTraining(data){
       'trial paired_with candidate_stop baseline_stop candidate_id candidate_scratch measured_pct actual_stop error_h candidate_error_h actual_object_stop success foul scratch observed_pocket power_delta_pp angle_delta_deg spin');
     check(count(x.t_ms)&&uuid.test(x.shot_id)&&id(x.shooter)&&['FIT','SHADOW','PAIR'].includes(x.partition));
     placement(x.placement);
+    if(solo)check(count(x.target_pct) && x.target_pct>=10 && x.target_pct<=c.cap &&
+      x.placement.cap===c.cap && x.placement.balls.length===1 &&
+      vector(x.spin_target,2) && x.spin_target.every(n=>n===0));
     for(const key of ['trial','paired_with','candidate_id'])if(key in x)check(id(x[key]));
     for(const key of ['cue_stop','candidate_stop','baseline_stop','spin_target','spin','actual_stop','actual_object_stop'])if(key in x)check(vector(x[key],2));
     for(const key of ['target_pct','goal_deg','measured_pct','error_h','candidate_error_h','observed_pocket','power_delta_pp','angle_delta_deg'])if(key in x)check(Number.isFinite(x[key]));

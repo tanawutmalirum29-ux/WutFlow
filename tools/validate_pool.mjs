@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {validateAim,validateAimDrill,validateTraining} from '../learning-relay/wp-practice.mjs';
+import {validateAim,validateAimDrill,validateTraining,validatePracticeVersion} from '../learning-relay/wp-practice.mjs';
 // Pool records have a closed vocabulary. A confirmed crop, arbitrary metadata,
 // credentials or encoded video can never become a numeric pool batch.
 // Opted-in screen clips are separate MP4 files with unlabelled frame data.
@@ -558,7 +558,15 @@ function record(o) {
         if('point' in r) numbers(r.point,2);
       }
       check(typeof o.report_sampling==='string');
-      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role','aim_lesson'].includes(k)));
+      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role','aim_lesson','training_drill','practice_winner'].includes(k)));
+      if ('practice_winner' in o.capture_settings) {
+        const {practice_winner:w,learning_role,lab}=o.capture_settings;
+        validatePracticeVersion(w);
+        check(!learning_role && lab?.untimed===true && uuid.test(w.id) && w.parent && w.parent!==w.id && w.tune &&
+          w.model.version===o.model_versions.version &&
+          w.model.coefficients.every((x,i)=>x===o.model_versions.coefficients[i]));
+      }
+      if ('training_drill' in o.capture_settings) check(o.training && o.capture_settings.learning_role==='TRAIN');
       if ('learning_role' in o.capture_settings) check(o.capture_settings.lab?.untimed===true&&
         ['TRAIN','VALIDATION','TEST'].includes(o.capture_settings.learning_role));
       if ('lab' in o.capture_settings) labSettings(o.capture_settings.lab);

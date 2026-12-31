@@ -18,11 +18,11 @@ internal data class LabSettings(val mode:LabMode=LabMode.PLAY,val cap:Int=75,val
     val fixed:Boolean=false,val untimed:Boolean=false,val learning:Boolean=false) {
     init {
         require(cap in 1..100 && explore in 0..100 && limit in 1..100 && depth in 1..5)
-        require(!learning || untimed)
+        require(!learning || untimed && cap>=SoloPractice.MIN_POWER)
         require(!untimed || mode==LabMode.PLAY && group==LabGroup.OPEN)
     }
     fun forPracticeTable()=copy(mode=LabMode.PLAY,group=LabGroup.OPEN,untimed=true)
-    fun allowsPower(percent:Int)=percent in 1..cap && (!fixed || percent==cap)
+    fun allowsPower(percent:Int)=percent in (if (learning) SoloPractice.MIN_POWER else 1)..cap && (!fixed || percent==cap)
 }
 
 internal data class LabRoute(val ball:Int,val pocket:Int?,val angle:Double,val cut:Double,

@@ -37,7 +37,11 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     private var turn=PoolTurnGuard()
     @Volatile private var practiceReady=false
     private val canAct get()=if (settings.untimed) practiceReady else turn.signal==PoolTurnGuard.Signal.LEFT
-    private val shotLabel get()=if (settings.untimed) "ฝึก • ช็อต ${count+1}" else "${count+1}/${settings.limit}"
+    private val shotLabel get()=when {
+        learning?.run?.drill==StudyDrill.SOLO -> "ขาว • รุ่น ${learning.loop?.generation ?: 0} • ช็อต ${count+1}"
+        settings.untimed -> "ฝึก • ช็อต ${count+1}"
+        else -> "${count+1}/${settings.limit}"
+    }
     private var computeNs=0L
     private var rotating=false
     data class TurnFrame(val at:Long,val detection:Detection?)
@@ -898,7 +902,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             stage=Stage.AIM
         }
         if ((spin-c.spin).length()>.10) return abort("สปินเปลี่ยน")
-        status=if (aim.moves==0 && c.route.pocket==null) "เล็งชนตรง • ${c.percent}%"
+        status=if (aim.moves==0 && setup?.goal?.soloPower!=null) "ยิงลูกเปล่า • ${c.percent}%"
+            else if (aim.moves==0 && c.route.pocket==null) "เล็งชนตรง • ${c.percent}%"
             else if (aim.moves==0 && c.route.kick!=null) "ชิ่งลูกขาว • ${c.percent}%"
             else if (aim.moves==0 && c.route.glance) "แฉลบลูกฝ่ายเรา • ${c.percent}%"
             else if (aim.moves==0 && c.route.second!=null) "ชนต่อสองลูก • ${c.percent}%"
@@ -925,8 +930,16 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             return abort("ยืนยันขาว ดำ หรือสปินไม่ได้")
         if (plan.frame!==d || !PoolAutoStroke.valid(plan,s,c.percent,c.route.angle,at,settings)) return abort("แถบแรงไม่ตรง",LabStop.CONTROL)
         val forecast=optimizer.freeze(physicsFrame,c) ?: return moved(d,"ตำแหน่งลูกเปลี่ยน")
-        if (!optimizer.safe(forecast,c)) return if (positional) waitForRoute(d)
-            else abort("วิถีจริงก่อนแทงเสี่ยงฟาวล์")
+        if (!optimizer.safe(forecast,c)) {
+            // A small alignment error can send a long bank toward a jaw.
+            // Drop the plan and try another safe lane at the same power.
+            if (setup?.goal?.soloPower!=null) {
+                if (++skipped>2 || learning?.loop?.first!=null) return abort("วิถีก่อนยิงลูกเปล่าเสี่ยงลงหลุม")
+                setup=null
+                return recheck(reason="DRILL_ROUTE")
+            }
+            return if (positional) waitForRoute(d) else abort("วิถีจริงก่อนแทงเสี่ยงฟาวล์")
+        }
         if (positional) cueStop=forecast.end.singleOrNull { it.id==0 }?.p
         if (!optimizer.byPosition) {
             val t=LabTrial(settings,c,plan,forecast,active,optimizer.speed(c.percent),expert.activeOutputs,memory.scored)
