@@ -54,12 +54,23 @@ test('candidate observations preserve raw payload, not verification',()=>{
   assert.throws(()=>c.observationPage({schema:1,owner:'test',items:[{...obs,verified:true}],next:null}));
 });
 test('candidate review never auto-approves hash or simulator match',()=>{
-  const p={source:'real',profile_id:'com.example.synthetic_test',provenance:'observed_full_tray',session_id:'test',capture_sha256:h,board:'0000000000000000',masks:['1','11','1/1']};
+  const p={source:'real',profile_id:'com.example.synthetic_test',provenance:'observed_full_tray',session_id:'test',capture_sha256:h,capture_evidence_sha256:'b'.repeat(64),board:'0000000000000000',masks:['1','11','1/1']};
   const o={id:h,kind:'batch',profile:p.profile_id,review_status:'candidate',verified:false,payload:p};
   assert.deepEqual(c.reviewCandidate(o).capture,[h]);
   assert.throws(()=>c.decision(o,'fixture reviewer',false));
   assert.throws(()=>c.decision(o,'',true));
-  assert.equal(c.decision(o,'fixture reviewer',true).attestation,'actual_visible_evidence_reviewed');
+  assert.throws(()=>c.decision(o,'fixture reviewer',true));
+  assert.throws(()=>c.decision(o,'fixture reviewer',true,new Map([['capture',h]])));
+  const d=c.decision(o,'fixture reviewer',true,new Map([['capture','b'.repeat(64)]]));assert.equal(d.attestation,'actual_visible_evidence_reviewed');assert.deepEqual(d.evidence_sha256,['b'.repeat(64)]);
+});
+test('event crop must match explicit evidence reference, not capture hash',()=>{
+  const crop_png="iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGOUW9XEgA0wYRUdtBIABe8BWkXdCEoAAAAASUVORK5CYII=",bytes=Buffer.from(crop_png,'base64'),digest=createHash('sha256').update(bytes).digest('hex');
+  const o={id:h,kind:'batch',review_status:'candidate',verified:false,payload:{capture_sha256:h,capture_evidence_sha256:digest}};
+  const e={schema:1,id:h,role:'capture',crop_png,crop_sha256:digest,bytes:bytes.length,width:8,height:8,review_status:'candidate',verified:false};
+  assert.deepEqual(Buffer.from(c.observationCrop(e,o,'capture')),bytes);
+  assert.throws(()=>c.observationCrop({...e,crop_sha256:h},o,'capture'));
+  assert.throws(()=>c.observationCrop({...e,width:9},o,'capture'));
+  assert.throws(()=>c.expectedEvidence({...o,payload:{capture_sha256:h}}));
 });
 test('actual-import artifact summary does not manufacture absent metrics',()=>{
   const result=c.importSummary({schema:1,champion:{mean_placements:5},candidate:{mean_placements:6},source:'simulation'});

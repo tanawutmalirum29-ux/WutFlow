@@ -109,6 +109,20 @@ export function wbDashboardCore(){
     if(new Set(items.map(i=>i.id)).size!==items.length)fail('observation duplicate');
     return {owner:v.owner,items,next:v.next};
   }
+  function expectedEvidence(o){
+    const p=o?.payload;
+    if(!p||o.review_status!=='candidate'||o.verified!==false)fail('observation candidate');
+    const expected=o.kind==='transition'||o.kind==='discrepancy'?['before','after']:o.kind==='batch'?['capture']:o.kind==='game_over'?['capture','ui']:[];
+    if(!expected.length||expected.some(role=>!isHash(p[role+'_evidence_sha256'])))fail('no explicit crop evidence reference');
+    return expected.map(role=>({role,hash:p[role+'_evidence_sha256']}));
+  }
+  function observationCrop(e,o,role){
+    const expected=expectedEvidence(o).find(ref=>ref.role===role);
+    if(!expected||e?.schema!==1||e.id!==o.id||e.role!==role||e.review_status!=='candidate'||e.verified!==false||e.crop_sha256!==expected.hash||!integer(e.bytes,45,65536)||!integer(e.width,8,768)||!integer(e.height,8,768)||typeof e.crop_png!=='string'||e.crop_png.length>87384||e.crop_png.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(e.crop_png))fail('observation crop schema');
+    const bytes=Uint8Array.from(atob(e.crop_png),c=>c.charCodeAt(0));if(bytes.length!==e.bytes||![137,80,78,71,13,10,26,10].every((b,i)=>bytes[i]===b))fail('observation crop bytes');
+    const d=new DataView(bytes.buffer);if(d.getUint32(8)!==13||String.fromCharCode(...bytes.slice(12,16))!=='IHDR'||d.getUint32(16)!==e.width||d.getUint32(20)!==e.height)fail('observation crop dimensions');
+    return bytes;
+  }
   function reviewCandidate(o){
     if(!o||o.review_status!=='candidate'||o.verified!==false||!o.payload||o.payload.profile_id!==o.profile||o.payload.source!=='real')fail('candidate provenance');
     const p=o.payload;
@@ -132,10 +146,11 @@ export function wbDashboardCore(){
     }
     fail('unknown candidate kind');
   }
-  function decision(o,reviewer,attested){
+  function decision(o,reviewer,attested,retrieved){
     if(attested!==true||typeof reviewer!=='string'||!reviewer.trim()||reviewer.length>100||/[\x00-\x1f\x7f]/u.test(reviewer))fail('review attestation');
-    const r=reviewCandidate(o);
-    return {id:o.id,decision:'verified',attestation:'actual_visible_evidence_reviewed',reviewer:reviewer.trim(),capture_sha256:r.capture};
+    const r=reviewCandidate(o),refs=expectedEvidence(o);
+    if(!(retrieved instanceof Map)||refs.some(ref=>retrieved.get(ref.role)!==ref.hash))fail('visible crops not retrieved');
+    return {id:o.id,decision:'verified',attestation:'actual_visible_evidence_reviewed',reviewer:reviewer.trim(),capture_sha256:r.capture,evidence_sha256:refs.map(ref=>ref.hash)};
   }
   function finite(v){return typeof v==='number'&&Number.isFinite(v)?v:null;}
   function importSummary(a){
@@ -176,5 +191,5 @@ export function wbDashboardCore(){
     return {type:bounded(type)?type:'WB JSON artifact',schema,source:bounded(a.source)?a.source:null,
       keys:Object.keys(a).slice(0,40),payload:a,summary:importSummary(a)};
   }
-  return {mask,validateBoard,place,shapeRecord,page,library,crop,commands,inspectArtifact,trace,toHex,fromHex,observationPage,importSummary,reviewCandidate,decision};
+  return {mask,validateBoard,place,shapeRecord,page,library,crop,commands,inspectArtifact,trace,toHex,fromHex,observationPage,importSummary,reviewCandidate,decision,expectedEvidence,observationCrop};
 }

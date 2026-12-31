@@ -6,12 +6,12 @@ import assert from 'node:assert/strict';
 import {wbDashboardRoute} from './wb-dashboard.mjs';
 const {chromium}=createRequire(import.meta.url)('playwright');
 const hash=s=>createHash('sha256').update(s).digest('hex');
-const crop_png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV4sAAAAASUVORK5CYII=';
+const crop_png='iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGOUW9XEgA0wYRUdtBIABe8BWkXdCEoAAAAASUVORK5CYII=';
 const crop_sha256=hash(Buffer.from(crop_png,'base64'));
 const profile='com.example.synthetic_test';
 const id=hash(profile+'\0'+'11');
 const record={id,profile,mask:'11',crop_sha256,confirmed_ms:1,status:'confirmed',provenance:'owner_confirmed',verified:false};
-const payload_text=JSON.stringify({source:'real',profile_id:profile,provenance:'observed_full_tray',session_id:'synthetic-only',capture_sha256:hash('synthetic capture'),board:'0000000000000000',masks:['11','1','1/1'],example:'SYNTHETIC TEST FIXTURE'});
+const payload_text=JSON.stringify({source:'real',profile_id:profile,provenance:'observed_full_tray',session_id:'synthetic-only',capture_sha256:hash('synthetic capture'),capture_evidence_sha256:crop_sha256,board:'0000000000000000',masks:['11','1','1/1'],example:'SYNTHETIC TEST FIXTURE'});
 const obs={id:hash(payload_text),kind:'batch',profile,received_ms:1,review_status:'candidate',verified:false,payload:JSON.parse(payload_text),payload_text};
 const server=createServer(async(req,res)=>{
   try{
@@ -24,6 +24,7 @@ const server=createServer(async(req,res)=>{
     if(url.pathname==='/v1/wb/shapes')return json({schema:1,owner:'fixture',items:[record],next:null});
     if(url.pathname==='/v1/wb/shapes/'+id+'/evidence')return json({schema:1,id,crop_png,crop_sha256});
     if(url.pathname==='/v1/wb/observations')return json({schema:1,owner:'fixture',items:[obs],next:null});
+    if(url.pathname==='/v1/wb/observations/'+obs.id+'/evidence/capture')return json({schema:1,id:obs.id,role:'capture',crop_png,crop_sha256,bytes:Buffer.from(crop_png,'base64').length,width:8,height:8,review_status:'candidate',verified:false});
     res.writeHead(404);res.end();
   }catch(e){res.writeHead(500);res.end(String(e));}
 });
@@ -46,6 +47,10 @@ try{
     await p.getByText('ตรวจหลักฐานจริงและเตรียมชุดฝึก',{exact:true}).click();
     await p.locator('#review-select').selectOption(obs.id);
     await p.locator('#reviewer').fill('Synthetic QA');
+    assert.equal(await p.locator('#review-accept').isDisabled(),true);
+    await p.locator('#review-load').click();
+    await p.waitForFunction(()=>!document.getElementById('review-accept').disabled);
+    assert.equal(await p.locator('#review-evidence img').count(),1);
     await p.locator('#review-accept').click();
     assert.equal(await p.locator('#review-count').textContent(),'0');
     await p.locator('#review-attest').check();
