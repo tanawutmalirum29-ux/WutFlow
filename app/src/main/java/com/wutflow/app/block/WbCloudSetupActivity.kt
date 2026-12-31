@@ -20,8 +20,8 @@ class WbCloudSetupActivity:Activity(){
         setContentView(ScrollView(this).apply{setBackgroundColor(OverlayPanelViews.INK);addView(body)})
         val status=ui.note(WbCloudQueue.status(this),true)
         body.addView(status)
-        body.addView(ui.note("เชื่อมครั้งเดียว • ส่งเฉพาะรูปบล็อกที่คุณยืนยันและหน้ากากช่อง • ไม่ส่งเกมทั้งจอ คะแนน หรือข้อมูลบัญชีเกม"))
-        body.addView(ui.note("Cloud จำกัด 256 รูปร่างต่อบัญชี • ถ้าเต็มข้อมูลอยู่ในเครื่อง • ไม่มี API แบบเสียเงินจากแอป"))
+        body.addView(ui.note("เชื่อมครั้งเดียว • ส่งเฉพาะรูปบล็อกที่คุณยืนยัน หน้ากากช่อง และข้อมูลทดลองกระดานแบบตัวเลขจากเกมจริงเมื่อรหัสมีสิทธิ์ • ไม่ส่งภาพทั้งจอ คะแนน หรือข้อมูลบัญชีเกม"))
+        body.addView(ui.note("Cloud จำกัด 256 รูปร่างและ 4,096 ข้อมูลทดลองต่อบัญชี • ถ้าเต็มข้อมูลอยู่ในเครื่อง • ไม่มี API แบบเสียเงินจากแอป"))
         val token=EditText(this).apply{
             hint="รหัสเชื่อม WB";inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled=false;setTextColor(android.graphics.Color.WHITE)

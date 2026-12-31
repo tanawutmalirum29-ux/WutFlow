@@ -107,7 +107,9 @@ internal object WbCloudQueue {
                     }
                     val scopes=data.getJSONArray("scopes")
                     require((0 until scopes.length()).map{scopes.getString(it)}.containsAll(listOf("read","write")))
+                    val canObserve=(0 until scopes.length()).map{scopes.getString(it)}.containsAll(listOf("observations_read","observations_write"))
                     check(prefs(app).edit().putString("owner",owner).putString("capability",encrypt(token))
+                        .putBoolean("observations_enabled",canObserve)
                         .putBoolean("enabled",true).putString("status","เชื่อม Cloud แล้ว").commit())
                 }finally{conn.disconnect()}
                 true
@@ -117,7 +119,7 @@ internal object WbCloudQueue {
         }
     }
     fun disconnect(c:Context){
-        prefs(c).edit().putBoolean("enabled",false).remove("capability").putString("status","หยุดซิงก์ Cloud").apply()
+        prefs(c).edit().putBoolean("enabled",false).putBoolean("observations_enabled",false).remove("capability").putString("status","หยุดซิงก์ Cloud").apply()
         scheduler(c).cancel(JOB)
     }
     private fun cropForCloud(bytes:ByteArray):ByteArray?=runCatching {
@@ -161,6 +163,32 @@ internal object WbCloudQueue {
             }.onFailure{prefs(app).edit().putString("status","เก็บต้นฉบับในเครื่อง • ยังส่งภาพไม่ได้").apply()}
             kick(app)
         }
+    }
+    /** Exact immutable controller record; caller retains source until durable
+     * receipt. New scope must have been explicitly opted into on setup. */
+    fun enqueueObservation(c:Context,id:String,payload:ByteArray){
+        val app=c.applicationContext;val a=access(app)?:return
+        if(!prefs(app).getBoolean("observations_enabled",false)||!hash.matches(id)||payload.size !in 1..4096||sha(payload)!=id)return
+        val copy=payload.copyOf()
+        io.execute{
+            if(!authorized(app,a)||!prefs(app).getBoolean("observations_enabled",false))return@execute
+            runCatching{
+                val folder=File(dir(app,a.owner),"observations").apply{mkdirs()}
+                val file=File(folder,"$id.json")
+                if(!file.exists()&&!File(folder,"$id.receipt").exists())write(file,copy)
+            }.onFailure{prefs(app).edit().putString("observation_status","ส่งข้อมูลไม่ได้ • เก็บต้นฉบับในเครื่อง").apply()}
+            kick(app)
+        }
+    }
+    fun observationAcknowledged(c:Context,id:String):Boolean {
+        if(!hash.matches(id))return false
+        val a=access(c)?:return false
+        return runCatching{
+            val file=File(dir(c,a.owner),"observations/$id.receipt")
+            val receipt=JSONObject(file.readText())
+            receipt.getString("id")==id&&receipt.getString("owner")==a.owner&&
+                receipt.getString("review_status")=="candidate"&&!receipt.getBoolean("verified")
+        }.getOrDefault(false)
     }
     fun kick(c:Context){
         val app=c.applicationContext
@@ -212,6 +240,7 @@ internal object WbCloudQueue {
             finally{conn.disconnect()}
         }
         if(authorized(c,a)){
+            syncObservations(c,a)
             prefs(c).edit().putString("status",status).apply()
             val last=prefs(c).getLong("download_${a.owner}",0L)
             if(sent>0 || System.currentTimeMillis()-last>6*60*60*1000L)runCatching{
@@ -219,6 +248,45 @@ internal object WbCloudQueue {
                 if(authorized(c,a))prefs(c).edit().putLong("download_${a.owner}",System.currentTimeMillis()).apply()
             }
         }
+    }
+    private fun syncObservations(c:Context,a:Access){
+        if(!prefs(c).getBoolean("observations_enabled",false))return
+        val folder=File(dir(c,a.owner),"observations").apply{mkdirs()}
+        val files=folder.listFiles()?.filter{file->
+            WbCloudQueuePolicy.canSend(file.name,File(folder,file.nameWithoutExtension+".receipt").exists(),
+                File(folder,file.nameWithoutExtension+".blocked").exists())
+        }?.sortedBy{it.name}.orEmpty()
+        var status="ข้อมูลทดลอง Cloud พร้อม"
+        for(file in files.take(16)){
+            if(!authorized(c,a)||!prefs(c).getBoolean("observations_enabled",false))return
+            val id=file.nameWithoutExtension
+            val conn=connection("observations",a.token)
+            try{
+                check(file.length() in 1..4096L)
+                val raw=file.readBytes();check(sha(raw)==id)
+                conn.requestMethod="POST";conn.doOutput=true;conn.setRequestProperty("Content-Type","application/json")
+                conn.setRequestProperty("Idempotency-Key",id)
+                conn.outputStream.use{it.write(raw)}
+                when(conn.responseCode){
+                    200->{
+                        val receipt=bounded(conn,4096)
+                        check(receipt.getString("id")==id&&receipt.getString("owner")==a.owner&&
+                            receipt.getString("review_status")=="candidate"&&!receipt.getBoolean("verified"))
+                        write(File(folder,"$id.receipt"),receipt.toString().toByteArray())
+                    }
+                    400,409->{
+                        val marker=JSONObject().put("schema",1).put("id",id).put("http_status",conn.responseCode)
+                        write(File(folder,"$id.blocked"),marker.toString().toByteArray())
+                        status="บางข้อมูลทดลองต้องตรวจสอบ • เก็บต้นฉบับ"
+                    }
+                    429->{status="Cloud ข้อมูลทดลองเต็ม • เก็บต้นฉบับในเครื่อง";break}
+                    401,403->{status="Cloud ข้อมูลทดลองต้องเชื่อมสิทธิ์ใหม่";break}
+                    else->{status="Cloud ข้อมูลทดลองยังไม่พร้อม";break}
+                }
+            }catch(_:Exception){status="ส่งข้อมูลทดลองไม่ได้ • รอลองใหม่";break}
+            finally{conn.disconnect()}
+        }
+        if(authorized(c,a))prefs(c).edit().putString("observation_status",status).apply()
     }
     private fun download(c:Context,a:Access,folder:File){
         var after="";val all=org.json.JSONArray()
@@ -242,7 +310,8 @@ internal object WbCloudQueue {
         val app=c.applicationContext;val a=access(app)?:return
         io.execute{
             if(authorized(app,a)){
-                dir(app,a.owner).listFiles()?.filter{it.extension=="blocked"&&hash.matches(it.nameWithoutExtension)}
+                val root=dir(app,a.owner)
+                for(folder in listOf(root,File(root,"observations")))folder.listFiles()?.filter{it.extension=="blocked"&&hash.matches(it.nameWithoutExtension)}
                     ?.forEach{AtomicFile(it).delete()}
                 kick(app)
             }
@@ -255,7 +324,12 @@ internal object WbCloudQueue {
         val stored=files.count{it.extension=="receipt"}
         val blocked=files.count{it.extension=="blocked"&&hash.matches(it.nameWithoutExtension)&&File(folder,it.nameWithoutExtension+".json").exists()}
         val pending=files.count{WbCloudQueuePolicy.canSend(it.name,File(folder,it.nameWithoutExtension+".receipt").exists(),File(folder,it.nameWithoutExtension+".blocked").exists())}
-        return "${prefs(c).getString("status","Cloud พร้อม")} • ส่งแล้ว $stored • รอ $pending • ต้องตรวจ $blocked"
+        val obs=File(folder,"observations").listFiles().orEmpty()
+        val obsStored=obs.count{it.extension=="receipt"}
+        val obsPending=obs.count{it.extension=="json"&&hash.matches(it.nameWithoutExtension)&&!File(it.parentFile,it.nameWithoutExtension+".receipt").exists()&&!File(it.parentFile,it.nameWithoutExtension+".blocked").exists()}
+        val obsBlocked=obs.count{it.extension=="blocked"}
+        return "${prefs(c).getString("status","Cloud พร้อม")} • รูปร่างส่งแล้ว $stored • รอ $pending • ต้องตรวจ $blocked\n"+
+            "${prefs(c).getString("observation_status","ข้อมูลทดลองยังไม่ได้เปิดสิทธิ์")} • ส่ง $obsStored • รอ $obsPending • ต้องตรวจ $obsBlocked"
     }
     fun controls(c:Context,ui:OverlayPanelViews,refresh:()->Unit)=LinearLayout(c).apply{
         orientation=LinearLayout.VERTICAL

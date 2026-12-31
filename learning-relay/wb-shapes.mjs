@@ -1,3 +1,5 @@
+import {wbObservationRoute} from "./wb-observations.mjs";
+import {wbArtifactRoute} from "./wb-artifacts.mjs";
 // Only explicitly confirmed WB crops; separate owner scoped capabilities.
 // No model promotion, public read access, score, raw frame or credentials.
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
@@ -71,9 +73,11 @@ export async function wbShapesRoute(req,env,{response,sha256}){
   try{principal=JSON.parse(env.WB_KEYS)[await sha256(enc.encode(bearer))]}catch{return fail(503,'wb_unconfigured')}
   if(!principal||!OWNER.test(principal.owner||'')||!Array.isArray(principal.scopes))return fail(403,'forbidden');
   const owner=principal.owner,u=new URL(req.url),path=u.pathname;
-  if(path==='/v1/wb/session'&&req.method==='GET')return response(200,{schema:1,owner,scopes:principal.scopes,max_shapes:MAX_SHAPES,max_png_bytes:MAX_PNG});
+  if(path==='/v1/wb/session'&&req.method==='GET')return response(200,{schema:1,owner,scopes:principal.scopes,max_shapes:MAX_SHAPES,max_png_bytes:MAX_PNG,max_observations:4096});
   const db=env.DB;
   try{
+    if(path==='/v1/wb/observations')return await wbObservationRoute(req,env,principal,{response,sha256,normalizedMask,profileAllowed:profile});
+    if(path.startsWith('/v1/wb/models/')||path.startsWith('/v1/wb/datasets/'))return await wbArtifactRoute(req,env,principal,{response,sha256});
     if(path==='/v1/wb/shapes'&&req.method==='POST'){
       if(!principal.scopes.includes('write'))return fail(403,'scope');
       let e;try{e=await validateShape(await bounded(req),sha256)}catch{return fail(400,'invalid')}
