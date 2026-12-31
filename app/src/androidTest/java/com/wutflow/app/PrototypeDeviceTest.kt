@@ -139,13 +139,19 @@ class PrototypeDeviceTest {
     private fun bubble(): UiObject2 = device.wait(
         Until.findObject(By.descContains("WutFlow เปิดแผงควบคุม")), 8_000)
         ?: error("Floating W bubble not accessible on emulator: " + device.currentPackageName + "; window=" + visibleOverlay())
-    // Rotation and the launcher's insets can replace the overlay window between lookup and click.
+    // Rotation, the IME and layout changes can move the W bubble between lookup
+    // and click. An injected click is not proof that the panel actually opened.
     private fun openBubble() {
-        assertTrue("Tap the current W bubble", eventually(25_000) {
-            val current = device.findObject(By.descContains("WutFlow เปิดแผงควบคุม")) ?: return@eventually false
+        val header = By.descEndsWith(" • ลากย้าย / แตะย่อ")
+        val collapsed = By.descContains("WutFlow เปิดแผงควบคุม")
+        assertTrue("Open the current W bubble and see the panel", eventually(25_000) {
+            if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+            if (device.hasObject(header) && !device.hasObject(collapsed)) return@eventually true
+            val current = device.findObject(collapsed) ?: return@eventually false
             try {
                 current.click()
-                true
+                device.wait(Until.hasObject(header), 2_000) &&
+                    device.wait(Until.gone(collapsed), 2_000)
             } catch (_: androidx.test.uiautomator.StaleObjectException) {
                 false
             }
@@ -1214,11 +1220,26 @@ class PrototypeDeviceTest {
             })
             assertEquals(windowId, controlWindow())
             shot("00-renamed")
+            val savedTitle = context.getSharedPreferences("floating_overlay", android.content.Context.MODE_PRIVATE)
+            assertEquals("Persisted title before minimizing", "Farm 01", savedTitle.getString("panel_title", null))
             panelHandle().click()
-            openBubble()
-            assertTrue("Saved title in header", eventually {
-                device.hasObject(By.descEndsWith(" • ลากย้าย / แตะย่อ").text("Farm 01"))
+            assertTrue("Panel actually minimized", eventually {
+                if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+                device.hasObject(By.descContains("WutFlow เปิดแผงควบคุม")) &&
+                    !device.hasObject(By.descEndsWith(" • ลากย้าย / แตะย่อ"))
             })
+            assertEquals("Persisted title while minimized", "Farm 01", savedTitle.getString("panel_title", null))
+            openBubble()
+            val restoredTitle=eventually {
+                if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+                device.hasObject(By.descEndsWith(" • ลากย้าย / แตะย่อ").text("Farm 01"))
+            }
+            if (!restoredTitle) {
+                shot("00-reopen-title-failure")
+                device.dumpWindowHierarchy(File(evidence, "00-reopen-title-failure.xml"))
+            }
+            assertTrue("Saved title in reopened header", restoredTitle)
+            assertEquals("Title retained on reopen", "Farm 01", savedTitle.getString("panel_title", null))
             click("เปลี่ยนหัวข้อ")
             click("คืนชื่อ WutFlow")
             assertEquals("WutFlow", panelHandle().text)
