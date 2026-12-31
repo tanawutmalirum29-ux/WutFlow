@@ -757,7 +757,7 @@ class FloatingOverlayService : Service() {
                 }
         }
         mountWindow(view, layout, bounds)
-        if (strip) panel?.mountShot(screenWidth,screenHeight,view)
+        if (pool && !expanded) panel?.mountShot(screenWidth,screenHeight,view)
         if (harvest != null) refreshLiveButton()
         if (farm && !debugMode && (harvest?.mode == HarvestMode.PLANTING ||
                 expanded && menu.topic == OverlayTopic.GAME_FEATURES)) handler.post(updatePlanting)

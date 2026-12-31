@@ -12,7 +12,7 @@ internal enum class AimLesson { BALL, POCKET }
  * the table editor, automatic shot selection or the model repository.
  * The two lessons share only a device response profile. */
 internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var origin:Long,
-                        private val memory:JSONObject=JSONObject(),private val save:(String)->Unit={}) {
+                        private val memory:JSONObject=JSONObject(),val continuous:Boolean=false,private val save:(String)->Unit={}) {
     init { require(repetitions in listOf(1,5,10)) }
     var trace=PoolPlayTrace(origin)
         private set
@@ -33,7 +33,9 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         private set
     var result=""
         private set
-    val progress get()=if (resetting) "ตั้งมุม $rep/$repetitions" else "เล็ง $rep/$repetitions"
+    val progress get()=if (continuous) {
+        if (resetting) "ตั้งมุม • รอบ $number" else "เล็ง • รอบ $number"
+    } else if (resetting) "ตั้งมุม $rep/$repetitions" else "เล็ง $rep/$repetitions"
     fun recording(at:Long) {
         check(number==1 && current==null)
         origin=at
@@ -90,12 +92,30 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
         trace.locked(at,error)
         row.put("actual_deg",actual).put("error_deg",error.rounded())
         finish(row,if (count==0) "ALIGNED" else "LOCKED",at)
-        result=String.format(Locale.ROOT,"%d/%d %.2f° %d ลาก %.1fวิ",rep,repetitions,error,count,(at-start)/1000.0)
-        if (rep>=repetitions) return null
-        val offset=doubleArrayOf(20.0,-35.0,55.0,-80.0,12.0,-25.0,40.0,-65.0,90.0)[rep-1]
-        rep++
+        result=if (continuous) String.format(Locale.ROOT,"รอบ %d %.2f° %d ลาก",number-1,error,count)
+            else String.format(Locale.ROOT,"%d/%d %.2f° %d ลาก %.1fวิ",rep,repetitions,error,count,(at-start)/1000.0)
+        return nextAngle()
+    }
+
+    private fun nextAngle():Double? {
+        if (!continuous && rep>=repetitions) return null
+        // Legacy report schema remains compatible: repeat is the position
+        // inside a rotating block of ten; rounds is the unbounded total.
+        val offsets=doubleArrayOf(20.0,-35.0,55.0,-80.0,12.0,-25.0,40.0,-65.0,90.0,-20.0)
+        val offset=offsets[(rep-1).coerceIn(offsets.indices)]
+        rep=rep%repetitions+1
         resetting=true
         return (targetAngle+offset+360)%360
+    }
+
+    fun failedRound(at:Long):Double? {
+        if (!continuous) return null
+        val row=current ?: return null
+        // A failed solver hasn't established a goal. Never rotate blindly.
+        val nominated=row.has("goal_deg")
+        miss(false,at)
+        result="รอบ ${number-1} ยังไม่ตรง • ฝึกต่อ"
+        return if (nominated) nextAngle() else null
     }
 
     fun repeatFrom(f:AssistFrame,ball:Reading,pocket:V?,at:Long):PoolAutoAim {

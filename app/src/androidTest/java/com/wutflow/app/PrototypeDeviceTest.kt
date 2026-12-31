@@ -306,7 +306,7 @@ class PrototypeDeviceTest {
         // wait for the actual record button, not merely a visible header.
         if (!eventually(20_000) {
             if (android.os.Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
-            device.hasObject(By.text("เล็งเอง"))
+            device.hasObject(By.text("เปิดเส้นทำนาย"))
         }) {
             shot("wp-home-missing-before-teardown")
             device.dumpWindowHierarchy(File(evidence,"wp-home-missing.xml"))
@@ -335,7 +335,7 @@ class PrototypeDeviceTest {
             // No accessibility grant in this test. The power controls work
             // without granting permission or implicitly starting projection.
             val record=wpFind("อัดหน้าจอเมื่อเริ่มฟังก์ชัน")
-            val manual=wpFind("เล็งเอง")
+            val manual=wpFind("เปิดเส้นทำนาย")
             assertTrue("Recorder precedes Start",record.visibleBounds.top < manual.visibleBounds.top)
             findText("เปิดสิทธิ์ W")
             assertFalse(device.hasObject(By.text("▶ อัตโนมัติ")))
@@ -348,8 +348,8 @@ class PrototypeDeviceTest {
             assertFalse(ScreenCaptureService.active)
             shot("wp-auto-start")
             wpClick("ตั้งค่าออโต้")
-            wpClick("เล่นสลับทดลอง")
-            wpClick("เน้นลงหลุม")
+            wpFind("เล่นปกติ • เน้นลงหลุมและวางขาว")
+            assertFalse(device.hasObject(By.text("เล่นสลับทดลอง")))
             wpClick("‹ เมนู WP")
             assertTrue(wpFind("ใช้แรงตามนี้").isSelected)
             wpClick("แรงไม่เกิน")
@@ -357,11 +357,24 @@ class PrototypeDeviceTest {
             assertFalse(device.hasObject(By.text("คิวส่ง • Cloudflare")))
             assertFalse(device.hasObject(By.text("ยืนยันส่งชุดนี้")))
             wpClick("‹ เมนู WP")
-            wpFind("อัดหน้าจอเมื่อเริ่มฟังก์ชัน").let { if(!it.isChecked) it.click() }
-            wpClick("เล็งเอง")
+            wpFind("อัดหน้าจอเมื่อเริ่มฟังก์ชัน").let { if(it.isChecked) it.click() }
+            panelHandle().click()
+            val recordButton=requireNotNull(device.wait(Until.findObject(By.desc("เริ่มอัดคลิป WP")),10_000))
+            recordButton.click()
             consent()
             assertTrue("Android projection starts",eventually { ScreenCaptureService.active })
             val owner=java.lang.ref.WeakReference(requireNotNull(FloatingOverlayService.poolObserver()))
+            assertTrue(owner.get()?.share==true)
+            val wpPrefs=context.getSharedPreferences("pool-settings",android.content.Context.MODE_PRIVATE)
+            assertFalse(wpPrefs.getBoolean("live-route",false))
+            wpBubble().click()
+            wpClick("เปิดเส้นทำนาย")
+            assertTrue(eventually { wpPrefs.getBoolean("live-route",false) && ScreenCaptureService.active &&
+                FloatingOverlayService.poolObserver()===owner.get() })
+            wpBubble().click()
+            wpClick("ปิดเส้นทำนาย")
+            assertTrue(eventually { !wpPrefs.getBoolean("live-route",true) && ScreenCaptureService.active &&
+                FloatingOverlayService.poolObserver()===owner.get() })
             // No pool table on the real app page; never manufacture one.
             assertTrue("Non-table screen cannot produce a trusted detection",eventually(8_000) {
                 owner.get()?.observationStatus?.startsWith("หลักฐานไม่พอ")==true
@@ -438,9 +451,8 @@ class PrototypeDeviceTest {
                 owner.get()?.practice?.target==76 && ScreenCaptureService.active })
             assertTrue("Moving W cannot open settings or touch a game",
                 device.findObject(shotSelector).visibleCenter.y>start.y+device.displayHeight/5)
-            wpBubble().click()
-            wpClick("หยุด")
-            assertTrue(device.wait(Until.gone(shotSelector),5000))
+            requireNotNull(device.wait(Until.findObject(By.desc("หยุดอัดคลิป WP")),5000)).click()
+            assertTrue(device.wait(Until.gone(By.desc("หยุดอัดคลิป WP")),5000))
             assertTrue("Projection stops",eventually { !ScreenCaptureService.active })
             assertNull(FloatingOverlayService.poolObserver())
             assertNull(VisionBrain.state)
@@ -482,8 +494,10 @@ class PrototypeDeviceTest {
             assertFalse(device.hasObject(By.text("คิวส่ง • Cloudflare")))
             assertFalse(device.hasObject(By.text("ยืนยันส่งชุดนี้")))
             wpClick("‹ เมนู WP")
-            wpFind("อัดหน้าจอเมื่อเริ่มฟังก์ชัน").let { if(!it.isChecked) it.click() }
-            wpClick("เล็งเอง")
+            wpFind("อัดหน้าจอเมื่อเริ่มฟังก์ชัน").let { if(it.isChecked) it.click() }
+            panelHandle().click()
+            val recordButton=requireNotNull(device.wait(Until.findObject(By.desc("เริ่มอัดคลิป WP")),10_000))
+            recordButton.click()
             consent()
             assertTrue(eventually { ScreenCaptureService.active })
             lateinit var image: android.widget.ImageView
@@ -605,14 +619,7 @@ class PrototypeDeviceTest {
             wpClick("ใช้แรงนี้")
             wpClick("เพิ่มเติม")
             wpFind("แรงเล็งเอง 76%")
-            wpClick("สนามจำลอง")
-            wpClick("เริ่มฝึก")
-            assertTrue(device.wait(Until.hasObject(By.textStartsWith("ฝึก #")),15_000))
-            wpMemory("WP training")
-            shot("wp-practice")
-            wpClick("หยุดฝึก")
-            wpClick("‹ เมนู WP")
-            wpClick("เพิ่มเติม")
+            assertFalse(device.hasObject(By.text("สนามจำลอง")))
             wpClick("ฟิสิกส์")
             wpFind("‹ เมนู WP")
             shot("wp-physics")
@@ -626,6 +633,9 @@ class PrototypeDeviceTest {
             findText("เปิดหน้าต่าง WP")
             assertNull(VisionBrain.state)
             val bytes=com.wutflow.app.pool.PoolStore(context).use { db ->
+                // Legacy storage compatibility only: a deterministic host
+                // physics record, never a training screen or game action.
+                if(db.progress().total==0) db.experiment(false)
                 val count=db.progress().total
                 assertTrue(count>0)
                 assertEquals(count,db.count("local"))

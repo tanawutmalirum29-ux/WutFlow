@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.LinearLayout
 import androidx.core.content.edit
 import com.wutflow.app.OverlayBounds
 import com.wutflow.app.OverlayPanelViews
@@ -25,6 +26,7 @@ internal class PoolShotWindow(private val context:Context) {
     private val wm=requireNotNull(context.getSystemService(WindowManager::class.java))
     private val prefs=context.getSharedPreferences("pool-overlay",Context.MODE_PRIVATE)
     private var button:Button?=null
+    private var window:View?=null
     private val density=context.resources.displayMetrics.density
     private fun dp(n:Int)=(n*density).roundToInt().coerceAtLeast(1)
     private val size=dp(48)
@@ -57,20 +59,24 @@ internal class PoolShotWindow(private val context:Context) {
     fun obstacles(strip:View):Pair<Rect,Rect>? {
         val b=button ?: return null
         if (!b.isAttachedToWindow || !strip.isAttachedToWindow || !b.isLaidOut || !strip.isLaidOut) return null
-        return box(b) to box(strip)
+        return box(window ?: b) to box(strip)
     }
 
     @SuppressLint("RtlHardcoded","ClickableViewAccessibility")
     fun attach(width:Int,height:Int,strip:View,emergency:(()->Unit)?=null,editor:Boolean=false,
-               avoidStop:(()->Rect?)?=null,click:(Rect,Rect)->Unit) {
+               avoidStop:(()->Rect?)?=null,recording:Boolean=false,recordAction:(()->Unit)?=null,
+               click:(Rect,Rect)->Unit) {
         detach()
-        val bounds=OverlayBounds(width,height,size,size)
+        val buttonGap=dp(3)
+        val recordSize=dp(42)
+        val totalWidth=if(recordAction==null) size else size+recordSize+buttonGap
+        val bounds=OverlayBounds(width,height,totalWidth,size)
         val key=(if (avoidStop==null) "shot-" else "solo-w-")+bounds.orientationKey
         // A manually moved W can cover the gauge or spin marker. The
         // emergency button is fixed, so give it an independent position.
         val start=bounds.project(if (editor) OverlayPosition(.01f,0f) else if (emergency!=null) OverlayPosition(.24f,0f)
             else OverlayPosition(prefs.getFloat("$key-x",.24f),prefs.getFloat("$key-y",0f)))
-        val lp=WindowManager.LayoutParams(size,size,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        val lp=WindowManager.LayoutParams(totalWidth,size,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT).apply {
             title="WutFlow WP shot"
@@ -93,8 +99,29 @@ internal class PoolShotWindow(private val context:Context) {
             background=circle
             setOnClickListener {
                 if (emergency!=null) emergency()
-                else if (it===button && it.isAttachedToWindow && strip.isAttachedToWindow) click(box(it),box(strip))
+                else if (it===button && it.isAttachedToWindow && strip.isAttachedToWindow) click(box(window ?: it),box(strip))
             }
+        }
+        val group=if(recordAction==null) b else LinearLayout(context).apply {
+            orientation=LinearLayout.HORIZONTAL
+            gravity=Gravity.CENTER_VERTICAL
+            addView(b,LinearLayout.LayoutParams(size,size))
+            addView(Button(context).apply {
+                text=if(recording) "■" else "●"
+                contentDescription=if(recording) "หยุดอัดคลิป WP" else "เริ่มอัดคลิป WP"
+                isAllCaps=false
+                textSize=19f
+                minWidth=0; minimumWidth=0; minHeight=0; minimumHeight=0
+                setPadding(0,0,0,0)
+                stateListAnimator=null
+                setTextColor(if(recording) 0xFFFF736C.toInt() else Color.WHITE)
+                background=GradientDrawable().apply {
+                    shape=GradientDrawable.OVAL
+                    setColor(OverlayPanelViews.INK)
+                    setStroke(dp(2),if(recording) 0xFFFF736C.toInt() else OverlayPanelViews.ACCENT)
+                }
+                setOnClickListener { if(window?.isAttachedToWindow==true) recordAction.invoke() }
+            },LinearLayout.LayoutParams(recordSize,recordSize).apply { marginStart=buttonGap })
         }
         val touch=ShotTouch(ViewConfiguration.get(context).scaledTouchSlop)
         var originX=0
@@ -103,15 +130,15 @@ internal class PoolShotWindow(private val context:Context) {
             val point=bounds.clamp(x,y)
             lp.x=point.x
             lp.y=point.y
-            if (button===b && b.isAttachedToWindow) wm.updateViewLayout(b,lp)
+            if (button===b && b.isAttachedToWindow) wm.updateViewLayout(group,lp)
         }
         fun avoidStrip() {
             if (button!==b || !b.isAttachedToWindow || !strip.isAttachedToWindow) return
-            val circleBox=box(b)
+            val circleBox=box(group)
             val stop=avoidStop?.invoke()
             if (stop!=null && Rect.intersects(circleBox,stop)) {
                 val right=stop.right+dp(5)
-                move(if (right+size<=width) right else stop.left-size-dp(5),lp.y)
+                move(if (right+totalWidth<=width) right else stop.left-totalWidth-dp(5),lp.y)
                 circleBox.offsetTo(lp.x,lp.y)
             }
             val bar=box(strip)
@@ -160,7 +187,8 @@ internal class PoolShotWindow(private val context:Context) {
             }
             true
         }
-        wm.addView(b,lp)
+        wm.addView(group,lp)
+        window=group
         button=b
         refresh(false)
         b.post { avoidStrip() }
@@ -170,6 +198,8 @@ internal class PoolShotWindow(private val context:Context) {
         val b=button ?: return
         button=null
         b.setOnClickListener(null)
-        runCatching { wm.removeViewImmediate(b) }
+        val root=window ?: b
+        window=null
+        runCatching { wm.removeViewImmediate(root) }
     }
 }

@@ -31,9 +31,8 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
     private var spin=false
 
     private fun settings()=LabSettings(
-        mode=LabMode.entries.getOrNull(prefs.getInt("lab-mode",0)) ?: LabMode.PLAY,
-        group=if (prefs.getInt("lab-mode",0)==LabMode.PLAY.ordinal) LabGroup.OPEN
-            else LabGroup.entries.getOrNull(prefs.getInt("lab-group",0)) ?: LabGroup.OPEN,
+        mode=LabMode.PLAY,
+        group=LabGroup.OPEN,
         cap=prefs.getInt("lab-cap",75).coerceIn(1,100),
         fixed=prefs.getBoolean("lab-fixed",false),
         limit=prefs.getInt("lab-limit",10).coerceIn(1,100),
@@ -45,7 +44,7 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
     fun startProblem()=poolAutoStartProblem(PoolPowerAccess.connected,
         context.resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE)
 
-    fun launch(access:()->Unit,start:(LabSettings)->Unit,manual:()->Unit,enabled:Boolean):View {
+    fun launch(access:()->Unit,start:(LabSettings)->Unit,manual:()->Unit,enabled:Boolean,showPrediction:Boolean):View {
         val config=settings()
         val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
         val gap=(4*context.resources.displayMetrics.density).toInt()
@@ -126,7 +125,7 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
         val starts=LinearLayout(context).apply {
             addView(permission,LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=gap })
             addView(confirm,LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=gap })
-            addView(ui.button("เล็งเอง",OverlayPanelViews.PRIMARY,manual).apply { isEnabled=enabled },
+            addView(ui.button(if(showPrediction) "ปิดเส้นทำนาย" else "เปิดเส้นทำนาย",OverlayPanelViews.PRIMARY,manual).apply { isEnabled=enabled },
                 LinearLayout.LayoutParams(0,-2,1f))
         }
         // Keep the standard optional recording control before both Start actions.
@@ -189,24 +188,8 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
             }
             add(bar)
         }
-        val config=settings()
-        val mode=config.mode
-        val group=config.group
-        for (m in LabMode.entries) add(ui.button(m.title,if (m==mode) OverlayPanelViews.ACCENT else OverlayPanelViews.SURFACE) {
-            prefs.edit { putInt("lab-mode",m.ordinal) }
-            redraw()
-        })
-        note(when(mode) {
-            LabMode.PLAY -> "เน้นลงหลุมและวางขาว"
-            LabMode.LAB -> "เน้นทดสอบช็อตที่ยังมีข้อมูลน้อยหรือทำนายพลาดบ่อย"
-            LabMode.HYBRID -> "เน้นลงหลุม สลับทดลองตามสัดส่วนที่กำหนด"
-        })
-        if (mode!=LabMode.PLAY) add(ui.button("เป้าหมาย • ${group.title}  ›",OverlayPanelViews.SURFACE) {
-            prefs.edit { putInt("lab-group",(group.ordinal+1)%LabGroup.entries.size) }
-            redraw()
-        })
+        note("เล่นปกติ • เน้นลงหลุมและวางขาว")
         slider("lab-limit","จำนวนช็อตสูงสุด",1,100,10)
-        if (mode==LabMode.HYBRID) slider("lab-explore","สัดส่วนทดลอง",0,100,20,"%")
         slider("lab-depth","จำลองล่วงหน้า (ช็อต)",1,5,2)
         add(check("ให้ปรับสปินอัตโนมัติรอบนี้").apply {
             isChecked=spin
