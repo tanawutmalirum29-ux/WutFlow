@@ -17,7 +17,7 @@ internal object StudyCurve {
         return x*(slope+(1-x)*bend).coerceIn(1.0,3.0)
     }
     fun bend(rows:List<JSONObject>,slope:Double):Double? {
-        require(rows.all { it.getString("role")=="TRAIN" })
+        require(rows.all { it.getString("role")=="TRAIN" && it.optString("partition","FIT")=="FIT" })
         val p=rows.map { it.getDouble("measured_pct")*.01 }
         if (p.size<12 || p.max()-p.min()<.25 || p.map { (it*10).toInt() }.distinct().size<3) return null
         var numerator=.0
@@ -37,7 +37,7 @@ internal object StudyCurve {
      * Report learning speed separately from wall time and accuracy. Never
      * use the diagnostic group to infer independent TEST performance. */
     fun compare(rows:List<JSONObject>,base:Model):JSONObject {
-        require(rows.all { it.getString("role")=="TRAIN" })
+        require(rows.all { it.getString("role")=="TRAIN" && it.optString("partition","FIT")=="FIT" })
         val result=JSONObject().put("schema",1).put("metric","early_speed_mae_h_s")
             .put("threshold",TARGET).put("scope","TRAIN_DEVELOPMENT").put("control",false)
         val groups=rows.groupBy { it.getString("group") }

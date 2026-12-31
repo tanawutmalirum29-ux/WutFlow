@@ -164,4 +164,84 @@ class LearningStorageTest {
             }
         } finally { context.deleteDatabase(name) }
     }
+
+    @Test fun committedMeasurementsResumeOnceWithFreshSessionAndCorruptTailFallback() {
+        val name="study-${studyId()}.db"
+        val screen=LabScreen(1024,576,1024,576)
+        val meter=Bounds(39,195,43,474)
+        val start=Detection(Bounds(122,136,902,526),PoolPhysics.pockets,
+            listOf(Reading(0,V(.55,.55),.03,.99)),
+            Indicators(270.0,270.0,V(.55,.03),spin=V.ZERO,meter=meter,pull=.0),positionsOnly=true)
+        val goal=StudyLayout.choose(StudyDrill.BANK,0,false,null)
+        var tick=1000L
+        fun fire(s:LearningSession,n:Int):EvidenceResult {
+            val pct=60
+            val plan=PowerPlan(pct,1024,576,1024,576,41,195,330,600,180,80,80,false,270.0,start,
+                GaugeSample(meter,195,true,null),tick)
+            val choice=LabChoice(goal.railRoute(start),pct,V.ZERO,.0,"key",true)
+            val forecast=Trace(emptyList(),emptyList(),listOf(Ball(0,V(.55,.30))),emptySet(),2000,true)
+            s.layout=goal
+            s.sample(tick,start,listOf(1),false,false)
+            s.prepare(LabAction.Shoot(screen,tick,plan),choice,null,forecast,forecast,forecast)
+            s.dispatched(true,tick)
+            s.callback(true,tick+5)
+            var frame=start
+            for (y in listOf(.40,.20,.03,.16,.25,.27+n*.001)) {
+                tick+=80
+                frame=start.copy(balls=listOf(start.balls.single().copy(center=V(.55,y))))
+                s.sample(tick,frame,listOf(1),true,false)
+            }
+            tick+=80
+            s.sample(tick,frame,listOf(1),false,true)
+            val shot=JSONObject().put("source","observation").put("observations",PoolData.detection(start,1024,576))
+                .put("power_action",JSONObject().put("target_pct",pct).put("measured_pct",60).put("samples",3).put("status","MEASURED"))
+                .put("actual_results",PoolData.detection(frame,1024,576))
+                .put("stroke",JSONObject().put("cue_continuous",true).put("speed",1.5).put("samples",5))
+            tick+=100
+            return requireNotNull(s.complete(shot)).also { assertNull(s.complete(shot)) }
+        }
+        try {
+            lateinit var run:String
+            lateinit var trial:String
+            PoolStore(context,name).use { store ->
+                val repo=LearningStore(context,store)
+                val session=repo.start(StudyOptions(drill=StudyDrill.BANK,minutes=0)).first
+                run=session.run.id
+                repeat(12) { assertTrue(fire(session,it).usable) }
+                trial=requireNotNull(session.loop?.candidate).id
+                assertEquals(12,session.trials)
+                assertEquals(12,repo.shelf.trainCases(store.original()).size)
+                assertEquals(0,store.count("queued"))
+                assertNull(session.recordingReport())
+                // No close callback before simulated process loss.
+            }
+            PoolStore(context,name).use { store ->
+                val repo=LearningStore(context,store)
+                repo.recover()
+                val session=repo.start(StudyOptions(),run).first
+                assertEquals(12,session.loop?.shots)
+                assertEquals(trial,session.loop?.candidate?.id)
+                val settings=JSONObject().put("learning_role","TRAIN").put("lab",JSONObject().put("untimed",true))
+                val movie=PoolSessionTrace(store,settings,session.controller,session)
+                movie.started(tick,10000,1024,576)
+                assertTrue(fire(session,13).usable)
+                assertEquals("DUPLICATE",fire(session,13).data.optString("reason"))
+                assertEquals(12,repo.shelf.trainCases(store.original()).size)
+                session.close("STOPPED","time limit")
+                val trace=requireNotNull(movie.finish(LabStop.LIMIT))
+                val clip=JSONObject(trace).getJSONArray("events").getJSONObject(0).getJSONObject("data")
+                val report=clip.getJSONObject("training")
+                assertEquals(2,report.getInt("shots"))
+                assertEquals(14,PracticeClip.verify(clip.getString("session_id"),report).shots)
+                assertEquals(trace.studyHash(),com.wutflow.app.VideoInbox.trainingKey(trace))
+                repo.db.execSQL("UPDATE sl_practice SET snapshot='broken' WHERE seq=(SELECT max(seq) FROM sl_practice)")
+                val fresh=repo.start(StudyOptions()).first
+                assertEquals(trial,fresh.loop?.candidate?.id)
+                assertEquals(14,fresh.loop?.shots)
+                assertEquals(0,fresh.trials)
+                assertNotEquals(run,fresh.run.id)
+                fresh.close("STOPPED","test")
+            }
+        } finally { context.deleteDatabase(name) }
+    }
 }

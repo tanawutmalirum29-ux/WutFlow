@@ -5,12 +5,19 @@ import org.json.JSONObject
 
 /** Read-only tracks use only measured positions and frame timestamps.
  * A disappearing ball is unresolved unless it was seen entering a pocket. */
-internal class PoolTracker(private val app: String, private val model: Model,
+internal class PoolTracker(private val app: String, private var model: Model,
                            private val expert:()->PoolExpertModel={ PoolExpertModel() },
                            private val positionsOnly:Boolean=false,
                            private val leftControlRestOnly:Boolean=false,
                            private val calibration:()->PullHistory?={ null }) {
-    private val preview=PoolPreview(model)
+    private var preview=PoolPreview(model)
+    fun practiceModel(next:Model) {
+        if (next==model) return
+        check(!moving && record==null)
+        model=next
+        preview=PoolPreview(next)
+        draft=null
+    }
     // Committed input is a fallback for computation, never a measurement.
     var selectedSpin:V?=null
     // For autoplay, only a dispatched power gesture can start a shot record.

@@ -47,6 +47,25 @@ def items(game,token,getter=None):
         if cursor is None:break
         if not re.fullmatch(r'\d{1,16}:[a-f0-9]{32}',cursor):raise ValueError('invalid cursor')
 
+def training_info(trace):
+    reports=[e['data'] for e in trace.get('events',[]) if 'training' in e.get('data',{})]
+    if not reports:
+        if any(e.get('data',{}).get('capture_settings',{}).get('learning_role')=='TRAIN' for e in trace.get('events',[])):
+            raise ValueError('missing training report')
+        return None
+    if len(trace['events'])!=1:raise ValueError('training events')
+    data=reports[0];t=data['training'];session=data['session_id']
+    if (data.get('source')!='screen' or data['capture_settings'].get('learning_role')!='TRAIN'
+            or t['role']!='TRAIN' or t['game_id']!='pool' or t['schema']!=1 or t['session_id']!=session):
+        raise ValueError('training session')
+    raw=t['checkpoint'].encode('utf-8')
+    if len(raw)!=t['checkpoint_bytes'] or len(raw)>72*1024 or hashlib.sha256(raw).hexdigest()!=t['checkpoint_sha256']:
+        raise ValueError('training checkpoint integrity')
+    state=json.loads(raw)
+    if state['session_id']!=session or state['winner']['id']!=t['winner'] or state['generation']!=t['generation']:
+        raise ValueError('training checkpoint mismatch')
+    return {k:t[k] for k in ('session_id','shots','winner','generation','checkpoint_sha256')}
+
 def download(game,token,m,directory,getter=None):
     getter=getter or get
     for k in ['sha256','trace_sha256']:
@@ -70,12 +89,15 @@ def download(game,token,m,directory,getter=None):
         if len(b)!=m['trace_bytes'] or hashlib.sha256(b).hexdigest()!=m['trace_sha256'] or h.get('X-Trace-SHA256')!=m['trace_sha256']:raise ValueError('trace integrity')
         j=json.loads(b);settings=j['settings'];mode=settings.get('mode');g=settings.get('game_id')
         if (game=='pool' and (g!='pool' or mode!='POOL_REPLAY')) or (game=='gardenscapes' and (g!='gardenscapes' or mode!='WG_SESSION')) or (game=='hayday' and (g not in (None,'hayday') or mode in ('POOL_REPLAY','WG_SESSION','SYNTHETIC_TEST'))):raise ValueError('game mismatch')
+        training=training_info(j) if game=='pool' else None
         side.write_bytes(b)
         probe=subprocess.run(['ffprobe','-v','error','-protocol_whitelist','file,pipe','-show_entries','format=format_name,duration:stream=codec_type','-of','json',str(movie)],capture_output=True,check=True,timeout=30)
         meta=json.loads(probe.stdout)
         if 'mp4' not in meta['format']['format_name'].split(',') or float(meta['format']['duration'])<=0 or not any(x['codec_type']=='video' for x in meta['streams']):raise ValueError('not playable')
         os.chmod(movie,0o600);os.chmod(side,0o600);movie.rename(mp4);side.rename(trace)
-    return {'game':game,'id':ident,'video':str(mp4),'trace':str(trace),'sha256':m['sha256'],'trace_sha256':m['trace_sha256']}
+    result={'game':game,'id':ident,'video':str(mp4),'trace':str(trace),'sha256':m['sha256'],'trace_sha256':m['trace_sha256']}
+    if training:result['training']=training
+    return result
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--game',choices=['hayday','pool','gardenscapes'],required=True);p.add_argument('--token-file',required=True)

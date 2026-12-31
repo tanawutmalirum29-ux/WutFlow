@@ -6,7 +6,10 @@ import org.json.JSONObject
 /** Keep full time coverage, independent of recording duration.
  * Detailed shot records are retained locally; share the action/result
  * summary and original record ID in the single screen report. */
-internal class PoolClipTrace {
+internal class PoolClipTrace(training:Boolean=false) {
+    // Reserve the inline checkpoint before collecting diagnostic samples.
+    private val frameLimit=if (training) 46_000 else 120_000
+    private val actionLimit=if (training) 22_000 else 59_000
     private data class Sample(val index:Long,val frame:JSONArray,val diagnostic:JSONArray,val decision:Any,val bytes:Int)
     private val samples=ArrayList<Sample>()
     private class Action(val summary:JSONObject) {
@@ -59,7 +62,7 @@ internal class PoolClipTrace {
         }
         samples.add(sample)
         sampleBytes+=sample.bytes
-        while(sampleBytes>120_000 && samples.size>2) {
+        while(sampleBytes>frameLimit && samples.size>2) {
             stride*=2
             val newest=samples.last()
             samples.removeAll { it.index%stride!=0L && it!==newest }
@@ -80,12 +83,12 @@ internal class PoolClipTrace {
         actionBytes+=action.bytes
         for (key in listOf("roll_predictions","observed_contacts","motion","power_action")) {
             if (action.bytes>8_000) actionBytes-=action.trim(key)
-            if (actionBytes>59_000) for (row in actions) {
+            if (actionBytes>actionLimit) for (row in actions) {
                 actionBytes-=row.trim(key)
-                if (actionBytes<=59_000) break
+                if (actionBytes<=actionLimit) break
             }
         }
-        if (actionBytes>59_000) {
+        if (actionBytes>actionLimit) {
             actionBytes-=actions.removeAt(actions.lastIndex).bytes
         }
     }

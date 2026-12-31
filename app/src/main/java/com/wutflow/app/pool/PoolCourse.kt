@@ -33,7 +33,7 @@ internal object PracticeTable {
 }
 
 internal data class Scenario(val balls: List<Ball>,val shot: Shot,val followUp: Shot? = null)
-internal data class Model(val version: String, val k: Coefficients)
+internal data class Model(val version: String, val k: Coefficients, val practice:PracticeTune?=null)
 internal data class Run(val start: List<Ball>,val action: Shot,val forecast: Trace,val observed: Trace)
 internal data class Errors(val angle: Double?,val force: Double?,val rail: Double?,val final: Double,
                            val speed: Double,val distance: Double,val collisions: Int,val pockets: Int)

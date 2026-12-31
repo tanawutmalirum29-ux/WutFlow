@@ -239,3 +239,62 @@ test('only a matching abandoned session can rotate the upload id',async()=>{
  assert.equal((await beginLarge(v,id,64,'b'.repeat(64))).status,409);
  assert.equal((await beginLarge(v,id,64,digest)).status,410);
 });
+
+test('WP TRAIN checkpoint travels with its screen clip, survives retry and obeys WP review scope',async()=>{
+ const bucket=fakeBucket(),wp='p'.repeat(48),wf='f'.repeat(48);
+ const v={...env(),VIDEO_BUCKET:bucket,WP_REVIEW_TOKEN:wp,WF_REVIEW_TOKEN:wf};
+ const id='8'.repeat(32),body=mp4(128),digest=await sha256(body);
+ const session='11111111-1111-4111-8111-111111111111';
+ const original={game_id:'pool',schema:1,version:'1.0.0',coefficients:[2.1,.59,.78,.91,.095]};
+ const checkpoint=JSON.stringify({schema:1,session_id:session,run:crypto.randomUUID(),group:crypto.randomUUID(),
+   original,elapsed_ms:4000,duration_ms:60000,drill:'BANK',cap:60,winner:{id:'original',model:original},
+   shadow:{},live:{},paired:false,shots:0,lessons:0,generation:0,rejected:0,rows:[],fresh:0,shadow_next:true,
+   criteria:{schema:1,min_fit:12,min_pairs:16,gain_h:.006,clip_h:.05,success_h:.04,bet:.8/.056,alpha:.05,
+     coverage:.8,max_regression_h:.01,max_success_drop:.25,tolerance_h:.01,allow_fouls:0,allow_scratches:0},curriculum:{seen:0}});
+ const training={schema:1,game_id:'pool',session_id:session,role:'TRAIN',shots:0,usable:0,generation:0,winner:'original',
+   checkpoint,checkpoint_bytes:Buffer.byteLength(checkpoint),checkpoint_sha256:await sha256(Buffer.from(checkpoint)),
+   transitions:1,controllers:[],history:[{at:0,event:'START',winner:'original',shadow_n:0,live_n:0}],examples:[],omitted_history:0,omitted_examples:0};
+ const fixture={schema:1,recording_offset_ms:0,settings:{game_id:'pool',mode:'POOL_REPLAY'},dropped_events:0,
+   events:[{t_ms:0,type:'pool_screen',plot:null,data:{source:'screen',session_id:session,video_clock:'surface_elapsed',
+     capture_settings:{learning_role:'TRAIN',lab:{untimed:true}},training}}]};
+ const report=process.env.WP_SYNTHETIC_TRACE?JSON.parse(readFileSync(process.env.WP_SYNTHETIC_TRACE,'utf8')):fixture;
+ const send=async data=>{
+   const trace=JSON.stringify(data);
+   return beginLarge(v,id,body.length,digest,{trace,trace_sha256:await sha256(Buffer.from(trace))});
+ };
+ for(const mutate of [x=>x.session_id=crypto.randomUUID(),x=>x.training.token='forbidden',
+     x=>x.training.checkpoint_sha256='a'.repeat(64),x=>x.training.checkpoint_bytes++,x=>x.training.role='TEST',
+     x=>x.training.omitted_examples++,x=>delete x.training,x=>x.training.shots++]){
+   const bad=structuredClone(report);mutate(bad.events[0].data);
+   assert.equal((await send(bad)).status,400);
+ }
+ assert.equal((await send(report)).status,201);
+ const read=(game,token)=>worker.fetch(req('/review/v2/video/'+game+'/'+id+'/trace','GET',{Authorization:'Bearer '+token}),v);
+ assert.equal((await read('pool',wp)).status,404);
+ assert.equal((await putLarge(v,id,0,body)).status,201);
+ const finish=()=>worker.fetch(req('/v2/video/'+id+'/finish','POST',videoAuth),v);
+ const write=bucket.put;
+ bucket.put=async(...args)=>{await write(...args);throw Error('connection lost after R2 write');};
+ assert.equal((await finish()).status,503);
+ assert.equal((await read('pool',wp)).status,404);
+ bucket.put=write;
+ assert.equal((await send(report)).status,200);
+ assert.equal((await putLarge(v,id,0,body)).status,200);
+ assert.equal((await finish()).status,200);
+ assert.equal((await (await send(report)).json()).state,'queued');
+ assert.equal((await finish()).status,200);
+ assert.deepEqual([...bucket.objects.keys()].sort(),['staged/'+id+'/0','staged/'+id+'/trace.json']);
+ assert.equal((await read('pool',wf)).status,404);
+ assert.equal((await read('hayday',wf)).status,404);
+ const list=await worker.fetch(req('/review/v2/video/pool/list','GET',{Authorization:'Bearer '+wp}),v);
+ assert.equal((await list.json()).items.find(x=>x.id===id).has_training,true);
+ const reply=await read('pool',wp),bytes=Buffer.from(await reply.arrayBuffer());
+ const hash=await sha256(bytes);
+ assert.equal(reply.headers.get('X-Trace-SHA256'),hash);
+ const data=JSON.parse(bytes).events[0].data;
+ assert.equal(data.session_id,data.training.session_id);
+ assert.equal(JSON.parse(data.training.checkpoint).winner.id,data.training.winner);
+ assert.equal((await worker.fetch(req('/admin/v2/video/'+id+'/ack','POST',
+   {...auth,'X-WutFlow-SHA256':digest,'X-Trace-SHA256':hash}),v)).status,200);
+ assert.equal(bucket.objects.size,0);
+});

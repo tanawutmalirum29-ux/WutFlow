@@ -120,7 +120,7 @@ def verify_rows(rows, role, index):
             require(key not in r or number(r[key], low, high), "invalid "+key)
 
 
-EFFECTS = {"LAUNCH": (.03, 10.), "DRAG": (.25, 1.2), "TRANSFER": (0., 1.), "REBOUND": (0., 1.),
+EFFECTS = {"LAUNCH": (.03, 10.), "DRAG": (.05, 1.2), "TRANSFER": (0., 1.), "REBOUND": (0., 1.),
            "SIDE": (-1., 1.), "FOLLOW": (-1., 1.), "RESIDUAL": (-1., 1.)}
 
 

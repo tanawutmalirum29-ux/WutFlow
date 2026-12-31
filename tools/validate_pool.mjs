@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {validateTraining} from '../learning-relay/wp-practice.mjs';
 // Pool records have a closed vocabulary. A confirmed crop, arbitrary metadata,
 // credentials or encoded video can never become a numeric pool batch.
 // Opted-in screen clips are separate MP4 files with unlabelled frame data.
@@ -35,7 +37,7 @@ function clock(state,green) {
   if (state==='LEFT' || state==='STILL') int(green,50,244);
   else check(green===0);
 }
-function controlLog(log,settings) {
+function controlLog(log,settings,role) {
   fields(log,'count omitted events');
   int(log.count,0,Number.MAX_SAFE_INTEGER);
   int(log.omitted,0,log.count);
@@ -46,7 +48,7 @@ function controlLog(log,settings) {
     int(e.t_ms,previous,Number.MAX_SAFE_INTEGER);
     previous=e.t_ms;
     int(e.shot,1,settings.untimed ? Number.MAX_SAFE_INTEGER : settings.limit);
-    if (['ROTATE','SPIN','SHOOT','RACK'].includes(e.kind)) {
+    if (['ROTATE','SPIN','SHOOT','RACK','SETUP'].includes(e.kind)) {
       check(('end_ms' in e)===('delivered' in e));
       if ('delivered' in e) {
         check(typeof e.delivered==='boolean');
@@ -58,6 +60,9 @@ function controlLog(log,settings) {
       int(e.power_pct,settings.fixed?settings.cap:1,settings.cap);
       num(e.angle_deg,0,360);
       check([180,300,450,600].includes(e.hold_ms) && e.drag_ms===Math.max(600,e.hold_ms/3*5));
+    } else if (e.kind==='SETUP') {
+      fields(e,base+' operation','delivered end_ms');
+      check(role==='TRAIN'&&settings.untimed===true&&['CLEAR','ADD','CUE','TARGET'].includes(e.operation));
     } else if (e.kind==='RACK') {
       fields(e,base,'delivered end_ms');
       check(settings.untimed===true);
@@ -70,7 +75,7 @@ function controlLog(log,settings) {
       clock(e.clock,e.green);
     } else if (e.kind==='RECHECK') {
       fields(e,base+' stage reason');
-      check(stages.includes(e.stage) && ['CUE','LAYOUT','RINGS','RED','CONTROL','TURN','MOVED','LEFT_CONTROL'].includes(e.reason));
+      check(stages.includes(e.stage) && ['CUE','LAYOUT','RINGS','RED','CONTROL','TURN','MOVED','LEFT_CONTROL','PLACEMENT','DRILL_ROUTE'].includes(e.reason));
     } else if (e.kind==='PLAN') {
       const solved='route' in e;
       fields(e,base+' elapsed_ms compute_us steps simulations expedited'+
@@ -373,15 +378,19 @@ function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
     fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
-           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock lab_stop lab_control');
+           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock lab_stop lab_control training');
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
     let t=-1;
     check(Array.isArray(o.frames) && (o.frames.length>0 || o.video_clock==='surface_elapsed'));
     if('video_clock' in o)check(o.video_clock==='surface_elapsed');
+    if ('training' in o || o.capture_settings?.learning_role==='TRAIN') {
+      const t=validateTraining(o);
+      check(createHash('sha256').update(t.checkpoint).digest('hex')===t.checkpoint_sha256);
+    }
     if ('lab_control' in o) {
       check(o.video_clock==='surface_elapsed' && o.capture_settings?.lab && 'frame_indices' in o);
-      controlLog(o.lab_control,o.capture_settings.lab);
+      controlLog(o.lab_control,o.capture_settings.lab,o.capture_settings.learning_role);
     }
     if ('lab_stop' in o) {
       check(o.video_clock==='surface_elapsed' && o.capture_settings?.lab && 'frame_indices' in o);
@@ -534,7 +543,9 @@ function record(o) {
         if('point' in r) numbers(r.point,2);
       }
       check(typeof o.report_sampling==='string');
-      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab'].includes(k)));
+      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role'].includes(k)));
+      if ('learning_role' in o.capture_settings) check(o.capture_settings.lab?.untimed===true&&
+        ['TRAIN','VALIDATION','TEST'].includes(o.capture_settings.learning_role));
       if ('lab' in o.capture_settings) labSettings(o.capture_settings.lab);
       optional(o.capture_settings,'target_pct',1,100);
       if('live_route' in o.capture_settings)check(typeof o.capture_settings.live_route==='boolean');

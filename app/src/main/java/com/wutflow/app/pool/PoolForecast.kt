@@ -57,7 +57,7 @@ internal class PoolForecast private constructor(
                 balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) }
             } else null
             return PoolPhysics.play(balls,shot,model.k,holes=d.pockets,white=contact,
-                previewSpeed=speed,expert=expert,recordPath=aligned)
+                previewSpeed=speed,expert=expert,recordPath=aligned,practice=model.practice)
         }
 
         fun make(d:Detection,model:Model,launch:MeasuredLaunch,previousPocket:V?=null,selectedSpin:V?=null):PoolForecast? {

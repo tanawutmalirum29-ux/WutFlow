@@ -43,9 +43,11 @@ class Reader:
                 m=re.fullmatch(r'(\d{1,16}):([a-f0-9]{32})',cursor)
                 if not m:raise ValueError('cursor')
                 time=int(m[1]);ident=m[2]
-            rows=self.select(f"SELECT id,sha256,bytes,duration_ms,chunk_count,trace_sha256,trace_bytes,state,arrived,json_array_length(trace,'$.events') AS records, CASE WHEN (SELECT COUNT(DISTINCT coalesce(json_extract(value,'$.data.source'),'')) FROM json_each(trace,'$.events'))>1 THEN 'mixed' ELSE json_extract(trace,'$.events[0].data.source') END AS source FROM large_videos WHERE state='queued' AND ({filt}) AND (arrived<{time} OR (arrived={time} AND id<'{ident}')) ORDER BY arrived DESC,id DESC LIMIT 101")
+            rows=self.select(f"SELECT id,sha256,bytes,duration_ms,chunk_count,trace_sha256,trace_bytes,state,arrived,json_extract(trace,'$.events[0].data.training.schema') AS training_schema,json_array_length(trace,'$.events') AS records, CASE WHEN (SELECT COUNT(DISTINCT coalesce(json_extract(value,'$.data.source'),'')) FROM json_each(trace,'$.events'))>1 THEN 'mixed' ELSE json_extract(trace,'$.events[0].data.source') END AS source FROM large_videos WHERE state='queued' AND ({filt}) AND (arrived<{time} OR (arrived={time} AND id<'{ident}')) ORDER BY arrived DESC,id DESC LIMIT 101")
             items=[]
             for row in rows[:100]:
+                training=row.pop('training_schema',None)
+                if game=='pool':row['has_training']=training==1
                 row['game_id']=game;row['source']=row['source'] if game=='pool' and row['source'] in ('screen','observation','simulator','mixed') else ('screen' if game in ('hayday','gardenscapes') else 'unknown');items.append(row)
             last=items[-1] if items else None
             return json.dumps({'items':items,'next_cursor':f"{last['arrived']}:{last['id']}" if len(rows)>100 else None}).encode(),{}
@@ -74,7 +76,7 @@ class Reader:
         if not proof.strip():raise ValueError('completed job evidence required')
         filt=game_filter(game)
         exact=f"id='{ident}' AND sha256='{sha}' AND trace_sha256='{trace_sha}'"
-        rows=self.select(f"SELECT id,state,chunk_count FROM large_videos WHERE {exact} AND state IN ('queued','cleanup') AND ({filt})")
+        rows=self.select(f"SELECT id,state,chunk_count,json_extract(trace,'$.events[0].data.training.schema') AS training_schema FROM large_videos WHERE {exact} AND state IN ('queued','cleanup') AND ({filt})")
         if len(rows)!=1:
             old=self.select(f"SELECT state FROM large_videos WHERE {exact} AND state='stored' AND trace IS NULL")
             if len(old)==1:return {'id':ident,'closed':True,'already_closed':True}
@@ -86,7 +88,9 @@ class Reader:
         self._sql(f"UPDATE large_videos SET state='cleanup' WHERE {exact} AND state='queued' AND ({filt})")
         checked=self.select(f"SELECT state FROM large_videos WHERE {exact} AND state='cleanup' AND ({filt})")
         if len(checked)!=1:raise ValueError('cleanup state changed')
-        for i in range(count):
+        from itertools import chain
+        extra=('trace.json',) if game=='pool' and rows[0]['training_schema']==1 else ()
+        for i in chain(range(count),extra):
             key=f'{BUCKET}/staged/{ident}/{i}'
             self.run(['r2','object','delete',key,'--remote'])
             # Verify the object no longer exists. A generic auth or network

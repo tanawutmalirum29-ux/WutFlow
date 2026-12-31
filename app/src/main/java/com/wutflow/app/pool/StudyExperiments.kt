@@ -7,7 +7,7 @@ import kotlin.math.tanh
 
 internal enum class StudyEffect(val title:String,val low:Double,val high:Double,val unit:String,val goal:Double) {
     LAUNCH("ความเร็วต้น",.03,10.0,"H/s",.05),
-    DRAG("ความหน่วงทางตรง",.25,1.2,"H/s²",.04),
+    DRAG("ความหน่วงทางตรง",.05,1.2,"H/s²",.04),
     TRANSFER("สัดส่วนพลังงานถึงเป้า",.0,1.0,"",.04),
     REBOUND("อัตราเร็วตั้งฉากหลังชิ่ง",.0,1.0,"",.04),
     FOLLOW("สปินบนล่างหลังชน",-1.0,1.0,"",.05),
@@ -66,10 +66,11 @@ internal object StudyExperiments {
     }
     private fun cpu()=runCatching { android.os.Debug.threadCpuTimeNanos() }.getOrNull()?.takeIf { it>0 }
     private fun heap()=Runtime.getRuntime().let { it.totalMemory()-it.freeMemory() }
-    fun compare(rows:List<JSONObject>):JSONObject {
+    fun compare(rows:List<JSONObject>,practice:Boolean=false):JSONObject {
+        require(rows.none { it.has("partition") && it.getString("partition")!="FIT" })
         require(rows.all { it.getString("role")=="TRAIN" })
         require(rows.distinctBy { it.getString("fingerprint") }.size==rows.size)
-        val report=JSONObject().put("schema",1).put("control",false).put("scope","TRAIN_DEVELOPMENT")
+        val report=JSONObject().put("schema",1).put("control",false).put("scope",if (practice) "WITHIN_TRAIN" else "TRAIN_DEVELOPMENT")
         for (effect in StudyEffect.entries) {
             val data=rows.mapNotNull { r ->
                 val point=r.optJSONObject("signals")?.optJSONArray(effect.name) ?: return@mapNotNull null
@@ -82,16 +83,19 @@ internal object StudyExperiments {
             val result=JSONObject().put("samples",data.size).put("groups",groups.size).put("goal",effect.goal)
                 .put("unit",effect.unit).put("status","INSUFFICIENT")
             report.put(effect.name,result)
-            if (groups.size<4) continue
-            val withheld=groups.values.last()
-            val train=data.filter { it.group!=withheld.first().group }
-            if (train.size<12 || withheld.size<4) continue
+            // A temporal tail is only a development diagnostic. It never
+            // contributes an independent group or a promotion vote.
+            if (!practice && groups.size<4) continue
+            val withheld=if (practice) data.takeLast(4) else groups.values.last()
+            val train=if (practice) data.dropLast(4) else data.filter { it.group!=withheld.first().group }
+            val minimum=if (practice) 8 else 12
+            if (train.size<minimum || withheld.size<4) continue
             val fits=JSONArray()
-            val steps=listOf(12,train.size/2,train.size).distinct().sorted()
+            val steps=if (practice) listOf(train.size) else listOf(12,train.size/2,train.size).distinct().sorted()
             val reached=mutableSetOf<Family>()
             for (size in steps) {
                 val prefix=train.take(size)
-                if (size<12 || prefix.distinctBy { it.group }.size<3 ||
+                if (size<minimum || !practice && prefix.distinctBy { it.group }.size<3 ||
                     prefix.distinctBy { (it.x*20).toInt() }.size<3) continue
                 for (family in Family.entries) {
                     val ram=heap()
@@ -112,7 +116,7 @@ internal object StudyExperiments {
                         .put("weights",JSONArray(w.toList())))
                 }
             }
-            if (fits.length()>0) result.put("status","DEVELOPMENT").put("holdout",withheld.first().group)
+            if (fits.length()>0) result.put("status","DEVELOPMENT").put("holdout",if (practice) "LAST_FOUR" else withheld.first().group)
                 .put("holdout_n",withheld.size).put("fits",fits).put("fingerprints",JSONArray(data.map { it.id }))
         }
         return report

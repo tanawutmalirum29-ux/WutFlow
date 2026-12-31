@@ -1,3 +1,4 @@
+import {validateTraining} from "./wp-practice.mjs";
 // Opt-in video uploads have their own short-lived staging session. No public
 // read/list route, no GitHub credentials on devices, no automatic upload.
 export const VIDEO_CHUNK=8*1048576;
@@ -59,6 +60,13 @@ export async function largeVideoRoute(req,env,helpers){
           trace.events.some(e=>!e||Object.keys(e).sort().join(',')!=='data,plot,t_ms,type'||!Number.isSafeInteger(e.t_ms)||e.t_ms<0||
             typeof e.type!=='string'||e.type.length>64||!(e.plot===null||Number.isSafeInteger(e.plot))||!e.data||typeof e.data!=='object'))
           throw Error('trace schema');
+        for(const e of trace.events)if(Object.hasOwn(e.data,'training')||
+            (trace.settings.game_id==='pool'&&e.data.capture_settings?.learning_role==='TRAIN')){
+          if(trace.settings.game_id!=='pool'||trace.settings.mode!=='POOL_REPLAY'||trace.events.length!==1||
+              e.type!=='pool_screen'||e.t_ms!==0||e.plot!==null)throw Error('training session');
+          const report=validateTraining(e.data);
+          if(await sha256(text.encode(report.checkpoint))!==report.checkpoint_sha256)throw Error('checkpoint hash');
+        }
       }catch{return response(400,{error:'invalid_video_metadata'});}
       const old=await db.prepare('SELECT * FROM large_videos WHERE id=?').bind(m.id).first();
       if(old){
@@ -136,12 +144,25 @@ export async function largeVideoRoute(req,env,helpers){
     if(finish&&req.method==='POST'){
       const row=await session(finish[1]);
       if(!row||['aborted','aborting'].includes(row.state))return response(404,{error:'video_session'});
+      let mirror;
       if(row.state==='uploading'){
+        // Keep the exact hash-verified JSON beside this upload's MP4 parts.
+        // A failed or interrupted conditional R2 write remains retryable.
+        const trace=JSON.parse(row.trace);
+        if(trace.settings.game_id==='pool'&&trace.events[0]?.data?.training){
+          const name=mirror=key(row.id,'trace.json');
+          const bytes=text.encode(row.trace);
+          if(await sha256(bytes)!==row.trace_sha256)return response(409,{error:'trace_conflict'});
+          const object=await bucket.put(name,bytes,{sha256:row.trace_sha256,onlyIf:{etagDoesNotMatch:'*'}})??await bucket.head(name);
+          if(object?.size!==row.trace_bytes||object.checksums.toJSON().sha256!==row.trace_sha256)
+            return response(409,{error:'trace_conflict'});
+        }
         await db.prepare(`UPDATE large_videos SET state='queued' WHERE id=? AND state='uploading' AND expires>=? AND
         (SELECT count(*) FROM large_video_parts WHERE video_id=?)=chunk_count AND
         (SELECT coalesce(sum(bytes),0) FROM large_video_parts WHERE video_id=?)=bytes`).bind(row.id,now,row.id,row.id).run();
       }
       const ready=await db.prepare('SELECT * FROM large_videos WHERE id=?').bind(row.id).first();
+      if(mirror&&(!ready||['aborted','aborting','cleanup','stored'].includes(ready.state)))await bucket.delete(mirror);
       if(!ready||!['queued','cleanup','stored'].includes(ready.state))return response(409,{error:'incomplete_video'});
       return response(200,{accepted:true,...info(ready)});
     }
@@ -180,17 +201,24 @@ export async function largeVideoRoute(req,env,helpers){
         }
         const rows=(await db.prepare(`SELECT id,sha256,bytes,duration_ms,chunk_count,trace_sha256,trace_bytes,state,arrived,
           json_array_length(trace,'$.events') AS records,
+          json_extract(trace,'$.events[0].data.training.schema') AS training_schema,
           CASE WHEN (SELECT COUNT(DISTINCT coalesce(json_extract(value,'$.data.source'),'')) FROM json_each(trace,'$.events'))>1
           THEN 'mixed' ELSE json_extract(trace,'$.events[0].data.source') END AS source FROM large_videos
           WHERE state='queued' AND (${filter}) AND (arrived<? OR (arrived=? AND id<?))
           ORDER BY arrived DESC,id DESC LIMIT 101`).bind(arrived,arrived,id).all()).results;
-        const items=rows.slice(0,100).map(r=>({...info(r),records:r.records,arrived:r.arrived,game_id:game,source:game==='pool'?(['screen','observation','simulator','mixed'].includes(r.source)?r.source:'unknown'):'screen'}));
+        const items=rows.slice(0,100).map(r=>({...info(r),...(game==='pool'?{has_training:r.training_schema===1}:{}),records:r.records,arrived:r.arrived,game_id:game,source:game==='pool'?(['screen','observation','simulator','mixed'].includes(r.source)?r.source:'unknown'):'screen'}));
         const last=items.at(-1);
         return response(200,{items,next_cursor:rows.length>100?`${last.arrived}:${last.id}`:null});
       }
       const [id,kind,index]=action.split('/');
       const row=await db.prepare(`SELECT id,trace,trace_sha256 FROM large_videos WHERE id=? AND state='queued' AND (${filter})`).bind(id).first();
       if(!row)return response(404,{error:'missing'});
+      if(kind==='trace'&&game==='pool'&&JSON.parse(row.trace).events[0]?.data?.training){
+        const object=await bucket.get(key(id,'trace.json'));
+        if(object&&object.checksums.toJSON().sha256!==row.trace_sha256)return response(503,{error:'bad_trace'});
+        // Existing queued D1 reports can predate the R2 mirror.
+        if(object)return new Response(object.body,{headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Trace-SHA256':row.trace_sha256}});
+      }
       if(kind==='trace')return new Response(row.trace,{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Trace-SHA256':row.trace_sha256}});
       const part=await db.prepare('SELECT bytes,sha256 FROM large_video_parts WHERE video_id=? AND idx=?').bind(id,Number(index)).first();
       if(!part)return response(404,{error:'missing'});

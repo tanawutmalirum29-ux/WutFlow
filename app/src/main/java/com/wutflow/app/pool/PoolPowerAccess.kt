@@ -78,7 +78,7 @@ class PoolPowerAccess : AccessibilityService() {
             }
             is LabAction.Edit -> return arrange(owner,action,window,button,strip)
             is LabAction.Rack -> {
-                if (lab.learning?.run?.drill?.let { it!=StudyDrill.GAME }==true) return false
+                if (lab.learning?.arranging==true) return false
                 if (!lab.settings.untimed) return false
                 LabDrag(action.point,action.point)
             }
@@ -95,7 +95,7 @@ class PoolPowerAccess : AccessibilityService() {
     private fun arrange(owner:PoolObserver,action:LabAction.Edit,window:Rect,button:Rect,strip:Rect):Boolean {
         val lab=owner.lab ?: return false
         val session=lab.learning ?: return false
-        if (!lab.settings.untimed || session.run.role!=StudyRole.TRAIN || session.run.drill==StudyDrill.GAME ||
+        if (!lab.settings.untimed || session.run.role!=StudyRole.TRAIN || !session.arranging ||
             session.layout!=action.layout || !lab.running || inFlight!=null) return false
         val s=action.screen
         val a=s.project(action.path.from)

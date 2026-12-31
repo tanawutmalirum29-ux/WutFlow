@@ -24,6 +24,9 @@ class LoginReaderTests(unittest.TestCase):
         ids={'pool':'b'*32,'hayday':'c'*32};digest='d'*64;trace_digest='e'*64;objects=set()
         for game,ident in ids.items():
             trace=json.dumps({'settings':{'game_id':game,'mode':'POOL_REPLAY' if game=='pool' else 'SCAN'}})
+            if game=='pool':
+                trace=json.dumps({**json.loads(trace),'events':[{'data':{'training':{'schema':1}}}]})
+                objects.add(f'wutflow-video-staging/staged/{ident}/trace.json')
             db.execute("INSERT INTO large_videos(id,token_hash,sha256,bytes,duration_ms,trace,trace_sha256,trace_bytes,chunk_count,day,source_day,arrived,expires,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'queued')",(ident,'f'*64,digest,64,100,trace,trace_digest,len(trace),1,'d','d',0,0))
             db.execute('INSERT INTO large_video_parts VALUES(?,?,?,?)',(ident,0,64,digest));objects.add(f'wutflow-video-staging/staged/{ident}/0')
         def run(args):
@@ -35,10 +38,11 @@ class LoginReaderTests(unittest.TestCase):
                 Path(args[-1]).write_bytes(b'data');return b''
             raise AssertionError(args)
         with patch.object(a,'run',side_effect=run):
+            self.assertTrue(json.loads(a.get('pool','list',None,4096)[0])['items'][0]['has_training'])
             with self.assertRaises(ValueError):a.cleanup('pool',ids['hayday'],digest,trace_digest,'done')
-            self.assertEqual(len(objects),2)
+            self.assertEqual(len(objects),3)
             with self.assertRaises(ValueError):a.cleanup('pool',ids['pool'],'a'*64,trace_digest,'done')
-            self.assertEqual(len(objects),2)
+            self.assertEqual(len(objects),3)
             result=a.cleanup('pool',ids['pool'],digest,trace_digest,'verified job');self.assertTrue(result['trace_removed'])
             self.assertEqual(len(objects),1);self.assertEqual(db.execute("SELECT state FROM large_videos WHERE id=?",(ids['hayday'],)).fetchone()[0],'queued')
             self.assertTrue(a.cleanup('pool',ids['pool'],digest,trace_digest,'done')['already_closed'])

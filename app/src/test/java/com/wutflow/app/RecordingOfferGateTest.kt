@@ -38,4 +38,30 @@ class RecordingOfferGateTest {
         assertNull(g.stopped(next))
         assertEquals("new.mp4",g.published(next,"new.mp4"))
     }
+
+    @Test fun trainingReportIsSentOnlyWithThisVerifiedClipAfterExplicitChoice() {
+        val choice=RecordingChoice<Any>()
+        val item=Any()
+        var uploads=0
+        val submit:(Any)->Unit={ assertSame(item,it);uploads++ }
+        choice.offer(null)
+        choice.choose(item,true,submit)
+        choice.offer(item)
+        choice.choose(item,false,submit)
+        choice.choose(item,true,submit)
+        assertNull(choice.clip)
+        assertEquals(0,uploads)
+        choice.offer(item)
+        choice.choose(Any(),true,submit)
+        choice.choose(item,true,submit)
+        choice.choose(item,true,submit)
+        assertEquals(1,uploads)
+        choice.finished(true)
+        assertSame(item,choice.clip)
+        choice.choose(item,true,submit)
+        choice.finished(false)
+        choice.choose(item,true,submit)
+        assertEquals(2,uploads)
+        assertNull(choice.clip)
+    }
 }

@@ -153,16 +153,24 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
         if (tab!=Tab.SHOT) {
             note("ทดลอง ${s.attempts} • ใช้ได้ ${s.usable} ช็อต • ตรวจแล้ว ${s.checked} รุ่น\n"+
                 "ผลต่าง TEST อิสระ ${s.delta.hLabel()}\nฝึก ${timeLabel(s.active)} • พัก ${timeLabel(s.paused)}")
+            s.practice?.let { state ->
+                note("TRAIN • ผู้ชนะ ${state.winner.id.take(8)} • เลื่อน ${state.generation} • ย้อน ${state.rejected} ครั้ง"+
+                    "\nทดลอง ${state.candidate?.id?.take(8) ?: "รอข้อมูล"} • ทำนาย ${state.shadow.optInt("pairs")} คู่ • ยิงจริง ${state.live.optInt("pairs")} คู่")
+                if (tab==Tab.REPORT) {
+                    note("ตัวคุม TRAIN • ${state.winner.model.k.values()}\nรุ่นแม่ ${state.winner.parent ?: "–"}")
+                    state.decision?.let { d -> note("ล่าสุด ${d.optString("event")} • ${d.optString("reason")} • ช็อต ${d.optInt("shot")}") }
+                }
+            }
             if (s.lastReason.isNotBlank()) note(s.lastReason)
             if (s.attempts>0 && s.usable==0) note(studyHint(s.reasons.keys.firstOrNull() ?: "NO_MOTION"),true)
         }
         when (tab) {
             Tab.START -> {
                 row("หลักฐานรายช็อต",{change(Tab.REPORT)},"รุ่นและสำรอง",{change(Tab.MODELS)})
-                note("WP Original ${original.version} • ตรวจได้ในเครื่อง\nรุ่นคุมโต๊ะ ${cards.firstOrNull { it.selected && it.model.original==original }?.model?.name ?: "Original"}")
+                note("WP Original ${original.version} • ตรวจได้ในเครื่อง\nรุ่นตรวจแยกที่เลือก ${cards.firstOrNull { it.selected && it.model.original==original }?.model?.name ?: "Original"}")
                 val candidates=cards.filter { it.model.original==original }
                 val candidate=candidates.firstOrNull { it.model.id==options.candidateId }
-                if (candidates.isNotEmpty()) button("ต้นทางฝึก / ทำนายคู่ • ${candidate?.model?.name ?: "Original"}") {
+                if (candidates.isNotEmpty()) button("เลือกรุ่นสำหรับ VALIDATION / TEST • ${candidate?.model?.name ?: "Original"}") {
                     val next=(candidates.indexOf(candidate)+1)%(candidates.size+1)
                     options=options.copy(candidateId=candidates.getOrNull(next)?.model?.id,role=StudyRole.TRAIN)
                     redraw()
@@ -175,7 +183,7 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                 if (options.role !in roles) options=options.copy(role=StudyRole.TRAIN)
                 if (roles.size>1) button("ชุดข้อมูล • ${options.role}") {
                     options=options.copy(role=roles[(roles.indexOf(options.role)+1)%roles.size]);redraw()
-                } else note("TRAIN • สะสมความเร็วจากแรงที่วัดได้ รุ่นทดลองที่ยังไม่ตรวจเปิด VALIDATION ได้")
+                } else note("TRAIN • ฝึกต่อจากผู้ชนะในเครื่อง เปลี่ยนรุ่นเฉพาะสนามฝึก")
                 if (options.role!=StudyRole.TRAIN) options=options.copy(drill=StudyDrill.GAME)
                 else button("รูปแบบฝึก • ${options.drill.title}",options.drill!=StudyDrill.GAME) {
                     val modes=StudyDrill.entries
@@ -208,13 +216,18 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                     setText(com.wutflow.app.R.string.wp_drill_consent)
                     setTextColor(Color.WHITE)
                 }
-                if (options.drill!=StudyDrill.GAME || s.pendingDrill!=StudyDrill.GAME) add(editConsent)
+                if (options.role==StudyRole.TRAIN || s.pending!=null) add(editConsent)
+                if (options.drill==StudyDrill.GAME && options.role==StudyRole.TRAIN)
+                    note("อนุญาตจัดลูกเพื่อสลับรุ่นยิงโจทย์ซ้ำเมื่อทำนายผ่าน • ถ้าไม่ติ๊กจะเล่นต่อโดยไม่จัดโจทย์")
                 fun confirmed(id:String?) {
                     val mode=if (id==null) options.drill else s.pendingDrill
                     if (mode!=StudyDrill.GAME && !editConsent.isChecked) {
                         message="ยืนยันการจัดลูกอัตโนมัติก่อนเริ่มรอบจัดโจทย์"
                         redraw()
-                    } else if (consent.isChecked) start(id)
+                    } else if (consent.isChecked) {
+                        options=options.copy(compareInGame=editConsent.isChecked)
+                        start(id)
+                    }
                     else { message="กรุณายืนยันสนามฝึกครั้งนี้ก่อนเริ่ม";redraw() }
                 }
                 if (!PoolPowerAccess.connected) button("เปิดสิทธิ์ W",true,access)
@@ -239,7 +252,9 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                     "\nวันเวลาพักข้ามการเปิดแอปอ้างอิงนาฬิกาเครื่อง")
                 note("เก็บ TEST แยก • ไม่แสดงข้อสอบรายช็อต")
                 s.experiments?.let { results ->
-                    note("การทดลองจาก TRAIN • แยกกลุ่มท้ายไว้เทียบ • ไม่มีสิทธิ์คุมโต๊ะ",true)
+                    note(if (results.optString("scope")=="WITHIN_TRAIN")
+                        "เทียบใน TRAIN • กัน 4 ตัวอย่างท้ายไว้ดูความคลาด • ไม่ใช่ผล TEST"
+                    else "การทดลองจาก TRAIN • แยกกลุ่มท้ายไว้เทียบ • ไม่มีสิทธิ์คุมโต๊ะ",true)
                     for (effect in StudyEffect.entries) {
                         val result=results.optJSONObject(effect.name) ?: continue
                         val fits=result.optJSONArray("fits")?.objects()?.takeLast(3).orEmpty()
@@ -275,6 +290,10 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                 val before=entry.before
                 val after=entry.after
                 note("${entry.id}\n${entry.events.joinToString(" → ")}")
+                if (before.has("shooter")) {
+                    note("ตัวคุม ${before.getString("shooter")} • ${before.getString("partition")}")
+                    note("สำเร็จ ${after?.opt("success") ?: "–"} • ฟาวล์ ${after?.opt("foul") ?: "–"} • ขาวตก ${after?.opt("scratch") ?: "–"}")
+                }
                 if (before.optString("kind")=="SETUP") {
                     note("จัดโจทย์ • ${before.optString("operation")} • ไม่นับเป็นช็อต")
                     note("ตำแหน่งที่กำหนดบนผ้า ${before.opt("layout")}\nจาก ${before.opt("from")} ไป ${before.opt("to")} px")
@@ -302,7 +321,7 @@ internal class LearningPanel(private val context:Context,private val ui:OverlayP
                 }
             }
             Tab.MODELS -> {
-                note("ต้นทาง ${original.version} • ปรับเฉพาะความเร็วเริ่มต้น รุ่นทดลองทำนายคู่โดยไม่สั่งสัมผัส")
+                note("ชุดตรวจแยกจาก TRAIN อัตโนมัติ • ต้นทาง ${original.version} • ปรับเฉพาะความเร็วเริ่มต้น")
                 button("ฝึกเป็นชุดจาก Original",true) { train(null) }
                 button("ย้อนรุ่นที่ใช้ในห้องฝึก") { work({ repo.shelf.rollback() }) { load("คืนค่าตัวเลือกรุ่นแล้ว") } }
                 button("สำรอง • คืนสำเนา • คิวส่วนตัว") {

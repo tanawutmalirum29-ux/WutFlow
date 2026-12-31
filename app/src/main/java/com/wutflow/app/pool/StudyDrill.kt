@@ -8,7 +8,7 @@ internal enum class StudyDrill(val title:String) {
 }
 
 /** Coordinates are relative to the observed cloth height, not display pixels. */
-internal data class StudyLayout(val drill:StudyDrill,val cue:V,val target:V,val pocket:Int?,val spin:V,val level:Int=0) {
+internal data class StudyLayout(val drill:StudyDrill,val cue:V,val target:V,val pocket:Int?,val spin:V,val level:Int=0,val tolerance:Double=TOLERANCE) {
     val cueOnly get()=pocket==null
     fun railRoute(d:Detection):LabRoute {
         require(cueOnly && matches(d))
@@ -23,17 +23,22 @@ internal data class StudyLayout(val drill:StudyDrill,val cue:V,val target:V,val 
     fun matches(d:Detection):Boolean {
         val white=d.balls.singleOrNull { it.number==0 } ?: return false
         if (cueOnly) return d.positionsOnly && d.balls.size==1 && white.confidence>=.74 && !white.remembered &&
-            (white.center-cue).length()<=TOLERANCE
+            (white.center-cue).length()<=tolerance
         val other=d.balls.singleOrNull { it.number!=0 } ?: return false
         return d.positionsOnly && white.confidence>=.74 && !white.remembered && !other.remembered &&
-            !other.blackCandidate && other.tint!=null && (white.center-cue).length()<=TOLERANCE &&
-            (other.center-target).length()<=TOLERANCE
+            !other.blackCandidate && other.tint!=null && (white.center-cue).length()<=tolerance &&
+            (other.center-target).length()<=tolerance
     }
     fun json()=JSONObject().put("drill",drill.name).put("cue",cue.vector()).put("target",target.vector())
-        .put("pocket",pocket).put("cue_only",cueOnly).put("level",level).put("spin",spin.vector()).put("tolerance_h",TOLERANCE)
+        .put("pocket",pocket).put("cue_only",cueOnly).put("level",level).put("spin",spin.vector()).put("tolerance_h",tolerance)
 
     companion object {
         const val TOLERANCE=.010
+        fun read(o:JSONObject):StudyLayout {
+            fun vector(key:String)=o.getJSONArray(key).let { V(it.getDouble(0),it.getDouble(1)) }
+            return StudyLayout(StudyDrill.valueOf(o.getString("drill")),vector("cue"),vector("target"),
+                o.optInt("pocket",-1).takeIf { it>=0 },vector("spin"),o.getInt("level"),o.getDouble("tolerance_h"))
+        }
         fun choose(mode:StudyDrill,n:Int,spin:Boolean,plan:JSONObject?):StudyLayout {
             require(mode!=StudyDrill.GAME)
             val choices=listOfNotNull(StudyDrill.DIRECT,StudyDrill.CUT,StudyDrill.BANK,StudyDrill.SPIN.takeIf { spin })
@@ -42,9 +47,12 @@ internal data class StudyLayout(val drill:StudyDrill,val cue:V,val target:V,val 
                 mode!=StudyDrill.AUTO -> mode
                 n%(choices.size+1)<choices.size -> choices[n%(choices.size+1)]
                 plan==null -> choices[n%choices.size]
-                else -> choices.maxBy { item ->
-                    val rows=plan.keys().asSequence().filter { it.startsWith(item.title) }.mapNotNull { plan.optJSONObject(it) }.toList()
-                    rows.maxOfOrNull { it.optDouble("error",0.0)+.03/(it.optInt("groups")+1) } ?: .12
+                else -> {
+                    val ranked=choices.sortedBy { item ->
+                        val rows=plan.keys().asSequence().filter { it.startsWith(item.title) }.mapNotNull { plan.optJSONObject(it) }.toList()
+                        rows.maxOfOrNull { it.optDouble("error",0.0)+.03/(it.optInt("groups")+1) } ?: .12
+                    }
+                    if (n/(choices.size+1)%3==2) ranked.first() else ranked.last()
                 }
             }
             val i=if (mode==StudyDrill.AUTO) n/(choices.size+1) else n
@@ -189,7 +197,7 @@ internal class StudyTable(val goal:StudyLayout) {
                 val white=previous.kind==TableEdit.CUE
                 val seen=if (white) cue.center else requireNotNull(other).center
                 val destination=if (white) goal.cue else goal.target
-                if ((seen-destination).length()>StudyLayout.TOLERANCE) {
+                if ((seen-destination).length()>goal.tolerance) {
                     correctKind=if (white) TableEdit.CUE else TableEdit.TARGET
                     val residual=d.table.point(previous.path.to.x,previous.path.to.y)-seen
                     if (residual.length()<=.06) correction=residual
@@ -206,7 +214,7 @@ internal class StudyTable(val goal:StudyLayout) {
             other!=null && (other.tint==null || (other.center-goal.cue).length()<.10)
         val kind=when {
             resetRequired -> TableEdit.CLEAR
-            (cue.center-goal.cue).length()>StudyLayout.TOLERANCE -> TableEdit.CUE
+            (cue.center-goal.cue).length()>goal.tolerance -> TableEdit.CUE
             other==null -> TableEdit.ADD
             else -> TableEdit.TARGET
         }

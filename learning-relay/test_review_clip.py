@@ -4,6 +4,22 @@ from unittest.mock import patch
 import review_clip as r
 
 class ReviewTests(unittest.TestCase):
+    def test_training_follows_recording_and_rejects_changed_checkpoint(self):
+        import hashlib,uuid
+        sid=str(uuid.uuid4())
+        raw=json.dumps(dict(session_id=sid,winner=dict(id='original'),generation=0))
+        t=dict(game_id='pool',session_id=sid,shots=12,winner='original',generation=0,role='TRAIN',
+               checkpoint=raw,checkpoint_bytes=len(raw),checkpoint_sha256=hashlib.sha256(raw.encode()).hexdigest(),schema=1)
+        clip=dict(events=[dict(data=dict(source='screen',capture_settings=dict(learning_role='TRAIN'),
+                                         session_id=sid,training=t))])
+        self.assertIsNone(r.training_info(dict(events=[])))
+        self.assertEqual(r.training_info(clip)['shots'],12)
+        t['checkpoint']=raw.replace('original','tampered')
+        with self.assertRaises(ValueError):r.training_info(clip)
+        t['checkpoint']=raw
+        t['session_id']=str(uuid.uuid4())
+        with self.assertRaises(ValueError):r.training_info(clip)
+
     def test_proxy_headers_and_secret_not_in_arguments(self):
         token='x'*64
         def run(args,**kw):

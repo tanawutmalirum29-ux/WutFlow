@@ -232,7 +232,7 @@ def process(folder, output, old, version):
                   part=row.get('part'), diagnostics=row.get('diagnostics'), encode_ms=row['encode_ms'],
                   first_frame=row.get('first_frame'), session_ms=row.get('session_ms'),
                   decisions=row.get('decisions'), focus_review=row.get('focus_review'),
-                  lab_control=row.get('lab_control'), lab_stop=row.get('lab_stop'),
+                  lab_control=row.get('lab_control'), lab_stop=row.get('lab_stop'), training=row.get('training'),
                   frame_indices=row.get('frame_indices'), captured_frames=row.get('captured_frames'),
                   focus_reviews=row.get('focus_reviews'), shot_records=row.get('shot_records'),
                   sample_stride=row.get('sample_stride'), capture_settings=row.get('capture_settings')))

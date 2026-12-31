@@ -38,7 +38,7 @@ internal class PoolObserver(
     private val main=Handler(Looper.getMainLooper())
     var onLabAction:((LabAction)->Unit)?=null
     private val study=lab?.learning
-    private var labModel:Model?=study?.run?.controller
+    private var labModel:Model?=null
     private var gameSeen=false
     private var healthAt=0L
     private fun checkStudy() {
@@ -189,7 +189,7 @@ internal class PoolObserver(
         GameSession.poolWorker.execute {
             if (closed || scheduled!==job) return@execute
             val angle=runCatching {
-                job.solve(labModel ?: store.model().also { labModel=it },history ?: store.pulls(),
+                job.solve(study?.controller ?: labModel ?: store.model().also { labModel=it },history ?: store.pulls(),
                     expert ?: store.physicsExpert().also { expert=it })
             }
             main.post {
@@ -223,7 +223,7 @@ internal class PoolObserver(
     private val expertSession=java.util.UUID.randomUUID().toString()
     private var expert:PoolExpertModel?=if (study!=null) PoolExpertModel() else null
     private val showRoutes=lab==null || lab.settings.mode==LabMode.PLAY
-    private var clips=if (share) PoolSessionTrace(store,model=study?.run?.controller,settings=JSONObject()
+    private var clips=if (share) PoolSessionTrace(store,model=study?.controller,study=study,settings=JSONObject()
         .put("learning_role",study?.run?.role?.name)
         .put("target_pct",practice.target).put("live_route",showRoutes && preferences.getBoolean("live-route",true))
         .put("lab",lab?.settings?.let { s -> JSONObject().put("mode",s.mode.name).put("cap",s.cap).put("fixed",s.fixed)
@@ -298,10 +298,11 @@ internal class PoolObserver(
                 frame.getPixels(pixels,0,w,0,0,w,h)
                 val image=Pixels(w,h,pixels)
                 val wall=capturedAt
-                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,study?.run?.controller ?: store.model(),
+                val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,study?.controller ?: store.model(),
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
                     leftControlRestOnly=lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
                     expert={ expert ?: store.physicsExpert().also { expert=it } }) { history }.also { tracker=it }
+                study?.let { t.practiceModel(it.controller) }
                 val stats=history ?: store.pulls().also { history=it }
                 val target=practice.target
                 var item:JSONObject?=null
@@ -353,7 +354,7 @@ internal class PoolObserver(
                 else if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
                 item?.let(::save)
                 val action=lab?.frame(image,LabScreen(w,h,screenW,screenH),capturedTick,d,
-                    d!=null && t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,t.moving,labModel ?: store.model().also { labModel=it },
+                    d!=null && t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,t.moving,study?.controller ?: labModel ?: store.model().also { labModel=it },
                     history ?: stats,expert ?: store.physicsExpert().also { expert=it })
                 if (lab?.running==false) lab.interrupt()
                 val estimate=d?.ui?.pull?.let { stats.estimate(it) }
@@ -470,10 +471,6 @@ internal class PoolObserver(
                 val state=if (lab?.stopCode in listOf(LabStop.USER,LabStop.LIMIT)) "STOPPED" else "PAUSED"
                 runCatching {
                     study.close(state,lab?.label.orEmpty())
-                    if (state=="STOPPED" && study.run.role==StudyRole.TRAIN && studyResourceProblem(context)==null) {
-                        StudyShelf(store.writableDatabase).train(study.run.original,study.run.candidate?.id)
-                        StudyCloud.flush(context)
-                    }
                 }
                     .onFailure { failure="บันทึกไม่ครบ • ตรวจพื้นที่ว่างและเปิดจุดกู้คืนใหม่" }
             }
@@ -623,7 +620,7 @@ internal class PoolPanel(
             stop
         }
         if (owner.assist!=null) owner.controls={ shotWindow.obstacles(strip) }
-        shotWindow.attach(width,height,strip,emergency,owner.lab?.learning?.run?.drill?.let { it!=StudyDrill.GAME }==true) { button,bar ->
+        shotWindow.attach(width,height,strip,emergency,owner.lab?.learning?.run?.editor==true) { button,bar ->
             if (observer!==owner || closed || owner.assist?.blocksShot==true) return@attach
             if (!PoolPowerAccess.connected) {
                 // Pause the projection before leaving for Android Settings.

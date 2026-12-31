@@ -205,6 +205,35 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
             .put("measured_pct",measured).put("power_delta_pp",measured?.let { (it-targetPct).rounded() })
             .put("angle_delta_deg",angle?.let { PoolAutoAim.error(before.getDouble("goal_deg"),it).rounded() })
             .put("actual_stop",actual?.xy()).put("actual_count",after?.optJSONArray("balls")?.length())
+        // Only observed evidence decides a drill. A missing cue without a
+        // confirmed pocket is unknown. A lone-rail exercise has no object foul.
+        val pots=record.optJSONArray("potted")
+        val scratch=when {
+            general!=null -> null
+            pots!=null && (0 until pots.length()).any { pots.optInt(it,-1)==0 } -> true
+            cue==null -> false
+            else -> null
+        }
+        val rail=before.optJSONObject("layout")?.optBoolean("cue_only")==true
+        val contact=observed(Impact.BALL) || seenPocket!=null && origin.balls.size==2
+        val foul=when {
+            scratch==true -> true
+            scratch!=false -> null
+            rail || contact -> false
+            !lostTarget && !objectMoved && origin.balls.size==2 -> true
+            else -> null
+        }
+        val success=when {
+            foul==true -> false
+            foul==null -> null
+            rail -> contacts.result().optJSONArray(0)?.let { it.getInt(1)==Impact.CUSHION.ordinal &&
+                it.getInt(2)==0 && it.getInt(3)==2 }
+            seenPocket!=null -> seenPocket==(before.optJSONObject("layout")?.optInt("pocket",seenPocket) ?: seenPocket)
+            !lostTarget -> false
+            else -> null
+        }
+        out.put("scratch",scratch ?: JSONObject.NULL).put("foul",foul ?: JSONObject.NULL)
+            .put("success",success ?: JSONObject.NULL)
         if (general==null && cue==null && actual!=null) {
             fun error(name:String,key:String) {
                 val end=before.optJSONArray(name) ?: return
@@ -226,7 +255,7 @@ internal class StudyTrack(val at:Long,private val origin:Detection,keys:List<Int
         // predicted frame or the fitted speed. Keep its score separate.
         if (general==null && cue==null && inputs==null && actual!=null && before.has("model") &&
             !origin.packed && measured!=null && angle!=null && spin!=null && spin.length()<=1) {
-            val replay=PoolForecast.lab(origin,origin.positionBodies(),parseModel(before.getJSONObject("model")),
+            val replay=PoolForecast.lab(origin,origin.positionBodies(),before.optJSONObject("weights")?.let { PracticeVersion.read(it).model } ?: parseModel(before.getJSONObject("model")),
                 Shot(angle,measured*.01,spin),null,PoolExpertModel(),true)
             val end=replay.end.singleOrNull { it.id==0 && replay.stopped && 0 !in replay.potted }
             out.put("replay_measured",JSONObject().put("basis","POST_SHOT").put("cue_stop",end?.p?.xy())

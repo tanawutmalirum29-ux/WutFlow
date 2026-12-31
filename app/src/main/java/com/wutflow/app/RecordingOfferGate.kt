@@ -27,3 +27,24 @@ internal class RecordingOfferGate<R:Any,C:Any> {
         clip=null;active=null;return result
     }
 }
+
+/** Main-thread choice for a finished recording. Redrawing the panel or a
+ * stale tap on a previous offer cannot grant permission for another clip. */
+internal class RecordingChoice<C:Any> {
+    var clip:C?=null
+        private set
+    private var sending=false
+    fun offer(verified:C?) {
+        if (!sending) clip=verified
+    }
+    fun choose(item:C,send:Boolean,submit:(C)->Unit) {
+        if (item!==clip || sending) return
+        if (!send) { clip=null;return }
+        sending=true
+        submit(item)
+    }
+    fun finished(retry:Boolean) {
+        if (!retry) clip=null
+        sending=false
+    }
+}
