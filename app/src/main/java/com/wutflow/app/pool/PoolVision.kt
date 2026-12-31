@@ -550,21 +550,7 @@ internal object PoolVision {
                 if ((full.center-ball.center).length()<.021) balls[i]=full
             }
         }
-        // A foul can put the hand at a completely new location. Do not use the
-        // last shot's cue coordinates. Require exactly one measured disk, the
-        // glove, and the game's own matching shaft and guide in this capture.
-        var handUI:Indicators?=null
-        if (positionsOnly && recessed && balls.none { it.number==0 }) {
-            val index=balls.indices.singleOrNull { handOnCue(f,box,balls[it]) }
-            if (index!=null) {
-                val candidate=balls[index].copy(number=0,confidence=.80,darkDisk=false,tint=null)
-                val measured=handIndicators(f,box,candidate,surface)
-                if (measured!=null) {
-                    balls[index]=candidate
-                    handUI=measured
-                }
-            }
-        }
+        val handUI=if (positionsOnly && recessed) readHand(f,box,balls,surface) else null
         val overlap=if (glossy && balls.none { it.number==0 && it.confidence>=.74 })
             coveredCue(f,box,balls) else null
         if (overlap!=null) {
@@ -591,7 +577,9 @@ internal object PoolVision {
         }
         val cue=unique.singleOrNull { it.number==0 }
         scratch.mark(3)
-        val ui=handUI ?: indicators(f,box,cue,lip,surface)
+        val observed=handUI ?: indicators(f,box,cue,lip,surface)
+        val ui=if (positionsOnly && recessed && cue!=null && draggingHand(f,box,cue,observed))
+            observed.copy(placing=true) else observed
         val guide=if(cue!=null && ui.aimAngle!=null && ui.contact!=null)
             whiteContact(f,box,unique,cue,ui.contact) else null
         val close=if (glossy && cue!=null && !ui.placing && !ui.aimOnly && ui.prohibited==null && (ui.contact==null || overlap!=null) &&
@@ -688,6 +676,37 @@ internal object PoolVision {
     private fun ivory(c:Int)=low(c)>152 && red(c)-blue(c) in 8..64 &&
         red(c)>=green(c)-5 && green(c)>blue(c)+3
 
+    // Never carry a pivot over from the previous shot. Require a single
+    // visible hand and the game's matching stick and ring in this image.
+    internal fun readHand(f:Pixels,b:Bounds,balls:MutableList<Reading>,surface:Cloth):Indicators? {
+        val white=balls.filter { it.number==0 }
+        if (white.size>1 || white.any { it.radius>=.025 }) return null
+        val extra=white.firstOrNull()
+        val (index,disk)=balls.mapIndexedNotNull { i,ball ->
+            val fit=if (extra==null && handOnCue(f,b,ball)) ball else fitGlove(f,b,ball)
+            fit?.let { i to it }
+        }.singleOrNull() ?: return null
+        val candidate=disk.copy(number=0,confidence=.80,darkDisk=false,tint=null)
+        val ui=handIndicators(f,b,candidate,surface) ?: return null
+        // A partial crescent behind a cushion ring can only authorise
+        // rotation. A release still needs the full optical cue test.
+        if (!ui.aimOnly && !handOnCue(f,b,disk)) return null
+        if (extra!=null) {
+            // Compression can split off the white cuff as a second, small
+            // cue. Merge only inside the verified cuff, where a separate
+            // disk would physically overlap the ball. Never drop an object.
+            val offset=extra.center-disk.center
+            val pixel=GuideInk.pixel(b,extra.center)
+            if (!ui.aimOnly || offset.x !in 1.05*disk.radius..1.55*disk.radius ||
+                offset.y !in .4*disk.radius.. .85*disk.radius ||
+                offset.length()>=.90*(disk.radius+extra.radius) ||
+                !glove(f[pixel.x.roundToInt(),pixel.y.roundToInt()])) return null
+        }
+        balls[index]=candidate
+        if (extra!=null) balls.remove(extra)
+        return ui
+    }
+
     private fun handIndicators(f:Pixels,b:Bounds,cue:Reading,surface:Cloth):Indicators? {
         val ui=indicators(f,b,cue,null,surface)
         val shaft=ui.cueAngle ?: return null
@@ -716,6 +735,66 @@ internal object PoolVision {
         ui.aimAngle!=null && ui.cueAngle!=null &&
         abs(Math.IEEEremainder(ui.aimAngle-ui.cueAngle,360.0))<=2.0
 
+    private fun glove(c:Int)=low(c)>142 && high(c)-low(c)<49 && red(c)<=blue(c)+6
+
+    // The stick and power bar disappear before the translucent halo
+    // fades in. Mark placement before the tracker infers a shot.
+    internal fun draggingHand(f:Pixels,b:Bounds,cue:Reading,ui:Indicators)=
+        !ui.placing && ui.meter==null && ui.cueAngle==null && ui.aimAngle==null &&
+            fitGlove(f,b,cue)!=null
+
+    /** A hand and a cushion ring can merge with the disk, shifting its
+     * distance peak. Fit the two sloped edges of the cuff to their dark
+     * outlines within a fraction of a radius of this frame's disk. */
+    private fun fitGlove(f:Pixels,b:Bounds,ball:Reading):Reading? {
+        val r=ball.radius*b.h
+        if (r<7 || ball.radius !in .025.. .034) return null
+        val seed=GuideInk.pixel(b,ball.center)
+        val sx=seed.x.roundToInt()
+        val sy=seed.y.roundToInt()
+        val shift=(r*.36).roundToInt().coerceAtMost(6)
+        if (sx-shift-1.1*r<b.l || sy-shift-r<b.t ||
+            sx+shift+2.5*r>=b.r || sy+shift+1.8*r>=b.b) return null
+        if (!glove(f[sx+(1.2*r).roundToInt(),sy+(.7*r).roundToInt()])) return null
+        // The fading halo can soften part of one edge. Require support
+        // on both slopes and at least 13 of the 18 pairs overall.
+        var best=13
+        var bestIvory=0
+        var total=V.ZERO
+        var matches=0
+        for (x in sx-shift..sx+shift) for (y in sy-shift..sy+shift) {
+            fun at(u:Double,v:Double)=f[x+(r*u).roundToInt(),y+(r*v).roundToInt()]
+            var palm=0
+            var cuff=0
+            var rim=0
+            for (i in 0..8) {
+                val u=.28+.165*i
+                val v=.69+.42*u
+                if (glove(at(u,v-.13)) && high(at(u,v+.13))<160) palm++
+                val a=1.73+.065*i
+                val h=3.22-a
+                if (glove(at(a-.09,h-.09)) && high(at(a+.09,h+.09))<160) cuff++
+                if (high(at(-1.02,(i-4)*.09))<145) rim++
+            }
+            if (cuff<6 || rim<4 || palm+cuff<best) continue
+            var warm=0
+            for (i in 0..5) for (j in -4..4)
+                if (ivory(at(-.78+.095*i,j*.135))) warm++
+            if (warm<3 || palm+cuff==best && warm<bestIvory) continue
+            // Prefer the exposed ivory on equally strong edges. Average
+            // any remaining ties so scan order cannot shift the pivot.
+            if (palm+cuff>best || warm>bestIvory) {
+                best=palm+cuff
+                bestIvory=warm
+                total=V.ZERO
+                matches=0
+            }
+            total+=b.point(x.toDouble(),y.toDouble())
+            matches++
+        }
+        return if (matches==0) null else ball.copy(center=total*(1.0/matches))
+    }
+
     // The static placement hint leaves the left ivory crescent visible
     // and a pale glove extending diagonally past the rim. A drag halo or
     // an ordinary guide through a striped disk must not establish a cue.
@@ -728,18 +807,17 @@ internal object PoolVision {
         if (r<7 || x-pad<b.l || x+pad>=b.r || y-pad<b.t || y+pad>=b.b) return false
         var crescent=0
         var upper=0
-        var glove=0
+        var gloveHits=0
         var rim=0
         fun at(u:Double,v:Double)=f[x+(r*u).roundToInt(),y+(r*v).roundToInt()]
         for (i in 0..4) for (j in 0..4) {
             if (ivory(at(-.77+i*.105,-.39+j*.195))) crescent++
             // A nearly horizontal game line cuts through the left crescent.
             if (ivory(at(-.72+i*.105,-.67+j*.085))) upper++
-            val c=at(.91+i*.14,.52+j*.135)
-            if (low(c)>142 && high(c)-low(c)<49 && red(c)<=blue(c)+6) glove++
+            if (glove(at(.91+i*.14,.52+j*.135))) gloveHits++
         }
         for (i in -4..4) if (high(at(-1.02,i*.09))<145) rim++
-        return rim>=4 && (crescent>=10 && glove>=14 || upper>=10 && glove>=20)
+        return rim>=4 && (crescent>=10 && gloveHits>=14 || upper>=10 && gloveHits>=20)
     }
 
     /** A cyan marker touching the cue rim can erase the distance peak.
