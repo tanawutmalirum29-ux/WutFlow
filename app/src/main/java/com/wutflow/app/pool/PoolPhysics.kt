@@ -107,6 +107,18 @@ internal object PoolPhysics {
         return t*t*(3-2*t)
     }
 
+    // The first sliding bank retains the most tangent on a diagonal.
+    // At shallow entry the stored rotation carries more of the glide as
+    // launch slip wears off. Fade back to the earlier fit off full gauge.
+    private fun driveTangent(incidence:Double,ms:Int,weight:Double):Double {
+        val span=RAIL_TANGENT-FULL_RAIL_TANGENT
+        val nominal=FULL_RAIL_TANGENT+ramp((.8-incidence)/.3)*span
+        val diagonal=FULL_RAIL_TANGENT+ramp((.80-incidence)/.18)*span
+        val skim=FULL_RAIL_TANGENT+.03*ramp((250.0-ms)/160)
+        val direct=diagonal+ramp((.62-incidence)/.12)*(skim-diagonal)
+        return nominal+weight*(direct-nominal)
+    }
+
     // In isolated slow cue rebounds the measured tangential ratio was
     // .928–.953 at normal fractions .54–.66. Blend toward the cloth
     // ratio for glancing rolls. Keep square, quick and higher learned
@@ -301,6 +313,7 @@ internal object PoolPhysics {
         // A collision changes translation immediately, rotation survives.
         var rolling = V.ZERO
         var fromRollingCut = false
+        var driveSlide = .0
         var down = false
     }
 
@@ -412,6 +425,9 @@ internal object PoolPhysics {
         var moving = bodies.any { it.v != V.ZERO }
         var nextSample = 50
         var tick = 0
+        // Only carry the full-power rail fit through unobstructed banks.
+        // A jaw or a ball contact ends this sequence, even after a miss.
+        var freeDrive=if (fitBanks) drive else .0
         var firstWhite=white
         var cueAfterCut=false
         var drivenCut=.0
@@ -456,7 +472,7 @@ internal object PoolPhysics {
                         b.fromRollingCut -> CONTACT_SLIDE_DRAG
                         b===cue && events.isEmpty() -> launchDrag
                         b===cue -> railDrag
-                        else -> SLIDE_DRAG
+                        else -> SLIDE_DRAG+b.driveSlide*(FULL_SLIDE_DRAG-SLIDE_DRAG)
                     }
                     val slide=min(dt,change/drag)
                     val dv=slip.unit(slipSpeed)*min(change,drag*dt)
@@ -472,6 +488,7 @@ internal object PoolPhysics {
                     // A level side strike spins about the vertical axis.
                     // It changes the rebound, not the heading on flat felt.
                     b.v=next
+                    if (remaining>0) b.driveSlide=.0
                     b.rolling=if (remaining>0) b.v else b.rolling+dv*2.5
                 } else {
                     val loss = (launch?.drag ?: model.drag) * (1 - .16*b.spin.y) * dt
@@ -513,6 +530,10 @@ internal object PoolPhysics {
                         holes.any { (it-b.start.p).length()<3*r }) return
                     b.p=if (jaw!=null) jaw+n*r else b.p+n*depth
                     if (vn >= 0) return
+                    if (jaw!=null) {
+                        if (b===cue) freeDrive=.0
+                        b.driveSlide=.0
+                    }
                     val tangent = n.normal()
                     val follow=b===cue && b.fromRollingCut
                     val rollingRail=screenRoll && (follow || (b.rolling-before).length()<1e-6)
@@ -551,7 +572,15 @@ internal object PoolPhysics {
                             } else 0.0
                             val along=RAIL_TANGENT+(CUE_ROLL_RAIL_TANGENT-RAIL_TANGENT)*loss+
                                 (FAST_TANGENT-RAIL_TANGENT)*earlyCut*ramp(abs(before dot tangent)/.40)
-                            n*(approach*RAIL_NORMAL) + tangent*((settled dot tangent)*along)
+                            // On the return between opposite cushions the
+                            // first rolling rebound retained ~.36 of the
+                            // normal speed around 1.6–1.8 table heights/s.
+                            // A glancing touch on the end rail may intervene.
+                            val returning=if (b===cue && freeDrive>0 && events.size>=2 &&
+                                events[0].other==edge && events[1].other==(edge xor 1))
+                                freeDrive*ramp((approach-1.1)/.45)*ramp((2.1-approach)/.30)*
+                                    ramp((approach/settled.length()-.80)/.15) else .0
+                            n*(approach*(RAIL_NORMAL-.10*returning)) + tangent*((settled dot tangent)*along)
                         }
                         slowCue -> n*(-vn*CUE_ROLL_RAIL_NORMAL) +
                             tangent*((before dot tangent)*CUE_ROLL_RAIL_TANGENT)
@@ -575,7 +604,13 @@ internal object PoolPhysics {
                                 })
                                 full*ramp((before.length()-1.5)/.6)*
                                     ramp((.94-before.length()/speedAtRelease)/.08) else 0.0
+                            // A ball still sliding into a glancing bank
+                            // loses less speed along the rail than across it.
+                            val glide=if (b===cue && events.isNotEmpty()) freeDrive else b.driveSlide
+                            val shallow=if (glide>0) ramp((.8+vn/before.length())/.3) else .0
+                            val retain=if (b===cue) .93 else .92
                             val along=if (screenRoll) model.cushion+
+                                glide*shallow*max(.0,retain-model.cushion)+
                                 slip*(RAIL_TANGENT-model.cushion).coerceIn(.0,.07)+
                                 adjacent*max(.0,FAST_TANGENT-model.cushion) else 1.0
                             // The cue can still be sliding at the next rail.
@@ -586,7 +621,7 @@ internal object PoolPhysics {
                                 events.isEmpty() -> drive
                                 else -> drivenCut
                             }
-                            val across=model.cushion-.04*adjacent
+                            val across=model.cushion-.04*adjacent+b.driveSlide*max(.0,.84-model.cushion)
                             // A shallow first bank during launch still has
                             // slip to dissipate after the impact. Use the
                             // impact response, not a settled roll ratio.
@@ -598,10 +633,9 @@ internal object PoolPhysics {
                             // Carry launch slip through the rail sequence
                             // only while there is motion along the rail.
                             val impactTangent=if (weight>0 && events.isEmpty()) {
-                                val glide=ramp(abs(before dot tangent)/SLOW_CUE_LIMIT)
-                                railDrag=SLIDE_DRAG+weight*glide*(FULL_SLIDE_DRAG-SLIDE_DRAG)
-                                val shallow=ramp((.8+vn/before.length())/.3)
-                                FULL_RAIL_TANGENT+shallow*(RAIL_TANGENT-FULL_RAIL_TANGENT)
+                                val movingAlong=ramp(abs(before dot tangent)/SLOW_CUE_LIMIT)
+                                railDrag=SLIDE_DRAG+weight*movingAlong*(FULL_SLIDE_DRAG-SLIDE_DRAG)
+                                driveTangent(-vn/before.length(),time,freeDrive)
                             } else IMPACT_TANGENT
                             val parallel=along+weight*(impactTangent-along)+glancing*(FAST_TANGENT-along)
                             n*(-vn*normal) +
@@ -779,11 +813,20 @@ internal object PoolPhysics {
                     val before = a.v
                     val rollingHit=screenRoll && (a===cue || b===cue) && target.v==V.ZERO &&
                         (cue.rolling-cue.v).length()<1e-6
+                    // Transfer the launch slide only to the first resting
+                    // object, never through another collision or into roll.
+                    a.driveSlide=.0
+                    b.driveSlide=.0
                     if (a===cue || b===cue) {
                         drivenCut=.0
                         cutRail=null
                         railDrag=SLIDE_DRAG
                         cueAfterCut=screenRoll && shot.spin==V.ZERO && target.v==V.ZERO
+                        if (freeDrive>0 && !rollingHit && target.v==V.ZERO &&
+                            expert?.has(ExpertKind.NORMAL,target.start.id)!=true &&
+                            expert?.has(ExpertKind.TANGENT,target.start.id)!=true)
+                            target.driveSlide=freeDrive
+                        freeDrive=.0
                     }
                     a.fromRollingCut=rollingHit
                     b.fromRollingCut=rollingHit

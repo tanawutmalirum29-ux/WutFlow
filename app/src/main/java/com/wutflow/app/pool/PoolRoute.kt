@@ -116,13 +116,18 @@ internal class RouteHistory {
                 (armed.aim.last()-focus.path.last()).length()<.018) return armed
             last=ms
             // Freeze the display identities with the plan. A moving frame
-            // can reorder the disks or temporarily lose a stripe.
+            // can reorder the disks or temporarily lose a colour.
             val numbers=d.balls.map { it.displayNumber }
             // Even a red impact ring can have a clearly visible white
             // incoming shaft but no painted exit branches. Avoid tinting
             // that shaft cyan in the next capture. Keep the cue tail.
-            val guide=if (focus.basis=="AUTO") d.ui.contact else d.ui.guide?.centre ?: focus.path.last().takeIf {
-                board?.previewPct!=null && focus.end=="BALL" && d.ui.aimAngle!=null
+            val guide=when {
+                focus.basis=="AUTO" -> d.ui.contact
+                d.ui.guide!=null -> d.ui.guide.centre
+                board?.previewPct==null || d.ui.aimAngle==null -> null
+                focus.end=="BALL" -> focus.path.last()
+                focus.end=="CUSHION" -> d.ui.contact
+                else -> null
             }
             pending=RouteDrawing(d.table,w,h,route,board=board,aim=focus.path,cueTail=focus.cueTail,
                 guideCentre=guide,pockets=d.pockets,numbers=numbers,primaryNumber=numbers[i])

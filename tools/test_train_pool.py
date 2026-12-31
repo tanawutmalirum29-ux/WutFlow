@@ -247,6 +247,23 @@ class PoolTrainingTest(unittest.TestCase):
                 source.clear()
                 source.update(old)
 
+        pending['shot']=settings['limit']+1
+        with self.assertRaises(ValueError):check(capture)
+        pending['shot']=1
+        log['events'].append(dict(t_ms=910,shot=2,kind='RACK',delivered=True,end_ms=980))
+        log['count']+=1
+        with self.assertRaises(ValueError):check(capture)
+        settings['untimed']=True
+        pending['shot']=settings['limit']+1
+        log['events']=log['events'][1:]
+        log['count']-=1
+        self.assertEqual([item],check(capture)['records'])
+        for field,value in [('mode','LAB'),('group','SOLID'),('untimed',1)]:
+            original=settings[field]
+            settings[field]=value
+            with self.assertRaises(ValueError):check(capture)
+            settings[field]=original
+
     def test_lab_clip_accepts_only_bounded_summary_fields(self):
         settings=dict(mode='HYBRID',cap=75,explore=20,limit=10,depth=2,group='OPEN',spin=False)
         lab=dict(id=str(uuid.uuid4()),mode='HYBRID',model='1.0.0',revision=1,hypothesis='direct-4-centre',

@@ -3,7 +3,7 @@ package com.wutflow.app.pool
 import kotlin.math.abs
 
 internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection,
-                               val idle:Boolean,val stable:Boolean) {
+                               val idle:Boolean,val stable:Boolean,val editor:Boolean=false) {
     fun usable():Boolean {
         val u=d.ui
         return screen.valid && d.table.h>=260 && !d.packed && !d.missingBlockers &&
@@ -71,7 +71,8 @@ internal class PoolAssistAim {
     private var goal=0.0
     private var until=0L
     private var after=0L
-    private var turnSeen=false
+    private enum class Control { LEFT_CLOCK, EDITOR }
+    private var control:Control?=null
     private var pending:AssistTurn?=null
     var work:DirectShot?=null
         private set
@@ -85,7 +86,7 @@ internal class PoolAssistAim {
         work=null
         error=null
         state=next
-        turnSeen=false
+        control=null
         after=0
         aim=PoolAutoAim()
     }
@@ -174,20 +175,27 @@ internal class PoolAssistAim {
         val d=frame.d
         val actual=requireNotNull(d.ui.aimAngle)
         val aligned=abs(PoolAutoAim.error(goal,actual))<=PoolAutoAim.TOLERANCE
+        // Only an identified editor can authorise untimed manual aiming.
+        // Never switch to a different source of permission mid-nomination.
+        val current=when {
+            signal==PoolTurnGuard.Signal.LEFT -> Control.LEFT_CLOCK
+            signal==PoolTurnGuard.Signal.UNKNOWN && frame.editor && last.editor -> Control.EDITOR
+            else -> null
+        }
+        if (signal==PoolTurnGuard.Signal.RIGHT || control!=null && current!=control) {
+            if (state==State.READY) reset() else fail("รอเทิร์นเรา")
+            return null
+        }
         if (state==State.READY) {
             if (!aligned || d.ui.prohibited!=null || d.ui.contact==null) reset()
             return null
         }
-        if (signal==PoolTurnGuard.Signal.RIGHT || turnSeen && signal!=PoolTurnGuard.Signal.LEFT) {
-            fail("รอเทิร์นเรา")
-            return null
-        }
         if (selecting || frame.at<=after) return null
-        if (signal!=PoolTurnGuard.Signal.LEFT) {
-            if (frame.at-after>1600) fail("รอกรอบเขียวฝั่งซ้าย")
+        if (current==null) {
+            if (frame.at-after>1600) fail("รอแถบจัดลูกหรือกรอบเขียวซ้าย")
             return null
         }
-        turnSeen=true
+        control=current
         val target=ball?.let { matchingDisk(d,it) }
         val pocket=hole?.let { p -> d.pockets.indices.singleOrNull { (d.pockets[it]-p).length()<.012 } }
         if (target==null || pocket==null || d.ui.prohibited!=null && aligned && work?.verify!=false) {

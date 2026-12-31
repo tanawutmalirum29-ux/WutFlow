@@ -21,20 +21,21 @@ class PoolAutoPlayTest {
     private val saved=mutableListOf<LabTrial>()
     private val results=mutableListOf<LabResult>()
     private var persisted:JSONObject?=null
-    private val lab=PoolAutoPlay(settings,object:PoolAutoDataset {
+    private val dataset=object:PoolAutoDataset {
         override fun saveCueMemory(memory:PoolExperiment) { persisted=JSONObject(memory.state.toString()) }
         override fun memory()=this@PoolAutoPlayTest.memory
         override fun begin(trial:LabTrial,pixels:Pixels) { saved+=trial }
         override fun finish(trial:LabTrial,actual:JSONObject?,result:LabResult,memory:PoolExperiment) { results+=result }
-    },practice)
+    }
+    private val lab=PoolAutoPlay(settings,dataset,practice)
     private val clock=PoolTestClock()
     private var time=1000L
     private fun step(d:Detection?=frame,delay:Long=80,stable:Boolean=true,moving:Boolean=false,
-                     idle:Boolean=true):LabAction? {
+                     idle:Boolean=true,engine:PoolAutoPlay=lab):LabAction? {
         time+=delay
-        clock.draw(pixels)
+        if (!engine.settings.untimed) clock.draw(pixels)
         practice.frame(d,gauge.takeIf { idle },stable,moving,time,time,1024,576,1024,576,PowerHistory(),null,null) { error("stale") }
-        return lab.frame(pixels,screen,time,d,idle,stable,moving,PoolCourse.baseline,PullHistory(),PoolExpertModel())
+        return engine.frame(pixels,screen,time,d,idle,stable,moving,PoolCourse.baseline,PullHistory(),PoolExpertModel())
     }
     private fun shoot():LabAction.Shoot {
         repeat(60) {
@@ -50,6 +51,146 @@ class PoolAutoPlayTest {
             .put("power_action",JSONObject().put("target_pct",t.choice.percent)
                 .put("status","MEASURED").put("measured_pct",t.choice.percent))
             .put("potted",JSONArray().put(1)).put("actual_results",PoolData.detection(after,1024,576))
+    }
+
+    private fun drawEditor(triangle:Boolean=true) {
+        fun paint(x:Int,y:Int,w:Int,h:Int,c:Int) {
+            for (v in y until y+h) pixels.rgb.fill(c,v*1024+x,v*1024+x+w)
+        }
+        for (x in listOf(654,744)) {
+            paint(x-32,55,65,40,0x0061bd)
+            paint(x-10,62,21,20,0xffffff)
+        }
+        if (triangle) {
+            paint(637,68,6,7,0xffffff)
+            paint(664,68,6,7,0xffffff)
+            paint(664,82,6,6,0xffffff)
+        }
+        paint(795,55,75,40,0xee7310)
+        paint(230,65,20,15,0xd52332)
+        paint(383,65,20,15,0x1b8012)
+    }
+
+    @Test fun practiceWaitsForEditorWithoutAClockAndRevokesUnclaimedPower() {
+        val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
+        val d=frame.copy(positionsOnly=true)
+        repeat(15) { assertNull(step(d,engine=auto)) }
+        assertEquals("WAIT_TURN",auto.stageName)
+        drawEditor()
+        repeat(180) { assertNull(step(d,delay=150,idle=false,engine=auto)) }
+        assertTrue(auto.running)
+        val shot=(1..55).firstNotNullOfOrNull { step(d,engine=auto) } as LabAction.Shoot
+        pixels.rgb.fill(0)
+        assertNull(step(d,engine=auto))
+        assertFalse(auto.claim(shot,time))
+        assertEquals(LabStop.CONTROL,auto.stopCode)
+    }
+
+    @Test fun practiceCanFinishOnBlackPastTheLimitAndBreakTheNextRack() {
+        val config=settings.copy(limit=1,group=LabGroup.STRIPE,mode=LabMode.HYBRID).forPracticeTable()
+        assertEquals(LabGroup.OPEN,config.group)
+        assertEquals(LabMode.PLAY,config.mode)
+        val auto=PoolAutoPlay(config,dataset,practice)
+        drawEditor()
+        val cue=frame.balls.first()
+        val dark=frame.balls.last().copy(number=null,confidence=.35,darkDisk=true)
+        val d=frame.copy(positionsOnly=true,balls=listOf(cue,dark))
+        fun play(after:Detection) {
+            val shot=(1..55).firstNotNullOfOrNull { step(d,engine=auto) } as LabAction.Shoot
+            assertTrue(auto.claim(shot,time))
+            auto.delivered(true,time)
+            val row=JSONObject().put("power_action",JSONObject().put("status","MEASURED")
+                .put("measured_pct",shot.plan.target).put("target_pct",shot.plan.target))
+                .put("actual_results",PoolData.detection(after,1024,576))
+            assertFalse(auto.complete(row))
+            assertEquals(auto.running,row.getJSONObject("lab_recovery").getBoolean("continue"))
+        }
+        play(d)
+        assertTrue(auto.running)
+        val cleared=d.copy(balls=listOf(cue))
+        play(cleared)
+        val trace=PoolPlayTrace(time)
+        auto.trace=trace
+        repeat(12) { assertNull(step(cleared,engine=auto)) }
+        val tap=(1..6).firstNotNullOfOrNull { step(cleared,engine=auto) } as LabAction.Rack
+        assertEquals(V(654.0,71.0),tap.point)
+        assertTrue(auto.claim(tap,time))
+        assertFalse(auto.claim(tap,time))
+        auto.delivered(true,time)
+        repeat(20) { assertNull(step(cleared,engine=auto)) }
+        val next=rack().copy(positionsOnly=true)
+        repeat(10) { assertNull(step(next.copy(balls=next.balls.dropLast(1)),engine=auto)) }
+        assertEquals("RACK",auto.stageName)
+        val action=(1..30).firstNotNullOfOrNull { step(next,engine=auto) } as LabAction.Shoot
+        assertEquals(settings.cap,action.plan.target)
+        assertTrue(auto.running)
+        val events=trace.finish().getJSONArray("events")
+        assertEquals("RACK",events.getJSONObject(0).getString("kind"))
+        assertTrue(events.getJSONObject(0).getBoolean("delivered"))
+        assertEquals(3,events.getJSONObject(0).getInt("shot"))
+        assertEquals("SHOOT",events.getJSONObject(1).getString("kind"))
+    }
+
+    @Test fun practiceOnlyTapsTheTriangleAfterAnUninterruptedEmptyTable() {
+        val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
+        val cue=frame.balls.first()
+        val empty=frame.copy(positionsOnly=true,balls=listOf(cue))
+        drawEditor(triangle=false)
+        repeat(20) { assertNull(step(empty,engine=auto)) }
+        drawEditor()
+        repeat(20) { assertNull(step(empty,engine=auto,moving=true)) }
+        repeat(20) { assertNull(step(empty,engine=auto,idle=false)) }
+        repeat(20) { assertNull(step(empty,engine=auto,stable=false)) }
+        repeat(20) { assertNull(step(empty.copy(balls=listOf(cue.copy(remembered=true))),engine=auto)) }
+        repeat(10) { assertNull(step(empty,engine=auto)) }
+        assertNull(step(frame.copy(positionsOnly=true),engine=auto))
+        repeat(10) { assertNull(step(empty,engine=auto)) }
+        val tap=(1..6).firstNotNullOfOrNull { step(empty,engine=auto) } as LabAction.Rack
+        drawEditor(triangle=false)
+        assertNull(step(empty,engine=auto))
+        assertFalse(auto.claim(tap,time))
+        assertFalse(auto.running)
+    }
+
+    @Test fun failedRackNeverLoopsEvenIfTheToolbarDisappearsAndReturns() {
+        val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
+        val empty=frame.copy(positionsOnly=true,balls=frame.balls.take(1))
+        drawEditor()
+        val tap=(1..20).firstNotNullOfOrNull { step(empty,engine=auto) } as LabAction.Rack
+        assertTrue(auto.claim(tap,time))
+        auto.delivered(true,time)
+        pixels.rgb.fill(0)
+        repeat(5) { assertNull(step(null,engine=auto)) }
+        drawEditor()
+        repeat(140) { assertNull(step(empty,engine=auto)) }
+        assertEquals(LabStop.CHECK,auto.stopCode)
+    }
+
+    @Test fun practiceAcceptsAReRackWithCentredCueButNeverBreaksIntoKnownBlack() {
+        val d=rack().copy(positionsOnly=true)
+        val centred=d.copy(balls=listOf(d.balls[0].copy(center=V(1.0,.5)))+d.balls.drop(1))
+        assertNull(PoolOpening.read(centred))
+        assertNotNull(PoolOpening.read(centred,practice=true))
+        val wrong=d.copy(balls=d.balls.mapIndexed { i,b -> if (i==1) b.copy(darkDisk=true) else b })
+        assertNull(PoolOpening.read(wrong,practice=true))
+    }
+
+    @Test fun practiceIgnoresHighlightsButRejectsEarlyBlackAndIndirectBlackPots() {
+        val yellow=frame.balls.last().copy(number=null,tint=1)
+        for (dark in listOf(yellow.copy(darkDisk=true,tint=null),yellow.copy(tint=8),yellow.copy(tint=null))) {
+            val black=dark.copy(center=V(.38,.53))
+            val d=frame.copy(positionsOnly=true,balls=listOf(frame.balls.first(),yellow,black))
+            val solver=PoolShotOptimizer(d,settings.forPracticeTable(),PoolCourse.baseline,
+                PullHistory(),PoolExpertModel(),memory,highlighted=listOf(black))
+            assertTrue(solver.excludes(black))
+            assertFalse(solver.excludes(yellow))
+            val c=LabChoice(route,60,V.ZERO,0.0,"test",false)
+            assertNull(solver.target(d,c.copy(route=route.copy(ball=2))))
+            val hit=Event(1,Impact.BALL,0,1,yellow.center,V.ZERO,V.ZERO)
+            val trace=Trace(emptyList(),listOf(hit),emptyList(),setOf(1),100,true)
+            assertTrue(solver.safe(trace,c))
+            assertFalse(solver.safe(trace.copy(potted=setOf(1,2)),c))
+        }
     }
 
     @Test fun waitForMovingLeftClockEvenIfTheFirstTurnBelongsToTheOpponent() {
@@ -144,6 +285,7 @@ class PoolAutoPlayTest {
                     return
                 }
                 is LabAction.Spin -> fail("unexpected spin")
+                is LabAction.Rack -> fail("unexpected rack on a timed table")
                 null -> Unit
             }
         }
@@ -755,6 +897,7 @@ class PoolAutoPlayTest {
                     return
                 }
                 is LabAction.Spin -> fail("unexpected spin")
+                is LabAction.Rack -> fail("unexpected rack on a timed table")
                 null -> Unit
             }
         }

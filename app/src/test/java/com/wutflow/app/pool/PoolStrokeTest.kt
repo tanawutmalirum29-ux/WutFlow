@@ -29,6 +29,29 @@ class PoolStrokeTest {
         return Pixels(w,board.h,rgb)
     }
 
+    @Test fun widerStuddedRailCannotHideTheShaftOrReplaceAMissingGauge() {
+        for (height in listOf(224,320,432)) for (pull in listOf(null,0.0,.48,.75)) {
+            val image=scene(.45,pull,height)
+            val board=requireNotNull(PoolVision.detect(image))
+            val expected=board.ui.meter
+            if (pull==null) assertNull(expected) else assertNotNull(expected)
+            val b=board.table
+            // White studs over gold along the rim and at the bottom of
+            // the scan. Both groups are wider than the control itself.
+            fun trim(offset:Double,top:Double,end:Double) {
+                val x=b.l-(b.h*offset).roundToInt()
+                val y=b.t+(b.h*top).roundToInt()
+                for (v in y..b.t+(b.h*end).roundToInt()) for (u in x..x+b.h/32)
+                    image.rgb[v*image.w+u]=if (v<y+3) 0xffffff else 0xf1b52a
+            }
+            trim(.16,.90,1.0)
+            trim(.095,.47,.80)
+            val d=requireNotNull(PoolVision.detect(image))
+            assertEquals(expected,d.ui.meter)
+            assertNull(PoolGauge().read(image,d,100))
+        }
+    }
+
     @Test fun diagonalCueBelowTheGaugeCannotExtendItsShaft() {
         for (h in listOf(224,320,432)) {
             val f=scene(.45,0.0,h)

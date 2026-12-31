@@ -152,10 +152,24 @@ class PoolScreenTest {
         for (jpeg in listOf(false,true)) {
             val d=requireNotNull(PoolVision.detect(scene(jpeg),FrameAudit(),positionsOnly=true))
             assertEquals(listOf(0),d.known.map { it.id })
-            assertEquals(setOf(0,5,8,10),d.balls.map { it.displayNumber }.toSet())
+            assertEquals(setOf(0,2,5,8),d.balls.map { it.displayNumber }.toSet())
             assertFalse(d.ready)
             val wire=PoolData.detection(d,960,640).getJSONArray("balls")
             for (i in 0 until wire.length()) assertTrue(wire.getJSONArray(i).getInt(0)<=0)
+        }
+    }
+
+    @Test fun liveColourKeepsTwoSameHueDisksSeparateWithoutReadingPatterns() {
+        for (colour in 1..7) {
+            val input=listOf(Ball(0,V(.3,.5)),Ball(colour,V(.8,.5)),Ball(colour+8,V(1.35,.5)))
+            val pixels=PracticeTable.render(input,432)
+            val live=requireNotNull(PoolVision.detect(pixels,FrameAudit(),positionsOnly=true))
+            assertEquals(listOf(0),live.known.map { it.id })
+            val objects=live.balls.filter { it.number==null }
+            assertEquals(listOf(colour,colour),objects.map { it.tint })
+            assertTrue((objects.first().center-objects.last().center).length()>.5)
+            val lab=requireNotNull(PoolVision.detect(pixels))
+            assertEquals(setOf(0,colour,colour+8),lab.known.map { it.id }.toSet())
         }
     }
 

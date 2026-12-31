@@ -47,6 +47,7 @@ internal class PoolPlayTrace(private val start:Long) {
     @Synchronized fun control(action:LabAction,shot:Int) {
         when (action) {
             is LabAction.Rotate -> Unit // steer() already captured the optical baseline.
+            is LabAction.Rack -> gesture=event(action.time,shot,"RACK")
             is LabAction.Shoot -> gesture=event(action.time,shot,"SHOOT")
                 .put("power_pct",action.plan.target).put("angle_deg",action.plan.angle)
                 .put("drag_ms",action.plan.dragMs).put("hold_ms",action.plan.holdMs)

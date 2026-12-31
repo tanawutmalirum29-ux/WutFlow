@@ -102,6 +102,13 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
         }
         select(fixed)
         row(modes)
+        // Only the current launch may opt into the untimed editor.
+        val untimed=CheckBox(context).apply {
+            text="ออโต้สนามฝึก • เก็บทุกสี ดำสุดท้าย"
+            setTextColor(Color.WHITE)
+            isChecked=false
+        }
+        row(untimed)
         row(ui.recordingCheckbox(prefs) {})
 
         val hint=ui.note("",true)
@@ -110,7 +117,10 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
             // The start button is the only consent for this run.
             val chosen=config.copy(cap=slider.progress,fixed=fixed)
             spin=false
-            start(chosen)
+            start(if (untimed.isChecked) chosen.forPracticeTable() else chosen)
+        }
+        untimed.setOnCheckedChangeListener { _,checked ->
+            confirm.text=if (checked) "เริ่มออโต้สนามฝึก" else "เริ่มเล่นอัตโนมัติ"
         }
         row(hint)
         row(permission)
@@ -123,7 +133,8 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
         val check=object:Runnable {
             override fun run() {
                 val problem=startProblem()
-                val text=problem ?: summary+"กดเริ่มเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรีที่อนุญาตให้เล่นอัตโนมัติ"
+                val details=if (untimed.isChecked) "โต๊ะจัดลูก • ไม่จับเวลา • หมดโต๊ะแล้วเรียง 15 ลูกเล่นต่อ\n" else summary
+                val text=problem ?: details+"กดเริ่มเพื่อยืนยันว่าอยู่ในสนามฝึกเดี่ยวฟรีที่อนุญาตให้เล่นอัตโนมัติ"
                 if (hint.text!=text) hint.text=text
                 permission.visibility=if (PoolPowerAccess.connected) View.GONE else View.VISIBLE
                 confirm.visibility=if (PoolPowerAccess.connected) View.VISIBLE else View.GONE
