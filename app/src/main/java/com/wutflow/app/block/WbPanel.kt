@@ -43,6 +43,9 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
     private var bubble:TextView?=null
     private var pendingMovie:WbRuntime?=null
     private var finishing=false
+    private var switchingAuto=false
+    private var switchTicket=0L
+    private val main=android.os.Handler(android.os.Looper.getMainLooper())
     private var detailsOpen=false
     val compact get()=!detailsOpen
     private var manualOpen=false
@@ -68,7 +71,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
     private val core=listOf(WbRegion.BOARD,WbRegion.TRAY,WbRegion.SLOT_1,WbRegion.SLOT_2,WbRegion.SLOT_3)
     private var region=WbRegion.BOARD
     fun detach(){status=null;bubble=null}
-    fun close(){runtime?.close();runtime=null;dismissReview();presented.clear();draft.clear();draftGeometry=null;detach()}
+    fun close(){switchTicket++;switchingAuto=false;runtime?.close();runtime=null;dismissReview();presented.clear();draft.clear();draftGeometry=null;detach()}
     fun pause(){detailsOpen=false;manualOpen=false;review=null;runtime?.pause()}
     fun end(message:String,fromCapture:Boolean=false){
         val owner=runtime?:return
@@ -98,6 +101,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                 runtime==null -> "WB"
                 runtime?.isPaused==true -> "WB ▶"
                 runtime?.controlStatus?.state==WbControlState.SAFE_PAUSE -> "WB !"
+                runtime?.awaitingAutoStart==true -> "WB A…"
                 runtime?.controlStatus?.mode==WbLiveMode.AUTO_PLAY -> "WB A"
                 runtime?.controlStatus?.mode==WbLiveMode.ASSIST -> runtime?.controlStatus?.suggestion?.let{a->"${a.slot+1} ▷\n${a.y+1},${a.x+1}"}?:if(summary.contains("กำลังอ่าน"))"WB\nอ่าน" else when(runtime?.controlStatus?.state){WbControlState.PLANNING->"WB\nคิด";WbControlState.WAIT_REFILL->"WB\nรอชุด";else->"WB\nอ่าน"}
                 (runtime?.pendingShapes?:0)>0 -> "WB +${runtime?.pendingShapes}"
@@ -110,8 +114,8 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
     fun bindBubble(view:TextView){
         bubble=view;view.textSize=12f;view.setPadding(0,0,0,0);refreshBubble()
     }
-    private fun start(candidate:WbCaptureTarget?,assist:Boolean=false) {
-        if(finishing || runtime!=null)return
+    private fun start(candidate:WbCaptureTarget?,assist:Boolean=false,auto:Boolean=false) {
+        if(finishing || switchingAuto || runtime!=null)return
         if(candidate==null){
             val launched=runCatching{
                 val intent=context.packageManager.getLaunchIntentForPackage(Game.BLOCK.packageName)?:return@runCatching false
@@ -128,18 +132,58 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
         if(ScreenCaptureService.captureInProgress || ScreenCaptureService.active){
             summary="ปิดการจับภาพของเกมเดิมก่อน";refresh();return
         }
-        val record=prefs.getBoolean("record_game",false)
+        // Auto is deliberately image-only. Keep the user's video preference
+        // for Assist/Observe, not for automatic gestures.
+        val record=!auto&&prefs.getBoolean("record_game",false)
         if(record && target.geometry.viewport!=WbRect(0.0,0.0,1.0,1.0)){
             summary="ปิดติ๊กอัดคลิปก่อน • เกมไม่เต็มจอ";refresh();return
         }
         runtime=WbRuntime(context.applicationContext,target.geometry.packageId,record,::update,
-            fullBoardPhotos=prefs.getBoolean("full_board_photos",false))
+            fullBoardPhotos=auto||prefs.getBoolean("full_board_photos",false))
         runtime?.setAssistPace(pace())
-        if(assist)runtime?.startAssist()
+        if(auto){
+            if(runtime?.armResearchAuto(target.geometry,prefs.getInt("research_lift",0)/2.0)!=true){
+                runtime?.close();runtime=null;summary="เริ่ม Auto ไม่ได้ • ตรวจสิทธิ์และหน้าต่างเกม";refresh();return
+            }
+        }else if(assist)runtime?.startAssist()
         WbCloudQueue.reconcileConfirmed(context)
         draft.clear();draftGeometry=null;region=WbRegion.BOARD
         detailsOpen=false;manualOpen=false;review=null;presented.clear()
-        summary="กำลังเปิดสิทธิ์อ่านภาพ…";consent()
+        summary=if(auto)"Auto • ขอสิทธิ์จับภาพเกม (ไม่อัดคลิป)" else "กำลังเปิดสิทธิ์อ่านภาพ…";consent()
+    }
+    /** Reuse a strict image-only capture only when it already collects full
+     * board/tray photos. Otherwise stop the old non-video session before
+     * requesting new Android projection consent, without arming any input.
+     * Explicit button request is not persisted and cannot survive stop/close. */
+    private fun startAutoFromActive(owner:WbRuntime){
+        if(owner!==runtime||owner.record||switchingAuto)return
+        val target=HarvestAccess.wbTarget(Game.BLOCK.packageName)?:run{
+            summary="กลับเข้าเกมที่ยืนยันก่อนเริ่ม Auto";refresh();return
+        }
+        if(owner.fullBoardPhotos&&!ScreenCaptureService.cleanObservation){
+            if(owner.resume()&&owner.armResearchAuto(target.geometry,prefs.getInt("research_lift",0)/2.0)){
+                detailsOpen=false;collapse()
+            }else{summary="เริ่ม Auto ไม่ได้ • กลับเข้าเกมก่อน";refresh()}
+            return
+        }
+        end("กำลังขอสิทธิ์ Auto ใหม่…")
+        switchingAuto=true
+        val ticket=++switchTicket
+        refresh()
+        ScreenCaptureService.stopSession(context)
+        fun awaitStopped(attempt:Int){
+            if(ticket!=switchTicket||!switchingAuto||runtime!=null||Game.selected(context)!=Game.BLOCK)return
+            if(ScreenCaptureService.active||ScreenCaptureService.captureInProgress||ScreenCaptureService.cleanObservation){
+                if(attempt<20)main.postDelayed({awaitStopped(attempt+1)},150)
+                else {switchingAuto=false;summary="ปิดจับภาพเดิมไม่สำเร็จ • กดเริ่ม Auto ใหม่";refresh()}
+                return
+            }
+            switchingAuto=false
+            val current=HarvestAccess.wbTarget(Game.BLOCK.packageName)
+            if(current?.geometry!=target.geometry){summary="หน้าต่างเกมเปลี่ยน • กดเริ่ม Auto ใหม่";refresh();return}
+            start(current,auto=true)
+        }
+        main.postDelayed({awaitStopped(0)},200)
     }
     private fun resume(owner:WbRuntime){
         if(owner.resume()) {detailsOpen=false;manualOpen=false;review=null;collapse()}
@@ -165,6 +209,12 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
         }
         addView(ui.note(summary,true).also{status=it})
         if(owner==null){
+            if(switchingAuto){
+                addView(ui.button("ยกเลิกเริ่ม Auto",OverlayPanelViews.SURFACE){
+                    switchTicket++;switchingAuto=false;summary="ยกเลิกเริ่ม Auto แล้ว";refresh()
+                })
+                return@apply
+            }
             val candidate=HarvestAccess.wbTarget(null)
             val profile=candidate?.geometry?.packageId
             val local=profile?.let{WbShapeRegistryStore(context.applicationContext,it)}
@@ -190,8 +240,10 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                 })
             }
             addView(ui.note(if(candidate==null)"เปิดเกม Block Puzzle และเปิดสิทธิ์ Accessibility"
-                else "เกมด้านหน้า: ${candidate.geometry.packageId}\nอ่านภาพอย่างเดียว • ไม่แตะเกม"))
+                else "เกมด้านหน้า: ${candidate.geometry.packageId}\nเลือกเล่นเองหรือให้ WB ช่วย"))
             if(!finishing&&candidate!=null){
+                addView(ui.button("เริ่มเล่นอัตโนมัติ • Auto",OverlayPanelViews.ACCENT){start(candidate,auto=true)})
+                addView(ui.note("ลากให้เองเมื่อยืนยันแผนครบ • เก็บกระดาน+ถาดทุกชุด ไม่อัดคลิป • แตะ WB เพื่อหยุด • ทดลอง ไม่เริ่มเกมใหม่เอง"))
                 addView(android.widget.CheckBox(context).apply{
                     text="แคปกระดาน + ถาดครบ 3 ชิ้น อัตโนมัติ"
                     setTextColor(android.graphics.Color.WHITE);textSize=14f
@@ -201,7 +253,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                 })
                 addView(ui.note("ถ้าเลือก จะเก็บภาพเฉพาะถาดเต็มที่อ่านได้พร้อมกระดาน และส่ง Cloud อัตโนมัติเมื่อเปิดซิงก์ • ไม่ต้องอัดคลิป"))
                 addView(ui.recordingCheckbox(prefs,refresh))
-                addView(ui.note("ติ๊กอัดคลิปก่อนเริ่มได้ทั้งช่วยวางและเก็บข้อมูล"))
+                addView(ui.note("ติ๊กอัดคลิปสำหรับช่วยวางและเก็บข้อมูลเท่านั้น • Auto เก็บภาพ ไม่อัดคลิป"))
             }
             addView(ui.button(if(candidate==null)"เปิด Block Blast!" else "เริ่มช่วยวาง (เงา)",OverlayPanelViews.ACCENT){start(candidate,assist=true)}.apply{isEnabled=!finishing})
             if(candidate!=null)addView(paceControl(null))
@@ -214,10 +266,11 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             if(owner.fullBoardPhotos)addView(ui.note("แคปกระดาน + ถาดครบ 3 ชิ้น • เปิดใช้งาน"))
             addView(ui.button("กลับไปเล่น",OverlayPanelViews.ACCENT){resume(owner)})
             if(!owner.record){
-                addView(ui.button("เล่นเอง • เก็บคะแนน (ทดลอง)",OverlayPanelViews.ACCENT){
-                    if(owner.resume()){detailsOpen=false;collapse();owner.startResearchAuto(prefs.getInt("research_lift",0)/2.0)}
-                    else {summary="กลับเข้าเกมก่อน";refresh()}
+                val freshConsent=!owner.fullBoardPhotos||ScreenCaptureService.cleanObservation
+                addView(ui.button(if(freshConsent)"เริ่ม Auto • ขอสิทธิ์ใหม่" else "เริ่มเล่นอัตโนมัติ • Auto",OverlayPanelViews.ACCENT){
+                    startAutoFromActive(owner)
                 })
+                addView(ui.note("Auto เก็บภาพทุกชุด • หยุดเมื่อยืนยันผลไม่ได้ • ไม่ซื้อหรือกดโฆษณา"))
             }
             run {
                 addView(paceControl(owner))
@@ -265,14 +318,14 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                 })
                 addView(ui.note("ช่วยวางเป็นคำแนะนำตามกติกาที่เจ้าของระบุ • ไม่ลากแทน • หยุดเงาเมื่อภาพไม่ชัด"))
                 if(owner.corpusReady && !owner.record){
-                    if(owner.fieldGateReady)addView(ui.button("เริ่มเล่นอัตโนมัติ",OverlayPanelViews.ACCENT){
+                    if(owner.fieldGateReady)addView(ui.button("Auto แบบใบอนุญาตอุปกรณ์",OverlayPanelViews.ACCENT){
                         if(owner.resume()) {detailsOpen=false;collapse();owner.startAuto()}
                         else {summary="กลับเข้าเกมก่อน";refresh()}
                     })
                     addView(ui.button("กลับโหมดเก็บข้อมูล",OverlayPanelViews.SURFACE){
                         owner.stopInput();resume(owner)
                     })
-                }else addView(ui.note("Auto Play ยังล็อกไว้จนกว่าจะตรวจข้อมูลและอุปกรณ์จริง"))
+                }else addView(ui.note("โหมด Auto ที่ผ่านใบอนุญาตยังล็อก • โหมดทดลอง Auto ด้านบนใช้สิทธิ์เริ่มของคุณและตรวจการลากทุกครั้ง"))
                 if(owner.pendingShapes>0 && !owner.record)addView(ui.button("ตรวจรูปร่างที่รอ",OverlayPanelViews.ACCENT){
                     if(beginReview(manual=true))refresh()
                 })

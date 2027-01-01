@@ -95,3 +95,30 @@ The Assist label marks a recalled decision as “จำแผนเดิม”.
 failure silently falls back to ordinary search. Bump
 `WbExactPlanCache.ALGORITHM_REVISION` whenever solver, scoring, rule or learned
 predictor semantics change. Device capture/animation latency is unchanged.
+
+## One-tap experimental Auto research mode
+
+On WB's initial panel choose **เริ่มเล่นอัตโนมัติ • Auto**. The mode
+collects one full board + tray image for every accepted full tray by default,
+plus existing transition evidence, using the usual private queue and the
+configured Cloud sync. It intentionally does not record video. The Android
+permission dialog is still required; no automatic input occurs before it
+returns to the same game geometry and the first usable strict-target frame.
+The existing experimental user-session authority is then bound to that exact
+window generation. The signed field-test Auto gate is unchanged.
+
+If switching from a read-only clean-window projection or a session without
+full-board photos, the explicit Auto button stops the old non-video capture
+and requests fresh consent. An active video session must be stopped first.
+Tapping WB pauses and revokes input; choose Auto explicitly to start again.
+The controller still requires two fresh matching board/tray/scene/score
+frames, replays the whole remaining batch, dispatches a one-use drag, and
+verifies its actual result twice. Missing/animated pixels on an unchanged
+strict window clear the proof and permit a bounded rescan, not a gesture.
+Wrong window or mismatched verified result pauses immediately. If no usable
+board is read for 15 seconds, or no verified move occurs for 60 seconds, Auto
+disarms. An exhausted no-plan result also pauses, not an inferred restart.
+A capture timeout, stale window, ad/popup, unsafe path or unknown state does
+not authorize click, restart, purchase, or repeated drag. This remains
+experimental: actual device lift offset and uninterrupted play need field
+validation.
