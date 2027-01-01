@@ -29,12 +29,16 @@ if [[ "$name" == profileTransfer ]]; then
   test_class=com.wutflow.app.CaptureTransferStoreTest
 elif [[ "$name" == poolRemoteStore ]]; then
   test_class=com.wutflow.app.pool.PoolRemoteStoreTest
+elif [[ "$name" == poolShotReplayStore ]]; then
+  test_class=com.wutflow.app.pool.PoolShotReplayStoreTest
+elif [[ "$name" == wpCommandService ]]; then
+  test_class=com.wutflow.app.pool.bridge.WpCommandServiceTest
 else
   test_class="com.wutflow.app.PrototypeDeviceTest#$name"
 fi
 timeout 150 adb shell am instrument -w -r -e class "$test_class" com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner |
   tee "$out/instrumentation.txt"
-if [[ "$name" == poolRemoteStore ]]; then
+if [[ "$name" == poolRemoteStore || "$name" == poolShotReplayStore || "$name" == wpCommandService ]]; then
   # Class-wide instrumentation can grow as regression cases are added.
   # Require a nonempty successful summary, agreement with the runner's
   # discovered count, and one successful result per discovered test.

@@ -31,8 +31,8 @@ ACK มี version/gameId/requestId/ok/status/appliedRevision/snapshotId/frameId
 | setParameters | EXPERIMENT | {parameters:{id:number,...}} → validate ทั้งชุดก่อน edit atomic |
 | resetExperiment | EXPERIMENT | {} → reset เป็น active profile |
 | saveExperiment | EXPERIMENT | {} → เรียก persistence ของ Phase 02; ไม่มี promotion |
-| preview / freezeSnapshot / replayShot | EXPERIMENT | extension Phase 02/03; NOT_READY จนมีงานจริง |
-| getComparison | READ | extension Phase 03; NOT_READY จนมีงานจริง |
+| preview / freezeSnapshot / replayShot | EXPERIMENT | extension Phase 02/03; NOT_READY หากภาพหรือ replay ยังไม่พร้อม |
+| getComparison | READ | extension Phase 03; คืน index หรือผลจริงที่พร้อม |
 | stop | READ/EXPERIMENT | {} → revoke + cancel; ไม่ re-enable เอง |
 
 ## Integration ของผู้รวมงาน
@@ -42,6 +42,15 @@ ACK มี version/gameId/requestId/ok/status/appliedRevision/snapshotId/frameId
 3. Phase 03 implement `WpLabExtension` บน controller เดิม, ประกาศเฉพาะ capability ที่พร้อม. คืน WpReply จากผลจริง; snapshotId/frameId ให้ตรงกับ observation/prediction จริง ถ้าไม่มี frame/งานจริง NOT_READY. กำหนด validation args/size ต่อคำสั่ง, จำกัดเวลา, ไม่สร้าง shot หรือผล replay ปลอม. Worker ที่ asynchronous ต้องผูก session/request/revision/expiry และ stopRemote ยกเลิกก่อน commit; no automatic gameplay.
 4. Phase 05 ใน repo WutBrowser จัด explicit bind, lease และ existing encrypted/pairing channel, ไม่ส่ง token ลง DOM, capability negotiation และ reconnect resync; ส่งเฉพาะผลที่ได้รับจริง. ยังต้องทดสอบ Android/Redfinger สองแอปที่เซ็นจริง.
 5. Signed model/ค่าปกติไม่เปลี่ยน; edit immutable experiment, save ผ่าน callback ลงช่องแยกเดิม. Rollback คือ reset/ปิด Lab; ไม่มี schema migration เพิ่ม. ใช้เลขเวอร์ชันจาก Phase01 ฐาน ไม่เพิ่มเลขซ้ำกับ Phase02/03; ผู้รวมงานเลือกเลข consolidated release.
+
+## Phase 01–04 consolidated integration (PR #225)
+
+- เปิด Local Live Physics Lab ใน WutFlow หนึ่งครั้งเพื่อ install controller จริง; ปิด Lab จะ uninstall และถอน grant; ย่อหน้าต่างได้โดยไม่ต้องปิด Lab. เจ้าของยังยืนยันการจับคู่ใน WutBrowser/consent แยก. Phase 05 ไม่ต้องกดหน้า UI ผ่านภาพ: setParameters → ACK ตัวเลข/revision จาก lab เดียวกับ local UI; คิวทำนายใหม่ไม่ต้องรอ stream เฟรมใหม่เมื่อใช้ snapshot ที่พักแล้ว
+- preview args {}: คืนเส้น A/B ที่คำนวณเสร็จของ command revision เดียวกับ table actual snapshot; NOT_READY ระหว่างรอ, ใช้ requestId ใหม่เมื่อ poll. result มี frameId/snapshotId, frozen, powerPct, units H (แกน x 0..2 y 0..1), tablePx, complete, profileDigest, original/experimental.lines (index, cue, potted, points). ไม่ส่ง media ผ่าน RPC
+- freezeSnapshot args {"frozen":true} (default true) หรือ false: พักภาพที่ยืนยันได้ หรือคืนภาพสดล้าง snapshot เก่า; ACK มี frozen และ IDs จริง, ไม่มีภาพเมื่อสั่งพักให้ NOT_READY. ช่วงลูกเคลื่อนหรือภาพไม่ชัด active live snapshot ถูก invalidated
+- getComparison args {}: index ช็อตภาพจริงใน SQLite ส่วนตัวล่าสุด; args {"shotId":"..."} อ่านผล A/B ที่เสร็จแล้วของ session/revision นี้. replayShot args {"shotId":"..."}: คิว worker หนึ่งงาน, คืน NOT_READY + queued=true ขณะรอ, poll getComparison ด้วย requestId ใหม่. ผลออกจาก replay จริงเท่านั้นและระบุสถานะการวัดที่ Phase 03 รับรอง. หากขนาด reply มากกว่า 192 KiB จะส่ง metrics พร้อม traceOmitted=true (หรือ NOT_READY/reason REPLY_TOO_LARGE หากยังใหญ่เกิน), ไม่แอบลดตัวอย่างแล้วอ้างว่า trace ครบ. Stop/revoke/disconnect ทำให้ผลค้างไม่ถูก publish; การเปลี่ยน revision ทำให้ผลเก่าไม่ผ่าน
+- Local/remote แก้ immutable profile เดียวกันและ undo/redo ประวัติเดียวกัน; commandRevision ใช้ token Monotonic จาก lab. การ save ไม่ promote ไปยัง signed official.
+- ยังต้อง Phase 05 ให้ WutBrowser implement signed Host lease + external UI + tests บนเครื่องจริง. การอนุญาต remote 30 นาทีเป็นขอบเขต consent ไม่ใช่การจำกัดจำนวน/เวลาฝึกฟิสิกส์ทั่วไป.
 
 ## การตรวจรับ
 ดูผลและข้อจำกัดในบันทึกส่งต่องาน Phase 04. ไม่มีการรอ CI, merge main หรือสร้าง APK.

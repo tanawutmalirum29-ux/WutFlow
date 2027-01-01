@@ -6,12 +6,12 @@
 4. กด **กลับภาพสด** เพื่อรับภาพที่มีโต๊ะนิ่งและแถบแรงซ้าย; หากภาพบังโต๊ะ ให้ **กลับไปอ่านโต๊ะ** แล้วเปิด Lab อีกครั้ง. ใช้พักภาพเพื่อเทียบ A/B; ค่าเดิม/ทดลองและ revision แสดงเสมอ. เมื่อภาพสดหายหรือเริ่มยิง ไม่ใช้ตำแหน่งเดิมเป็นภาพสด
 5. ย้อนค่า ทำซ้ำ คืนเดิม หรือเก็บ/โหลดชุดทดลองในพื้นที่ส่วนตัวได้. ค่าเล่นจริงและ signed model ไม่ถูกแก้; เปิดใหม่เริ่มจากค่าที่ใช้อยู่เสมอ. ปิด Lab จะคืนสภาพการอ่านภาพเดิม. สวิตช์เส้นทำนายปกติและอัดวิดีโอไม่ถูกเปลี่ยน
 6. รองรับ 10 ค่าแก้ได้/31 ID ภายใต้ registry จาก Phase 01; ค่า 21 ตัวที่ยังอ่านอย่างเดียวต้องต่อการเชื่อมสูตรจริงและทดสอบก่อนเปิดให้แก้ (Phase 01B/ส่วนขยาย registry ไม่ใช่ข้อจำกัดถาวร). ค่า speed/drag หลักอาจถูกแทนด้วยประวัติแรงจริงหรือ release/roll ของโต๊ะหลุมลึก ขึ้นกับหลักฐาน
-7. หน้าจอนี้ยังเป็น Local Lab. WutBrowser UI แยกข้างนอกและการส่งเลขตรงโดยไม่พึ่งภาพแชร์จอเป็นงาน Phase 04–05; Phase 03 จะเพิ่มรายงานผลแทงจริง
+7. หน้าจอนี้ยังเป็น Local Lab. WutBrowser UI แยกข้างนอกเป็นงาน Phase 05; Phase 03/04 รวม core Replay และ service แล้ว เปิด Local Lab หนึ่งครั้งเพื่อให้ controller remote ที่ผ่าน consent ใช้ instance เดียวกัน; ย่อหน้าต่างได้ ไม่ต้องกดจอผ่านภาพ
 
 ## จุดเชื่อมต่อสำหรับเฟสต่อไป
 - PoolLiveEdits: snapshot/base/original, set(id,value), reset, undo/redo, resumeSaved, saved. เป็นตัวควบคุม profile ไม่เกี่ยวข้องกับ touch; อ่าน snapshot ครั้งเดียวต่อคำสั่ง แล้วใช้ model ทั้งชุด. รับคำสั่งบน thread เจ้าของก่อนนำไปใช้; Phase 04 ต้องเพิ่มสิทธิ์/expected revision/idempotency ที่ bridge
 - LivePreviewInput (FocusFrame + percent), PoolLivePreview.calculate(input,base,test) → LivePreviewResult (snapshot/revision, BoardPlan เดิม/ทดลอง, complete). ไม่เก็บผลหลังยิงและไม่ทำ Replay ซ้ำกับ Phase 03. Cache base จาก snapshot/force/profile exact; candidate แยกจากตัวอ่านเกม.
-- PoolLiveLabPanel แสดงผลผ่านภาพ crop โต๊ะจริงแยกจากหน้าต่างเส้นปกติ, งาน async latest-wins/คิวหนึ่งคำขอและ throttle, ไม่อ่านหรือส่งภาพถ้า Lab ปิด. PoolPanel เป็นจุดเปิดหน้าและส่งภาพที่อ่านได้; UI WutBrowser จะใช้ core/bridge แทนการกดจอ.
+- PoolLiveLabPanel แสดงผลผ่านภาพ crop โต๊ะจริงแยกจากหน้าต่างเส้นปกติ, งาน async latest-wins/คิวหนึ่งคำขอและ throttle, หยุด Lab เมื่อปิดหน้า; เมื่อย่อแล้วมีคำสั่ง remote สามารถทำนายจากภาพที่อนุญาตอยู่ได้. PoolPanel เป็นจุดเปิดหน้าและส่งภาพที่อ่านได้; UI WutBrowser จะใช้ core/bridge แทนการกดจอ.
 - PoolStore.livePhysics() / saveLiveExperiment() จาก Phase 01 ใช้ต่อโดยไม่เขียน current. เก็บข้อมูลที่ owner เลือกเท่านั้น.
 
 ข้อจำกัด: ยังไม่ได้ยืนยัน UI/คีย์บอร์ดหน้าต่างลอยหรือภาพใน Redfinger จริง; ต้องตรวจ Android โดยเฉพาะภาพเมื่อเมนูคร่อมโต๊ะ. โหมดนี้ไม่ส่งสัมผัส/แทงเกมเอง และไม่อ้างผลเทียบการยิงจริง.

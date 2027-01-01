@@ -10,7 +10,10 @@ import org.json.JSONObject
 internal class PoolLabCommandController(
     private val lab:PoolLiveLab,
     private val save:(PoolPhysicsProfile)->Unit,
-    private val extension:WpLabExtension?=null
+    private val extension:WpLabExtension?=null,
+    private val edit:(Map<String,Double>)->PoolPhysicsProfile=lab::edit,
+    private val reset:()->Unit=lab::reset,
+    private val changed:()->Unit={}
 ):WpLabController {
     override fun revision()=lab.commandRevision()
     override fun capabilities()=setOf("getProfile","setParameters","resetExperiment","saveExperiment")+
@@ -30,14 +33,14 @@ internal class PoolLabCommandController(
                     val value=values.get(id); require(value is Number)
                     PoolParameter.lookup(id).normalize(value.toDouble())
                 }
-                profileJson(lab.edit(edits))
+                profileJson(edit(edits)).also { changed() }
             }
-            "resetExperiment" -> { require(command.args.length()==0); lab.reset();profileJson(lab.snapshot().profile) }
+            "resetExperiment" -> { require(command.args.length()==0); reset();profileJson(lab.snapshot().profile).also { changed() } }
             "saveExperiment" -> {
                 require(command.args.length()==0)
                 val p=lab.snapshot().profile
                 if(p.origin!=PhysicsOrigin.EXPERIMENT)return@synchronized WpReply("NOT_READY",revision)
-                save(p) // SQLite saveAgainst checks the currently active base; exceptions are not ACKed.
+                save(p);changed() // SQLite saveAgainst checks the currently active base; exceptions are not ACKed.
                 profileJson(p)
             }
             else -> return@synchronized extension?.takeIf{command.action in it.capabilities()}

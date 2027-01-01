@@ -19,6 +19,8 @@ import android.widget.Spinner
 import android.widget.TextView
 import com.wutflow.app.OverlayPanelViews
 import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** A private, picture-only lab. The controller exposes result revisions
  * without depending on touch coordinates. Phase 04 can share the profile
@@ -30,12 +32,15 @@ internal class PoolLiveLabPanel(
     private val worker=Executors.newSingleThreadExecutor()
     private val core=PoolLivePreview()
     private val main=Handler(Looper.getMainLooper())
-    private var closed=false
+    @Volatile private var closed=false
+    @Volatile private var remoteEnabled=false
+    @Volatile private var lastResult:LivePreviewResult?=null
+    @Volatile private var lastResultRevision=-1L
     private var busy=false
     private var serial=0L
     private var pending=false
-    private var frozen=false
-    private var frame:FocusFrame?=null
+    @Volatile private var frozen=false
+    @Volatile private var frame:FocusFrame?=null
     private var percent=50
     private var lastInput:Detection?=null
     private var lastLiveAt=0L
@@ -96,11 +101,13 @@ internal class PoolLiveLabPanel(
         add(profileText)
         add(board,dp(132)); add(resultText)
         freeze=button("พักภาพ") {
-            if(!frozen && frame==null) { resultText.text="ยังไม่มีภาพที่นิ่งให้พัก";return@button }
-            frozen=!frozen
-            freeze.text=if(frozen)"กลับภาพสด" else "พักภาพ"
-            if(!frozen) { frame=null;lastInput=null;request() }
-            else if(frame!=null)request()
+            synchronized(this) {
+                if(!frozen && frame==null) { resultText.text="ยังไม่มีภาพที่นิ่งให้พัก";return@button }
+                frozen=!frozen
+                freeze.text=if(frozen)"กลับภาพสด" else "พักภาพ"
+                if(!frozen) { frame=null;lastInput=null;request() }
+                else if(frame!=null)request()
+            }
         }
         row(freeze,button("กลับไปอ่านโต๊ะ",startCapture))
         groups.adapter=adapter(groupNames)
@@ -149,14 +156,14 @@ internal class PoolLiveLabPanel(
     }
     // Opening from a confirmed view intentionally keeps a frozen snapshot.
     // The user can return to live input; old positions are never used for control.
-    fun initialSnapshot(snapshot:FocusFrame?,power:Int) {
+    @Synchronized fun initialSnapshot(snapshot:FocusFrame?,power:Int) {
         if(snapshot==null || !LivePreviewInput.readable(snapshot.detection))return
         frame=snapshot;lastInput=snapshot.detection;percent=power;frozen=true
         freeze.text="กลับภาพสด";request()
     }
     /** Only a newly confirmed rest image can replace the live input.
      * Missing frames invalidate the live result, not an explicitly frozen image. */
-    fun offer(next:FocusFrame?,power:Int) {
+    @Synchronized fun offer(next:FocusFrame?,power:Int) {
         if(closed || frozen)return
         if(next==null) {
             if(frame!=null){frame=null;lastInput=null;request()}
@@ -171,18 +178,18 @@ internal class PoolLiveLabPanel(
         frame=next;lastInput=d;percent=power;request()
     }
     private fun request() {
-        serial++;pending=true
-        board.showInput(frame)
+        serial++;pending=true;lastResult=null;lastResultRevision=-1
+        if(isAttachedToWindow)board.showInput(frame)
         resultText.text=if(frame==null)"รอภาพโต๊ะที่นิ่ง • แถบแรงซ้าย" else "กำลังคำนวณชุดค่าใหม่…"
         main.removeCallbacks(delay)
         main.postDelayed(delay,90)
     }
     private fun dispatch() {
-        if(closed||busy||!pending||!isAttachedToWindow)return
+        if(closed||busy||!pending||(!isAttachedToWindow&&!remoteEnabled))return
         pending=false
         val f=frame ?: return
         val input=LivePreviewInput(f,percent)
-        val selected=edits.snapshot()
+        val (selected,revision)=synchronized(edits.lab){edits.snapshot() to edits.revision()}
         val ticket=serial
         busy=true
         worker.execute {
@@ -190,9 +197,10 @@ internal class PoolLiveLabPanel(
             main.post {
                 busy=false
                 if(closed)return@post
-                if(ticket==serial && isAttachedToWindow) {
+                if(ticket==serial && edits.revision()==revision && (isAttachedToWindow||remoteEnabled)) {
                     val result=response.getOrNull()
-                    board.set(result)
+                    lastResult=result;lastResultRevision=revision
+                    if(isAttachedToWindow)board.set(result)
                     resultText.text=if(result?.complete==true)
                         "${if(frozen) "ภาพพัก" else "ภาพสด"} #${input.id} · แรง ${input.percent}% · rev ${selected.profile.revision}\nคำทำนาย A/B จากภาพเดียวกัน ยังไม่ใช่ผลยิงจริง"
                     else "ยังทำนายครบไม่ได้ • ตรวจภาพใหม่"
@@ -206,11 +214,57 @@ internal class PoolLiveLabPanel(
         if(!closed && frame!=null)request()
     }
     override fun onDetachedFromWindow() {
-        serial++;pending=false;main.removeCallbacks(delay);board.set(null)
-        if(!frozen){frame=null;lastInput=null}
+        board.set(null)
+        if(!remoteEnabled){serial++;pending=false;lastResult=null;lastResultRevision=-1;main.removeCallbacks(delay)
+            if(!frozen){frame=null;lastInput=null}}
         super.onDetachedFromWindow()
     }
-    fun close() { closed=true;serial++;main.removeCallbacksAndMessages(null);worker.shutdownNow();board.set(null);frame=null;lastInput=null }
+    fun hasRemoteWork()=remoteEnabled
+    fun remoteChanged() {
+        if(closed)return
+        remoteEnabled=true
+        main.post { if(!closed && remoteEnabled){refresh();request()} }
+    }
+    /** Binder reads only the completed result for its exact command token.
+     * No waits for a fresh video frame, stale ACK, or fabricated paths. */
+    fun remotePreview(revision:Long):JSONObject? {
+        if(closed)return null
+        remoteEnabled=true
+        val r=lastResult?.takeIf { lastResultRevision==revision && it.profile.digest==edits.snapshot().profile.digest && it.input.frame===frame }
+        if(r==null){main.post { if(!closed&&remoteEnabled&&!busy&&!pending)request() };return null}
+        fun plan(p:BoardPlan?)=p?.let { JSONObject().put("complete",!it.contactOnly).put("lines",JSONArray(it.lines.map { line ->
+            JSONObject().put("index",line.index).put("cue",line.cue).put("potted",line.potted)
+                .put("points",JSONArray(line.points.map { v->JSONArray(listOf(v.x,v.y)) }))
+        })) }
+        val d=r.input.frame.detection
+        return JSONObject().put("frameId","elapsed:${r.input.frame.ms}:${r.input.id}")
+            .put("snapshotId","elapsed:${r.input.frame.ms}:${r.input.id}").put("frozen",frozen)
+            .put("units","H").put("powerPct",r.input.percent)
+            .put("tablePx",JSONArray(listOf(d.table.l,d.table.t,d.table.r,d.table.b)))
+            .put("complete",r.complete).put("profileDigest",r.profile.digest)
+            .put("original",plan(r.original)?:JSONObject.NULL).put("experimental",plan(r.experimental)?:JSONObject.NULL)
+    }
+    @Synchronized fun remoteFreeze(value:Boolean):JSONObject? {
+        if(closed)return null
+        remoteEnabled=true
+        val f=frame
+        if(value&&f==null)return null
+        frozen=value
+        if(!value){frame=null;lastInput=null;lastResult=null;lastResultRevision=-1}
+        main.post {
+            if(!closed&&remoteEnabled){freeze.text=if(frozen)"กลับภาพสด" else "พักภาพ";request()}
+        }
+        return JSONObject().put("frozen",value).put("snapshotId",if(value&&f!=null)"elapsed:${f.ms}:${f.index}" else JSONObject.NULL)
+            .put("frameId",if(value&&f!=null)"elapsed:${f.ms}:${f.index}" else JSONObject.NULL)
+    }
+    fun stopRemote() {
+        remoteEnabled=false
+        main.post { if(!closed&&!remoteEnabled&&!isAttachedToWindow) {
+            serial++;pending=false;lastResult=null;lastResultRevision=-1;main.removeCallbacks(delay)
+            if(!frozen){frame=null;lastInput=null}
+        } }
+    }
+    fun close() { closed=true;remoteEnabled=false;lastResult=null;serial++;main.removeCallbacksAndMessages(null);worker.shutdownNow();board.set(null);frame=null;lastInput=null }
 }
 
 /** Render the exact observed table crop once, not a reconstructed game or

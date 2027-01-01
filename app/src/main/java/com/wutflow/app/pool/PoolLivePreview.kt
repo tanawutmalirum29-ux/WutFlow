@@ -39,44 +39,47 @@ internal class PoolLivePreview {
 
 /** Local edits are reusable for a future remote command dispatcher. History
  * is value-based, and each restored experiment is assigned a fresh revision. */
-internal class PoolLiveEdits(private val lab:PoolLiveLab) {
+internal class PoolLiveEdits(internal val lab:PoolLiveLab) {
     val base=lab.snapshot()
     val original get()=lab.original
     fun snapshot()=lab.snapshot()
+    fun revision()=lab.commandRevision()
     private val past=ArrayDeque<Map<String,Double>>()
     private val future=ArrayDeque<Map<String,Double>>()
     private fun changes(profile:PoolPhysicsProfile=snapshot().profile)=PoolParameter.writable
         .filter { it.value(profile.model).toBits()!=it.value(base.model).toBits() }
         .associate { it.id to it.value(profile.model) }
     private var saved=lab.saved?.let(::changes)
-    val hasSaved get()=saved!=null
+    val hasSaved get()=synchronized(lab){saved!=null}
     val rejectedSave get()=lab.rejectedSave
-    val canUndo get()=past.isNotEmpty()
-    val canRedo get()=future.isNotEmpty()
+    val canUndo get()=synchronized(lab){past.isNotEmpty()}
+    val canRedo get()=synchronized(lab){future.isNotEmpty()}
     private fun restore(values:Map<String,Double>) {
         lab.reset()
         if(values.isNotEmpty())lab.edit(values)
     }
-    fun set(id:String,value:Double) {
-        val p=PoolParameter.lookup(id)
-        val normalized=p.normalize(value)
-        if(p.value(snapshot().model)==normalized)return
+    fun set(id:String,value:Double) { setAll(mapOf(id to value)) }
+    fun setAll(values:Map<String,Double>):PoolPhysicsProfile=synchronized(lab) {
+        require(values.isNotEmpty())
+        val normalized=values.mapValues { (id,value)->PoolParameter.lookup(id).normalize(value) }
         val before=changes()
-        lab.edit(mapOf(id to normalized))
+        if(normalized.all { (id,value)->snapshot().profile.value(id)==value })return@synchronized snapshot().profile
+        val changed=lab.edit(normalized)
         past.addLast(before);future.clear()
+        changed
     }
-    fun reset() { val before=changes(); if(before.isEmpty())return
+    fun reset() = synchronized(lab) { val before=changes(); if(before.isEmpty())return@synchronized
         past.addLast(before);future.clear();lab.reset()
     }
-    fun undo() { if(!canUndo)return
+    fun undo() = synchronized(lab) { if(!canUndo)return@synchronized
         future.addLast(changes());restore(past.removeLast())
     }
-    fun redo() { if(!canRedo)return
+    fun redo() = synchronized(lab) { if(!canRedo)return@synchronized
         past.addLast(changes());restore(future.removeLast())
     }
-    fun resumeSaved() {
-        val values=saved ?: return
+    fun resumeSaved() = synchronized(lab) {
+        val values=saved ?: return@synchronized
         past.addLast(changes());future.clear();restore(values)
     }
-    fun saved(profile:PoolPhysicsProfile) { saved=changes(profile) }
+    fun saved(profile:PoolPhysicsProfile) = synchronized(lab) { saved=changes(profile) }
 }

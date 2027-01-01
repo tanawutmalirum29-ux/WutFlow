@@ -23,6 +23,9 @@ import com.wutflow.app.GameSession
 import com.wutflow.app.OverlayPanelViews
 import com.wutflow.app.ScreenCaptureService
 import org.json.JSONObject
+import com.wutflow.app.pool.bridge.PoolLabCommandController
+import com.wutflow.app.pool.bridge.WpBridgeRuntime
+import com.wutflow.app.pool.bridge.WpCombinedLabExtension
 
 /** One owner per MediaProjection grant, with a bounded capture queue. */
 internal class PoolObserver(
@@ -857,8 +860,15 @@ internal class PoolPanel(
     private var reviewing:FocusFrame?=null
     private var livePhysicsPanel:PoolLiveLabPanel?=null
     private var livePhysicsLoading=false
+    private var liveRemoteController:PoolLabCommandController?=null
+    private var liveRemoteExtension:WpCombinedLabExtension?=null
     val livePhysicsTyping get()=page==Page.LIVE_PHYSICS
-    private fun leaveLivePhysics() { livePhysicsPanel?.close();livePhysicsPanel=null }
+    private fun leaveLivePhysics() {
+        liveRemoteController?.let(WpBridgeRuntime::uninstall)
+        liveRemoteController=null
+        liveRemoteExtension?.close();liveRemoteExtension=null
+        livePhysicsPanel?.close();livePhysicsPanel=null
+    }
     private fun openLivePhysics() {
         if (closed || updateBusy || finishingClip || observer?.let { it.lab!=null || it.drill!=null || it.boardSurvey }==true)return
         val initial=observer?.livePhysicsFrame
@@ -874,7 +884,7 @@ internal class PoolPanel(
                 livePhysicsLoading=false
                 if(closed || page!=Page.LIVE_PHYSICS)return@post
                 loaded.onSuccess { edits ->
-                    livePhysicsPanel=PoolLiveLabPanel(context,ui,edits,{ profile,done ->
+                    val labPanel=PoolLiveLabPanel(context,ui,edits,{ profile,done ->
                         GameSession.poolWorker.execute {
                             val ok=runCatching{store.saveLiveExperiment(profile)}.isSuccess
                             main.post{if(!closed)done(ok)}
@@ -883,7 +893,16 @@ internal class PoolPanel(
                         if(observer==null){leaveLivePhysics();page=Page.HOME;startManual(false)}
                         else resume()
                     })
-                    livePhysicsPanel?.initialSnapshot(initial,initialPower)
+                    livePhysicsPanel=labPanel
+                    val extension=WpCombinedLabExtension(edits,labPanel::remotePreview,labPanel::remoteFreeze,
+                        labPanel::stopRemote,{store.replayIndex()},{id,profile->store.replayShot(id,b=profile)})
+                    liveRemoteExtension=extension
+                    val controller=PoolLabCommandController(edits.lab,{ profile ->
+                        store.saveLiveExperiment(profile);edits.saved(profile)
+                    },extension,edits::setAll,edits::reset,labPanel::remoteChanged)
+                    liveRemoteController=controller
+                    WpBridgeRuntime.install(controller)
+                    labPanel.initialSnapshot(initial,initialPower)
                     redraw()
                 }.onFailure{message("เปิดห้องทดลองไม่ได้");redraw()}
             }
@@ -1388,7 +1407,7 @@ internal class PoolPanel(
             }
             val sample=observer?.images?.current
             mini?.update(sample)
-            if(page==Page.LIVE_PHYSICS) livePhysicsPanel?.takeIf{it.isAttachedToWindow}?.offer(observer?.livePhysicsFrame,practice.target)
+            if(page==Page.LIVE_PHYSICS) livePhysicsPanel?.takeIf{it.isAttachedToWindow || it.hasRemoteWork()}?.offer(observer?.livePhysicsFrame,practice.target)
             shotWindow.refresh(observer?.assist?.blocksShot!=true && practice.canTap())
             if (lab?.manualSolo==true) manualWindow.refresh(lab.manualReady(SystemClock.elapsedRealtime()))
             val line=observer?.takeIf { drill!=null }?.assist?.label ?: lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"

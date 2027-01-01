@@ -3,7 +3,7 @@
 แผนหลัก: [WP_LIVE_PHYSICS_LAB_TH.md](WP_LIVE_PHYSICS_LAB_TH.md)
 
 ## สถานะปัจจุบัน
-- **Phase 01 + 02 รวมอยู่ใน PR เปิดเดียว** [#225](https://github.com/tanawutmalirum29-ux/WutFlow/pull/225); มี commits ของ [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) และ [แผน #223](https://github.com/tanawutmalirum29-ux/WutFlow/pull/223) ครบ. ทั้งสองเฟสยังไม่เข้า main. เก็บสาขาเดิมไว้สำหรับงาน Phase 03/04 ที่แตกออกไปแล้ว
+- **Phase 01–04 รวมอยู่ใน PR เปิดเดียว** [#225](https://github.com/tanawutmalirum29-ux/WutFlow/pull/225); มี commits ของ [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) และ [แผน #223](https://github.com/tanawutmalirum29-ux/WutFlow/pull/223) ครบ. รวม #226 และ #227 พร้อมเชื่อม controller และ replay; ยังไม่เข้า main. เก็บสาขาเดิมไว้เป็นฐานอ้างอิง
 - อ่าน [ทะเบียนและสัญญาโปรไฟล์](WP_PHYSICS_PARAMETERS_TH.md) ก่อนรับช่วง ตรวจ main และ PR ล่าสุดทั้งสอง repo อีกครั้ง
 
 | Phase | Status | PR / branch / commit | ข้อจำกัด |
@@ -53,6 +53,14 @@
 - ผลทดสอบ: Kotlin 2.2.21 CLI (Android API35 android-all, org.json, JUnit 4.13.2) คอมไพล์ source WP ที่เกี่ยวข้องรวม Binder/Activity; รัน WpCommandBridgeTest 8 + PoolPhysicsProfileTest 7 = 15/15. ใช้ฟังก์ชัน sha256 ที่คัดจาก Embedding.kt โดยตรงใน harness แยก (ไม่แก้ source). Gradle wrapper ผ่านเครือข่ายไม่สำเร็จ จึงยังไม่ได้รัน full Android build, lint, instrumentation WpCommandServiceTest หรือ CI. ไม่ใช่หลักฐานทดสอบ Binder ข้าม process จริง.
 - ข้อจำกัด: app เดิมยังไม่มี lease callback; Phase05 ต้อง bind จาก Host ทางการและตรวจ PeerGrants ที่ยัง active ทุกครั้ง. Phase02 ต้อง install live controller เดียวจาก session จริง + persistence; Phase03 ต้องให้ extension snapshot/replay/compare จริง ไม่พร้อมคืน NOT_READY. ไม่ได้ทดสอบ Android/Redfinger จริง; ไม่ merge main, ไม่สร้าง APK และไม่รอ CI. ใช้ version ของฐาน Phase01 (1.4.8/172) ไม่แย่ง version เฟสอื่น.
 - ขั้นต่อไป: ผู้รวมงานเชื่อม 02/03 ตาม contract, ให้ Phase05 ทำ lease + consent + relay ที่เข้ารหัสเดิม แล้วทดสอบ paired host และ receiver จริง รวม revoke/disconnect/ACK ที่สูญหายและ concurrent local/remote.
+
+## รวมระบบ Phase 01–04 (PR #225)
+- รวม commit ของ #226 cdccb69 และ #227 814d1d6 ตามคำสั่งเจ้าของ. รุ่นเสนอ 1.4.9 (173) คงเลขเดิม; ยังไม่เผยแพร่. ปรับ seam ให้ PoolLiveEdits และ PoolLabCommandController ใช้ PoolLiveLab เดียวกันจริง เปิด Local Lab แล้ว install, ปิดแล้ว revoke/uninstall. คำสั่ง remote setParameters ตรง ไม่ผ่านภาพ, token เดียวกับ local undo/reset/save.
+- WpCombinedLabExtension ส่งผล preview/freeze ของภาพจริง, replayShot worker จาก private SQLite และ getComparison ที่อ่านผลจริง/รายชื่อช็อต. NOT_READY/BUSY ตามสถานะ, คุม expiry/session/revision และยกเลิกผลค้างเมื่อ stop; จำกัด Binder reply และระบุ traceOmitted เมื่อเกิน. อ่านรายละเอียดที่ WP_COMMAND_BRIDGE_TH.md. Phase 05 ต้องทำ external UI / Host lease ใน repo WutBrowser; ฝั่งนี้ไม่มีการอนุญาตยิงหรือ gesture remote ผ่าน API.
+- ทดสอบ Kotlin CLI/JVM แบบรวม 39/39 จาก 6 คลาส (PoolLivePreview, PoolPhysicsProfile, PoolPreview, PoolShotComparison, WpCommandBridge, WpCombinedLab); compile Binder/UI กับ Android API jar และ resource/host declarations ผ่าน. นี่คือ host checks ไม่ใช่ Android instrumentation หรือ Redfinger. เพิ่ม poolShotReplayStore และ wpCommandService เป็น case ที่เรียกจาก device-case.sh ได้; workflow matrix ยังไม่เรียกสอง case นี้ (สิทธิ์แก้ workflow ไม่พร้อม). ใช้ทดสอบแยกบน Android ต่อไป.
+- CI ก่อนรวม: APK ผ่าน, remote store ผ่าน 6/6 และตัวตรวจ count ใหม่ผ่าน; poolObservation แดงเพราะ UI test ค้น accessibility label เก่า “WP ช่วยเล็ง” ซึ่งถูกเปลี่ยนใน #222 เป็นสองปุ่ม. แก้ selector ให้ตรวจปุ่ม manual/auto ปัจจุบันพร้อมรักษาการตรวจ drag/active capture; รอ CI ใหม่ ไม่อ้างผ่านเครื่องจริง.
+- Phase 05 API contract: เปิด Local Lab ก่อน consent หนึ่งครั้ง, จากนั้นย่อได้; WutBrowser ส่ง JSON ผ่าน signed host/lease โดยไม่ต้องกดภาพ. ไม่มี login ใหม่. หลังแก้ค่า ACK จาก profile revision, preview/replay ให้ poll ด้วย requestId ใหม่; ดู contract. ค่าที่แก้ได้ยัง 10/31, ขยาย 21 ค่า read-only ด้วยหลักฐานและการทดสอบภายหลัง (Phase 01B).
+- ไม่รวม main/ออก APK. งานพร้อมส่งต่อเฟส 05.
 
 ## แบบฟอร์มอัปเดตก่อนจบเซสชัน
 
