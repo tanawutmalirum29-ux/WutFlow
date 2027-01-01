@@ -28,11 +28,11 @@ internal class WpCombinedLabExtension(
     private var completed:Completed?=null
     private var closed=false
     override fun capabilities()=setOf("preview","freezeSnapshot","replayShot","getComparison","getBoard")+
-        if(practice!=null)setOf("movePracticeBall","aimPracticeCue","getPracticeAction")else emptySet()
+        if(practice!=null)setOf("movePracticeBall","aimPracticeCue","setPracticePower","getPracticeAction")else emptySet()
     override fun execute(command:WpCommand,snapshot:PoolPhysicsSnapshot,revision:Long):WpReply=synchronized(this) {
         if(closed)return@synchronized WpReply("NOT_READY",revision)
         when(command.action) {
-            "movePracticeBall","aimPracticeCue","getPracticeAction" -> practice?.invoke(command,revision)?:WpReply("NOT_READY",revision)
+            "movePracticeBall","aimPracticeCue","setPracticePower","getPracticeAction" -> practice?.invoke(command,revision)?:WpReply("NOT_READY",revision)
             "getBoard" -> {
                 require(command.args.length()==0)
                 board()?.let{bounded(it,revision)}?:WpReply("NOT_READY",revision)

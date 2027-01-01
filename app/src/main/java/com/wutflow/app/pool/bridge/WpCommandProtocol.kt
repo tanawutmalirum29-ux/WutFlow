@@ -8,7 +8,7 @@ internal object WpWire {
     const val MAX_BYTES = 32_768
     const val MAX_TTL_MS = 30_000L
     val read = setOf("getStatus", "getSchema", "getProfile", "getComparison", "getBoard", "getPracticeAction", "getRecordingStatus")
-    val edit = setOf("setParameters", "preview", "freezeSnapshot", "replayShot", "resetExperiment", "saveExperiment", "movePracticeBall", "aimPracticeCue", "startPracticeRecording", "stopPracticeRecording", "sendPracticeRecording")
+    val edit = setOf("setParameters", "preview", "freezeSnapshot", "replayShot", "resetExperiment", "saveExperiment", "movePracticeBall", "aimPracticeCue", "setPracticePower", "startPracticeRecording", "stopPracticeRecording", "sendPracticeRecording")
     val commands = read + edit + "stop"
     fun id(value: String) = value.matches(Regex("[A-Za-z0-9._:-]{1,128}"))
 }

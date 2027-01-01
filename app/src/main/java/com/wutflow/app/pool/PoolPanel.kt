@@ -881,7 +881,7 @@ internal class PoolPanel(
             if(!closed && observer!=null && livePhysicsPanel==null && !livePhysicsLoading)openLivePhysics(freezeInitial=false,remoteOnly=true)
         }
     }
-    private val remotePractice=PoolRemotePractice{observer}
+    private val remotePractice=PoolRemotePractice({observer}){pct->quickPower(WP_QUICK_POWER_LEVELS.indexOf(pct))}
     private var liveRemoteController:PoolLabCommandController?=null
     private var liveRemoteExtension:WpCombinedLabExtension?=null
     val livePhysicsTyping get()=page==Page.LIVE_PHYSICS
@@ -1433,7 +1433,7 @@ internal class PoolPanel(
             livePhysicsPanel?.takeIf{it.isAttachedToWindow || it.hasRemoteWork()}?.let{panel->
                 val stationary=observer?.livePhysicsFrame
                 panel.offer(stationary,practice.target)
-                panel.observeBoard(sample,stationary!=null,observer?.frameIssue?:FrameIssue.OVERLAY)
+                panel.observeBoard(sample,stationary!=null,observer?.frameIssue?:FrameIssue.OVERLAY,practice.target)
             }
             shotWindow.refresh(observer?.assist?.blocksShot!=true && practice.canTap())
             if (lab?.manualSolo==true) manualWindow.refresh(lab.manualReady(SystemClock.elapsedRealtime()))

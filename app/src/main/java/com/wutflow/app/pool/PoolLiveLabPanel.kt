@@ -42,7 +42,7 @@ internal class PoolLiveLabPanel(
     @Volatile private var lastResultRevision=-1L
     private data class BoardObservation(val json:String,val receivedMs:Long,val stationary:Boolean)
     @Volatile private var observedBoard:BoardObservation?=null
-    private fun boardJson(f:FocusFrame,stationary:Boolean,issue:String):JSONObject {
+    private fun boardJson(f:FocusFrame,stationary:Boolean,issue:String,powerPct:Int):JSONObject {
         val d=f.detection
         return JSONObject().put("frameId","elapsed:${f.ms}:${f.index}").put("capturedMs",f.ms)
             .put("source","ANDROID_GAME_CAPTURE").put("units","H").put("stationary",stationary)
@@ -56,13 +56,15 @@ internal class PoolLiveLabPanel(
             }))
             .put("cueAngle",d.ui.cueAngle?.takeIf{it.isFinite()}?:JSONObject.NULL).put("aimAngle",d.ui.aimAngle?.takeIf{it.isFinite()}?:JSONObject.NULL)
             .put("power",d.ui.power?.takeIf{it.isFinite()}?:JSONObject.NULL)
+            .put("powerPct",powerPct).put("aimDeg",PoolFocus.previewHeading(d)?.takeIf{it.isFinite()}?:JSONObject.NULL)
+            .put("spin",d.ui.spin?.takeIf{it.x.isFinite()&&it.y.isFinite()}?.let{JSONArray(listOf(it.x,it.y))}?:JSONObject.NULL)
     }
-    fun observeBoard(f:FocusFrame?,stationary:Boolean,issue:FrameIssue) {
+    fun observeBoard(f:FocusFrame?,stationary:Boolean,issue:FrameIssue,powerPct:Int) {
         if(closed||!remoteEnabled)return
         if(f==null||issue==FrameIssue.OVERLAY){observedBoard=null;return}
         val now=android.os.SystemClock.elapsedRealtime()
         if(observedBoard?.let{it.stationary==stationary&&now-it.receivedMs<60}==true)return
-        observedBoard=BoardObservation(boardJson(f,stationary,issue.name).toString(),now,stationary)
+        observedBoard=BoardObservation(boardJson(f,stationary,issue.name,powerPct).toString(),now,stationary)
     }
     fun remoteBoard():JSONObject? {
         if(closed)return null
@@ -291,7 +293,8 @@ internal class PoolLiveLabPanel(
             .put("snapshotId","elapsed:${r.input.frame.ms}:${r.input.id}").put("frozen",frozen)
             .put("units","H").put("powerPct",r.input.percent)
             .put("tablePx",JSONArray(listOf(d.table.l,d.table.t,d.table.r,d.table.b)))
-            .put("board",boardJson(r.input.frame,true,"OK"))
+            .put("aimDeg",PoolFocus.previewHeading(d)?.takeIf{it.isFinite()}?:JSONObject.NULL)
+            .put("board",boardJson(r.input.frame,true,"OK",r.input.percent))
             .put("complete",r.complete).put("profileDigest",r.profile.digest)
             .put("original",plan(r.original)?:JSONObject.NULL).put("experimental",plan(r.experimental)?:JSONObject.NULL)
     }
