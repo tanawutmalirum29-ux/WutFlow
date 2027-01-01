@@ -65,3 +65,12 @@ test('partial evidence pair rejected; explicit discrepancy has no guessed action
  assert.equal((await result.json()).kind,'discrepancy');
  assert.equal((await call(e,'',{method:'POST',body:JSON.stringify({...base,reason:'ambiguous_placement'})})).status,400);e.d.close()
 });
+
+test('snapshot exact original crop uploads once and reads privately',async()=>{
+ const e=await fixture(),digest=await sha256(image),snap={...common,provenance:'observed_tray_snapshot',sequence:0,masks:['01/10',null,'1'],capture_sha256:digest,capture_evidence_sha256:digest,stamp_ms:1000};
+ const result=await call(e,'',{method:'POST',body:JSON.stringify(snap)});assert.equal(result.status,200);const p=await result.json(),path='/'+p.id+'/evidence/capture';
+ assert.equal((await call(e,path,{method:'POST',body:image,type:'image/png'})).status,200);
+ assert.equal((await call(e,path,{method:'POST',body:image,type:'image/png'})).status,200);
+ assert.equal((await call(e,path,{bearer:otherToken})).status,404);
+ const got=await(await call(e,path,{bearer:read})).json();assert.equal(got.crop_sha256,digest);assert.equal(got.verified,false);e.d.close();
+});

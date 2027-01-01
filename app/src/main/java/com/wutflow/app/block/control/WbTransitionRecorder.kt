@@ -153,6 +153,7 @@ internal class WbTransitionStore(private val directory:File,private val maxRecor
             // Keep candidate metadata if image budget is exhausted, with no
             // false evidence references. Owner may export/expand local budget.
             onEvidenceBudget()
+            if(record.optString("provenance")=="observed_tray_snapshot")return false
             val noImages=JSONObject(record.toString())
             images.keys.forEach{noImages.remove("${it}_evidence_sha256")}
             return appendRecord(noImages)

@@ -13,7 +13,7 @@ export function wbDashboardCore(){
     if(!cells.length||!rows[0].includes('1')||!rows[h-1].includes('1')||!rows.some(r=>r[0]==='1')||!rows.some(r=>r[w-1]==='1'))fail('mask bounds');
     const occupied=new Set(cells.map(([x,y])=>x+','+y)),visited=new Set(),q=[cells[0]];
     while(q.length){const [x,y]=q.pop(),k=x+','+y;if(visited.has(k)||!occupied.has(k))continue;visited.add(k);q.push([x-1,y],[x+1,y],[x,y-1],[x,y+1]);}
-    if(visited.size!==cells.length)fail('mask disconnected');
+    if(visited.size!==cells.length&&!['01/10','100/010/001','001/010/100'].includes(value))fail('mask disconnected');
     return {mask:value,w,h,cells};
   }
   function validateBoard(v){

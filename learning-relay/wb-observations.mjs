@@ -6,6 +6,7 @@ const common=['schema','game_id','source','review_status','provenance','session_
 const transitionFields=[...common,'before','after','before_tray','after_tray','before_capture_sha256','after_capture_sha256','before_stamp_ms','after_stamp_ms','slot','mask','x','y','candidate_cleared_rows_mask','candidate_cleared_cols_mask','row_count','col_count','refill_observed','candidate_after_placement'];
 const discrepancyFields=[...common,'before','after','before_tray','after_tray','before_capture_sha256','after_capture_sha256','before_stamp_ms','after_stamp_ms','slot','mask','refill_observed','reason'];
 const batchFields=[...common,'sequence','continuity','board','masks','capture_sha256','stamp_ms'];
+const snapshotFields=[...common,'sequence','masks','capture_sha256','capture_evidence_sha256','stamp_ms'];
 const gameOverFields=[...common,'board','remaining_masks','capture_sha256','stamp_ms','ui_proof_type','ui_template_sha256','ui_region_sha256','candidate_has_legal_move'];
 const only=(o,fields)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===fields.length&&fields.every(k=>Object.hasOwn(o,k));
 const exactWithEvidence=(o,fields,parts)=>{
@@ -50,6 +51,14 @@ export function validateObservation(o,{normalizedMask,profileAllowed}){
   if(!o||o.schema!==1||o.game_id!=='wb'||o.source!=='real'||o.review_status!=='needs_validation'||
       typeof o.session_id!=='string'||!SESSION.test(o.session_id)||!profileAllowed(o.profile_id)||
       o.game_package!==o.profile_id||!isHash(o.geometry_sha256))throw Error('schema');
+  // Full visible tray crop for discovery alone. Null masks explicitly mean
+  // geometry was visible but the identity is uncertain. Never a rule/refill event.
+  if(o.provenance==='observed_tray_snapshot'){
+    if(!only(o,snapshotFields)||!ints(o.sequence,0,1000000000)||!ints(o.stamp_ms,1,Number.MAX_SAFE_INTEGER)||
+      !Array.isArray(o.masks)||o.masks.length!==3||!o.masks.every(m=>m===null||normalizedMask(m))||
+      !isHash(o.capture_sha256)||o.capture_sha256!==o.capture_evidence_sha256)throw Error('tray_snapshot');
+    return 'batch'; // existing DB kind; provenance distinguishes discovery from rule evidence
+  }
   if(o.provenance==='observed_full_tray'){
     if(!exactWithEvidence(o,batchFields,['capture'])||!ints(o.sequence,0,1000000000)||typeof o.continuity!=='boolean'||!board(o.board)||
       !Array.isArray(o.masks)||o.masks.length!==3||!o.masks.every(normalizedMask)||!isHash(o.capture_sha256)||!ints(o.stamp_ms,1,Number.MAX_SAFE_INTEGER))throw Error('batch');

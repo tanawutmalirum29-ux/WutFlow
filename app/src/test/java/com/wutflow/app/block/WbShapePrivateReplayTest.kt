@@ -110,4 +110,26 @@ class WbShapePrivateReplayTest {
         assertEquals(mapOf(0 to "1/1/1/1"),masks("long-33.802.png"))
         assertTrue(masks("long-5.318.png").isEmpty())
     }
+    @Test fun actualDiagonalPiecesRemainSingleOrientedMasks(){
+        val path=System.getenv("WB_PRIVATE_FIXTURES")
+        assumeTrue("Owner private recording frames only",!path.isNullOrBlank())
+        val dir=File(path!!,"live-1657/frames")
+        val anchor=File(dir,"0001.jpg");assumeTrue(anchor.isFile)
+        val (w,h,p)=gray(ImageIO.read(anchor))
+        val board=requireNotNull(WbGridProposal.find(w,h,p)).relative
+        fun masks(name:String):Map<Int,String>{
+            val source=ImageIO.read(File(dir,name));val factor=minOf(1.0,720.0/max(source.width,source.height))
+            val rw=(source.width*factor).roundToInt();val rh=(source.height*factor).roundToInt()
+            val resized=BufferedImage(rw,rh,BufferedImage.TYPE_INT_RGB);val g=resized.createGraphics()
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            g.drawImage(source,0,0,rw,rh,null);g.dispose()
+            return WbPieceDiscovery.find(rw,rh,resized.getRGB(0,0,rw,rh,null,0,rw),board).associate{it.slot to it.piece.shape.serial}
+        }
+        for((frame,slot,expected) in listOf(Triple("0002.jpg",1,"01/10"),Triple("0005.jpg",1,"01/10"),
+            Triple("0105.jpg",0,"100/010/001"),Triple("0108.jpg",0,"100/010/001"),
+            Triple("0187.jpg",2,"001/010/100"),Triple("0182.jpg",2,"001/010/100"))){
+            assertEquals(frame,expected,masks(frame)[slot])
+        }
+    }
+
 }

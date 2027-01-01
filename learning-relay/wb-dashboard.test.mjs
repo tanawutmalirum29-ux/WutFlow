@@ -11,7 +11,8 @@ const row={id:h,profile:'com.example.synthetic_test',mask:'10/11',crop_sha256:h,
 test('synthetic masks are bounded and preserve orientation',()=>{
   assert.deepEqual(c.mask('10/11').cells,[[0,0],[0,1],[1,1]]);
   assert.notEqual(c.mask('10/11').mask,c.mask('11/10').mask);
-  for(const invalid of ['0','01/01','1/1/0','10/01','1/11','2'])assert.throws(()=>c.mask(invalid));
+  for(const diagonal of ['01/10','100/010/001','001/010/100'])assert.equal(c.mask(diagonal).cells.length,diagonal==='01/10'?2:3);
+  for(const invalid of ['0','01/01','1/1/0','10/01','100/000/001','1/11','2'])assert.throws(()=>c.mask(invalid));
 });
 test('synthetic cross clears simultaneously and input is immutable',()=>{
   const b=zero();for(let x=0;x<8;x++)b[2][x]=1;for(let y=0;y<8;y++)b[y][4]=1;b[2][4]=0;

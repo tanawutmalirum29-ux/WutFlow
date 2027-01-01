@@ -114,7 +114,7 @@ export function wbDashboardUI(core){
     const host=$('observation-list');host.replaceChildren();
     if(!observationLoaded){text($('observation-count'),'—');return;}
     text($('observation-count'),observations.length);
-    const kinds={};observations.forEach(o=>kinds[o.kind]=(kinds[o.kind]||0)+1);
+    const kinds={};observations.forEach(o=>{const kind=o.payload.provenance==='observed_tray_snapshot'?'tray snapshot':o.kind;kinds[kind]=(kinds[kind]||0)+1;});
     for(const [kind,n]of Object.entries(kinds))host.append(element('p',kind+' · '+n+' หลักฐาน'));
     if(!observations.length)host.append(element('p','ยังไม่มีหลักฐานเกมจริงที่ส่งเข้าคลัง'));
     const latest=observations.slice().sort((a,b)=>b.received_ms-a.received_ms).slice(0,20);
@@ -126,7 +126,7 @@ export function wbDashboardUI(core){
   function refreshReview(){
     const sel=$('review-select'),previous=sel.value,profile=$('sim-profile').value;
     sel.replaceChildren(element('option','เลือกหลักฐาน'));sel.firstChild.value='';
-    observations.filter(o=>o.profile===profile).forEach(o=>{const opt=element('option',new Date(o.received_ms).toLocaleString('th-TH')+' · '+o.kind+' · '+o.id.slice(0,9)+(reviewDecisions.has(o.id)?' ✓':''));opt.value=o.id;sel.append(opt);});
+    observations.filter(o=>o.profile===profile).forEach(o=>{const opt=element('option',new Date(o.received_ms).toLocaleString('th-TH')+' · '+(o.payload.provenance==='observed_tray_snapshot'?'ภาพถาด':o.kind)+' · '+o.id.slice(0,9)+(reviewDecisions.has(o.id)?' ✓':''));opt.value=o.id;sel.append(opt);});
     if([...sel.options].some(o=>o.value===previous))sel.value=previous;
     renderReview();
   }
@@ -137,6 +137,10 @@ export function wbDashboardUI(core){
     text($('review-count'),count);$('export-decisions').disabled=count===0;
     if(!o)return;
     try{core.expectedEvidence(o);$('review-load').disabled=false;}catch(e){$('review-evidence').append(element('p','ไม่มีตัวอ้างอิงภาพหลักฐานจริงของรายการนี้ • ไม่อนุญาตให้ยืนยัน','bad'));}
+    if(o.payload.provenance==='observed_tray_snapshot'){
+      host.append(element('p','ภาพถาดจริง 3 ชิ้นสำหรับตรวจรูปร่างเท่านั้น • ไม่ใช่หลักฐานกติกาหรือการแจกต่อเนื่อง'));
+      const pieces=element('div',undefined,'row');for(const m of o.payload.masks){if(m)pieces.append(drawMask(m));else pieces.append(element('p','ยังไม่รู้รูปทรง'));}host.append(pieces);return;
+    }
     try{
       const r=core.reviewCandidate(o);host.append(element('p','ตรวจความสอดคล้องของกติกาจำลองเบื้องต้นผ่าน • ยังไม่ยืนยันหลักฐานจากภาพจริง'),element('div'));boardView(host.lastChild,r.board,null,null);
       const pieces=element('div',undefined,'row');r.masks.forEach(m=>pieces.append(drawMask(m)));host.append(pieces,element('p','ลายนิ้วมือการจับภาพ (ไม่ใช่ hash ของ PNG): '+r.capture.join(' / ')));

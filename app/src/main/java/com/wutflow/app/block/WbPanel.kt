@@ -23,7 +23,12 @@ import org.json.JSONObject
 internal class WbPanel(private val context:Context,private val ui:OverlayPanelViews,
                        private val refresh:()->Unit,private val collapse:()->Unit,private val consent:()->Unit,
                        private val showGuide:(WbPreview)->Boolean,private val requestReview:()->Unit,private val offerClip:(RecordedClip)->Unit) {
-    private val prefs=context.getSharedPreferences("wb-settings",Context.MODE_PRIVATE)
+    private val prefs=context.getSharedPreferences("wb-settings",Context.MODE_PRIVATE).also{p->
+        // Existing video setting was used for diagnosis. Migrate once to the
+        // requested image-only default; future explicit video choices persist.
+        if(!p.getBoolean("image_discovery_v1",false))p.edit().putBoolean("record_game",false)
+            .putBoolean("image_discovery_v1",true).apply()
+    }
     private val store=WbCalibrationStore(context.applicationContext)
     var runtime:WbRuntime?=null
         private set
@@ -78,9 +83,8 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
     fun uploadStatus(message:String){summary=message;status?.text=message}
     private fun update(message:String){
         summary=message;status?.text=message;refreshBubble()
-        val owner=runtime
-        if(review==null && owner?.record==false && owner.target()!=null &&
-            owner.pendingShapes>0 && owner.pendingReview(presented)!=null)requestReview()
+        // Image discovery is continuous; never interrupt normal play with a shape prompt.
+        // The manual review button and idle review retain the confirmation path.
     }
     private fun refreshBubble(){
         bubble?.apply {
@@ -157,9 +161,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             val snapshot=local?.snapshot()
             if(!finishing){WbClipStore.latestUnsent(context)?.let{clip->addView(ui.button("ส่งคลิปและรายงานล่าสุด",OverlayPanelViews.SURFACE){offerClip(clip)})}}
             if(!finishing && local!=null && profile!=null){
-                val item=idleReview?.takeIf{idleReviewProfile==profile} ?: local.pendingReview(emptySet(),true)?.takeIf{
-                    local.markPrompted(it.record.shape.id,System.currentTimeMillis())!=null
-                }
+                val item=idleReview?.takeIf{idleReviewProfile==profile}
                 if(item!=null){
                     idleReview=item;idleReviewProfile=profile
                     addView(shapeCard(item){choice->
@@ -183,7 +185,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             if(!finishing){
                 addView(WbCloudQueue.controls(context,ui,refresh))
                 addView(ui.recordingCheckbox(prefs,refresh))
-                addView(ui.note("เก็บรูปร่างได้ทั้งสองโหมด • เมื่ออัดคลิป จะแสดงการยืนยันหลังหยุดอัดเพื่อไม่บังภาพ"))
+                addView(ui.note("ปกติเก็บภาพเฉพาะถาดใหม่ครบ 3 ชิ้นและส่งผ่าน Cloud WB • อัดคลิปเมื่อแก้ปัญหาเท่านั้น"))
             }
         }else{
             addView(ui.button("กลับไปเล่น",OverlayPanelViews.ACCENT){resume(owner)})
@@ -194,7 +196,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                 detailsOpen=!detailsOpen;if(!detailsOpen)manualOpen=false;refresh()
             })
             if(detailsOpen){
-                addView(ui.note("อ่านภาพ ${owner.frameCount} ภาพ • ภาพนิ่ง ${owner.acceptedCount} ภาพ"))
+                addView(ui.note("อ่านภาพ ${owner.frameCount} ภาพ • ภาพถาดที่บันทึก ${owner.traySnapshotCount}"))
                 addView(ui.note(if(owner.shapeStoreAvailable)
                     "ยืนยัน ${owner.confirmedShapes} แบบ • รอตรวจ ${owner.pendingShapes} แบบ • พบชุดต่างกัน ${owner.observedShapeBatches} ครั้ง"
                     else "เปิดคลังรูปร่างไม่ได้ • ไม่บันทึกทับข้อมูลเดิม"))

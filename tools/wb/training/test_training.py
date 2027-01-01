@@ -73,9 +73,12 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(before.bit_count()+1,15)
 
     def test_legal_and_mask_validation(self):
-        for mask in ("0","010","01/10","1/00","1/000","1/1/"):
+        for mask in ("0","010","10/01","100/000/001","1/00","1/000","1/1/"):
             with self.assertRaises(ValueError):parse_shape(mask)
         self.assertNotEqual(parse_shape("11/01").mask,parse_shape("10/11").mask)
+        for mask, expected in (("01/10",(1<<1)|(1<<8)),("100/010/001",(1<<0)|(1<<9)|(1<<18)),("001/010/100",(1<<2)|(1<<9)|(1<<16))):
+            self.assertEqual(apply(0,mask,0,0)[0],expected)
+            self.assertEqual(len(parse_shape(mask).cells),expected.bit_count())
         for x,y in ((-1,0),(8,0),(0,8)):
             with self.assertRaises(ValueError):apply(0,"1",x,y)
         with self.assertRaises(ValueError):apply(1,"1",0,0)

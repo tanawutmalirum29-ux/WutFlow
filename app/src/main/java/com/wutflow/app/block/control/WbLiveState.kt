@@ -2,6 +2,7 @@ package com.wutflow.app.block.control
 
 import com.wutflow.app.block.WbGeometry
 import com.wutflow.app.block.WbRect
+import com.wutflow.app.block.wbObservedDiagonal
 import com.wutflow.app.block.model.WbModelFormat
 import kotlin.math.roundToInt
 
@@ -21,7 +22,7 @@ internal data class WbControlShape private constructor(val mask:String,val width
                 val next=cells.filter{(x,y)->connected.any{(a,b)->kotlin.math.abs(x-a)+kotlin.math.abs(y-b)==1}}
                 if(!connected.addAll(next))break
             }
-            if(connected.size!=cells.size)return null
+            if(connected.size!=cells.size && !wbObservedDiagonal(mask))return null
             return WbControlShape(mask,rows[0].length,rows.size,cells)
         }
     }

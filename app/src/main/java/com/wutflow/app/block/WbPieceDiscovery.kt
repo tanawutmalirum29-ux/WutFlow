@@ -66,7 +66,13 @@ internal object WbPieceDiscovery {
             }
             // Touching slot/ROI boundary likely means a dragged piece, unrelated
             // artwork, or partial capture. No width guessing and no new orientation.
-            val box=boxes.singleOrNull()?:continue
+            val split=boxes.size>1
+            // A true diagonal piece may consist of 2–3 visually separate cell faces.
+            // Group only small cell-sized components within this one tray slot, then
+            // require a previously observed diagonal mask at the fitted grid below.
+            val box=boxes.singleOrNull() ?: if(boxes.size in 2..3 && boxes.all{
+                it.w in (cell*.26).toInt()..(cell*.75).toInt() && it.h in (cell*.26).toInt()..(cell*.75).toInt()
+            }) Box(boxes.minOf{it.l},boxes.minOf{it.t},boxes.maxOf{it.r},boxes.maxOf{it.b}) else continue
             if(box.l<=l+1||box.r>=r-1||box.t<=top+1||box.b>=bottom-1)continue
             if(box.w>cell*3.8||box.h>cell*3.8)continue
             // Observed 576x1024 game frames: tray pitch about .45 board cell.
@@ -116,7 +122,7 @@ internal object WbPieceDiscovery {
                     }
                     if(!ok)continue
                     val shape=WbShapeMask.parse(bits)?:continue
-                    if(shape.width!=cols||shape.height!=rows)continue
+                    if(shape.width!=cols||shape.height!=rows || (split && !wbObservedDiagonal(shape.serial)))continue
                     fits+=Fit(sqrt(ex*ex+ey*ey)+abs(pitch/cell-.45)*.25,shape)
                 }
             }

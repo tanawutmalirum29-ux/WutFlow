@@ -240,6 +240,27 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         }
         controller.onFrame(frame)
     }
+    private var snapshotSequence=0
+    fun recordTraySnapshot(target:WbLiveTarget,stamp:Long,masks:List<String?>,crop:android.graphics.Bitmap,done:(Boolean)->Unit){
+        if(closed||target.geometry.packageId!=gamePackage||stamp<=0||masks.size!=3||masks.filterNotNull().any{WbControlShape.parse(it)==null}){crop.recycle();done(false);return}
+        try{worker.execute{
+            val saved=runCatching{
+                val pixels=IntArray(crop.width*crop.height)
+                crop.getPixels(pixels,0,crop.width,0,0,crop.width,crop.height)
+                val png=WbTrayPng.encode(crop.width,crop.height,pixels)?:error("tray image too large")
+                val digest=WbModelFormat.sha256(png)
+                val record=org.json.JSONObject().put("schema",1).put("game_id","wb").put("source","real")
+                    .put("review_status","needs_validation").put("provenance","observed_tray_snapshot")
+                    .put("session_id",session).put("profile_id",profileId).put("game_package",gamePackage)
+                    .put("geometry_sha256",target.geometrySha256).put("sequence",snapshotSequence)
+                    .put("masks",org.json.JSONArray(masks.map{it?:org.json.JSONObject.NULL}))
+                    .put("stamp_ms",stamp).put("capture_sha256",digest).put("capture_evidence_sha256",digest)
+                if(!store.appendRecord(record,mapOf("capture" to png)))false else{snapshotSequence++;reconcile();true}
+            }.getOrDefault(false)
+            crop.recycle()
+            main.post{done(saved);if(!saved)evidenceWarning("เก็บภาพถาด WB ไม่สำเร็จ • ไม่ยืนยันข้อมูล")}
+        }}catch(_:java.util.concurrent.RejectedExecutionException){crop.recycle();done(false)}
+    }
     /** Foreground/rotation/permissions/overlay interruption, not animation. */
     fun invalidate(reason:String){
         controller.invalidate(reason)
