@@ -109,8 +109,9 @@ class CleanWindowDeviceTest {
             // package may not bind its service until the user opens it.
             SystemClock.sleep(700)
             val services=(oldServices.takeUnless{it=="null"||it.isBlank()}?.split(":").orEmpty()+component).distinct().joinToString(":")
-            shell("settings put secure enabled_accessibility_services '$services'")
+            shell("settings put secure enabled_accessibility_services $services")
             shell("settings put secure accessibility_enabled 1")
+            assertTrue("Fixture service grant persisted",shell("settings get secure enabled_accessibility_services").contains(component))
             eventuallyTarget()
             SystemClock.sleep(600)
             val baseline=sample()
@@ -143,9 +144,9 @@ class CleanWindowDeviceTest {
         }finally{
             i.runOnMainSync{overlay?.let{wm.removeViewImmediate(it)};activity?.finish()}
             if(oldServices=="null")shell("settings delete secure enabled_accessibility_services")
-            else shell("settings put secure enabled_accessibility_services '$oldServices'")
+            else shell("settings put secure enabled_accessibility_services $oldServices")
             if(oldEnabled=="null")shell("settings delete secure accessibility_enabled")
-            else shell("settings put secure accessibility_enabled '$oldEnabled'")
+            else shell("settings put secure accessibility_enabled $oldEnabled")
             worker.shutdown()
         }
     }
