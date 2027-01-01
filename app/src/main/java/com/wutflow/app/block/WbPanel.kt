@@ -97,6 +97,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             text=when {
                 runtime==null -> "WB"
                 runtime?.isPaused==true -> "WB ▶"
+                runtime?.controlStatus?.state==WbControlState.SAFE_PAUSE -> "WB !"
                 runtime?.controlStatus?.mode==WbLiveMode.AUTO_PLAY -> "WB A"
                 runtime?.controlStatus?.mode==WbLiveMode.ASSIST -> runtime?.controlStatus?.suggestion?.let{a->"${a.slot+1} ▷\n${a.y+1},${a.x+1}"}?:if(summary.contains("กำลังอ่าน"))"WB\nอ่าน" else when(runtime?.controlStatus?.state){WbControlState.PLANNING->"WB\nคิด";WbControlState.WAIT_REFILL->"WB\nรอชุด";else->"WB\nอ่าน"}
                 (runtime?.pendingShapes?:0)>0 -> "WB +${runtime?.pendingShapes}"
@@ -200,6 +201,12 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
         }else{
             addView(ui.button("กลับไปเล่น",OverlayPanelViews.ACCENT){resume(owner)})
             if(!owner.record){
+                addView(ui.button("เล่นเอง • เก็บคะแนน (ทดลอง)",OverlayPanelViews.ACCENT){
+                    if(owner.resume()){detailsOpen=false;collapse();owner.startResearchAuto(prefs.getInt("research_lift",0)/2.0)}
+                    else {summary="กลับเข้าเกมก่อน";refresh()}
+                })
+            }
+            if(!owner.record){
                 addView(paceControl(owner))
                 if(owner.controlStatus.mode!=WbLiveMode.ASSIST)addView(ui.button("ช่วยวาง (เงา)",OverlayPanelViews.ACCENT){
                     if(owner.resume() && owner.startAssist()) {detailsOpen=false;collapse()}
@@ -238,6 +245,10 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                 owner.controlStatus.suggestion?.let { a->
                     addView(ui.note("แนะนำบล็อก "+(a.slot+1)+" ไปคอลัมน์ "+(a.x+1)+" แถว "+(a.y+1)))
                 }
+                addView(ui.note("เล่นเองเพื่อเก็บคะแนนเป็นโหมดทดลอง ใช้กติกาที่เจ้าของยืนยัน • หากลากไม่ตรงจะหยุด ไม่ลองซ้ำ"))
+                if(!owner.record)addView(ui.button("ชดเชยการยกบล็อก: ${prefs.getInt("research_lift",0)/2.0} ช่อง",OverlayPanelViews.SURFACE){
+                    prefs.edit().putInt("research_lift",(prefs.getInt("research_lift",0)+1)%5).apply();refresh()
+                })
                 addView(ui.note("ช่วยวางเป็นคำแนะนำตามกติกาที่เจ้าของระบุ • ไม่ลากแทน • หยุดเงาเมื่อภาพไม่ชัด"))
                 if(owner.corpusReady && !owner.record){
                     if(owner.fieldGateReady)addView(ui.button("เริ่มเล่นอัตโนมัติ",OverlayPanelViews.ACCENT){

@@ -35,3 +35,5 @@ No actual WB production training dataset or trained model yet exists. User-confi
 ## 1.3.5 candidate
 - Persistent Assist ghost view and human-visible dwell between clean captures; exact fresh board/tray match speeds recovery and filters unrelated animation.
 - Score research from actual game RGB crops and tracked recommendation vs observed transition; ambiguous events stay candidate-only. No OCR score formula inferred.
+
+- Research Auto (1.3.5 candidate): separate opt-in research session authority, fresh frame/scene/score checks and exactly one drag followed by two observed post-move confirmations. Uses existing gesture port. Score evidence is candidate-only; device calibration, long-run test and signed production gate are not verified.

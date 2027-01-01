@@ -79,7 +79,7 @@ internal data class WbLiveFrame(
     val rotationToUpright:Int,val captureSha256:String,
     val origin:WbFrameOrigin=WbFrameOrigin.REAL_SCREEN,val sceneGuardSha256:String?=null,val evidenceImage:WbEvidenceImage?=null,val gameOverMatch:WbGameOverTemplateMatch?=null,
     val scoreContext:Boolean=false,val advice:WbControlAction?=null,val feedback:WbEvidenceImage?=null,
-    val scoreHash:String?=null,val scoreStable:Boolean=false
+    val scoreHash:String?=null,val scoreStable:Boolean=false,val researchSceneSha256:String?=null
 ){
     fun usable(nowMs:Long):Boolean=surface==WbSurface.PLAYABLE && validCapture(nowMs)
     fun validCapture(nowMs:Long):Boolean{

@@ -43,7 +43,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     private val gates=WbFieldGateStore(File(root,"field-gate.bin"),key)
     private val templates=WbGameOverTemplateStore(File(root,"game-over-template.bin"),key,profileId,gamePackage)
     @Volatile private var gameOverTemplate:WbGameOverTemplate?=templates.load()
-    private val store=WbTransitionStore(File(root,"observations"),onEvidenceBudget={evidenceWarning("พื้นที่ภาพหลักฐานเต็ม • เก็บข้อมูลโครงสร้างเท่านั้น")})
+    private val store=WbTransitionStore(File(root,"observations"),onEvidenceBudget={warnEvidence("พื้นที่ภาพหลักฐานเต็ม • เก็บข้อมูลโครงสร้างเท่านั้น")})
     private val worker=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(8))
     private val session=UUID.randomUUID().toString()
     private val installationId=app.getSharedPreferences("wb-installation-v1",Context.MODE_PRIVATE).let{p->
@@ -70,7 +70,10 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     @Volatile private var advisoryObserved=emptySet<String>()
     val assistActive get()=advisoryMode
     @Volatile private var autoActive=false
-    val readOnlyResearchActive get()=!autoActive
+    @Volatile private var researchAutoMode=false
+    val researchAutoActive get()=researchAutoMode
+    val readOnlyResearchActive get()=!autoActive||researchAutoMode
+    val freshVisionActive get()=advisoryMode||researchAutoMode
     @Volatile private var assistPace=WbAssistPace.BALANCED
     fun setAssistPace(value:WbAssistPace){
         if(value==assistPace)return
@@ -81,16 +84,16 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     private val researchGate=WbResearchFrameGate()
     private val researchGapPending=java.util.concurrent.atomic.AtomicBoolean(false)
     private val transitionRecorder=WbObserveTransitions(session,{WbControlShape.parse(it)!=null},WbTransitionSink{t->
-        store.append(t).also{if(!it)evidenceWarning("พื้นที่ข้อมูล WB เต็มหรือบันทึกไม่สำเร็จ")}
-    },{r,images->store.appendRecord(r,images).also{if(!it)evidenceWarning("พื้นที่ข้อมูล WB เต็มหรือบันทึกไม่สำเร็จ")}})
+        store.append(t).also{if(!it)warnEvidence("พื้นที่ข้อมูล WB เต็มหรือบันทึกไม่สำเร็จ")}
+    },{r,images->store.appendRecord(r,images).also{if(!it)warnEvidence("พื้นที่ข้อมูล WB เต็มหรือบันทึกไม่สำเร็จ")}})
     private val batches=WbObservedBatches(session,{WbControlShape.parse(it)!=null}){r,images->
-        store.appendRecord(r,images).also{if(!it)evidenceWarning("พื้นที่ข้อมูล WB เต็มหรือบันทึกไม่สำเร็จ")}
+        store.appendRecord(r,images).also{if(!it)warnEvidence("พื้นที่ข้อมูล WB เต็มหรือบันทึกไม่สำเร็จ")}
     }
     @Volatile private var gameOver=WbGameOverEvidence(session,gameOverTemplate?.let{setOf(it.templateSha256)}.orEmpty(),{it in confirmed},{r,images->store.appendRecord(r,images)})
     private val planner=WbAdaptiveBatchPlanner(context={
         val verified=corpus
         val compat=compatibility
-        if(advisoryMode && (verified==null || compat==null || verified.profileId!=profileId ||
+        if((advisoryMode||researchAutoMode) && (verified==null || compat==null || verified.profileId!=profileId ||
             verified.shapes.any{it.mask !in confirmed} || advisoryObserved.any{it !in verified.shapes.map{s->s.mask}})){
             val masks=(confirmed+advisoryObserved).sorted()
             if(masks.isEmpty())null else WbSearchContext(profileId,"assist-hypothesis-v1:"+WbModelFormat.sha256(masks.joinToString("|").toByteArray()),
@@ -100,13 +103,18 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
             val active=model
             WbSearchContext(profileId,listOf(compat.ruleSha256,compat.registrySha256,compat.datasetSha256.orEmpty(),
                 active?.manifest?.version?.toString()?:"baseline").joinToString(":"),
-                verified.shapes,EvalWeights(active?.weights?.let{w->EvalWeights.FEATURE_NAMES.map{w.getValue(it)}}?:EvalWeights.DEFAULT),if(advisoryMode)assistPace else null)
+                verified.shapes,EvalWeights(active?.weights?.let{w->EvalWeights.FEATURE_NAMES.map{w.getValue(it)}}?:EvalWeights.DEFAULT),if(advisoryMode||researchAutoMode)assistPace else null)
         }
     },trace={lastTrace=it})
-    private val controller=WbLiveController(WbAndroidControlClock,WbAndroidGesturePort(gamePackage),planner,{it in confirmed || (advisoryMode && it in advisoryObserved)},onStatus={status->
+    private val controller=WbLiveController(WbAndroidControlClock,WbAndroidGesturePort(gamePackage),planner,{it in confirmed || ((advisoryMode||researchAutoMode) && it in advisoryObserved)},onStatus={status->
         autoActive=status.mode==WbLiveMode.AUTO_PLAY
-        if(status.mode!=WbLiveMode.ASSIST){advisoryMode=false;advisoryObserved=emptySet()}
+        if(status.mode!=WbLiveMode.AUTO_PLAY)researchAutoMode=false
+        if(status.mode!=WbLiveMode.ASSIST){advisoryMode=false;if(!researchAutoMode)advisoryObserved=emptySet()}
         if(Looper.myLooper()==Looper.getMainLooper())onStatus(status)else main.post{onStatus(status)}})
+    private fun warnEvidence(message:String){
+        evidenceWarning(message)
+        main.post{if(!closed&&researchAutoMode)controller.invalidate("หยุดเล่นเอง • "+message)}
+    }
     val controlStatus get()=controller.status
     val corpusReady get()=corpus!=null && compatibility!=null
     val fieldGateReady get()=installedGate!=null && corpusReady
@@ -233,16 +241,21 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     }
     /** Always explicit fresh local tap; rejected if field gate absent. */
     fun beginAuto():Boolean{
-        advisoryMode=false;advisoryObserved=emptySet()
+        researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet()
         val gate=installedGate?.certificate
         return controller.beginAuto(gate,gate?.scope)
     }
+    fun beginResearchAuto(liftY:Double):Boolean{
+        if(closed)return false
+        advisoryMode=false;researchAutoMode=true;advisoryObserved=emptySet()
+        return controller.beginResearch(liftY).also{if(!it)researchAutoMode=false}
+    }
     fun beginAssist():Boolean{
         if(closed)return false
-        advisoryMode=true;advisoryObserved=emptySet()
+        researchAutoMode=false;advisoryMode=true;advisoryObserved=emptySet()
         controller.beginObserve(true);return true
     }
-    fun observeOnly(){advisoryMode=false;advisoryObserved=emptySet();controller.beginObserve(false)}
+    fun observeOnly(){researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet();controller.beginObserve(false)}
     fun clearAssistAdvice(reason:String)=controller.clearAssistAdvice(reason)
     fun researchMotion(){enqueue{researchGate.reset()}}
     fun researchGap(){enqueue{researchGate.reset();transitionRecorder.gap();batches.invalidate()}}
@@ -273,14 +286,17 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         if(closed || frame.target!=WbAndroidGesturePort(gamePackage).currentTarget())return
         val acceptedAt=WbAndroidControlClock.elapsedMs()
         if(!frame.validCapture(acceptedAt))return
-        if(advisoryMode)advisoryObserved=frame.masks()?.filterNotNull()?.toSet().orEmpty()
+        if(advisoryMode||researchAutoMode)advisoryObserved=frame.masks()?.filterNotNull()?.toSet().orEmpty()
         val assisting=advisoryMode
-        if(assisting)controller.onFrame(frame)
+        val research=researchAutoMode
+        val wasPending=controller.activeResearchAction
+        if(assisting||research)controller.onFrame(frame)
         val hint=controller.status.hint
         val advice=controller.status.suggestion?.takeIf{
             advisoryMode&&hint!=null&&hint.target==frame.target&&hint.frameStampMs==frame.capturedAtMs
         }
-        val researchFrame=frame.copy(advice=advice)
+        val issued=if(research&&wasPending==null&&controller.status.state==WbControlState.EXECUTING)controller.activeResearchAction else null
+        val researchFrame=frame.copy(advice=advice?:issued)
         enqueue{
             if(researchGapPending.getAndSet(false)){researchGate.reset();transitionRecorder.invalidate();batches.invalidate()}
             if(researchFrame.surface==WbSurface.GAME_OVER){researchGate.reset();transitionRecorder.invalidate();batches.invalidate();gameOver.observe(researchFrame,gameOverMatch?:researchFrame.gameOverMatch,acceptedAt)}
@@ -291,7 +307,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
             else if(!researchFrame.usable(acceptedAt)||researchFrame.masks()==null){transitionRecorder.gap();batches.invalidate()}
             if(acceptedAt-lastFrameReconcileMs>=2000L){lastFrameReconcileMs=acceptedAt;reconcile()}
         }
-        if(!assisting)controller.onFrame(frame)
+        if(!assisting&&!research)controller.onFrame(frame)
     }
     private var lastFrameReconcileMs=0L
     private var snapshotSequence=0

@@ -104,6 +104,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     val activeModelVersion get()=control.activeModelVersion
     fun startAssist():Boolean=control.beginAssist()
     fun startAuto():Boolean=control.beginAuto()
+    fun startResearchAuto(liftY:Double):Boolean=control.beginResearchAuto(liftY)
     fun stopInput()=control.observeOnly()
 
     private var savingShapes=false
@@ -259,7 +260,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 val (gw,gh,gdata)=grayscale(crop,128)
                 var assessment=stability.assess(record,WbGray(gw,gh,gdata),age(stamp))
                 val canProbe=assessment.state!=WbFrameState.BLACK_OR_FLAT&&assessment.state!=WbFrameState.STALE
-                val assistSource=if(control.assistActive&&canProbe)scaledPixels(crop,720)else null
+                val assistSource=if(control.freshVisionActive&&canProbe)scaledPixels(crop,720)else null
                 val prior=lastAssistFrame
                 if(assistSource!=null&&prior!=null){
                     val (pw,ph,rgb)=assistSource
@@ -284,7 +285,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         if(sample!=null){pendingFeedback=sample;pendingFeedbackStamp=stamp}
                     }
                     val board=prior.boardBounds;val tray=prior.trayBounds
-                    if(prior.target==target&&board!=null&&tray!=null&&
+                    if(control.assistActive&&prior.target==target&&board!=null&&tray!=null&&
                         assistRegionStability.offer(target,viewport,board,tray,bubble,pw,ph,rgb,stamp)){
                         assessment=assessment.copy(state=WbFrameState.STABLE)
                     }
@@ -297,7 +298,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 // Shape collector needs fresh tray observations even after calibration.
                 // Two fresh measured probes are still required; faster stable-frame
                 // probes avoid missing an entire three-piece batch during normal play.
-                val delay=if(control.assistActive)0L else 600L
+                val delay=if(control.freshVisionActive)0L else 600L
                 val attempt=stable && (!wasStable || stamp-lastProposalAttempt>=delay)
                 var shapes:WbFullTray?=null
                 var boardBits:Long?=null
@@ -333,7 +334,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     val screenBoard=board?.let(viewport::within)
                     if(board==null || screenBoard==null)emptyMap()
                     else {
-                        val tray=if(control.assistActive)null else WbTrayProposal.find(pw,ph,pdata,board)
+                        val tray=if(control.freshVisionActive)null else WbTrayProposal.find(pw,ph,pdata,board)
                         val core=tray?.regions(board)?.mapValues{(_,r)->viewport.within(r)}
                         val detected=if(core!=null && WbCalibration(geometry,1,core).shapeIssue(bubble)==null && tray!=null){
                             shapes=WbShapeVision.find(pw,ph,pdata,board,tray)
@@ -341,7 +342,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                             if(freshBoard)boardBits=WbBoardOccupancy.upright(pw,ph,pdata,board,tray.rotationToUpright)
                             core
                         }else mapOf(WbRegion.BOARD to screenBoard)
-                        if(freshBoard&&!control.assistActive)liveFrame=control.analyzeStable(WbLiveTarget(captured.geometry,captured.generation),viewport,stamp,pw,ph,pdata,board,tray,shapes,bubble)
+                        if(freshBoard&&!control.freshVisionActive)liveFrame=control.analyzeStable(WbLiveTarget(captured.geometry,captured.generation),viewport,stamp,pw,ph,pdata,board,tray,shapes,bubble)
                         detected
                     }
                 }else emptyMap()
@@ -359,9 +360,9 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     // and without a full-tray reference. Never replace a
                     // positive signed game-over template or an Auto frame.
                     val advisory=control.analyzeAdvisory(WbLiveTarget(captured.geometry,captured.generation),viewport,stamp,pw,ph,rgba,toGray(rgba),requireNotNull(measuredBoard),bubble,pieceCandidates)
-                    if(control.assistActive||liveFrame?.surface!=com.wutflow.app.block.control.WbSurface.GAME_OVER){
-                        if(advisory!=null||control.assistActive)liveFrame=advisory
-                        if(control.assistActive&&advisory!=null){
+                    if(control.freshVisionActive||liveFrame?.surface!=com.wutflow.app.block.control.WbSurface.GAME_OVER){
+                        if(advisory!=null||control.freshVisionActive)liveFrame=advisory
+                        if(control.freshVisionActive&&advisory!=null){
                             val old=lastAssistFrame
                             val changed=old!=null&&old.target==advisory.target&&(old.board!=advisory.board||old.masks()!=advisory.masks())
                             val feedback=pendingFeedback?.takeIf{changed&&stamp-pendingFeedbackStamp in 1L..5000L}
@@ -474,7 +475,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         clearPreview();preview=WbPreview(metadata,frame,proposal,bubble,regions)
                     }else frame.recycle()
                     report(when {
-                        continuousAssist -> control.controlStatus.message
+                        continuousAssist || control.researchAutoActive || control.controlStatus.state==com.wutflow.app.block.control.WbControlState.SAFE_PAUSE -> control.controlStatus.message
                         latestComplete && calibration!=null -> "กรอบพร้อม ✓ เล่นต่อได้ตามปกติ"
                         latestComplete -> "พบกระดานและบล็อกครบ 3 ชิ้น • กำลังยืนยัน"
                         preview?.proposal!=null && calibration!=null -> "บันทึกกรอบแล้ว • กำลังอ่านภาพ"
@@ -490,7 +491,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     if(assessment.state!=WbFrameState.UNCHANGED_TOO_LONG){
                         proof.reset();latestComplete=false;clearPreview()
                     }
-                    report(when(assessment.state){
+                    report(if(control.controlStatus.state==com.wutflow.app.block.control.WbControlState.SAFE_PAUSE)control.controlStatus.message else when(assessment.state){
                         WbFrameState.BLACK_OR_FLAT -> "ภาพดำ • กลับเข้าเกมที่เปิดไว้"
                         WbFrameState.STALE -> "กำลังรอภาพใหม่"
                         WbFrameState.UNCHANGED_TOO_LONG -> if(preview?.proposal!=null && calibration==null)
@@ -500,7 +501,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     })
                 }
                 val steady=assessment.state==WbFrameState.STABLE||control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG
-                next(if(continuousAssist){if(control.controlStatus.hint!=null&&steady)assistPace.ghostDwellMs else if(steady)assistPace.stableDelayMs else assistPace.changingDelayMs}else if(steady)450L else 250L)
+                next(if(continuousAssist){if(control.controlStatus.hint!=null&&steady)assistPace.ghostDwellMs else if(steady)assistPace.stableDelayMs else assistPace.changingDelayMs}else if(control.researchAutoActive)if(steady)350L else 180L else if(steady)450L else 250L)
             }
         }
     }

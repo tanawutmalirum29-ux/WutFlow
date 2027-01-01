@@ -1,6 +1,7 @@
 package com.wutflow.app.block.control
 
 import com.wutflow.app.block.WbRect
+import com.wutflow.app.block.model.WbModelFormat
 import com.wutflow.app.block.model.WbPlayExpectations
 import com.wutflow.app.block.model.WbPlayGate
 import java.util.concurrent.atomic.AtomicBoolean
@@ -49,20 +50,22 @@ internal class WbDragRequest private constructor(
          * global pixel offset. If a safe endpoint is impossible, abstain.
          */
         fun forAction(frame:WbLiveFrame,action:WbControlAction,gate:WbPlayGate,nowMs:Long,
+            activeLease:()->Boolean):WbDragRequest?=forPosition(frame,action,gate.dragDurationMs,gate.liftXCells,gate.liftYCells,nowMs,activeLease)
+        internal fun forPosition(frame:WbLiveFrame,action:WbControlAction,durationMs:Long,liftX:Double,liftY:Double,nowMs:Long,
             activeLease:()->Boolean):WbDragRequest?{
             val piece=frame.slots.getOrNull(action.slot) as? WbObservedSlot.Piece?:return null
             val board=frame.boardBounds?:return null
             val shape=WbControlShape.parse(piece.mask)?:return null
             val cell=shape.cells.first()
             val (sx,sy)=unrotate((cell.first+.5)/shape.width,(cell.second+.5)/shape.height,frame.rotationToUpright)
-            val (dx,dy)=unrotate((action.x+cell.first+.5+gate.liftXCells)/8.0,
-                (action.y+cell.second+.5+gate.liftYCells)/8.0,frame.rotationToUpright)
+            val (dx,dy)=unrotate((action.x+cell.first+.5+liftX)/8.0,
+                (action.y+cell.second+.5+liftY)/8.0,frame.rotationToUpright)
             val g=frame.target.geometry
             fun point(r:WbRect,x:Double,y:Double)=WbDragPoint(
                 ((r.left+x*r.width)*g.screenWidth).roundToInt(),
                 ((r.top+y*r.height)*g.screenHeight).roundToInt())
             return WbDragRequest(frame.target,frame.capturedAtMs,minOf(frame.capturedAtMs+1600,nowMs+250),
-                point(piece.bounds,sx,sy),point(board,dx,dy),gate.dragDurationMs,piece.bounds,board,activeLease)
+                point(piece.bounds,sx,sy),point(board,dx,dy),durationMs,piece.bounds,board,activeLease)
                 .takeIf{it.geometricValid(nowMs,frame.target)}
         }
         /** Invert clockwise UI-uprighting transform. */
@@ -91,9 +94,23 @@ internal class WbLiveController(
 ){
     private data class Permit(val gate:WbPlayGate,val scope:WbPlayExpectations,val target:WbLiveTarget)
     private data class Pending(val token:Long,val before:WbLiveFrame,val action:WbControlAction,
-        val sentAtMs:Long,var completedAtMs:Long?=null)
+        val sentAtMs:Long,var completedAtMs:Long?=null,var verificationProof:WbLiveFrame?=null)
     private var token=0L
     private var permit:Permit?=null
+    private data class ResearchPermit(val target:WbLiveTarget,val expiresMs:Long,val liftY:Double,
+        var scene:String?=null,var verifiedMoves:Int=0)
+    private var research:ResearchPermit?=null
+    val researchActive get()=research!=null
+    val activeResearchAction get()=pending?.action
+    @Synchronized fun beginResearch(liftY:Double):Boolean{
+        clearAuthority();stopped=false
+        val t=port.currentTarget()
+        if(t==null||!liftY.isFinite()||liftY !in 0.0..2.0){
+            report(WbLiveMode.OBSERVE,WbControlState.SAFE_PAUSE,"ยังไม่พร้อมทดลองลาก");return false
+        }
+        research=ResearchPermit(t,clock.elapsedMs()+12*60*60*1000L,liftY)
+        report(WbLiveMode.AUTO_PLAY,WbControlState.WAIT_STABLE,"ทดลองเล่นเพื่อเก็บคะแนน • ตรวจการลากครั้งแรก");return true
+    }
     private var pending:Pending?=null
     private var stableProof:WbLiveFrame?=null
     private var lastStamp=0L
@@ -113,7 +130,7 @@ internal class WbLiveController(
         stableProof=null;planner.cancel()
         report(WbLiveMode.ASSIST,WbControlState.WAIT_STABLE,reason)
     }
-    private fun clearAuthority(){token++;planner.cancel();permit=null;pending=null;stableProof=null;refillBoard=null}
+    private fun clearAuthority(){token++;planner.cancel();permit=null;research=null;pending=null;stableProof=null;refillBoard=null}
     /** Only an actual local user action may call this begin method. Model
      * downloads and sync callbacks have no route to it.
      */
@@ -145,7 +162,7 @@ internal class WbLiveController(
     @Synchronized fun tick(){
         if(stopped)return
         if(status.mode==WbLiveMode.AUTO_PLAY && !authorityValid())pause("เจ้าของหน้าต่างหรือสิทธิ์เล่นเปลี่ยน")
-        else if(pending?.let{clock.elapsedMs()-it.sentAtMs>4500}==true)
+        else if(pending?.let{clock.elapsedMs()-it.sentAtMs>(if(research!=null)12_000L else 4500L)}==true)
             pause("ยังยืนยันผลการวางไม่ได้ • หยุดอัตโนมัติ")
     }
     private fun pause(reason:String){
@@ -154,6 +171,8 @@ internal class WbLiveController(
         report(if(keepAssist)WbLiveMode.ASSIST else WbLiveMode.OBSERVE,WbControlState.SAFE_PAUSE,reason)
     }
     private fun authorityValid():Boolean{
+        val r=research
+        if(r!=null)return !stopped&&status.mode==WbLiveMode.AUTO_PLAY&&clock.elapsedMs()<r.expiresMs&&port.currentTarget()==r.target
         val p=permit?:return false
         return !stopped && status.mode==WbLiveMode.AUTO_PLAY &&
             p.gate.valid(p.scope,clock.epochMs()) && port.currentTarget()==p.target
@@ -195,8 +214,8 @@ internal class WbLiveController(
         }
         observe?.observe(f,now);batches?.observe(f,now)
         if(status.mode==WbLiveMode.OBSERVE)return
-        if(status.mode==WbLiveMode.ASSIST&&WbControlRule.alreadyFullLine(f.board!!)){
-            stableProof=null;planner.cancel();report(WbLiveMode.ASSIST,WbControlState.WAIT_STABLE,"รอการแตกเส้นและคะแนนนิ่ง • ยังไม่แนะนำ");return
+        if((status.mode==WbLiveMode.ASSIST||research!=null)&&WbControlRule.alreadyFullLine(f.board!!)){
+            stableProof=null;planner.cancel();report(status.mode,WbControlState.WAIT_STABLE,"รอการแตกเส้นและคะแนนนิ่ง");return
         }
         val waiting=pending
         if(waiting!=null){verify(f,waiting);return}
@@ -221,7 +240,17 @@ internal class WbLiveController(
             planner.cancel();report(status.mode,WbControlState.WAIT_REFILL,"รอบล็อกชุดถัดไป");return
         }
         val mode=status.mode
-        if(mode==WbLiveMode.AUTO_PLAY && (!authorityValid() || permit?.scope?.modelCompatibility?.profileId!=f.profileId ||
+        val r=research
+        if(r!=null){
+            val scene=f.researchSceneSha256
+            if(scene==null||!WbModelFormat.hashPattern.matches(scene)||scene!=old.researchSceneSha256||
+                !f.scoreContext||!old.scoreContext||f.scoreHash==null||old.scoreHash!=f.scoreHash){
+                planner.cancel();report(mode,WbControlState.WAIT_STABLE,"รอฉากและคะแนนนิ่งก่อนลาก");return
+            }
+            if(r.scene==null)r.scene=scene
+            if(r.scene!=scene){pause("ฉากเกมเปลี่ยน • หยุดทดลองเพื่อความปลอดภัย");return}
+        }
+        if(r==null&&mode==WbLiveMode.AUTO_PLAY && (!authorityValid() || permit?.scope?.modelCompatibility?.profileId!=f.profileId ||
                 f.sceneGuardSha256!=permit?.gate?.sceneGuardSha256)){
             pause("สิทธิ์อุปกรณ์หรือโปรไฟล์ไม่ตรง");return
         }
@@ -273,11 +302,11 @@ internal class WbLiveController(
             report(mode,WbControlState.ASSISTING,message,action,sequence,empty,hint);return
         }
         if(!authorityValid()){pause("สิทธิ์หรือเกมเปลี่ยน");return}
-        val p=permit?:return
+        val p=permit
         val seq=++token;val issued=clock.elapsedMs()
-        val request=WbDragRequest.forAction(f,action,p.gate,issued){
-            pending?.token==seq && authorityValid()
-        }
+        val lease={pending?.token==seq && authorityValid()}
+        val request=if(r!=null)WbDragRequest.forPosition(f,action,450,0.0,r.liftY,issued,lease)
+            else p?.let{WbDragRequest.forAction(f,action,it.gate,issued,lease)}
         // Lease becomes active only after pending is installed. Constructing
         // the coordinates cannot itself authorize dispatch.
         val validated=request ?: run {
@@ -286,7 +315,7 @@ internal class WbLiveController(
         }
         val next=Pending(seq,f,action,issued)
         pending=next;stableProof=null;planner.cancel()
-        report(mode,WbControlState.EXECUTING,"กำลังวางบล็อก")
+        report(mode,WbControlState.EXECUTING,"กำลังวางบล็อก",action,sequence)
         val accepted=runCatching{port.dispatch(validated){done->gestureResult(seq,done)}}.getOrDefault(false)
         if(!accepted || !validated.wasClaimed){if(pending?.token==seq)pause("การลากถูกปฏิเสธ • ไม่ลองซ้ำ")}
     }
@@ -301,7 +330,11 @@ internal class WbLiveController(
     private fun verify(frame:WbLiveFrame,p:Pending){
         val completed=p.completedAtMs?:return
         if(frame.capturedAtMs<=completed+120 || frame.target!=p.before.target)return
-        if(frame.sceneGuardSha256!=permit?.gate?.sceneGuardSha256){pause("หน้าจอไม่ตรงกับหลักฐานที่อนุมัติ");return}
+        val r=research
+        if(r==null&&frame.sceneGuardSha256!=permit?.gate?.sceneGuardSha256){pause("หน้าจอไม่ตรงกับหลักฐานที่อนุมัติ");return}
+        if(r!=null&&frame.researchSceneSha256!=r.scene&&p.action.expectedBoard!=0L){
+            pause("ฉากเปลี่ยนหลังวาง • เก็บหลักฐานและหยุดทดลอง");return
+        }
         val old=p.before.masks()!!;val after=frame.masks()?:return
         if(frame.board==p.before.board && after==old)return // Still showing old state, wait; no duplicate drag.
         val remaining=old.toMutableList().also{it[p.action.slot]=null}
@@ -309,6 +342,18 @@ internal class WbLiveController(
         val observedOk=frame.board==p.action.expectedBoard &&
             (after==remaining || last && after.all{it!=null})
         if(!observedOk){pause("ผลจริงไม่ตรงกับผลจำลอง • หยุดเพื่อเก็บหลักฐาน");return}
+        if(r!=null){
+            val first=p.verificationProof
+            p.verificationProof=frame
+            val scene=frame.researchSceneSha256
+            if(scene==null||!WbModelFormat.hashPattern.matches(scene)||!frame.scoreContext||frame.scoreHash==null||
+                first==null||first.board!=frame.board||first.masks()!=after||first.researchSceneSha256!=scene||
+                first.scoreHash!=frame.scoreHash||frame.capturedAtMs-first.capturedAtMs !in 100L..3500L)return
+            // Theme can change only after a correctly predicted empty board,
+            // confirmed twice with the next tray and stable score.
+            if(frame.board==0L)r.scene=scene
+            r.verifiedMoves++
+        }
         pending=null;stableProof=null
         if(last && after.all{it==null}){
             refillBoard=frame.board

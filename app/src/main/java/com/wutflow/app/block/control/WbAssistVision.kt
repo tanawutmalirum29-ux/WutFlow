@@ -42,7 +42,22 @@ internal object WbAssistVision {
         val colorEvidence=WbEvidenceImage.colorCapture(w,h,rgb,board,tray,score)
         return WbLiveFrame(target,target.geometry.packageId,stamp,WbSurface.PLAYABLE,true,occupancy,
             viewport.within(board),viewport.within(tray),slots,0,hash,WbFrameOrigin.REAL_SCREEN,null,
-            colorEvidence?:WbEvidenceImage.capture(w,h,gray,board,tray,0),null,scoreContext=score!=null&&colorEvidence!=null,scoreHash=score?.let{rgbHash(w,h,rgb,listOf(it))})
+            colorEvidence?:WbEvidenceImage.capture(w,h,gray,board,tray,0),null,scoreContext=score!=null&&colorEvidence!=null,scoreHash=score?.let{rgbHash(w,h,rgb,listOf(it))},
+            researchSceneSha256=researchScene(viewport,board,tray,bubble,w,h,rgb))
+    }
+    /** Local, session-only scene fingerprint for experimental research drag.
+     * Static sidelines and board-to-tray gap, never block cells, score, or
+     * tray pieces. Fresh recognition is still mandatory for every dispatch.
+     * No background/overlay/geometry change is silently accepted. */
+    internal fun researchScene(viewport:WbRect,board:WbRect,tray:WbRect,bubble:WbRect,w:Int,h:Int,rgb:IntArray):String?{
+        val inset=.008
+        val slices=listOf(
+            WbRect(inset,board.top+board.height*.10,board.left-inset,board.bottom-board.height*.10),
+            WbRect(board.right+inset,board.top+board.height*.10,1.0-inset,board.bottom-board.height*.10),
+            WbRect(board.left+board.width*.20,board.bottom+inset,board.right-board.width*.20,tray.top-inset))
+            .filter{it.valid&&it.width*w>=4&&it.height*h>=4&&!viewport.within(it).overlaps(bubble)}
+        if(slices.size<2)return null
+        return rgbHash(w,h,rgb,slices)
     }
     /** The exact same RGB byte order as the original capture fingerprint.
      * Bulk rows avoid hundreds of thousands of individual digest calls. */

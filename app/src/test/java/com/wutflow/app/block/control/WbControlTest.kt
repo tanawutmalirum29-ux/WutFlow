@@ -61,6 +61,48 @@ class WbControlTest {
         val c=WbControlRule.apply(b.board,WbControlShape.parse("1/1")!!,3,0)!!
         return WbPlanDecision.Ready(listOf(WbControlAction(0,0,0,a.board),WbControlAction(1,1,0,b.board),WbControlAction(2,3,0,c.board)))
     }
+    @Test fun researchAutoExplicitStartTwoFreshFramesAndVerifiedScoreAfterDrag(){
+        val c=Clock();val p=Port(target,c)
+        val planner=WbControlPlanner{input->
+            when(input.pieces.keys){setOf(0,1,2)->complete()
+                setOf(1,2)->WbPlanDecision.Ready(complete().sequence.drop(1))
+                else->WbPlanDecision.Unavailable}
+        }
+        val controller=WbLiveController(c,p,planner,{true})
+        fun f(at:Long,bits:Long=0,slots:List<WbObservedSlot> = listOf(one,two,three),guard:String=scene,score:String=hash)=
+            frame(at,bits,slots).copy(researchSceneSha256=guard,scoreHash=score,scoreContext=true)
+        fun offer(f:WbLiveFrame){c.time=f.capturedAtMs;controller.onFrame(f)}
+        offer(f(1000));offer(f(1300));assertEquals(0,p.calls)
+        assertTrue(controller.beginResearch(0.0))
+        offer(f(1600));offer(f(1900));assertEquals(1,p.calls)
+        assertEquals(WbControlState.EXECUTING,controller.status.state)
+        c.time=2000;p.callback!!(true)
+        val remaining=listOf(WbObservedSlot.Empty,two,three)
+        offer(f(2300,1,remaining));assertEquals(WbControlState.VERIFYING,controller.status.state)
+        offer(f(2600,1,remaining,score="d".repeat(64)));assertEquals(WbControlState.VERIFYING,controller.status.state)
+        offer(f(2900,1,remaining,score="d".repeat(64)));assertEquals(WbControlState.WAIT_STABLE,controller.status.state)
+        offer(f(3200,1,remaining,score="d".repeat(64)));assertEquals(1,p.calls)
+        offer(f(3500,1,remaining,score="d".repeat(64)));assertEquals(2,p.calls)
+        controller.stop();assertFalse(controller.researchActive)
+    }
+    @Test fun researchAutoMismatchOrSceneChangeNeverRetries(){
+        val c=Clock();val p=Port(target,c)
+        val controller=WbLiveController(c,p,WbControlPlanner{complete()},{true})
+        fun offer(at:Long,bits:Long=0,slots:List<WbObservedSlot> = listOf(one,two,three),guard:String=scene){
+            c.time=at;controller.onFrame(frame(at,bits,slots).copy(researchSceneSha256=guard,scoreHash=hash,scoreContext=true))
+        }
+        assertFalse(controller.beginResearch(Double.NaN))
+        assertTrue(controller.beginResearch(1.0));offer(1000);offer(1300);assertEquals(1,p.calls)
+        c.time=1400;p.callback!!(true)
+        offer(1700,2,listOf(WbObservedSlot.Empty,two,three))
+        assertEquals(WbControlState.SAFE_PAUSE,controller.status.state)
+        offer(2000);offer(2300);assertEquals(1,p.calls)
+        assertTrue(controller.beginResearch(0.0));offer(2600);offer(2900);assertEquals(2,p.calls)
+        c.time=3000;p.callback!!(true)
+        offer(3300,1,listOf(WbObservedSlot.Empty,two,three),guard="f".repeat(64))
+        assertEquals(WbControlState.SAFE_PAUSE,controller.status.state)
+        offer(3600);offer(3900);assertEquals(2,p.calls)
+    }
     @Test fun observeDefaultAndNoGateDoNotDispatch(){
         val c=Clock();val port=Port(target,c)
         val controller=WbLiveController(c,port,WbControlPlanner{complete()},{true})
