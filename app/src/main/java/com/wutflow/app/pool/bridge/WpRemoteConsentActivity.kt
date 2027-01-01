@@ -75,6 +75,6 @@ internal object WpRemoteNotice {
 }
 class WpBridgeStopReceiver:BroadcastReceiver(){
     override fun onReceive(context:Context,intent:Intent){
-        if(WpBridgeRuntime.bridge.current()?.generation==intent.getLongExtra("generation",-1L))WpBridgeRuntime.bridge.revoke()
+        if(WpBridgeRuntime.bridge.current()?.generation==intent.getLongExtra("generation",-1L))WpBridgeRuntime.stopByOwner(context)
     }
 }
