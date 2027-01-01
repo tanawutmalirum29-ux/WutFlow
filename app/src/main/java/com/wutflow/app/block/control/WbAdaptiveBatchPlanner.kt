@@ -65,7 +65,8 @@ internal class WbAdaptiveBatchPlanner(
                 outcome=when{
                     result.completeBatch && result.steps.size==pieces.size &&
                         result.steps.map{it.action.slot}.toSet()==next.pieces.map{it.first}.toSet()->
-                        WbPlanDecision.Ready(result.steps.map{step->WbControlAction(step.action.slot,step.action.x,step.action.y,step.result.board.bits)})
+                        WbPlanDecision.Ready(result.steps.map{step->WbControlAction(step.action.slot,step.action.x,step.action.y,step.result.board.bits)},
+                            emptySearchExhausted=result.termination==SearchTermination.EXHAUSTED||result.emptyFinish)
                     result.provenNoCompleteBatch->WbPlanDecision.NoCompleteBatch
                     else->null // cutoff or partial: no move authority
                 }

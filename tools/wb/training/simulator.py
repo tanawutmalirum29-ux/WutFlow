@@ -199,7 +199,7 @@ class Policy:
             if not states:
                 break
             order = sorted(((b,a,r) for (b,r),a in states.items()),
-                           key=lambda q: (-self.value(q[0]),q[1],q[0]))
+                           key=lambda q: (not (not q[2] and q[0] == 0),-self.value(q[0]),q[1],q[0]))
             frontier = order[:self.beam]
             best = frontier[0]
         return best

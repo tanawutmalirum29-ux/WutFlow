@@ -21,3 +21,9 @@ Source development proceeds in parallel; activation remains gated on independent
 | 14 Visualizer | Implemented | Actual search trace replay only, no fabricated animation/results |
 
 No actual WB production training dataset or trained model yet exists. User-confirmed shape evidence, actual rule/transition review, live deployment and field acceptance are separate from unit or static screenshot replay results. No 100% shape-coverage, endless survival or scores claimed.
+
+## 1.3.2 candidate — advisory ghost
+- Implemented: read-only Assist, complete-batch survival/empty-board priority, fresh theme calibration and no self-overlay input, persistent tray-evidence queue.
+- Tested (private screenshot replay): three themes, 7 screenshots, 448 manually labelled board cells and 16 tray masks; two observed placement pairs. Private raw screenshots not committed.
+- Tested (CPU exploratory): 2,800 simulation runs; rejected tuned candidate on held-out comparison, kept baseline. Not production training or verified game distribution.
+- Blocked for live verification: signed release and owner Redfinger test; Auto gate unchanged.

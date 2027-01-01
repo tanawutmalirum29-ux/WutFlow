@@ -64,6 +64,11 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     @Volatile private var installedGate:WbInstalledGate?=null
     @Volatile private var model:WbVerifiedModel?=null
     @Volatile private var closed=false
+    // This explicit mode uses the owner's stated line-clear hypothesis and
+    // current independently read geometry. It has NO Auto gesture permit.
+    @Volatile private var advisoryMode=false
+    @Volatile private var advisoryObserved=emptySet<String>()
+    val assistActive get()=advisoryMode
     private val vision=WbVisionControlBridge(profileId)
     private val transitionRecorder=WbObserveTransitions(session,{it in confirmed},WbTransitionSink{t->
         store.append(t).also{if(!it)evidenceWarning("พื้นที่ข้อมูล WB เต็มหรือบันทึกไม่สำเร็จ")}
@@ -75,7 +80,12 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     private val planner=WbAdaptiveBatchPlanner(context={
         val verified=corpus
         val compat=compatibility
-        if(verified==null || compat==null || verified.profileId!=profileId || verified.shapes.any{it.mask !in confirmed})null
+        if(advisoryMode && (verified==null || compat==null || verified.profileId!=profileId ||
+            verified.shapes.any{it.mask !in confirmed} || advisoryObserved.any{it !in verified.shapes.map{s->s.mask}})){
+            val masks=(confirmed+advisoryObserved).sorted()
+            if(masks.isEmpty())null else WbSearchContext(profileId,"assist-hypothesis-v1:"+WbModelFormat.sha256(masks.joinToString("|").toByteArray()),
+                masks.map(SimShape::parse),EvalWeights())
+        }else if(verified==null || compat==null || verified.profileId!=profileId || verified.shapes.any{it.mask !in confirmed})null
         else{
             val active=model
             WbSearchContext(profileId,listOf(compat.ruleSha256,compat.registrySha256,compat.datasetSha256.orEmpty(),
@@ -83,7 +93,9 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
                 verified.shapes,EvalWeights(active?.weights?.let{w->EvalWeights.FEATURE_NAMES.map{w.getValue(it)}}?:EvalWeights.DEFAULT))
         }
     },trace={lastTrace=it})
-    private val controller=WbLiveController(WbAndroidControlClock,WbAndroidGesturePort(gamePackage),planner,{it in confirmed},onStatus={status->if(Looper.myLooper()==Looper.getMainLooper())onStatus(status)else main.post{onStatus(status)}})
+    private val controller=WbLiveController(WbAndroidControlClock,WbAndroidGesturePort(gamePackage),planner,{it in confirmed || (advisoryMode && it in advisoryObserved)},onStatus={status->
+        if(status.mode!=WbLiveMode.ASSIST){advisoryMode=false;advisoryObserved=emptySet()}
+        if(Looper.myLooper()==Looper.getMainLooper())onStatus(status)else main.post{onStatus(status)}})
     val controlStatus get()=controller.status
     val corpusReady get()=corpus!=null && compatibility!=null
     val fieldGateReady get()=installedGate!=null && corpusReady
@@ -111,8 +123,9 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         corpus=verified;compatibility=compat;model=models.active(compat)
         installedGate=fieldScope(compat)?.let{gates.open(it,System.currentTimeMillis())}
         knowledgeStatus="กติกาและคลังผ่านการยืนยัน • พร้อมแนะนำ"
-        // Refresh never auto-starts or changes an active move plan.
-        controller.beginObserve(false)
+        // Refresh never auto-starts. An explicit read-only assist may continue
+        // after invalidating any cached plan with the updated corpus.
+        if(advisoryMode)controller.clearAssistAdvice("ปรับคลังข้อมูล • คิดแผนใหม่")else controller.beginObserve(false)
         return true
     }
     /** Restore exact cached signed proof while offline. Recheck after local
@@ -209,14 +222,17 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     }
     /** Always explicit fresh local tap; rejected if field gate absent. */
     fun beginAuto():Boolean{
+        advisoryMode=false;advisoryObserved=emptySet()
         val gate=installedGate?.certificate
         return controller.beginAuto(gate,gate?.scope)
     }
     fun beginAssist():Boolean{
-        if(corpus==null || compatibility==null)return false
+        if(closed)return false
+        advisoryMode=true;advisoryObserved=emptySet()
         controller.beginObserve(true);return true
     }
-    fun observeOnly(){controller.beginObserve(false)}
+    fun observeOnly(){advisoryMode=false;advisoryObserved=emptySet();controller.beginObserve(false)}
+    fun clearAssistAdvice(reason:String)=controller.clearAssistAdvice(reason)
     fun stopInput(){controller.stop()}
     fun tick(){controller.tick()}
 
@@ -227,12 +243,19 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         val at=WbAndroidControlClock.captureElapsedMs(originalStampMs)?:return null
         return vision.capture(target,viewport,at,w,h,gray,board,tray,full,bubble,installedGate?.guard,gameOverTemplate)
     }
+    fun analyzeAdvisory(target:WbLiveTarget,viewport:WbRect,originalStampMs:Long,w:Int,h:Int,
+        rgb:IntArray,gray:IntArray,board:WbRect,bubble:WbRect,candidates:List<com.wutflow.app.block.WbPieceDiscovery.Candidate>):WbLiveFrame?{
+        if(closed||!advisoryMode)return null
+        val at=WbAndroidControlClock.captureElapsedMs(originalStampMs)?:return null
+        return WbAssistVision.capture(target,viewport,at,w,h,rgb,gray,board,bubble,candidates)
+    }
     fun resetVision(){vision.reset()} // worker thread, before new epoch
     /** Main-side call, only after WbRuntime final foreground validation. */
     fun accept(frame:WbLiveFrame,gameOverMatch:WbGameOverTemplateMatch?=null){
         if(closed || frame.target!=WbAndroidGesturePort(gamePackage).currentTarget())return
         val acceptedAt=WbAndroidControlClock.elapsedMs()
         if(!frame.validCapture(acceptedAt))return
+        if(advisoryMode)advisoryObserved=frame.masks()?.filterNotNull()?.toSet().orEmpty()
         enqueue{
             if(frame.surface==WbSurface.GAME_OVER)gameOver.observe(frame,gameOverMatch?:frame.gameOverMatch,acceptedAt)
             else{transitionRecorder.observe(frame,acceptedAt);batches.observe(frame,acceptedAt)}
@@ -266,7 +289,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         controller.invalidate(reason)
         enqueue{transitionRecorder.invalidate();batches.invalidate()}
     }
-    fun reconcilePending(){enqueue{reconcile()}}
+    fun reconcilePending(){enqueue{repeat(17){reconcile()}}}
     private var reconcileOffset=0
     private fun reconcile(){
         var page=store.pending(32,reconcileOffset)
@@ -274,9 +297,10 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         reconcileOffset+=page.size
         for(record in page){
             val id=record.evidenceSha256
-            if(!WbCloudQueue.observationAcknowledged(app,id)){
-                WbCloudQueue.enqueueObservation(app,id,record.payload);continue
-            }
+            val parentDone=WbCloudQueue.observationAcknowledged(app,id)
+            if(!parentDone)WbCloudQueue.enqueueObservation(app,id,record.payload)
+            // Persist both parent and image in the durable sync queue now.
+            // Its sender still waits for the parent receipt before the image.
             var imagesDone=true
             for((part,bytes) in record.images){
                 val sha=WbModelFormat.sha256(bytes)
@@ -284,7 +308,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
                     imagesDone=false;WbCloudQueue.enqueueObservationEvidence(app,id,part,bytes)
                 }
             }
-            if(imagesDone)store.acknowledge(id,id)
+            if(parentDone&&imagesDone)store.acknowledge(id,id)
         }
     }
     private fun enqueue(action:()->Unit){
@@ -292,6 +316,13 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         try{worker.execute{runCatching(action).onFailure{evidenceWarning("เก็บหรือส่งข้อมูล WB ไม่สำเร็จ")}}}
         catch(_:java.util.concurrent.RejectedExecutionException){evidenceWarning("คิว WB เต็ม • ไม่บันทึกข้อมูลที่ไม่ครบ")}
     }
-    fun close(){closed=true;controller.stop();planner.close();worker.shutdown()}
+    fun close(){
+        if(closed)return
+        closed=true;controller.stop();planner.close()
+        // Drain accepted evidence to the persistent queue even after the last
+        // capture. The periodic cloud worker handles offline/restart delivery.
+        runCatching{worker.execute{repeat(17){reconcile()}}}
+        worker.shutdown()
+    }
     private companion object{const val CLOUD_ORIGIN="https://wutflow-learning-inbox.tanawutmalirum29.workers.dev"} // drain accepted metadata; no more input
 }

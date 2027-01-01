@@ -92,7 +92,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                 runtime==null -> "WB"
                 runtime?.isPaused==true -> "WB ▶"
                 runtime?.controlStatus?.mode==WbLiveMode.AUTO_PLAY -> "WB A"
-                runtime?.controlStatus?.mode==WbLiveMode.ASSIST -> "WB ?"
+                runtime?.controlStatus?.mode==WbLiveMode.ASSIST -> runtime?.controlStatus?.suggestion?.let{a->"${a.slot+1} ▷\n${a.y+1},${a.x+1}"}?:"WB ?"
                 (runtime?.pendingShapes?:0)>0 -> "WB +${runtime?.pendingShapes}"
                 runtime?.currentCalibration==true -> "WB ✓"
                 else -> "WB …"
@@ -103,7 +103,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
     fun bindBubble(view:TextView){
         bubble=view;view.textSize=12f;view.setPadding(0,0,0,0);refreshBubble()
     }
-    private fun start(candidate:WbCaptureTarget?) {
+    private fun start(candidate:WbCaptureTarget?,assist:Boolean=false) {
         if(finishing || runtime!=null)return
         if(candidate==null){
             val launched=runCatching{
@@ -121,11 +121,12 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
         if(ScreenCaptureService.captureInProgress || ScreenCaptureService.active){
             summary="ปิดการจับภาพของเกมเดิมก่อน";refresh();return
         }
-        val record=prefs.getBoolean("record_game",false)
+        val record=!assist && prefs.getBoolean("record_game",false)
         if(record && target.geometry.viewport!=WbRect(0.0,0.0,1.0,1.0)){
             summary="ปิดติ๊กอัดคลิปก่อน • เกมไม่เต็มจอ";refresh();return
         }
         runtime=WbRuntime(context.applicationContext,target.geometry.packageId,record,::update)
+        if(assist)runtime?.startAssist()
         WbCloudQueue.reconcileConfirmed(context)
         draft.clear();draftGeometry=null;region=WbRegion.BOARD
         detailsOpen=false;manualOpen=false;review=null;presented.clear()
@@ -181,7 +182,8 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             }
             addView(ui.note(if(candidate==null)"เปิดเกม Block Puzzle และเปิดสิทธิ์ Accessibility"
                 else "เกมด้านหน้า: ${candidate.geometry.packageId}\nอ่านภาพอย่างเดียว • ไม่แตะเกม"))
-            addView(ui.button(if(candidate==null)"เปิด Block Blast!" else "เริ่มเก็บบล็อก",OverlayPanelViews.ACCENT){start(candidate)}.apply{isEnabled=!finishing})
+            addView(ui.button(if(candidate==null)"เปิด Block Blast!" else "เริ่มช่วยวาง (เงา)",OverlayPanelViews.ACCENT){start(candidate,assist=true)}.apply{isEnabled=!finishing})
+            if(candidate!=null)addView(ui.button("เริ่มเก็บบล็อกอย่างเดียว",OverlayPanelViews.SURFACE){start(candidate)}.apply{isEnabled=!finishing})
             if(!finishing){
                 addView(WbCloudQueue.controls(context,ui,refresh))
                 addView(ui.recordingCheckbox(prefs,refresh))
@@ -189,6 +191,12 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             }
         }else{
             addView(ui.button("กลับไปเล่น",OverlayPanelViews.ACCENT){resume(owner)})
+            if(!owner.record){
+                if(owner.controlStatus.mode!=WbLiveMode.ASSIST)addView(ui.button("ช่วยวาง (เงา)",OverlayPanelViews.ACCENT){
+                    if(owner.resume() && owner.startAssist()) {detailsOpen=false;collapse()}
+                    else {summary="กลับเข้าเกมก่อน";refresh()}
+                })else addView(ui.button("เก็บข้อมูลอย่างเดียว",OverlayPanelViews.SURFACE){owner.stopInput();resume(owner)})
+            }
             addView(ui.button("หยุด WB",OverlayPanelViews.SURFACE){
                 end("หยุดแล้ว");ScreenCaptureService.stopSession(context)
             })
@@ -221,11 +229,8 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                 owner.controlStatus.suggestion?.let { a->
                     addView(ui.note("แนะนำบล็อก "+(a.slot+1)+" ไปคอลัมน์ "+(a.x+1)+" แถว "+(a.y+1)))
                 }
+                addView(ui.note("ช่วยวางเป็นคำแนะนำตามกติกาที่เจ้าของระบุ • ไม่ลากแทน • หยุดเงาเมื่อภาพไม่ชัด"))
                 if(owner.corpusReady && !owner.record){
-                    addView(ui.button("ช่วยแนะนำ",OverlayPanelViews.SURFACE){
-                        if(owner.resume() && owner.startAssist()) { detailsOpen=false;collapse() }
-                        else { summary="ข้อมูลยังไม่พร้อม • อ่านภาพต่อ";refresh() }
-                    })
                     if(owner.fieldGateReady)addView(ui.button("เริ่มเล่นอัตโนมัติ",OverlayPanelViews.ACCENT){
                         if(owner.resume()) {detailsOpen=false;collapse();owner.startAuto()}
                         else {summary="กลับเข้าเกมก่อน";refresh()}

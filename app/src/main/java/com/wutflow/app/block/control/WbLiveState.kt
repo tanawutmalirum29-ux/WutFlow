@@ -96,7 +96,7 @@ internal data class WbPlanInput(val board:Long,val pieces:Map<Int,String>,val de
 /** A move authority requires the entire remaining tray sequence, not just a
  * plausible first move. Budget uncertainty is distinct from proven absence. */
 internal sealed class WbPlanDecision {
-    data class Ready(val sequence:List<WbControlAction>):WbPlanDecision()
+    data class Ready(val sequence:List<WbControlAction>,val emptySearchExhausted:Boolean=false):WbPlanDecision()
     data class Thinking(val message:String="กำลังคิดให้วางครบชุด • ยังไม่กด"):WbPlanDecision()
     object NoCompleteBatch:WbPlanDecision()
     object Unavailable:WbPlanDecision()

@@ -70,7 +70,7 @@ data class SearchOptions(
         require(maxAlternatives in 0..16)
     }
 }
-enum class SearchTermination { EXHAUSTED,TIME_BUDGET,NODE_BUDGET,CANCELLED }
+enum class SearchTermination { EXHAUSTED,EMPTY_GOAL,TIME_BUDGET,NODE_BUDGET,CANCELLED }
 data class PlanStep(val action:SimAction,val shape:SimShape,val before:SimBoard,val placed:SimBoard,val result:SimResult)
 data class PlanAlternative(val steps:List<PlanStep>,val evaluation:Long)
 data class SearchPlan(
@@ -81,6 +81,7 @@ data class SearchPlan(
     val completed:Int get()=steps.size
     val completeBatch:Boolean get()=completed==requestedPieces
     val provenNoCompleteBatch:Boolean get()=!completeBatch && termination==SearchTermination.EXHAUSTED
+    val emptyFinish:Boolean get()=completeBatch && steps.lastOrNull()?.result?.board?.bits==0L
     /** Structured actual search trace, independent of Android/JSON dependency. */
     fun toTraceJson():String {
         fun trace(seq:List<PlanStep>)=seq.joinToString(prefix="[",postfix="]"){s->
@@ -134,7 +135,14 @@ object WbSolver {
         val path=ArrayList<PlanStep>(3)
         fun compare(a:PlanAlternative,b:PlanAlternative):Int {
             val depth=a.steps.size.compareTo(b.steps.size)
-            return if(depth!=0)depth else a.evaluation.compareTo(b.evaluation)
+            if(depth!=0)return depth
+            // Empty after ALL requested pieces outranks every nonempty legal finish.
+            // Partial clears remain ordinary partial states.
+            if(a.steps.size==pieces.size && pieces.isNotEmpty()){
+                val ea=a.steps.last().result.board.bits==0L;val eb=b.steps.last().result.board.bits==0L
+                if(ea!=eb)return ea.compareTo(eb)
+            }
+            return a.evaluation.compareTo(b.evaluation)
         }
         fun offer(b:SimBoard){
             if(path.size<best.steps.size) return
@@ -147,14 +155,17 @@ object WbSolver {
             val i=alternatives.indexOfFirst{it.steps.first().action==candidate.steps.first().action}
             if(i>=0){if(compare(candidate,alternatives[i])>0)alternatives[i]=candidate}
             else alternatives+=candidate
-            alternatives.sortWith(compareByDescending<PlanAlternative>{it.steps.size}.thenByDescending{it.evaluation})
+            alternatives.sortWith{a,b->compare(b,a)}
             if(alternatives.size>options.maxAlternatives+1)alternatives.removeAt(alternatives.lastIndex)
         }
         fun dfs(b:SimBoard,remaining:Int) {
             if(stopped())return
             visited++
             offer(b)
-            if(remaining==0)return
+            if(remaining==0){
+                if(pieces.isNotEmpty()&&b.bits==0L)termination=SearchTermination.EMPTY_GOAL
+                return
+            }
             val key=Key(b.bits,remaining)
             if(key in memo)return
             if(memo.size<options.maxMemoStates)memo.add(key)
