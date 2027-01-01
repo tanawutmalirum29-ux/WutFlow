@@ -21,16 +21,16 @@ class WbAssistMultiHintTest {
             WbControlAction(slot,x,y,b)
         }
     }
-    @Test fun simultaneousGhostsAreNonOverlappingAndNumberedByPlanNotTraySlot(){
+    @Test fun onlyFirstGhostIsNumberedByPlanNotTraySlotEvenWhenAllFit(){
         val f=frame(0)
         val seq=sequence(f,Triple(2,0,0),Triple(0,1,0),Triple(1,2,0))
         val hint=requireNotNull(WbAssistHint.fromPlan(f,seq))
-        assertEquals(listOf(1,2,3),hint.placements.map{it.order})
-        assertEquals(listOf(2,0,1),hint.placements.map{it.slot})
+        assertEquals(listOf(1),hint.placements.map{it.order})
+        assertEquals(listOf(2),hint.placements.map{it.slot})
         assertEquals(3,hint.remainingSteps)
-        assertEquals(3,hint.placements.flatMap{it.cells}.distinct().size)
+        assertEquals(1,hint.placements.flatMap{it.cells}.distinct().size)
         assertEquals(piece(2).bounds,hint.placements.first().source)
-        assertTrue(hint.placements.map{it.source}.distinct().size==3)
+        assertTrue(hint.placements.size==1)
     }
     @Test fun clearDependentAndOverlappingFutureGhostsStayHiddenUntilActualDrop(){
         val f=frame(127)
@@ -43,9 +43,14 @@ class WbAssistMultiHintTest {
         val retained=requireNotNull(memory.resolve(after))
         assertEquals(2,retained.firstOrder)
         val next=requireNotNull(WbAssistHint.fromPlan(after,retained.decision.sequence,retained.firstOrder))
-        assertEquals(listOf(2,3),next.placements.map{it.order})
-        assertEquals(listOf(0,1),next.placements.map{it.slot})
-        assertTrue(next.placements[0].cells.none{it in next.placements[1].cells})
+        assertEquals(listOf(2),next.placements.map{it.order})
+        assertEquals(listOf(0),next.placements.map{it.slot})
+        val afterSecond=frame(seq[1].expectedBoard,listOf(WbObservedSlot.Empty,piece(1),WbObservedSlot.Empty),1700)
+        val final=requireNotNull(memory.resolve(afterSecond))
+        assertEquals(3,final.firstOrder)
+        val third=requireNotNull(WbAssistHint.fromPlan(afterSecond,final.decision.sequence,final.firstOrder))
+        assertEquals(listOf(3),third.placements.map{it.order})
+        assertEquals(listOf(1),third.placements.map{it.slot})
     }
     @Test fun doNotShowThirdWhenSecondRequiresClearEvenIfThirdFitsInitially(){
         val f=frame(127)
@@ -72,7 +77,7 @@ class WbAssistMultiHintTest {
         assertNull(WbAssistHint.fromPlan(f,seq.mapIndexed{i,s->if(i==1)s.copy(expectedBoard=0)else s}))
         val rotated=f.copy(rotationToUpright=1)
         val hint=requireNotNull(WbAssistHint.fromPlan(rotated,seq))
-        assertEquals(listOf(1,2,3),hint.placements.map{it.order})
+        assertEquals(listOf(1),hint.placements.map{it.order})
         assertTrue(hint.placements.flatMap{it.cells}.all(board::contains))
     }
 }

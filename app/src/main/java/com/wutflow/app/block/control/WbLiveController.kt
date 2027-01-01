@@ -305,8 +305,8 @@ internal class WbLiveController(
             val order=retained?.firstOrder?:1
             val hint=WbAssistHint.fromPlan(f,sequence,order)?:run{assistPlanMemory.reset();report(mode,WbControlState.WAIT_STABLE,"ยืนยันตำแหน่งเงาไม่ได้");return}
             assistPlanMemory.remember(f,decision as WbPlanDecision.Ready,order)
-            val instruction="วางตามเลข "+hint.placements.joinToString(" → "){it.order.toString()}+
-                if(hint.placements.size<hint.remainingSteps)" • รอเงาถัดไป" else ""
+            val instruction="วางชิ้นเลข "+hint.placements.single().order+
+                if(hint.remainingSteps>1)" • วางแล้วจะแสดงชิ้นถัดไป" else ""
             report(mode,WbControlState.ASSISTING,"$instruction • $message",action,sequence,empty,hint);return
         }
         if(!authorityValid()){pause("สิทธิ์หรือเกมเปลี่ยน");return}

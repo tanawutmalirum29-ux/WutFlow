@@ -269,6 +269,7 @@ class ScreenCaptureService : Service() {
     private var wbMovieFinalizing=false
     private var wbMissingWindow=0
     private var wbCleanAfterMs=0L
+    private var wbGhostWatchOnly=false
     private var wbRetries=0
     /** Keep only the existing authorized projection. Non-recording Assist
      * can wait outside the game without capturing. A recording may retry
@@ -281,7 +282,7 @@ class ScreenCaptureService : Service() {
         val recordingRetry=owner.canRetryRecordedAnalysis(recording!=null,blockedReason()!=null,wbRetries)
         if(!owner.continuousAssist&&!recordingRetry)return false
         detachReader();main.removeCallbacks(wbTimeout);main.removeCallbacks(wbFrame)
-        wbTarget=null;wbBubble=null;wbCleanAfterMs=0L;received=true
+        wbTarget=null;wbBubble=null;wbCleanAfterMs=0L;wbGhostWatchOnly=false;received=true
         wbRetries=(wbRetries+1).coerceAtMost(8)
         if(wbRetries==1)owner.invalidateFrame(message)
         // Restore the existing video surface while the analyzer waits; never
@@ -318,8 +319,12 @@ class ScreenCaptureService : Service() {
             }
             if(!owner.captureReady()){main.postDelayed(this,350);return}
             blockedReason()?.let{if(!retryWbAssist(it))fail(it);return}
-            // A ghost is a display-only suggestion, never an input to vision.
-            val clean=if(ownsCleanObservation)0L else FloatingOverlayService.wbPrepareCleanCapture(owner)
+            // On legacy projection keep the ghost visible for a lightweight
+            // motion-only sample; no composited frame reaches perception.
+            // Clean-window vision needs no hide/fence. All real analyzer
+            // captures retain the original compositor fence.
+            wbGhostWatchOnly=!ownsCleanObservation&&owner.canWatchGhost()
+            val clean=if(ownsCleanObservation||wbGhostWatchOnly)0L else FloatingOverlayService.wbPrepareCleanCapture(owner)
             if(clean==null){if(!retryWbAssist("WB • ปิดเงาก่อนอ่านภาพไม่ได้ • รออ่านใหม่"))fail("WB • ปิดเงาก่อนอ่านภาพไม่ได้");return}
             if(clean>0L){wbCleanAfterMs=clean;main.postDelayed(this,110);return}
             if(android.os.SystemClock.elapsedRealtime()<wbCleanAfterMs){main.postDelayed(this,20);return}
@@ -873,6 +878,7 @@ class ScreenCaptureService : Service() {
             main.removeCallbacks(wbTimeout)
             val owner=wbOwner
             val target=wbTarget
+            val watchOnly=wbGhostWatchOnly;wbGhostWatchOnly=false
             val stamp=lastLiveStamp/1_000_000
             fun again(delay:Long){if(!cancelled && !destroyed && owner===wbOwner)main.postDelayed(wbFrame,delay)}
             if(owner==null || owner!==FloatingOverlayService.wbRuntime() || target==null){
@@ -887,7 +893,11 @@ class ScreenCaptureService : Service() {
                 if(owner.record && (!owner.prepareRecording(target,stamp,sourceWidth,sourceHeight) || !resumeMovie())){
                     frame.recycle();(recording as? GameRecording)?.discard();fail("WB • ไม่สามารถยืนยันคลิปเกมเต็มจอ")
                 }else if(firstMovie){frame.recycle();again(400L)}
-                else {wbRetries=0;owner.receive(frame,stamp,sourceWidth,sourceHeight,target,::again)}
+                else {
+                    wbRetries=0
+                    if(watchOnly)owner.receiveGhostWatch(frame,stamp,sourceWidth,sourceHeight,target,::again)
+                    else owner.receive(frame,stamp,sourceWidth,sourceHeight,target,::again)
+                }
             }
             return
         }
@@ -1255,7 +1265,7 @@ class ScreenCaptureService : Service() {
             if(it.record && !hadWbMovie)FloatingOverlayService.wbMovieFinished(it,null)
             it.close()
         }
-        wbOwner=null;wbTarget=null;wbBubble=null;wbCleanAfterMs=0L;wbRetries=0
+        wbOwner=null;wbTarget=null;wbBubble=null;wbCleanAfterMs=0L;wbGhostWatchOnly=false;wbRetries=0
         main.removeCallbacks(poolFrame)
         main.removeCallbacks(poolTimeout)
         main.removeCallbacks(poolRefresh)

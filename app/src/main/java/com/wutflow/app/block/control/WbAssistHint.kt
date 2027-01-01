@@ -5,10 +5,10 @@ import com.wutflow.app.block.WbRect
 /** Each ghost and tray highlight shares a visible order number and slot. */
 internal data class WbAssistPlacement(val order:Int,val slot:Int,val cells:List<WbRect>,val source:WbRect)
 
-/** Read-only ghost bound to a fresh verified frame. Only a prefix of the
- * proven sequence can be shown together: all its footprints must be empty
- * on the current board and disjoint, even if an earlier clear would free
- * more cells. Order is still mandatory to preserve the planned combo. */
+/** Read-only ghost bound to a fresh verified frame. Only the next numbered
+ * placement is drawn, even if later footprints are already empty. The full
+ * tray still must replay legally; the next ghost is revealed only after a
+ * confirmed actual placement, keeping the intended combo order clear. */
 internal data class WbAssistHint(val target:WbLiveTarget,val frameStampMs:Long,val slot:Int,
     val cells:List<WbRect>,val source:WbRect,val emptyFinish:Boolean,
     val placements:List<WbAssistPlacement> = listOf(WbAssistPlacement(1,slot,cells,source)),
@@ -39,21 +39,14 @@ internal data class WbAssistHint(val target:WbLiveTarget,val frameStampMs:Long,v
             if(sequence.isEmpty()||sequence.size!=slots.size||sequence.map{it.slot}.toSet()!=slots||
                 firstOrder<1||firstOrder+sequence.size-1>3)return null
             var simulated=initial
-            var reserved=initial
-            var canShow=true
             val visible=mutableListOf<WbAssistPlacement>()
             for((i,action) in sequence.withIndex()){
                 val shape=masks.getOrNull(action.slot)?.let(WbControlShape::parse)?:return null
                 val checked=WbControlRule.apply(simulated,shape,action.x,action.y)?:return null
                 if(checked.board!=action.expectedBoard)return null
-                val footprint=shape.cells.fold(0L){bits,(x,y)->bits or (1L shl ((action.y+y)*8+action.x+x))}
-                // Never show an overlapping or clear-dependent ghost. Once a
-                // step requires a clear, stop the displayed prefix; the later
-                // positions will be shown after the actual board is verified.
-                if(canShow && reserved and footprint==0L){
-                    visible+=placement(frame,action,firstOrder+i)?:return null
-                    reserved=reserved or footprint
-                }else canShow=false
+                // Current board legality for the first step is proven
+                // above. Later steps are validated but never drawn yet.
+                if(i==0)visible+=placement(frame,action,firstOrder)?:return null
                 simulated=checked.board
             }
             val first=visible.firstOrNull()?:return null
