@@ -310,6 +310,7 @@ class ScreenCaptureService : Service() {
                 // permit exists yet. Briefly await the exact game; never
                 // recover an already armed Auto when its window is lost.
                 val awaiting=owner.awaitingAutoStart
+                owner.autoCaptureWait("foreground_unavailable")
                 if(!awaiting)owner.invalidateFrame("ยังยืนยันเกมด้านหน้าไม่ได้")
                 if(++wbMissingWindow>=(if(awaiting)20 else 8)){fail("WB • เกมไม่อยู่ด้านหน้าหรือมีหน้าต่างอื่นทับ");return}
                 main.postDelayed(this,350);return
@@ -322,7 +323,7 @@ class ScreenCaptureService : Service() {
                 }
                 fail("WB • ขนาด ทิศ หรือพื้นที่เกมเปลี่ยน • อนุญาตใหม่");return
             }
-            if(!owner.captureReady()){main.postDelayed(this,350);return}
+            if(!owner.captureReady()){owner.autoCaptureWait("capture_not_ready");main.postDelayed(this,350);return}
             blockedReason()?.let{if(!retryWbAssist(it))fail(it);return}
             // On legacy projection keep the ghost visible for a lightweight
             // motion-only sample; no composited frame reaches perception.
@@ -334,7 +335,7 @@ class ScreenCaptureService : Service() {
             if(clean>0L){wbCleanAfterMs=clean;main.postDelayed(this,110);return}
             if(android.os.SystemClock.elapsedRealtime()<wbCleanAfterMs){main.postDelayed(this,20);return}
             val bubble=FloatingOverlayService.bubbleBounds()
-            if(bubble==null){main.postDelayed(this,350);return}
+            if(bubble==null){owner.autoCaptureWait("bubble_unavailable");main.postDelayed(this,350);return}
             received=false;blankFrames=0;wbTarget=target;wbBubble=android.graphics.Rect(bubble)
             main.postDelayed(wbTimeout,3500)
             beginFrame()

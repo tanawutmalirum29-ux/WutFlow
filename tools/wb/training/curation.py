@@ -63,6 +63,8 @@ def curate(raw, decisions, profile):
         if p!=record.get("payload") or p.get("schema")!=1 or p.get("source")!="real" or p.get("game_id")!="wb" or \
            p.get("review_status")!="needs_validation" or p.get("profile_id")!=profile:
             raise ValueError("raw payload invalid profile/source/schema")
+        if p.get("provenance")=="wb_auto_diagnostic":
+            raise ValueError("Auto device diagnostics are not training evidence")
         session=p.get("session_id")
         if not isinstance(session,str) or not session:
             raise ValueError("raw session missing")

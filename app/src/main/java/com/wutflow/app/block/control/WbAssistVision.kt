@@ -43,7 +43,8 @@ internal object WbAssistVision {
         return WbLiveFrame(target,target.geometry.packageId,stamp,WbSurface.PLAYABLE,true,occupancy,
             viewport.within(board),viewport.within(tray),slots,0,hash,WbFrameOrigin.REAL_SCREEN,null,
             colorEvidence?:WbEvidenceImage.capture(w,h,gray,board,tray,0),null,scoreContext=score!=null&&colorEvidence!=null,scoreHash=score?.let{rgbHash(w,h,rgb,listOf(it))},
-            researchSceneSha256=researchScene(viewport,board,tray,bubble,w,h,rgb))
+            researchSceneSha256=researchScene(viewport,board,tray,bubble,w,h,rgb),
+            researchHudGuard=score?.let{WbResearchHudGuard.capture(w,h,rgb,it)})
     }
     /** Local, session-only scene fingerprint for experimental research drag.
      * Static sidelines and board-to-tray gap, never block cells, score, or
@@ -93,7 +94,7 @@ internal object WbAssistVision {
         val relativeBoard=relative(board);val relativeTray=relative(tray)
         val score=scoreRegion(viewport,relativeBoard,bubble,w,h)
         val image=WbEvidenceImage.colorCapture(w,h,rgb,relativeBoard,relativeTray,score)
-        return previous.copy(capturedAtMs=stamp,evidenceImage=image,scoreContext=score!=null&&image!=null,advice=null,scoreHash=score?.let{rgbHash(w,h,rgb,listOf(it))},scoreStable=false)
+        return previous.copy(capturedAtMs=stamp,evidenceImage=image,scoreContext=score!=null&&image!=null,advice=null,scoreHash=score?.let{rgbHash(w,h,rgb,listOf(it))},scoreStable=false,researchHudGuard=score?.let{WbResearchHudGuard.capture(w,h,rgb,it)})
     }
     /** The current score HUD is above the measured board. Keep a game-only
      * central strip; omit if obscured by the assistant bubble. Do not OCR or

@@ -15,7 +15,7 @@ import java.lang.ref.WeakReference
 /** No external intent, imported file, or saved flow can dispatch gestures. */
 class HarvestAccess : AccessibilityService() {
     override fun onServiceConnected() {
-        instance = WeakReference(this); wgWindowEpoch++;wbObservationIdentity.invalidate()
+        instance = WeakReference(this); wgWindowEpoch++;wbObservationIdentity.invalidate();wbGestureIdentity.invalidate()
         // Window metadata (owner/geometry only) lets WG reject taps intercepted
         // by a foreign overlay or payment window. No child text is collected.
         runCatching { serviceInfo=serviceInfo.apply {
@@ -39,16 +39,31 @@ class HarvestAccess : AccessibilityService() {
                     wbObservationIdentity.invalidate()
                 else wbTarget(Game.BLOCK.packageName,observation=true)
             }
+            if(wbGestureIdentity.active){
+                val sender=event?.packageName?.toString()
+                val id=event?.windowId?:-1
+                val suppliedOwnOrGame=sender==packageName||sender==Game.BLOCK.packageName
+                val identifiedOwnOrGame=wbGestureIdentity.knownWindow(id)||runCatching{
+                    windows.firstOrNull{it.id==id}?.root?.packageName?.toString().let{it==packageName||it==Game.BLOCK.packageName}
+                }.getOrDefault(false)
+                // Invalidate on explicit foreign focus even if it disappears
+                // before a later sample. Do not keep an epoch for an unknown
+                // new window. The same game and all overlapping foreign
+                // layers are checked again even for our own overlay event.
+                val safeEvent=suppliedOwnOrGame || sender==null&&identifiedOwnOrGame
+                if(!safeEvent)wbGestureIdentity.invalidate()
+                else wbTarget(Game.BLOCK.packageName,observation=false)
+            }
         }
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.packageName?.toString() != GAME)
             onWindowChange?.invoke()
     }
 
-    override fun onInterrupt() { wgWindowEpoch++;wbObservationIdentity.invalidate();onLost?.invoke() }
+    override fun onInterrupt() { wgWindowEpoch++;wbObservationIdentity.invalidate();wbGestureIdentity.invalidate();onLost?.invoke() }
     override fun onDestroy() {
         if (instance.get() === this) {
             instance.clear()
-            wgWindowEpoch++;wbObservationIdentity.invalidate()
+            wgWindowEpoch++;wbObservationIdentity.invalidate();wbGestureIdentity.invalidate()
             onLost?.invoke()
         }
         super.onDestroy()
@@ -92,6 +107,7 @@ class HarvestAccess : AccessibilityService() {
         // methods and never dispatches outside the selected Gardenscapes window.
         @Volatile private var wgWindowEpoch=0L
         private val wbObservationIdentity=com.wutflow.app.block.WbObservationWindowIdentity()
+        private val wbGestureIdentity=com.wutflow.app.block.WbGestureWindowIdentity()
         internal fun wgGeneration()=wgWindowEpoch
         internal fun resetWbObservationIdentity(){wbObservationIdentity.invalidate()}
         /** WB reads only current window ownership and geometry, never child node text.
@@ -100,7 +116,7 @@ class HarvestAccess : AccessibilityService() {
         internal fun wbTarget(expected:String?,observation:Boolean=false):com.wutflow.app.block.WbCaptureTarget? {
             // Non-local early returns must also clear the observation identity.
             val result=runCatching { wbTargetChecked(expected,observation) }.getOrNull()
-            if(observation && result==null)wbObservationIdentity.invalidate()
+            if(result==null){if(observation)wbObservationIdentity.invalidate()else wbGestureIdentity.invalidate()}
             return result
         }
         private fun wbTargetChecked(expected:String?,observation:Boolean):com.wutflow.app.block.WbCaptureTarget? {
@@ -140,7 +156,8 @@ class HarvestAccess : AccessibilityService() {
                     rect.right.toDouble()/w,rect.bottom.toDouble()/h)
                 val geometry=com.wutflow.app.block.WbGeometry(id,w,h,rotation,viewport)
                 if(!geometry.valid)return null
-                val generation=if(observation)wbObservationIdentity.observe(active.id,geometry)else epoch
+                val generation=if(observation)wbObservationIdentity.observe(active.id,geometry)else wbGestureIdentity.observe(active.id,geometry,
+                    windows.filter{it.root?.packageName?.toString()==service.packageName}.map{it.id}.toSet())
                 com.wutflow.app.block.WbCaptureTarget(geometry,generation)
             }.getOrNull()
         }
@@ -195,42 +212,48 @@ class HarvestAccess : AccessibilityService() {
          * unchanged. Foreground, exact window generation, fresh capture,
          * signed field-test/user-session lease, path and overlay all checked
          * again immediately before dispatch on the main looper. */
-        internal fun wbPerform(request:com.wutflow.app.block.control.WbDragRequest,finished:(Boolean)->Unit):Boolean {
-            val service=instance.get()?:return false
-            if(ScreenCaptureService.cleanObservation || android.os.Looper.myLooper()!=android.os.Looper.getMainLooper() || FloatingOverlayService.wbPaused())return false
+        internal fun wbPerform(request:com.wutflow.app.block.control.WbDragRequest,finished:(Boolean)->Unit,diagnostic:(String)->Unit={}):Boolean {
+            fun reject(code:String):Boolean{diagnostic(code);return false}
+            val service=instance.get()?:return reject("accessibility_missing")
+            if(ScreenCaptureService.cleanObservation)return reject("clean_observation")
+            if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())return reject("not_main_thread")
+            if(FloatingOverlayService.wbPaused())return reject("overlay_paused")
             fun current()=wbTarget(request.target.geometry.packageId)?.let{
                 com.wutflow.app.block.control.WbLiveTarget(it.geometry,it.generation)
             }
-            if(!request.valid(android.os.SystemClock.elapsedRealtime(),current()))return false
+            if(!request.valid(android.os.SystemClock.elapsedRealtime(),current()))return reject("lease_or_target_invalid")
             val a=request.source;val b=request.destination
             val hit=Rect(minOf(a.x,b.x)-7,minOf(a.y,b.y)-7,maxOf(a.x,b.x)+8,maxOf(a.y,b.y)+8)
             val geometry=request.target.geometry
             val v=geometry.viewport
             if(hit.left<v.left*geometry.screenWidth || hit.right>v.right*geometry.screenWidth ||
-                hit.top<v.top*geometry.screenHeight || hit.bottom>v.bottom*geometry.screenHeight)return false
-            val bubble=FloatingOverlayService.bubbleBounds()?:return false
-            if(Rect.intersects(bubble,hit))return false
+                hit.top<v.top*geometry.screenHeight || hit.bottom>v.bottom*geometry.screenHeight)return reject("path_outside_game")
+            val bubble=FloatingOverlayService.bubbleBounds()?:return reject("bubble_unknown")
+            if(Rect.intersects(bubble,hit))return reject("bubble_path_overlap")
             val clear=runCatching {
-                val root=service.rootInActiveWindow?:return false
-                val game=service.windows.firstOrNull{it.id==root.windowId && it.type==AccessibilityWindowInfo.TYPE_APPLICATION}?:return false
+                val root=service.rootInActiveWindow?:return reject("root_missing")
+                val game=service.windows.firstOrNull{it.id==root.windowId && it.type==AccessibilityWindowInfo.TYPE_APPLICATION}?:return reject("game_window_missing")
                 service.windows.none{window->
                     if(window.id==game.id || window.layer<=game.layer)false
                     else {val bounds=Rect();window.getBoundsInScreen(bounds);Rect.intersects(bounds,hit)}
                 }
             }.getOrDefault(false)
-            if(!clear || FloatingOverlayService.wbPaused() ||
-                !request.claim(android.os.SystemClock.elapsedRealtime(),current()))return false
+            if(!clear)return reject("higher_window_path_overlap")
+            if(FloatingOverlayService.wbPaused())return reject("overlay_paused_final")
+            if(!request.claim(android.os.SystemClock.elapsedRealtime(),current()))return reject("claim_rejected")
             // Dispatch only one authorized continuous drag; never retry/tap.
             val path=Path().apply{moveTo(a.x.toFloat(),a.y.toFloat());lineTo(b.x.toFloat(),b.y.toFloat())}
             val gesture=GestureDescription.Builder().addStroke(
                 GestureDescription.StrokeDescription(path,0L,request.durationMs)).build()
             val once=java.util.concurrent.atomic.AtomicBoolean(false)
-            return runCatching{
+            val result=runCatching{
                 service.dispatchGesture(gesture,object:GestureResultCallback(){
                     override fun onCompleted(gestureDescription:GestureDescription?){if(once.compareAndSet(false,true))finished(true)}
                     override fun onCancelled(gestureDescription:GestureDescription?){if(once.compareAndSet(false,true))finished(false)}
                 },null)
             }.getOrDefault(false)
+            diagnostic(if(result)"android_dispatch_accepted" else "android_dispatch_rejected")
+            return result
         }
 
         internal fun pinch(gesture:Pinch,timing:CameraGestureTiming.PinchTiming=pinchTiming(),finished:(Boolean)->Unit):Boolean {
