@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicLong
  * occupancy and normalized slot masks; a stale result cannot be retrieved
  * under a changed key. No background job directly calls a gesture port. */
 internal data class WbSearchContext(
-    val profileId:String,val revision:String,val shapes:List<SimShape>,val weights:EvalWeights,val assistPace:WbAssistPace?=null
+    val profileId:String,val revision:String,val shapes:List<SimShape>,val weights:EvalWeights,val assistPace:WbAssistPace?=null,val comboPolicy:WbComboPolicy?=null
 )
 internal class WbAdaptiveBatchPlanner(
     private val context:()->WbSearchContext?,
@@ -21,7 +21,7 @@ internal class WbAdaptiveBatchPlanner(
     private val solver:(SimBoard,List<SimPiece>,SearchOptions,List<SimShape>)->SearchPlan=WbSolver::plan
 ):WbControlPlanner,AutoCloseable {
     private data class Key(val target:WbLiveTarget?,val profileId:String,val board:Long,
-        val pieces:List<Pair<Int,String>>,val revision:String,val weights:List<Int>,val assistPace:WbAssistPace?)
+        val pieces:List<Pair<Int,String>>,val revision:String,val weights:List<Int>,val assistPace:WbAssistPace?,val comboPolicy:WbComboPolicy?)
     private val executor=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(1))
     private val generation=AtomicLong(0)
     private var key:Key?=null
@@ -38,7 +38,7 @@ internal class WbAdaptiveBatchPlanner(
             state.pieces.keys.any{it !in 0..2}){cancel();return WbPlanDecision.Unavailable}
         val byMask=c.shapes.associateBy{it.mask}
         if(state.pieces.values.any{it !in byMask}){cancel();return WbPlanDecision.Unavailable}
-        val next=Key(state.target,state.profileId,state.board,state.pieces.toSortedMap().toList(),c.revision,c.weights.values.toList(),c.assistPace)
+        val next=Key(state.target,state.profileId,state.board,state.pieces.toSortedMap().toList(),c.revision,c.weights.values.toList(),c.assistPace,c.comboPolicy)
         if(next!=key){cancel();key=next}
         outcome?.let{return it}
         if(future?.isDone==false)return thinking()
@@ -53,7 +53,7 @@ internal class WbAdaptiveBatchPlanner(
         future=try{executor.submit{
             val result=runCatching{
                 solver(SimBoard(next.board),pieces,SearchOptions(timeBudgetMs=ms,nodeBudget=nodes,maxMemoStates=50_000,
-                    weights=c.weights,cancel={generation.get()!=lease || Thread.currentThread().isInterrupted}),c.shapes)
+                    weights=c.weights,comboPolicy=c.comboPolicy,cancel={generation.get()!=lease || Thread.currentThread().isInterrupted}),c.shapes)
             }.getOrNull()
             synchronized(this){
                 if(shut || generation.get()!=lease || key!=next)return@synchronized
@@ -67,7 +67,8 @@ internal class WbAdaptiveBatchPlanner(
                     result.completeBatch && result.steps.size==pieces.size &&
                         result.steps.map{it.action.slot}.toSet()==next.pieces.map{it.first}.toSet()->
                         WbPlanDecision.Ready(result.steps.map{step->WbControlAction(step.action.slot,step.action.x,step.action.y,step.result.board.bits)},
-                            emptySearchExhausted=result.termination==SearchTermination.EXHAUSTED||result.emptyFinish)
+                            emptySearchExhausted=result.termination==SearchTermination.EXHAUSTED||result.emptyFinish,
+                            comboPlanned=result.comboUtility!=null)
                     result.provenNoCompleteBatch->WbPlanDecision.NoCompleteBatch
                     else->null // cutoff or partial: no move authority
                 }

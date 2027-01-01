@@ -97,13 +97,14 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
             verified.shapes.any{it.mask !in confirmed} || advisoryObserved.any{it !in verified.shapes.map{s->s.mask}})){
             val masks=(confirmed+advisoryObserved).sorted()
             if(masks.isEmpty())null else WbSearchContext(profileId,"assist-hypothesis-v1:"+WbModelFormat.sha256(masks.joinToString("|").toByteArray()),
-                masks.map(SimShape::parse),EvalWeights(),assistPace)
+                masks.map(SimShape::parse),EvalWeights(),assistPace,WbComboPolicy(2))
         }else if(verified==null || compat==null || verified.profileId!=profileId || verified.shapes.any{it.mask !in confirmed})null
         else{
             val active=model
             WbSearchContext(profileId,listOf(compat.ruleSha256,compat.registrySha256,compat.datasetSha256.orEmpty(),
                 active?.manifest?.version?.toString()?:"baseline").joinToString(":"),
-                verified.shapes,EvalWeights(active?.weights?.let{w->EvalWeights.FEATURE_NAMES.map{w.getValue(it)}}?:EvalWeights.DEFAULT),if(advisoryMode||researchAutoMode)assistPace else null)
+                verified.shapes,EvalWeights(active?.weights?.let{w->EvalWeights.FEATURE_NAMES.map{w.getValue(it)}}?:EvalWeights.DEFAULT),if(advisoryMode||researchAutoMode)assistPace else null,
+                if(advisoryMode||researchAutoMode)WbComboPolicy(2) else null)
         }
     },trace={lastTrace=it})
     private val controller=WbLiveController(WbAndroidControlClock,WbAndroidGesturePort(gamePackage),planner,{it in confirmed || ((advisoryMode||researchAutoMode) && it in advisoryObserved)},onStatus={status->
@@ -256,7 +257,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         controller.beginObserve(true);return true
     }
     fun observeOnly(){researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet();controller.beginObserve(false)}
-    fun clearAssistAdvice(reason:String)=controller.clearAssistAdvice(reason)
+    fun clearAssistAdvice(reason:String,keepPlan:Boolean=false)=controller.clearAssistAdvice(reason,keepPlan)
     fun researchMotion(){enqueue{researchGate.reset()}}
     fun researchGap(){enqueue{researchGate.reset();transitionRecorder.gap();batches.invalidate()}}
     fun stopInput(){controller.stop()}

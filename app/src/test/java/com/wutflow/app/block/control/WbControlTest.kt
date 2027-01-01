@@ -336,4 +336,24 @@ class WbControlTest {
         assertEquals(1750L,records.single().after.capturedAtMs);assertNotNull(records.single().after.feedback)
         assertTrue(records.single().record(records.single().evidenceParts()).getJSONObject("research").getBoolean("after_score_pixels_stable"))
     }
+    @Test fun assistRetainsNumberedSuffixOnlyAfterTwoFreshVerifiedFrames(){
+        val clock=Clock();val port=Port(target,clock);var calls=0
+        val plan=complete()
+        val controller=WbLiveController(clock,port,WbControlPlanner{calls++;plan},{true})
+        controller.beginObserve(true)
+        controller.onFrame(frame(1000));clock.time=1300;controller.onFrame(frame(1300))
+        assertEquals(listOf(1,2,3),controller.status.hint!!.placements.map{it.order})
+        assertEquals(1,calls)
+        controller.clearAssistAdvice("motion",keepPlan=true)
+        assertNull(controller.status.hint)
+        val slots=listOf(WbObservedSlot.Empty,two,three)
+        clock.time=1600;controller.onFrame(frame(1600,plan.sequence.first().expectedBoard,slots))
+        assertNull(controller.status.hint)
+        clock.time=1900;controller.onFrame(frame(1900,plan.sequence.first().expectedBoard,slots))
+        assertEquals(listOf(2,3),controller.status.hint!!.placements.map{it.order})
+        assertEquals(1,calls) // no new search for a proven exact suffix
+        assertEquals(0,port.calls) // all advice is read-only
+        controller.stop()
+        assertNull(controller.status.hint)
+    }
 }

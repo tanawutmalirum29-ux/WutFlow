@@ -61,7 +61,8 @@ data class SearchOptions(
     val maxMemoStates:Int=50_000,
     val maxAlternatives:Int=4,
     val weights:EvalWeights=EvalWeights(),
-    val cancel:()->Boolean={false}
+    val cancel:()->Boolean={false},
+    val comboPolicy:WbComboPolicy?=null
 ) {
     init {
         require(timeBudgetMs in 1L..3_600_000L)
@@ -76,7 +77,8 @@ data class PlanAlternative(val steps:List<PlanStep>,val evaluation:Long)
 data class SearchPlan(
     val steps:List<PlanStep>,val requestedPieces:Int,val evaluation:Long,
     val termination:SearchTermination,val visitedNodes:Int,val elapsedMs:Long,
-    val alternatives:List<PlanAlternative>
+    val alternatives:List<PlanAlternative>,
+    val comboUtility:Long?=null
 ) {
     val completed:Int get()=steps.size
     val completeBatch:Boolean get()=completed==requestedPieces
@@ -94,7 +96,7 @@ data class SearchPlan(
         return "{\"schema_version\":1,\"source\":\"solver_search_trace\",\"steps\":${trace(steps)},\"completed\":$completed,"+
             "\"requested_pieces\":$requestedPieces,\"complete_batch\":$completeBatch,\"termination\":\"${termination.name}\","+
             "\"visited_nodes\":$visitedNodes,\"elapsed_ms\":$elapsedMs,\"evaluation\":$evaluation,\"alternatives\":$others,"+
-            "\"proven_no_complete_batch\":$provenNoCompleteBatch}"
+            "\"combo_policy_utility\":${comboUtility ?: "null"},\"proven_no_complete_batch\":$provenNoCompleteBatch}"
     }
 }
 
@@ -103,7 +105,7 @@ data class SearchPlan(
  * An exhausted search certifies completeness/no completion only under these
  * exact rules and current supplied batch; a truncated search does not. */
 object WbSolver {
-    private data class Key(val bits:Long,val remaining:Int)
+    private data class Key(val bits:Long,val remaining:Int,val clearSequence:Int)
     private data class Candidate(val pieceIndex:Int,val anchor:SimShape.Anchor,val result:SimResult)
     fun plan(board:SimBoard,pieces:List<SimPiece>,options:SearchOptions=SearchOptions(),corpus:List<SimShape> = emptyList()):SearchPlan {
         require(pieces.size<=3 && pieces.map{it.slot}.distinct().size==pieces.size)
@@ -112,6 +114,7 @@ object WbSolver {
         fun elapsed()=(System.nanoTime()-start)/1_000_000L
         val memo=HashSet<Key>()
         val evalCache=HashMap<Long,Long>()
+        val comboCache=HashMap<Int,Long>()
         var visited=0
         var termination=SearchTermination.EXHAUSTED
         fun stopped():Boolean {
@@ -146,15 +149,24 @@ object WbSolver {
         }
         fun offer(b:SimBoard){
             if(path.size<best.steps.size) return
-            val v=evaluate(b)
+            val combo=options.comboPolicy?.let{policy->
+                val sequence=path.fold(1){a,s->a*17+s.result.clearedLines}
+                comboCache.getOrPut(sequence){policy.utility(path.map{it.result.clearedLines})}
+            }?:0L
+            val v=evaluate(b)+combo
             val candidate=PlanAlternative(path.toList(),v)
             if(compare(candidate,best)>0)best=candidate
             if(options.maxAlternatives==0||candidate.steps.isEmpty())return
             // Keep the best actual trace for each different first action, not
             // arbitrary millions of duplicated branches.
             val i=alternatives.indexOfFirst{it.steps.first().action==candidate.steps.first().action}
-            if(i>=0){if(compare(candidate,alternatives[i])>0)alternatives[i]=candidate}
-            else alternatives+=candidate
+            if(i>=0){
+                if(compare(candidate,alternatives[i])<=0)return
+                alternatives[i]=candidate
+            }else{
+                if(alternatives.size>=options.maxAlternatives+1&&compare(candidate,alternatives.last())<=0)return
+                alternatives+=candidate
+            }
             alternatives.sortWith{a,b->compare(b,a)}
             if(alternatives.size>options.maxAlternatives+1)alternatives.removeAt(alternatives.lastIndex)
         }
@@ -163,10 +175,13 @@ object WbSolver {
             visited++
             offer(b)
             if(remaining==0){
-                if(pieces.isNotEmpty()&&b.bits==0L)termination=SearchTermination.EMPTY_GOAL
+                if(options.comboPolicy==null&&pieces.isNotEmpty()&&b.bits==0L)termination=SearchTermination.EMPTY_GOAL
                 return
             }
-            val key=Key(b.bits,remaining)
+            // Same terminal board can have a different combo trajectory;
+            // never prune a distinct line-clear sequence as equivalent.
+            val clearSequence=if(options.comboPolicy==null)0 else path.fold(1){a,s->a*17+s.result.clearedLines}
+            val key=Key(b.bits,remaining,clearSequence)
             if(key in memo)return
             if(memo.size<options.maxMemoStates)memo.add(key)
             val candidates=ArrayList<Candidate>()
@@ -198,6 +213,6 @@ object WbSolver {
         dfs(board,(1 shl pieces.size)-1)
         if(best.evaluation==Long.MIN_VALUE)best=PlanAlternative(emptyList(),0L)
         val others=alternatives.filter{it.steps!=best.steps}.take(options.maxAlternatives)
-        return SearchPlan(best.steps,pieces.size,best.evaluation,termination,visited,elapsed(),others)
+        return SearchPlan(best.steps,pieces.size,best.evaluation,termination,visited,elapsed(),others,options.comboPolicy?.utility(best.steps.map{it.result.clearedLines}))
     }
 }
