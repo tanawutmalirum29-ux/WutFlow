@@ -10,7 +10,7 @@
 |---|---|---|---|
 | 01 | PR OPEN | [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) · feat/wp-live-lab-p01 · a151937 | ยังไม่ทดสอบเครื่องจริง |
 | 02 | TODO | — | ต้องต่อจาก 01 |
-| 03 | TODO | — | ต้องต่อจาก 02 |
+| 03 | PR OPEN (แยกเฟสคู่ขนาน) | [feat/wp-live-lab-p03](https://github.com/tanawutmalirum29-ux/WutFlow/tree/feat/wp-live-lab-p03) | core/report; รวมกับ Phase 02 ภายหลัง |
 | 04 | TODO | — | ต้องต่อจาก 03 |
 | 05 | TODO | — | ต้องต่อจาก 04; ทำใน WutBrowser |
 | 06 | TODO | — | ต้องต่อจาก 05 |
@@ -25,6 +25,14 @@
 - ผลตรวจในเครื่อง Gradle 9.9.4 และ JDK 21 ผ่าน :app:testDebugUnitTest 176/176 (14 คลาส ได้แก่ PoolPhysicsProfile, PoolCore, PoolExpert, PoolPreview, PoolBank, PoolRoll, PoolMouths, PoolStroke, PoolRelease, PoolKickForecast, PoolAutoPlay, PoolCut, GridLab, SoloPractice ลงท้ายด้วย Test) และ :app:compileDebugAndroidTestKotlin ผ่านแยกอีก 1/1 ด้วย -I tools/wp_lab_host.gradle บน Robolectric API 35 กรณี PoolRemoteStoreTest.liveProfileRestartsInactiveAndCannotOverwriteOrFollowAnotherModel ตรวจทะเบียน 31 ID และ git diff --check ผ่าน
 - ไม่ได้รัน lint, ชุดเต็ม, emulator หรือเครื่องจริง เกมจริง/Redfinger **NOT TESTED** ไม่รอ CI ไม่มี merge ไม่มี APK หรือการแก้ signed model/channel
 - รับช่วง Phase 02 จาก main หลังรวม หรือหัว #224 เมื่อเจ้าของสั่งให้ต่อก่อน จัด UI และ cache ตามแผน ใช้ PoolParameter.entries และ lab.snapshot() หนึ่งครั้งต่องาน ส่ง model ทั้งชุด ห้ามลดเหลือเพียง model.k หรือนำค่าทดลองไปเขียน current
+
+## ส่งต่อ Phase 03 (คู่ขนานกับ Phase 02)
+
+- ฐาน #224 HEAD `0d535f325fb2def8559e527c438949247c29f9d1`; main ที่ตรวจ `f0701825cc61e266f7366a0a4f2476f96fe2fddd`. PR เป้า main, สาขา `feat/wp-live-lab-p03` ไม่แตะ Phase 02; ดู HEAD/PR ที่เปิดจากสาขานี้. WutBrowser main `afcc8207349ec879164054e5b60f4bda883c68d3`, PR #66 ยังเปิด ไม่แก้ repo คู่.
+- [สัญญา replay/report](WP_LIVE_LAB_PHASE03_TH.md): frozen stationary forecast, A/B ผ่าน integrator เดิม, gap/partial evidence, matched-only comparison, group stats, private SQLite journal, versioned local index/report. เพิ่ม PoolShotReplayInput, PoolShotComparison, เชื่อม PoolForecast, PoolTracker, PoolStore, WpShotTrace. ทดสอบ PoolShotComparisonTest และเพิ่ม PoolShotReplayStoreTest สำหรับ Android.
+- Phase 02 ใช้ frozen input กับ profile ที่ตรง model และส่ง appCode/shot ID/elapsed frame ID. UI ไม่อยู่ใน PR นี้. รวม Phase 01/02 ก่อนเปิดการเข้าถึง replay จากเมนู; Phase 04 ต้องเรียก read-only API บน worker หลังยืนยัน pairing/capability/revision, ไม่เปิด raw path หรือคำสั่งยิง. Legacy ไม่มี frozen input ให้แสดงสถานะ missing; study/grid ต้องเชื่อม journal ของตนหากจะเก็บเพิ่มแบบ opt-in.
+- ผลทดสอบเฉพาะในเครื่อง: JDK 21 / Kotlin JVM compiler, JUnit **107/107 ผ่าน** จาก 11 คลาส (PoolShotComparison, PoolPhysicsProfile, PoolMouths, PoolKickForecast, PoolReplayBank, PoolPreview, PoolRest, PoolContinuity, PoolSpinDrag, PoolRoll, PoolContact ลงท้ายด้วย Test), รวม 7 tests ใหม่, deterministic replay, A/B/no outcome leakage, matched IDs, missing/gaps, invalid input, split/duplicate, privacy. Compile ซอร์ส PoolStore และ dependencies ด้วย Android API 35 android-all + host declarations สำหรับ BuildConfig/Game/studyFreeBytes ผ่าน (ไม่ใช่ Gradle Build). `git diff --check` ผ่าน; ไม่ได้รัน full Gradle Build/lint หรือ Android instrumentation ในเครื่องนี้.
+- หมายเหตุ: การแสดงผลปกติเดิม, ทะเบียน Phase 01, versionName/code ของฐาน, release/signing ไม่เปลี่ยน. Android CI, SQLite instrumentation และเกมจริง/Redfinger ยังไม่ยืนยัน. ไม่รอ CI, ไม่ merge หรือเผยแพร่ APK. การเปรียบเทียบความแม่นจากช็อตจริงยังไม่ได้ทำ; tests เป็น contract/regression เท่านั้น.
 
 ## แบบฟอร์มอัปเดตก่อนจบเซสชัน
 
