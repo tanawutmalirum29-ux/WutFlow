@@ -28,6 +28,10 @@ internal class PoolSessionTrace(private val store:PoolStore,private val settings
             .put("session_ms",0).put("first_frame",0).put("capture_settings",settings)
             .put("video_clock","surface_elapsed")
     }
+    fun boardSurvey(grid:BoardSurvey) {
+        val old=settings.optJSONObject("board_survey")
+        if(grid.replaces(old))settings.put("board_survey",grid.json())
+    }
     fun append(f:Pixels,tick:Long,d:Detection?,audit:FrameAudit,decision:JSONObject?) {
         val start=start ?: return
         val relative=if(index==0L) 0L else maxOf(last+1,tick-start)

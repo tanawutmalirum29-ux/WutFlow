@@ -73,7 +73,7 @@ internal class PoolClipTrace(training:Boolean=false) {
         shotCount++
         val summary=JSONObject().put("t_ms",ms)
         for(key in listOf("id","time_ms","failed_cases","usable","lab","lab_recovery","solo_result","stop_basis","positional_outcome","cue_route","potted","stroke","power_action","impact",
-            "observed_contacts","forecast","actual_results","roll_predictions","physics_session","physics_examples","physics_expert_outputs")) {
+            "observed_contacts","survey_start_cell","forecast","actual_results","roll_predictions","physics_session","physics_examples","physics_expert_outputs")) {
             record.opt(key)?.let { summary.put(key,it) }
         }
         // Keep both endpoints as long as possible. Reclaim bulky optional

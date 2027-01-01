@@ -13,6 +13,10 @@ internal class WpShotTrace(private val recorder:WpShotSink,private val settings:
     private var start:Long?=null
     private var moved=false
     private var outcome:JSONObject?=null
+    fun boardSurvey(grid:BoardSurvey) {
+        val old=settings.optJSONObject("board_survey")
+        if(grid.replaces(old))settings.put("board_survey",grid.json())
+    }
     fun observe(tick:Long,d:Detection?,w:Int,h:Int,decision:JSONObject?,audit:FrameAudit,moving:Boolean,gaugeRest:Boolean,record:JSONObject?) {
         val pulling=(d?.ui?.pull ?: 0.0)>.025
         frame(tick,d,w,h,decision,audit,gaugeRest)
