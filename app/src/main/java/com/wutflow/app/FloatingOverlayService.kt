@@ -174,7 +174,7 @@ class FloatingOverlayService : Service() {
         videoChoice.offer(clip);videoPercent=0;videoError=false;videoQuotaFull=false;expanded=true
     }
     private fun sendVideo(clip:RecordedClip) {
-        if(blocks || videoCancel!=null || clip!==videoOffer)return
+        if(videoCancel!=null || clip!==videoOffer)return
         val cancel=java.util.concurrent.atomic.AtomicBoolean(false)
         videoCancel=cancel;videoPercent=0;videoError=false;videoQuotaFull=false;showOverlay()
         videoWorker.execute {
@@ -185,10 +185,13 @@ class FloatingOverlayService : Service() {
                 if(stopping||videoCancel!==cancel)return@post
                 videoCancel=null
                 videoChoice.finished(transfer.isFailure && !cancel.get())
-                if(transfer.isSuccess){result=tr("ส่งคลิปเข้าคิวคลังส่วนตัวแล้ว","Video queued for private review")}
+                if(transfer.isSuccess){
+                    if(blocks)com.wutflow.app.block.WbClipStore.markSubmitted(applicationContext,clip)
+                    result=tr("ส่งคลิปและรายงานเข้าคิวคลังส่วนตัวแล้ว","Video and report queued for private review")
+                }
                 else if(cancel.get()){result=tr("หยุดส่ง • คลิปยังอยู่ใน WutFlow","Upload stopped • clip retained")}
                 else {videoError=true;videoQuotaFull=(transfer.exceptionOrNull() as? VideoInbox.Rejected)?.code==429}
-                if(videoOffer==null) result?.let { if(pool)wp?.uploadStatus(it) else if(gardens)wg?.uploadStatus(it) }
+                if(videoOffer==null) result?.let { if(pool)wp?.uploadStatus(it) else if(gardens)wg?.uploadStatus(it) else if(blocks)wb?.uploadStatus(it) }
                 showOverlay()
             }
         }
@@ -202,11 +205,7 @@ class FloatingOverlayService : Service() {
     private fun videoPanel(content:LinearLayout,clip:RecordedClip) {
         content.note(tr("บันทึกวิดีโอสำเร็จแล้ว","Video saved"),true)
         content.note(tr("ระยะเวลา ","Duration ")+plantingTime(clip.duration)+" • "+"%.1f".format(clip.bytes/1048576.0)+" MB")
-        if(blocks){
-            content.note("WB • คลิปและรายงานอยู่ในเครื่องเท่านั้น ยังไม่ได้เชื่อม Cloud (Phase 3)")
-            content.line(button("เก็บในเครื่อง",muted){videoChoice.choose(clip,false,::sendVideo);showOverlay()})
-            return
-        }
+        if(blocks) content.note("WB • ส่งคลิปจริงและรายงาน JSON รอบเดียวกันเพื่อวิเคราะห์ข้อผิดพลาด • ไม่ใช้เป็นข้อมูลรูปร่างที่ยืนยันแล้ว")
         content.note(tr("ส่งคลิปนี้พร้อมการตั้งค่าและบันทึกการตรวจ/คำสั่ง AI ไปคลัง Cloudflare R2 ส่วนตัวหรือไม่? ไม่มีการส่งเอง","Send this clip, settings and AI decision log to the private Cloudflare R2 library? Nothing is sent automatically."))
         if (clip.aimDrill) content.note(tr("รวมเป้าฝึก แนวลาก เวลาและผลการหันคิว • ไม่ส่งก็ฝึกต่อในเครื่องได้",
             "Includes targets, swipe paths, timing and aim results. Practice can continue locally."))
@@ -389,7 +388,7 @@ class FloatingOverlayService : Service() {
                         expanded=false
                         openOwn(CaptureConsentActivity::class.java,observeBlocks=true)
                         if(!captureHidden){expanded=true;wb?.end("เปิดหน้าขอสิทธิ์ไม่ได้")}
-                    },::showWbGuide,::requestWbShapeReview)
+                    },::showWbGuide,::requestWbShapeReview,{ clip -> offerVideo(clip);showOverlay() })
             } else if (!debugMode) {
                 menu.select(OverlayTopic.GAME_FEATURES)
                 planting.load {

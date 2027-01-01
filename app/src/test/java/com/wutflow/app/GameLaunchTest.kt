@@ -8,6 +8,6 @@ class GameLaunchTest {
         assertEquals("com.supercell.hayday", Game.HAYDAY.packageName)
         assertEquals("com.miniclip.eightballpool", Game.POOL.packageName)
         assertEquals("8 Ball Pool", Game.POOL.launchTitle)
-        assertEquals("",Game.BLOCK.packageName) // WB must be explicitly bound by the user.
+        assertEquals("com.block.juggle",Game.BLOCK.packageName) // Owner-confirmed Block Blast package.
     }
 }

@@ -16,6 +16,7 @@
         <package android:name="com.supercell.hayday" />
         <package android:name="com.miniclip.eightballpool" />
         <package android:name="com.playrix.gardenscapes" />
+        <package android:name="com.block.juggle" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

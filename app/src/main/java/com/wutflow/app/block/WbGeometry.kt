@@ -29,6 +29,11 @@ internal data class WbCalibration(val geometry:WbGeometry,val layoutRevision:Int
                                   val schemaVersion:Int=1) {
     /** A saved layout is not a recognized board state. The optional HUD regions
      * may be unseen on a normal board. */
+    /** Shape-only evidence may use an already measured board boundary, but
+     * requires all tray/slot pixels clear. This never validates live board or input. */
+    fun shapeIssue(bubble:WbRect?):String? =
+        issue(null) ?: if(bubble!=null && regions.any{(kind,r)->kind!=WbRegion.BOARD && r.overlaps(bubble)}) "overlay_overlap" else null
+
     fun issue(bubble:WbRect?=null,requireCore:Boolean=true):String? {
         if(schemaVersion!=1 || !geometry.valid || layoutRevision<1)return "invalid_profile"
         if(regions.values.any{!geometry.viewport.contains(it)})return "outside_game"

@@ -102,7 +102,21 @@ internal object WbShapeVision {
                         // large edge range and substantial non-background core.
                         center.foreground>=.38 && abs(center.median-tray.background)>=max(5.0,tray.noise*3) &&
                             range>=max(30.0,threshold*2.5) && edge.count{it.foreground>=.60}>=3 -> row.append('1')
+                        // An observed orange face can be nearly isoluminant with
+                        // the tray. Prove the raised cell by two perpendicular
+                        // dark bevels on its right and bottom; no hue identity.
+                        center.foreground<=.38 && abs(center.median-tray.background)<=max(8.0,threshold) &&
+                            range>=max(25.0,threshold*2.5) &&
+                            listOf(edge[1],edge[3]).all{it.foreground>=.60 && it.median<=tray.background-max(14.0,threshold*1.5)} &&
+                            listOf(edge[0],edge[2]).all{it.median>=tray.background-max(8.0,threshold)} -> row.append('1')
                         center.foreground<=.14 && edge.count{it.foreground>.45}<=1 -> row.append('0')
+                        // Empty cells beside genuine occupied cells may contain
+                        // their cast shadow on the left/top. Require the center,
+                        // right and bottom to be background and explain each
+                        // contaminated edge by an already-proven neighbor.
+                        center.foreground<=.14 && edge[1].foreground<=.20 && edge[3].foreground<=.20 &&
+                            (edge[0].foreground<=.45 || x>0&&row[x-1]=='1') &&
+                            (edge[2].foreground<=.45 || y>0&&bits[y-1][x]=='1') -> row.append('0')
                         else -> return null
                     }
                 }
@@ -125,8 +139,8 @@ internal class WbShapeProof {
     private var key:String?=null
     private var stamp=0L
     fun reset(){prior=null;key=null;stamp=0L}
-    fun offer(calibration:WbCalibration?,tray:WbFullTray?,stampMs:Long,bubble:WbRect?):Boolean {
-        if(calibration==null||tray==null||stampMs<=0||calibration.issue(bubble)!=null){reset();return false}
+    fun offer(calibration:WbCalibration?,tray:WbFullTray?,stampMs:Long,bubble:WbRect?,shapeOnly:Boolean=false):Boolean {
+        if(calibration==null||tray==null||stampMs<=0||(if(shapeOnly)calibration.shapeIssue(bubble) else calibration.issue(bubble))!=null){reset();return false}
         val prev=prior
         if(prev!=null && stampMs<=stamp)return false
         val same=prev!=null && stampMs-stamp<=4500L && key==tray.key &&

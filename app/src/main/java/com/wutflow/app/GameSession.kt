@@ -9,7 +9,7 @@ internal enum class Game(val id: String,val title: String,val packageName: Strin
     HAYDAY("hayday","Hay Day • WF",HarvestAccess.GAME,"Hay Day"),
     POOL("pool","8 Ball Pool • WP","com.miniclip.eightballpool","8 Ball Pool"),
     GARDENSCAPES("gardenscapes","Gardenscapes • WG","com.playrix.gardenscapes","Gardenscapes"),
-    BLOCK("wb","Block Puzzle • WB","","Block Puzzle");
+    BLOCK("wb","Block Blast! • WB","com.block.juggle","Block Blast!");
 
     companion object {
         fun selected(context: Context): Game {

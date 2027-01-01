@@ -57,13 +57,9 @@ class MainActivity : Activity() {
     }
 
     private fun enterGame(selected: Game) {
-        if(selected==Game.BLOCK){
-            Toast.makeText(this,"เปิดเกม Block Puzzle ด้วยตนเอง แล้วแตะ WB เพื่อยืนยันชื่อแพ็กเกจ",Toast.LENGTH_LONG).show()
-            return
-        }
         val intent = packageManager.getLaunchIntentForPackage(selected.packageName)
         if (intent != null && runCatching { startActivity(intent) }.isSuccess) return
-        val bubble = when (selected) { Game.POOL -> "WP"; Game.GARDENSCAPES -> "WG"; else -> "W" }
+        val bubble = when (selected) { Game.POOL -> "WP"; Game.GARDENSCAPES -> "WG"; Game.BLOCK -> "WB"; else -> "W" }
         Toast.makeText(this, tr("เปิด $bubble แล้ว • เปิด ${selected.launchTitle} บน Android เครื่องนี้",
             "$bubble is ready. Open ${selected.launchTitle} on this Android device."), Toast.LENGTH_SHORT).show()
     }
