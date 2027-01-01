@@ -94,6 +94,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     fun latestSearchTrace()=control.latestSearchTrace()
 
     val controlStatus get()=control.controlStatus
+    val cleanObservationEligible get()=!control.researchAutoActive && controlStatus.mode!=WbLiveMode.AUTO_PLAY
     private val capturePolicy get()=WbCaptureRunPolicy(record,control.assistActive,closed)
     val assistDisplayActive get()=capturePolicy.displayAssist
     // Automatic projection recovery remains read-only and recording-off.
@@ -109,8 +110,14 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     fun startAssist():Boolean=control.beginAssist().also{started->
         if(started)trace.event("wb_mode",null,JSONObject().put("mode","ASSIST").put("video_enabled",record))
     }
-    fun startAuto():Boolean=capturePolicy.canStartAuto && control.beginAuto()
-    fun startResearchAuto(liftY:Double):Boolean=capturePolicy.canStartAuto && control.beginResearchAuto(liftY)
+    fun startAuto():Boolean {
+        if(com.wutflow.app.ScreenCaptureService.cleanObservation){report("ภาพเกมล้วน • สังเกตเท่านั้น ปิดโหมดก่อนเริ่ม Auto");return false}
+        return capturePolicy.canStartAuto && control.beginAuto()
+    }
+    fun startResearchAuto(liftY:Double):Boolean {
+        if(com.wutflow.app.ScreenCaptureService.cleanObservation){report("ภาพเกมล้วน • สังเกตเท่านั้น ปิดโหมดก่อนเริ่ม Auto");return false}
+        return capturePolicy.canStartAuto && control.beginResearchAuto(liftY)
+    }
     fun stopInput(){control.observeOnly();trace.event("wb_mode",null,JSONObject().put("mode","OBSERVE").put("video_enabled",record))}
 
     private var savingShapes=false
@@ -220,6 +227,8 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         return movieTarget==captured
     }
     fun recordingSafe():Boolean=record && movieTarget?.let{target()==it}==true
+    private var nativeVision=false
+    fun captureSource(clean:Boolean){ nativeVision=clean;trace.event("capture_source",null,JSONObject().put("clean_window_vision",clean)) }
     fun recordingStarted()=trace.recordingStarted()
     fun recordingFinished():String {
         val stored=shapeStore.snapshot()
@@ -229,6 +238,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
             .put("independent_candidates",independentCandidates).put("independent_proofs",independentProofs)
             .put("shape_save_failures",shapeSaveFailures).put("confirmed",stored?.confirmedCount?:JSONObject.NULL)
             .put("pending",stored?.pendingCount?:JSONObject.NULL)
+            .put("clean_window_vision",nativeVision)
             .put("distinct_batches",stored?.batchObservations?:JSONObject.NULL).put("status",status).put("review_deferred_recording",record))
         trace.event("recording_finished",null)
         return trace.snapshot()

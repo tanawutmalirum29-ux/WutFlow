@@ -45,6 +45,10 @@ if [[ "$name" == recordingWithGuides && "$API" -ge 35 ]]; then
   timeout 60 adb shell am instrument -w -r -e class 'com.wutflow.app.gardens.WgJournalDeviceTest#startupRejectionIsVisibleEvenWithoutAnyObservation' com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner |
     tee "$out/wg-startup-trace.txt"
   grep -Fq 'OK (1 test)' "$out/wg-startup-trace.txt"
+  # API 35 native window capture fixture, isolated from the video test.
+  timeout 90 adb shell am instrument -w -r -e class 'com.wutflow.app.CleanWindowDeviceTest#realWindowScreenshotExcludesOverlay' com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner |
+    tee "$out/clean-window-overlay.txt"
+  grep -Fq 'OK (1 test)' "$out/clean-window-overlay.txt"
 fi
 
 # Verify the saved plot before the next pm clear. The database stays on the runner.

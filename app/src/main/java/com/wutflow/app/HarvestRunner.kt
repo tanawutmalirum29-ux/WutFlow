@@ -197,7 +197,7 @@ internal class HarvestRunner(
             // Unlike a read-only scan, a frame used for a gesture must contain
             // no guide pixels. Recheck ownership after the compositor delay.
             val hideGuide=request.mode!=HarvestMode.SCAN && FloatingOverlayService.prepareWheatCapture(request)
-            val hidePerformance=FloatingOverlayService.suspendPerformance(request)
+            val hidePerformance=!ScreenCaptureService.cleanObservation && FloatingOverlayService.suspendPerformance(request)
             if (hideGuide || hidePerformance) main.postDelayed({ sampleGame() }, 80)
             else sampleGame()
         }
@@ -242,14 +242,14 @@ internal class HarvestRunner(
     }
 
     /** Explicit separate path: no farm tracker, planner or gesture injection. */
-    private fun receiveScan(bitmap: Bitmap,displayWidth: Int,displayHeight: Int,taken: Long) {
+    private fun receiveScan(bitmap: Bitmap,displayWidth: Int,displayHeight: Int,taken: Long,cleanWindow:Boolean) {
         val fw=bitmap.width;val fh=bitmap.height
-        val mask=controlsInFrame(fw,fh,displayWidth,displayHeight)
+        val mask=if(cleanWindow)null else controlsInFrame(fw,fh,displayWidth,displayHeight)
         worker.execute {
             val result=runCatching {
                 val pixels=IntArray(fw*fh)
                 bitmap.getPixels(pixels,0,fw,0,0,fw,fh)
-                screenScanner.observe(HarvestFrame(fw,fh,pixels),mask,annotationsVisible=true) { tracked ->
+                screenScanner.observe(HarvestFrame(fw,fh,pixels),mask,annotationsVisible=!cleanWindow) { tracked ->
                     main.post {
                         if(valid() && request.mode==HarvestMode.SCAN && HarvestAccess.foreground() &&
                             SystemClock.elapsedRealtime()-taken<600L) {
@@ -1104,10 +1104,10 @@ internal class HarvestRunner(
             }
         }
     }
-    fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int) {
+    fun receive(bitmap: Bitmap, displayWidth: Int, displayHeight: Int,cleanWindow:Boolean=false) {
         main.removeCallbacks(sampleExpiry)
         FloatingOverlayService.restoreVisionFrame(request)
-        FloatingOverlayService.restorePerformance(request)
+        if(!cleanWindow)FloatingOverlayService.restorePerformance(request)
         if (!valid() || !HarvestAccess.foreground()) { bitmap.recycle(); end(lost); return }
         if (displayWidth <= displayHeight || (width > 0 && (width != displayWidth || height != displayHeight))) {
             bitmap.recycle();end(tr("เปิดเกมแนวนอน","Use landscape."));return
@@ -1121,7 +1121,7 @@ internal class HarvestRunner(
         previousBounds=android.graphics.Rect(bounds)
         width=displayWidth;height=displayHeight
         val taken=SystemClock.elapsedRealtime()
-        if(request.mode==HarvestMode.SCAN)receiveScan(bitmap,displayWidth,displayHeight,taken)
+        if(request.mode==HarvestMode.SCAN)receiveScan(bitmap,displayWidth,displayHeight,taken,cleanWindow)
         else if(zoomCheck!=null || sampleAfterZoom)verifyCamera(bitmap,displayWidth,displayHeight,taken)
         else if(request.mode==HarvestMode.LAYOUT_AUDIT)receiveAudit(bitmap,displayWidth,displayHeight,taken)
         else if(shopVisit!=null || request.mode==HarvestMode.SELLING)receiveShop(bitmap,displayWidth,displayHeight,taken)
