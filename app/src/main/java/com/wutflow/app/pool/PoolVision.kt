@@ -166,7 +166,15 @@ internal object PoolVision {
                     // A gold trim can be brighter than the seam. For a
                     // coloured cushion require the same hue on its outside
                     // band, then allow either light or dark felt inside.
-                    val drop=if (cloth.blue) green(a)+blue(a)-green(b)-blue(b) else {
+                    val drop=if (cloth.blue) {
+                        // A long white aiming line parallel to a cushion can
+                        // have more contrast than the actual blue seam.
+                        // Reject both the white core and the leading
+                        // dark border immediately followed by that core.
+                        if (white(a) || high(b)<105 && edge+(d+4)*dir in 0 until limit &&
+                            (white(pixel(i,d+3)) || white(pixel(i,d+4)))) continue
+                        green(a)+blue(a)-green(b)-blue(b)
+                    } else {
                         if (edge+(d-4)*dir !in 0 until limit || !cloth.matches(pixel(i,d-4))) continue
                         abs(high(a)-high(b))*3
                     }
@@ -1038,13 +1046,21 @@ internal object PoolVision {
      * Keep the original measured pivot, without creating a white ray. */
     fun editorRail(f:Pixels,d:Detection):Detection? {
         if (!railCandidate(d) || d.balls.any { it.remembered }) return null
-        if (d.balls.any { it.number==0 }) return d.takeIf { shortRailRing(f,it) }
-        if (d.ui.cueAngle!=null || d.balls.size !in 2..16) return null
+        if (d.balls.size !in 2..16) return null
+        val known=d.balls.singleOrNull { it.number==0 }
+        if (known!=null) {
+            if (known.confidence<.80) return null
+            if (shortRailRing(f,d)) return d
+        } else if (d.ui.cueAngle!=null || d.balls.any { it.number==0 }) return null
+        // The centre dot can leave enough ivory for the regular reader
+        // to identify the cue. A concentric ring has no visible ray even
+        // then. Require the same rim and shaft checks on that disk only.
         var result:Detection?=null
         for (disk in d.balls) {
+            if (if (known!=null) disk!==known else disk.number!=null) continue
             val p=disk.center
             val a=disk.radius
-            if (disk.number!=null || disk.darkDisk || disk.tint!=null || a !in .025.. .033 ||
+            if (disk.darkDisk || disk.tint!=null || a !in .025.. .033 ||
                 minOf(p.x,2-p.x,p.y,1-p.y) !in .65*a..1.5*a ||
                 d.pockets.any { (it-p).length()<4*a } ||
                 d.balls.any { it!==disk && (it.center-p).length()<3*a }) continue
@@ -1053,37 +1069,63 @@ internal object PoolVision {
             val y=pixel.y.roundToInt()
             val r=(a*d.table.h).roundToInt()
             if (r<7 || minOf(x,y,f.w-1-x,f.h-1-y)<2*r) continue
-            val ring=refineRing(f,d.table,p,r)
-            if (!ivoryRing(f,GuideInk.pixel(d.table,ring),r)) continue
+            val ring=ivoryRing(f,d.table,p,r) ?: continue
             val coarse=woodHeading(f,x,y,r) ?: continue
             val wood=fitCueAxis(f,x,y,r,(coarse+180)%360 to 16*r) ?: continue
             val heading=(wood+180)%360
+            if (d.ui.cueAngle!=null && abs(PoolAutoAim.error(d.ui.cueAngle,heading))>2.0) continue
             val axis=V.direction(heading)
             val delta=ring-p
-            if ((delta dot axis) !in -.2*a.. .55*a || abs(delta dot axis.normal())>.30*a ||
+            if ((delta dot axis) !in -.25*a.. .55*a || abs(delta dot axis.normal())>.35*a ||
                 !(ring.x<1.3*a && axis.x<-.2 || 2-ring.x<1.3*a && axis.x>.2 ||
                   ring.y<1.3*a && axis.y<-.2 || 1-ring.y<1.3*a && axis.y>.2)) continue
             if (result!=null) return null
-            val balls=d.balls.map { if (it===disk) it.copy(number=0,confidence=.80) else it }
+            val balls=if (known!=null) d.balls else d.balls.map { if (it===disk) it.copy(number=0,confidence=.80) else it }
             result=d.copy(balls=balls,ui=d.ui.copy(cueAngle=heading))
         }
         return result
     }
 
-    private fun ivoryRing(f:Pixels,p:V,r:Int):Boolean {
+    // The dark dot and the ivory centre can pull a white-pixel circle
+    // fit off the rim. Search only within the original cue outline.
+    private fun ivoryRing(f:Pixels,b:Bounds,point:V,r:Int):V? {
+        val p=GuideInk.pixel(b,refineRing(f,b,point,r))
+        if (rimVotes(f,p,r,ivoryFace=true)>=20) return b.point(p.x,p.y)
+        val origin=GuideInk.pixel(b,point)
+        val reach=min(4,(r*.35).roundToInt())
+        var best=19
+        var centre:V?=null
+        for (dy in -reach..reach) for (dx in -reach..reach) {
+            if (dx*dx+dy*dy>reach*reach) continue
+            val q=V(origin.x+dx,origin.y+dy)
+            val votes=rimVotes(f,q,r,ivoryFace=true)
+            if (votes>best) {
+                best=votes
+                centre=b.point(q.x,q.y)
+            }
+        }
+        return centre
+    }
+
+    internal fun outlinedRing(f:Pixels,p:V,r:Int)=r>=7 &&
+        minOf(p.x,p.y,f.w-1-p.x,f.h-1-p.y)>=2*r && rimVotes(f,p,r,ivoryFace=false)>=20
+
+    private fun rimVotes(f:Pixels,p:V,r:Int,ivoryFace:Boolean):Int {
         var face=0
         var core=0
         var rim=0
         for (v in rimDirections) {
             fun sample(scale:Double)=f[(p.x+v.x*r*scale).roundToInt(),(p.y+v.y*r*scale).roundToInt()]
-            val inside=sample(.55)
-            if (high(inside)-low(inside)>65) return false
-            if (ivory(inside)) face++
-            if (high(sample(.27))<115) core++
+            if (ivoryFace) {
+                val inside=sample(.55)
+                if (high(inside)-low(inside)>65) return 0
+                if (ivory(inside)) face++
+                if (high(sample(.27))<115) core++
+            }
             if (high(sample(.80))<132 && high(sample(1.26))<132 &&
                 (white(sample(1.0)) || white(sample(1.08)))) rim++
         }
-        return face>=16 && core>=8 && rim>=20
+        return if (ivoryFace && (face<16 || core<8)) 0 else rim
     }
 
     internal fun handAim(ui:Indicators)=!ui.placing && ui.meter!=null && (ui.contact!=null || ui.prohibited!=null) &&

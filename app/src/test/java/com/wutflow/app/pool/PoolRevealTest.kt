@@ -92,7 +92,7 @@ class PoolRevealTest {
 
     @Test fun concentricRingRequiresIvoryBothOutlinesAndANarrowShaft() {
         val raw=d.copy(ui=ui.copy(cueAngle=null),balls=listOf(cue.copy(number=null,confidence=.35,center=V(.75,.97)),target))
-        fun read(face:Int=0xffedcb,width:Int=2,ring:Boolean=true):Detection? {
+        fun read(face:Int=0xffedcb,width:Int=2,ring:Boolean=true,board:Detection=raw):Detection? {
             val image=Pixels(900,520,IntArray(900*520) { i ->
                 val x=i%900-350
                 val y=i/900-448
@@ -106,7 +106,7 @@ class PoolRevealTest {
                     else -> 0x128eb5
                 }
             })
-            return PoolVision.editorRail(image,raw)
+            return PoolVision.editorRail(image,board)
         }
         val result=requireNotNull(read())
         assertEquals(0,result.balls.first().number)
@@ -115,5 +115,18 @@ class PoolRevealTest {
         assertNull(read(face=0xffffff))
         assertNull(read(width=14))
         assertNull(read(ring=false))
+        // The ivory can already be recognized, with the centre pushed
+        // three pixels away from the rim by the shaft.
+        val known=d.copy(balls=listOf(cue.copy(center=V(.75,.9625)),target))
+        val recovered=requireNotNull(read(board=known))
+        assertEquals(known.balls,recovered.balls)
+        assertEquals(90.0,requireNotNull(recovered.ui.cueAngle),.25)
+        assertNull(recovered.ui.aimAngle)
+        assertNull(recovered.ui.contact)
+        assertNull(read(board=known.copy(ui=ui.copy(cueAngle=83.0))))
+        assertNull(read(board=known.copy(balls=known.balls+cue)))
+        assertNull(read(board=known.copy(balls=known.balls+target.copy(remembered=true))))
+        assertNull(read(board=known,ring=false))
+        assertNull(read(board=known,width=14))
     }
 }

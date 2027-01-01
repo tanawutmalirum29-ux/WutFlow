@@ -16,6 +16,34 @@ class PoolReplayBankTest {
     private fun Trace.stop()=end.single { it.id==0 }.p
     private fun Trace.rails()=events.filter { it.kind==Impact.CUSHION && it.id==0 }.map { it.other }
 
+    @Test fun nearFullDiagonalKickReturnsTheTargetFromTheTopRail() {
+        // The live frame before release had no painted object contact.
+        // The target went up, hit the top and right rails and stayed out.
+        val launch=MeasuredLaunch(4.76669,24)
+        val pull=.90323/GaugeSample.ACTIVE_FRACTION
+        for (hz in listOf(360,720,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            val balls=listOf(Ball(1,point(1.67650,.37018),.0295),Ball(0,point(.24904,.52185),.0295))
+            val angle=36.55318642684716
+            for (power in listOf(.95,pull,.96)) {
+                val shot=Shot(if (mirror) 180-angle else angle,power)
+                val run=PoolPhysics.play(balls,shot,model,hz,holes,launch)
+                assertTrue(run.stopped)
+                assertTrue(run.potted.isEmpty())
+                assertEquals(3,run.rails().first())
+                assertEquals(Impact.BALL,run.events[1].kind)
+                val returns=run.events.filter { it.kind==Impact.CUSHION && it.id==1 }
+                assertEquals(listOf(2,if (mirror) 0 else 1),returns.take(2).map { it.other })
+                if (power==pull) {
+                    assertTrue((run.stop()-point(.5905,.03085)).length()<.36)
+                    val preview=PoolPhysics.play(balls,shot,model,hz,holes,previewSpeed=launch.speed)
+                    assertEquals(run.events,preview.events)
+                    assertEquals(run.end,preview.end)
+                }
+            }
+        }
+    }
+
     @Test fun anAnonymousBlueBlockerDeflectsTheWhiteAfterTheFirstCut() {
         val balls=listOf(Reading(0,V(.15168,.89203),.0295,.98),
             Reading(null,V(.77378,.41131),.02913,.35),

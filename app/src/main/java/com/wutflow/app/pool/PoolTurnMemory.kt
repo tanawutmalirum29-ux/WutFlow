@@ -8,7 +8,8 @@ internal class PoolTurnMemory {
 
     fun reset() { spots=emptyList() }
 
-    fun project(d:Detection,drill:AimDrillVision?=null,centrePractice:Boolean=false):Detection {
+    fun project(d:Detection,drill:AimDrillVision?=null,centrePractice:Boolean=false,
+                learnNew:Boolean=true):Detection {
         if (!d.positionsOnly || d.ui.placing ||
             (d.ui.meter==null && d.ui.aimAngle==null && d.ui.cueAngle==null)) {
             reset()
@@ -22,6 +23,10 @@ internal class PoolTurnMemory {
             if (disk.number==0) continue
             val prior=available.minByOrNull { (it.disk.center-disk.center).length() }
             val near=prior?.takeIf { (it.disk.center-disk.center).length()<=disk.radius*.75 }
+            // Dragging a ball in the editor paints an enlarged translucent
+            // disk. Keep all live detections, but do not learn new obstacles
+            // from that overlay while the power bar is missing.
+            if (!learnNew && near?.confirmed!=true) continue
             if (near!=null) available.remove(near)
             val paint=if (near!=null && disk.tint==null && !disk.darkDisk)
                 disk.copy(tint=near.disk.tint) else disk
