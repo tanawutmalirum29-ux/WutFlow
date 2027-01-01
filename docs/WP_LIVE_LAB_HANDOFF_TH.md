@@ -3,13 +3,14 @@
 แผนหลัก: [WP_LIVE_PHYSICS_LAB_TH.md](WP_LIVE_PHYSICS_LAB_TH.md)
 
 ## สถานะปัจจุบัน
-- **Phase 01 PR OPEN** [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) ต่อจาก [แผน #223](https://github.com/tanawutmalirum29-ux/WutFlow/pull/223) ที่ยังเปิดอยู่ เฟสถัดไปคือ 02 เมื่อเจ้าของมอบหมาย
+- **Phase 02 PR OPEN** [#225](https://github.com/tanawutmalirum29-ux/WutFlow/pull/225) สำหรับรวมกับ Phase 03/04 เมื่อพร้อม
+- **Phase 01 PR OPEN** [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) ต่อจาก [แผน #223](https://github.com/tanawutmalirum29-ux/WutFlow/pull/223) ที่ยังเปิดอยู่ Phase 02 รับช่วงแล้ว; Phase 03/04 ดำเนินการแยกเมื่อเจ้าของมอบหมาย
 - อ่าน [ทะเบียนและสัญญาโปรไฟล์](WP_PHYSICS_PARAMETERS_TH.md) ก่อนรับช่วง ตรวจ main และ PR ล่าสุดทั้งสอง repo อีกครั้ง
 
 | Phase | Status | PR / branch / commit | ข้อจำกัด |
 |---|---|---|---|
 | 01 | PR OPEN | [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) · feat/wp-live-lab-p01 · a151937 | ยังไม่ทดสอบเครื่องจริง |
-| 02 | PR OPEN | feat/wp-live-lab-p02 | Local Lab เท่านั้น; รอ Android CI/เครื่องจริง |
+| 02 | PR OPEN | [#225](https://github.com/tanawutmalirum29-ux/WutFlow/pull/225) · feat/wp-live-lab-p02 · a430d25 | Local Lab เท่านั้น; รอ Android CI/เครื่องจริง |
 | 03 | TODO | — | ต้องต่อจาก 02 |
 | 04 | TODO | — | ต้องต่อจาก 03 |
 | 05 | TODO | — | ต้องต่อจาก 04; ทำใน WutBrowser |
