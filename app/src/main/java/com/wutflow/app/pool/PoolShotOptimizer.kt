@@ -131,17 +131,12 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         // Most nominated pockets are direct. Do not enumerate banks/kicks
         // across other pockets before testing the nominated direct path.
         val direct=PoolShotPlanner.direct(balls,frame.pockets,target,pocket)
-        // A kick has no painted object contact on the first leg. Match
-        // the motor's half-pixel requirement before testing its powers.
-        fun readable(route:LabRoute)=if (route.kick!=null) PoolAutoAim.resolved(route.approach,frame.table.h)
-            else PoolAutoAim.shortRange(route.approach,frame.table.h)
-        fun indirectRoutes()=(PoolShotPlanner.routes(balls,frame.pockets,LabGroup.OPEN,
-                balls.filter{it.id!=0 && it.id!=selected.id}.mapTo(mutableSetOf()){it.id},bankRatio=ratio)
-                .filter{it.ball==selected.id && it.pocket==pocket && it.bank}+
-                PoolCombinations(balls,frame.pockets,ratio).routes(listOf(selected)){it==selected.id}
-                    .filter{it.ball==selected.id && it.pocket==pocket && it.kick!=null && it.second==null})
+        // Do not turn a precision estimate into a claim that no path
+        // exists. Short legs need corroboration after rotating, when the
+        // corresponding guide actually becomes visible.
+        fun readable(route:LabRoute)=frame.table.h>=260 && route.approach*frame.table.h>=2
+        fun indirectRoutes()=PoolCombinations(balls,frame.pockets,ratio).indirect(selected,pocket)
                 .distinctBy{Triple(it.angle,it.kick,it.bankRail)}
-                .sortedBy{it.difficulty}
         val routes=sequence {
             if(verify && chosen!=null) yield(chosen.copy(ball=selected.id,pocket=pocket))
             else {
@@ -152,14 +147,14 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         // These are invariant for a force on this snapshot (spin, measured
         // history and model fixed). Do not rescan the same history per angle.
         val launches=HashMap<Int,PoolPreviewPhysics.Launch>()
-        fun makes(route:LabRoute,angle:Double,force:Int):Boolean {
-            if(cancelled())return false
+        fun prediction(route:LabRoute,angle:Double,force:Int):Trace? {
+            if(cancelled())return null
             val white=if(verify && route.kick==null)frame.ui.guide?.let { g ->
-                val hit=balls.getOrNull(g.target) ?: return false
-                if(g.target!=target || hit.id==0)return false
+                val hit=balls.getOrNull(g.target) ?: return null
+                if(g.target!=target || hit.id==0)return null
                 FirstWhiteContact(hit.id,g.centre,g.cueExit,g.objectExit)
             } else null
-            if(verify && route.kick!=null && frame.ui.guide!=null)return false
+            if(verify && route.kick!=null && frame.ui.guide!=null)return null
             val shot=Shot(angle,force/100.0,spin)
             val launch=launches.getOrPut(force){PoolPreviewPhysics.launch(mouths,shot,model,history,force)}
             val first=if(route.kick==null)0 else 1
@@ -178,14 +173,22 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             // still runs to rest at the same fixed step as the preview.
             val trace=PoolPreviewPhysics.play(balls,shot,model,frame.pockets,white,launch,
                 recordPath=false,fixedStep=verify,rejectEvent=reject)
-            return trace.stopped && 0 !in trace.potted && PoolUncertainty.pot(trace,route)
+            return trace.takeIf { it.stopped && 0 !in it.potted && PoolUncertainty.pot(it,route) }
         }
+        fun makes(route:LabRoute,angle:Double,force:Int)=prediction(route,angle,force)!=null
         fun accept(route:LabRoute,angle:Double,force:Int):Double {
             solution=Solution(route,angle,force)
             return angle
         }
+        fun rejected(angle:Double,force:Int)=excludedShots.any {
+            it.second==force && abs(PoolAutoAim.error(angle,it.first))<=PoolAutoAim.TOLERANCE
+        }
+        fun exhausted(angle:Double)=rejectedAngles.any {
+            abs(PoolAutoAim.error(angle,it))<=PoolAutoAim.TOLERANCE
+        }
         if(verify){
             val angle=frame.ui.aimAngle ?: return null
+            if (exhausted(angle)) return null
             val route=routes.firstOrNull() ?: return null
             // Once aligned, keep the observed white-line direction.
             // A small change of power may repair the forecast without another
@@ -194,6 +197,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
                 else listOf(percent)
             for(force in powers) {
                 if(cancelled())return null
+                if (rejected(angle,force)) continue
                 if(makes(route,angle,force))return accept(route,angle,force)
             }
             return null
@@ -214,27 +218,42 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         // that could pot; the selected power is never inferred from distance alone.
         val powers=if(autoPower)(10..100 step 10).toList()+ (5..95 step 10).toList() else listOf(percent)
         var fallback:Solution?=null
+        var bestCost=Int.MAX_VALUE
         for(route in routes){
             val offsets=if(route.indirect) doubleArrayOf(0.0,.003,-.003,.006,-.006,.012,-.012,.020,-.020)
                 else doubleArrayOf(0.0,.0015,-.0015,.003,-.003,.005,-.005)
-            for(offset in offsets){
-                val angle=(route.angle+Math.toDegrees(atan2(offset,route.approach))+360)%360
-                if(rejectedAngles.any{abs(PoolAutoAim.error(angle,it))<=PoolAutoAim.TOLERANCE})continue
+            val angles=offsets.map { Math.toDegrees(atan2(it,route.approach)) }.toMutableList()
+            // The gap between coarse samples can span an entire bank. Try
+            // a few nearby headings before settling for extra rebounds.
+            if (route.bank && route.kick==null)
+                angles.addAll(1,listOf(.03,-.03,.07,-.07,.13,-.13))
+            for(delta in angles){
+                val angle=(route.angle+delta+360)%360
+                if(exhausted(angle))continue
                 for(force in powers){
                     if(cancelled())return null
-                    if(excludedShots.any{it.second==force && abs(PoolAutoAim.error(angle,it.first))<=PoolAutoAim.TOLERANCE})continue
-                    if(!makes(route,angle,force))continue
-                    val candidate=Solution(route,angle,force)
-                    if(fallback==null)fallback=candidate
+                    if(rejected(angle,force))continue
+                    val trace=prediction(route,angle,force) ?: continue
                     val tolerance=PoolAutoAim.TOLERANCE
-                    if(makes(route,(angle-tolerance+360)%360,force) &&
-                        makes(route,(angle+tolerance+360)%360,force))return accept(route,angle,force)
+                    fun holds(error:Double)=makes(route,(angle-error+360)%360,force) &&
+                        makes(route,(angle+error+360)%360,force)
+                    if(holds(tolerance))return accept(route,angle,force)
+                    val extra=if (!route.bank) 0 else trace.events.count {
+                        it.kind==Impact.CUSHION && it.id==selected.id ||
+                            it.kind==Impact.BALL && (it.id==selected.id || it.other==selected.id)
+                    }-2 // first contact and the requested bank
+                    val cost=if (route.bank && holds(.03)) extra*2 else extra*2+1
+                    if(cost<bestCost) {
+                        bestCost=cost
+                        fallback=Solution(route,angle,force)
+                    }
                 }
             }
             // If the nominal direct result can pot, prefer it to a long bank;
             // the actual observed heading still has to pass a new forecast.
-            if(fallback!=null)break
+            if(fallback!=null && (bestCost<=1 || route.kick!=null))break
         }
+        if (cancelled()) return null
         return fallback?.let{accept(it.route,it.angle,it.percent)}
     }
 }
@@ -280,8 +299,18 @@ internal class PoolShotOptimizer(private val d:Detection,private val settings:La
     fun excludes(b:Reading)=bodies.any {
         (it.id in denied || obstacles?.contains(it.id)==true) && (it.p-b.center).length()<b.radius*.75
     }
-    fun shortCut(r:LabRoute)=lit?.contains(r.ball)==true && !r.indirect && r.pocket!=null &&
-        !PoolAutoAim.resolved(r.approach,d.table.h) && PoolAutoAim.shortRange(r.approach,d.table.h)
+    fun shortCut(r:LabRoute):Boolean {
+        if (r.indirect || r.pocket==null || PoolAutoAim.resolved(r.approach,d.table.h)) return false
+        val practice=play && settings.untimed && !settings.learning && layout==null
+        if (!practice && lit?.contains(r.ball)!=true) return false
+        if (PoolAutoAim.shortRange(r.approach,d.table.h)) return true
+        // Sub-60 px practice cuts need positive evidence even to enter
+        // the shortlist. Re-test at the larger angular spread and require
+        // another painted exit at the final lock.
+        val guide=d.ui.guide ?: return false
+        return practice && d.table.h>=260 && r.approach*d.table.h>=2 &&
+            guide.objectExit!=null && bodies.getOrNull(guide.target)?.id==r.ball
+    }
     private fun allowed(r:LabRoute)=r.ball !in denied && layout?.accepts(r)!=false &&
         (PoolAutoAim.resolved(r.approach,d.table.h) || shortCut(r))
 

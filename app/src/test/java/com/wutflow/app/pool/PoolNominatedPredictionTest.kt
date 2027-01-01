@@ -194,4 +194,23 @@ class PoolNominatedPredictionTest {
         val second=requireNotNull(preview.update(turned,selected.percent,null,history,null,exact=true))
         assertNotSame(first,second)
     }
+
+    @Test fun finalPowerRepairCannotReintroduceARejectedPreviewOrAnExhaustedAngle() {
+        val d=board(V(1.0,.84),V(1.0,.25))
+        val p=plan(d)
+        val view=observed(d,p)
+        fun verify(auto:Boolean,exhausted:Boolean=false):DirectShot.Solution? {
+            val job=DirectShot(view,1,1,p.percent,verify=true,chosen=p.route,autoPower=auto,
+                excludedShots=listOf((p.angle+.06) to p.percent),
+                rejectedAngles=if (exhausted) listOf(p.angle) else emptyList())
+            job.solve(model,history,expert)
+            return job.solution
+        }
+        assertNull(verify(auto=false))
+        assertNull(verify(auto=true,exhausted=true))
+        val other=requireNotNull(verify(auto=true))
+        assertNotEquals(p.percent,other.percent)
+        assertEquals(p.angle,other.angle,.0)
+        verifyPreview(d,other)
+    }
 }

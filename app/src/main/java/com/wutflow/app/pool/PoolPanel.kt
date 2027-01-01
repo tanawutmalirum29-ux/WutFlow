@@ -620,11 +620,12 @@ internal class PoolObserver(
                     if (action!=null) onLabAction?.invoke(action) ?: lab?.stop("ไม่พบปุ่มหยุด",LabStop.CONTROL)
                     frameIssue=issue
                     frameFailures=0
+                    val d=sample?.detection
+                    val armed=practice.shotInProgress() || (d?.ui?.pull ?: .0)>=.035
                     cadence.complete(SystemClock.elapsedRealtime()-elapsed,
-                        moving || sample?.focus!=null || sample?.detection?.ui?.meter!=null,motion=moving)
+                        moving || sample?.focus!=null || d?.ui?.meter!=null,motion=moving,armed=armed)
                     images.update(sample,moving)
                     val drawn=assistFrame(live,signal,sample,patch)
-                    val d=sample?.detection
                     observationStatus=if (drawn) (if(cleanWindow) "ภาพเกมล้วน • "+status else status) else "แสดงวิถีบนจอไม่ได้ • ตรวจขนาดภาพและสิทธิ์หน้าต่างลอย"
                     if (clips?.events!=null) {
                         if(cleanWindow)notice("CAPTURE_SOURCE","ANDROID_WINDOW_SCREENSHOT")
@@ -633,7 +634,7 @@ internal class PoolObserver(
                     }
                     update(d,observationStatus)
                     next(when {
-                        moving -> cadence.localDelay()
+                        moving || armed -> cadence.localDelay()
                         d==null -> 160L
                         d.ui.meter!=null || sample?.focus!=null -> cadence.localDelay()
                         !d.ready -> 175L
@@ -847,7 +848,8 @@ internal class PoolPanel(
         val owner=observer ?: return null
         fun leave() { reviewing=null; redraw() }
         fun read() { reviewing=null; resume() }
-        return focusReview(context,ui,frame,owner.share,prefs.getBoolean("live-route",false),
+        return focusReview(context,ui,frame,owner.share,
+            prefs.getBoolean("live-route",false) || !frame.guide?.trails.isNullOrEmpty(),
             owner.fineGridEnabled,::leave,::read) { kind,point ->
             owner.mark(frame.index,kind,point)
             read()
@@ -1620,6 +1622,9 @@ internal class PoolPanel(
                     }
                     action("ตรวจเส้นบนภาพล่าสุด") { inspect(owner.images.current) }
                     action("ตรวจภาพก่อนลูกเคลื่อน") { inspect(owner.images.before) }
+                    owner.images.lastTrails?.let { shot ->
+                        action("แยกเส้นช็อตล่าสุด") { inspect(shot) }
+                    }
                 }
                 if (observer==null) grid("แรงเล็งเอง $targetPct%" to { show(Page.POWER) },
                     "ตั้งค่าทั่วไป" to { show(Page.MODEL) })

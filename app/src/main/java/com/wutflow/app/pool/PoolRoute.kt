@@ -69,6 +69,11 @@ internal data class PoolRoute(val points:List<V>,val end:String,val calibrated:B
     }
 }
 
+/** A display slot belongs to a single path in this shot. It is never a
+ * game ball number, a permission to shoot or a training observation. */
+internal data class BallTrail(val slot:Int,val cue:Boolean,val start:V,val pieces:List<List<V>>,
+                             val gaps:List<Pair<V,V>>)
+
 internal data class RouteDrawing(val table:Bounds,val width:Int,val height:Int,
     val route:PoolRoute,val measured:List<V> = emptyList(),val board:BoardPlan?=null,
     val aim:List<V> = emptyList(),val others:List<List<V>> = emptyList(),
@@ -76,19 +81,43 @@ internal data class RouteDrawing(val table:Bounds,val width:Int,val height:Int,
     val pockets:List<V> = emptyList(),val numbers:List<Int?> = emptyList(),
     val primaryNumber:Int?=null,val byBall:Boolean=false,val disks:List<Reading> = emptyList(),
     val selected:Reading?=null,val selectedPocket:V?=null,val selectionAxis:V?=null,val queuedDisks:List<Reading> = emptyList(),val survey:BoardSurvey?=null,
-    val gaps:List<Pair<V,V>> = emptyList(),val fineGrid:PoolFineGrid?=null) {
-    val hasMotion get()=measured.size>1 || others.isNotEmpty()
+    val gaps:List<Pair<V,V>> = emptyList(),val fineGrid:PoolFineGrid?=null,
+    val trails:List<BallTrail> = emptyList(),val motionOrigin:PoolRoute?=null) {
+    val hasMotion get()=measured.size>1 || others.isNotEmpty() || gaps.isNotEmpty()
+
+    /** Isolate one physical path in review, including only its own gaps. */
+    fun isolate(slot:Int):RouteDrawing? {
+        val line=trails.singleOrNull { it.slot==slot } ?: return null
+        return RouteDrawing(table,width,height,PoolRoute(emptyList(),"ROLL"),
+            others=line.pieces,gaps=line.gaps,byBall=byBall,trails=listOf(line))
+    }
 }
 
-/** One small list of measured points per moving outline. A lost track
- * stops there. Never jump across a gap or use a forecast to fill one. */
+/** One measured path per moving outline. Green/coloured points always
+ * come from real pixels. A recovered interval is a separate dashed gap. */
 internal class RouteHistory(private val followAll:Boolean=false) {
-    private class Trail(val key:Int,val cue:Boolean,start:V) {
+    private class Trail(var key:Int,val slot:Int,var disk:Reading,var seen:Long) {
+        val cue=disk.number==0
+        val start=disk.center
         var actual=mutableListOf(start)
         val segments=mutableListOf<List<V>>()
         val gaps=mutableListOf<Pair<V,V>>()
         var samples=1
         var ended=false
+        var velocity=V.ZERO
+        var missing=false
+        var detached=false
+        fun canJoin(ball:Reading,ms:Long):Boolean {
+            val elapsed=ms-seen
+            if (ended || elapsed !in 1..240 || ball.remembered || (ball.number==0)!=cue ||
+                abs(ball.radius-disk.radius)>disk.radius*.22 ||
+                (ball.center-disk.center).length()>elapsed*.010+.006) return false
+            if (cue) return ball.confidence>=.74 && disk.confidence>=.74
+            val paint=disk.displayNumber ?: return false
+            if (ball.displayNumber!=paint || disk.darkDisk!=ball.darkDisk) return false
+            val expected=MotionRegion.project(disk.center,velocity,elapsed/1000.0,disk.radius)
+            return (ball.center-expected).length()<1.5*disk.radius
+        }
     }
     private var pending:RouteDrawing?=null
     private var last=0L
@@ -96,6 +125,59 @@ internal class RouteHistory(private val followAll:Boolean=false) {
     private var skipped=false
     private var liveRollSeen=false
     private var trails=emptyList<Trail>()
+    private fun addVisible(frame:Detection,keys:List<Int>,indices:List<Int>,ms:Long) {
+        val used=trails.mapTo(mutableSetOf()) { it.slot }
+        // Reserve measured colours first so an earlier anonymous contour
+        // cannot take one from a later, identifiable disk.
+        val reserved=indices.mapNotNullTo(mutableSetOf()) { frame.balls[it].displayNumber }
+        val added=indices.mapNotNull { i ->
+            val b=frame.balls[i]
+            if (b.remembered) return@mapNotNull null
+            val slot=b.displayNumber?.takeIf { (it in 1..15 || it==0 && b.number==0) && it !in used }
+                ?: (1..15).firstOrNull { it !in used && it !in reserved }
+                ?: (1..48).firstOrNull { it !in used } ?: return@mapNotNull null
+            used+=slot
+            Trail(keys[i],slot,b,ms)
+        }
+        trails=trails+added
+    }
+
+    // The strict physical tracker may retire an ID when a disk disappears
+    // or two candidates tie. Reattach only an unambiguous fresh observation
+    // in the display. Never rewrite the physical keys or roll evidence.
+    private fun recover(d:Detection,keys:List<Int>,ms:Long) {
+        if (keys.size==trails.size && trails.all { it.key in keys && !it.ended }) return
+        val lost=trails.filter { !it.ended && it.key !in keys }
+        val arrivals=d.balls.indices.filter { i -> !d.balls[i].remembered && trails.none { it.key==keys[i] } }
+        if (lost.isEmpty() && arrivals.isEmpty()) return
+        for (i in arrivals) {
+            val b=d.balls[i]
+            val track=lost.singleOrNull { it.canJoin(b,ms) }
+            if (track==null) {
+                // There is only one verified cue. A late reappearance
+                // belongs in its review slot, with no connecting line.
+                if (b.number==0 && b.confidence>=.74 && d.balls.count { it.number==0 }==1) {
+                    val white=trails.singleOrNull { it.cue } ?: continue
+                    if (white.key in keys || white.disk.confidence<.74) continue
+                    white.key=keys[i]
+                    white.ended=false
+                    white.missing=true
+                    white.detached=true
+                }
+                continue
+            }
+            if (d.balls.count { track.canJoin(it,ms) }!=1 || !track.cue &&
+                (lost.count { it.disk.displayNumber==b.displayNumber }>1 ||
+                    d.balls.any { it!==b && (it.center-b.center).length()<3*b.radius })) continue
+            track.key=keys[i]
+            track.missing=true
+        }
+        for (track in lost) if (track.key !in keys) {
+            track.missing=true
+            if (ms-track.seen>240) track.ended=true
+        }
+        if (arrivals.isNotEmpty()) addVisible(d,keys,arrivals.filter { i -> trails.none { it.key==keys[i] } },ms)
+    }
     fun reset() { pending=null; trails=emptyList(); running=false; liveRollSeen=false; skipped=false }
     fun update(d:Detection?,w:Int,h:Int,ms:Long,focus:PoolFocus?,keys:List<Int>,moving:Boolean,rolls:List<RollGuide> = emptyList()):RouteDrawing? {
         val prior=pending
@@ -145,9 +227,8 @@ internal class RouteHistory(private val followAll:Boolean=false) {
                 guideCentre=guide,pockets=d.pockets,numbers=numbers,primaryNumber=numbers[i])
             val follow=listOf(i)+(board?.lines?.map { it.index } ?: emptyList())
             val indices=if(followAll)follow+d.balls.indices else follow
-            trails=indices.distinct().filterNot{d.balls[it].remembered}.map { k ->
-                Trail(keys[k],d.balls[k].number==0,d.balls[k].center)
-            }
+            trails=emptyList()
+            addVisible(d,keys,indices.distinct(),ms)
             skipped=false
             return pending
         }
@@ -156,9 +237,7 @@ internal class RouteHistory(private val followAll:Boolean=false) {
         if(followAll && pending==null) {
             // The recording may begin mid-shot. Start only at observed disks.
             pending=RouteDrawing(d.table,w,h,PoolRoute(emptyList(),"ROLL"),pockets=d.pockets)
-            trails=d.balls.mapIndexedNotNull { i,b->
-                if(b.remembered)null else Trail(keys[i],b.number==0,b.center)
-            }
+            addVisible(d,keys,d.balls.indices.toList(),ms)
             last=ms
         }
         val plan=pending ?: return rolls.firstOrNull()?.let {
@@ -167,22 +246,35 @@ internal class RouteHistory(private val followAll:Boolean=false) {
         val gap=skipped || ms-last>125
         skipped=false
         last=ms
+        if (followAll) recover(d,keys,ms)
         for (trail in trails) {
             if (trail.ended) continue
             val match=d.balls.getOrNull(keys.indexOfFirst { it==trail.key })
             if (match==null || match.remembered || (match.number==0)!=trail.cue) {
-                trail.ended=true
+                if (!followAll || ms-trail.seen>240) trail.ended=true else trail.missing=true
                 continue
             }
             val points=trail.actual
             val delta=(match.center-points.last()).length()
-            if(trail.samples>=768) { trail.ended=true;continue }
-            if(gap) {
+            // Cover the full 25 s observation even at the fastest 16 ms
+            // capture cadence. Keep snapshots bounded on malformed clocks.
+            if(trail.samples>=2048) { trail.ended=true;continue }
+            val interrupted=gap || trail.missing
+            val dt=ms-trail.seen
+            trail.velocity=if (!interrupted && dt in 12..125)
+                (match.center-trail.disk.center)*(1000.0/dt) else V.ZERO
+            trail.disk=match
+            trail.seen=ms
+            trail.missing=false
+            if(interrupted) {
                 if(points.size>1)trail.segments+=points.toList()
-                if(delta>.005)trail.gaps+=points.last() to match.center
+                if(!trail.detached && dt in 1..240 && delta>.005)trail.gaps+=points.last() to match.center
+                trail.detached=false
                 trail.actual=mutableListOf(match.center)
                 trail.samples++
-            } else if(delta>maxOf(.0025,1.0/d.table.h)) {
+            } else if(delta>maxOf(.0025,1.0/d.table.h) || followAll && points.size>1 &&
+                delta*d.table.h>=.75 && ((points.last()-points[points.lastIndex-1]) dot
+                    (match.center-points.last()))>0) {
                 points+=match.center
                 trail.samples++
             }
@@ -192,10 +284,16 @@ internal class RouteHistory(private val followAll:Boolean=false) {
             return rolls.firstOrNull()?.let { RouteDrawing(d.table,w,h,PoolRoute(it.path,"ROLL"),rolls=rolls) }
         }
         val drawing=if(liveRollSeen && rolls.isEmpty())plan.copy(board=null,aim=emptyList(),
-            cueTail=emptyList(),route=PoolRoute(emptyList(),"ROLL")) else plan
-        return drawing.copy(measured=trails.first().actual.toList(),
-            others=trails.flatMap{it.segments}+trails.drop(1).mapNotNull { it.actual.takeIf { p -> p.size>1 }?.toList() },
-            gaps=trails.flatMap{it.gaps},rolls=rolls)
+            cueTail=emptyList(),route=PoolRoute(emptyList(),"ROLL"),motionOrigin=plan.route) else plan
+        val current=trails.map { it.actual.toList() }
+        val paths=trails.mapIndexedNotNull { i,t ->
+            val parts=if (current[i].size>1) t.segments+listOf(current[i]) else t.segments.toList()
+            if (parts.isEmpty() && t.gaps.isEmpty()) null
+            else BallTrail(t.slot,t.cue,t.start,parts,t.gaps.toList())
+        }
+        return drawing.copy(measured=current.first(),
+            others=trails.flatMap{it.segments}+current.drop(1).filter { it.size>1 },
+            gaps=trails.flatMap{it.gaps},rolls=rolls,trails=paths)
     }
 
     private fun sameTable(a:Bounds,b:Bounds):Boolean {

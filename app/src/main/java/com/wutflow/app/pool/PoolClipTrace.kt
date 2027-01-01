@@ -28,7 +28,7 @@ internal class WpEventLog(private val start:Long) {
         if (finished || tick<start) return
         // Continuous angle jitter belongs in frame diagnostics. Keep every
         // state, message, gesture, solver and verification transition.
-        val key=listOf("assist_state","label","control","moves","pending","solver","route_kind",
+        val key=listOf("assist_state","label","control","moves","pending","solver","route_kind","pocket_slot",
             "power_pct","goal_deg","replans","prepared","solve_ms","solve_phase","reason").joinToString("|") {
             state.opt(it)?.toString().orEmpty()
         }

@@ -95,6 +95,32 @@ class PoolAssistAimTest {
         return a.observe(frame(board).copy(editor=true),PoolTurnGuard.Signal.UNKNOWN,now)
     }
 
+    @Test fun aLivePracticePickerAndFiniteSolveCanOutlastTheOldCutoffs() {
+        a.start(frame().copy(editor=true),75,now)
+        tap(target.center)
+        repeat(270) { assertNull(editorSample(d)) }
+        assertEquals(State.SELECT_POCKET,a.state)
+        tap(d.pockets[1])
+        val job=requireNotNull(a.work)
+        repeat(165) { assertNull(editorSample(d)) }
+        assertSame(job,a.work)
+        assertTrue(a.blocksShot)
+        solve()
+        assertEquals(State.AIMING,a.state)
+        a.checkTime(now+801)
+        assertFalse(a.active)
+    }
+
+    @Test fun aLostPickerOrANonPracticeScreenStillExpires() {
+        a.start(frame().copy(editor=true),75,now)
+        tap(target.center)
+        a.checkTime(now+1801)
+        assertFalse(a.active)
+        start()
+        repeat(305) { assertNull(observe()) }
+        assertFalse(a.active)
+    }
+
     private fun editorTurn():AssistTurn {
         val board=rotated(250.0)
         choose(board)
@@ -245,6 +271,73 @@ class PoolAssistAimTest {
         assertTrue(a.blocksShot)
         assertEquals(State.CALCULATING,a.state)
         assertFalse(requireNotNull(a.work).verify)
+    }
+
+    @Test fun aShortRayNeedsBothTheCurrentShaftAndThePaintedTargetExit() {
+        val ring=V(1.0,.31)
+        val guide=WhiteContact(1,ring,null,V(.0,-1.0))
+        val view=d.copy(balls=listOf(cue.copy(center=V(1.0,.39)),target),ui=d.ui.copy(guide=guide))
+        fun lock(ui:Indicators):AimStep {
+            val motor=PoolAutoAim()
+            return (1..4).map {
+                motor.read(view.copy(ui=ui),270.0,1,shortCut=true,sharedAssist=true)
+            }.last()
+        }
+        assertEquals(AimStep.Locked,lock(view.ui))
+        assertNotEquals(AimStep.Locked,lock(view.ui.copy(guide=null)))
+        assertNotEquals(AimStep.Locked,lock(view.ui.copy(guide=guide.copy(objectExit=null))))
+        assertNotEquals(AimStep.Locked,lock(view.ui.copy(cueAngle=null)))
+        assertNotEquals(AimStep.Locked,lock(view.ui.copy(prohibited=ring)))
+    }
+
+    @Test fun anUnsafePreviewCanRequestOneSubToleranceCorrectionThenNeedsNewProgress() {
+        choose()
+        solve()
+        val angle=270.12
+        val ring=cue.center+V.direction(angle)*.53
+        val guide=WhiteContact(1,ring,null,(target.center-ring).unit())
+        val actual=d.copy(ui=d.ui.copy(aimAngle=angle,cueAngle=angle,contact=ring,guide=guide))
+        repeat(2) { assertNull(editorSample(actual)) }
+        val editor=frame(actual).copy(editor=true)
+        a.replanPrediction(editor,now,exhausted=angle)
+        assertEquals(State.AIMING,a.state)
+        assertTrue(a.blocksShot)
+        val turn=(1..5).firstNotNullOf { editorSample(actual) }
+        assertTrue(requireNotNull(turn.drag.sweep).turn in -.2..-.02)
+        a.delivered(turn,true,now)
+        a.replanPrediction(frame(actual).copy(editor=true),now,exhausted=angle)
+        assertEquals(State.CALCULATING,a.state)
+        assertFalse(requireNotNull(a.work).verify)
+        assertTrue(a.blocksShot)
+    }
+
+    @Test fun aNearRealGuideCanBeVerifiedWithoutForcingAnotherTurn() {
+        choose()
+        solve()
+        val delta=.28
+        val angle=270.0+delta
+        val ring=cue.center+V.direction(angle)*.53
+        val guide=WhiteContact(1,ring,null,(target.center-ring).unit())
+        val actual=d.copy(ui=d.ui.copy(aimAngle=angle,cueAngle=angle,contact=ring,guide=guide))
+        repeat(7) { if(a.work==null) assertNull(editorSample(actual)) }
+        assertTrue(a.blocksShot)
+        val verify=requireNotNull(a.work)
+        assertTrue(verify.verify)
+        assertEquals(angle,requireNotNull(verify.frame.ui.aimAngle),.0)
+        solve()
+        assertEquals(State.READY,a.state)
+        assertEquals(angle,a.traceState(now).getDouble("goal_deg"),.0)
+        assertEquals(1,a.traceState(now).getInt("pocket_slot"))
+    }
+
+    @Test fun failedSearchRetainsOnlyTheGeometricPocketSlot() {
+        val shuffled=d.copy(pockets=d.pockets.reversed())
+        choose(shuffled)
+        assertEquals(4,requireNotNull(a.work).pocket)
+        a.solved(requireNotNull(a.work),null,now)
+        assertEquals(State.FAILED,a.state)
+        assertNull(a.hole)
+        assertEquals(1,a.traceState(now).getInt("pocket_slot"))
     }
 
     @Test fun editorRecoversFromOneMissingFrameButNeverAuthorisesAStaleSwipe() {

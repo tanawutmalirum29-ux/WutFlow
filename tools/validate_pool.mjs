@@ -37,6 +37,7 @@ const assistLabels=new Set([
   'พร้อมช่วยเล็ง','เลือกลูกบอล','เลือกหลุม','กำลังคำนวณ','กำลังเล็ง','กำลังปรับมุม',
   'เล็งเสร็จแล้ว','อ่านภาพไม่ชัด','ยกเลิกแล้ว','แตะ W เปิดสิทธิ์','ย้าย W และแถบ WP ให้พ้นโต๊ะ',
   'รอไม้แรงพร้อม','แนวทำนายยังไม่ลงหลุม','เปลี่ยนแรงแล้ว • เลือกเป้าใหม่','ไม่พบวิถียิงตรง',
+  'ไม่พบวิถีที่ลงหลุมนี้อย่างปลอดภัย',
   'รอเทิร์นเรา','รอแถบจัดลูกหรือกรอบเขียวซ้าย','หันไม่ตรง • ลองใหม่','ปรับแนวใหม่',
   'รอขนาดโต๊ะ','รอเห็นตำแหน่งลูก','รอขอบหลุมชัด','รอเห็นลูกครบ','รอเห็นลูกขาว',
   'รอตำแหน่งลูกจากภาพใหม่','รออ่านขอบลูก','รอแถบแรงซ้าย','รอแนวเล็งพร้อม',
@@ -47,7 +48,8 @@ const assistLabels=new Set([
 ]);
 const assistStates=['IDLE','ACQUIRING','SELECT_BALL','SELECT_POCKET','CALCULATING','AIMING','VERIFYING','READY','FAILED','CANCELLED'];
 function assist(a) {
-  fields(a,'at_ms assist_state label moves pending solver','control goal_deg power_pct route_kind actual_deg editor short_rail solve_ms solve_phase prepared replans from_state reason frame_gap_ms frame_age_ms');
+  fields(a,'at_ms assist_state label moves pending solver','control pocket_slot goal_deg power_pct route_kind actual_deg editor short_rail solve_ms solve_phase prepared replans from_state reason frame_gap_ms frame_age_ms');
+  if ('pocket_slot' in a) int(a.pocket_slot,0,5);
   if ('solve_phase' in a) check('solve_ms' in a && ['SEARCH','VERIFY'].includes(a.solve_phase));
   int(a.at_ms,0,Number.MAX_SAFE_INTEGER);
   for (const k of ['solve_ms','frame_gap_ms','frame_age_ms']) if (k in a) int(a[k],0,Number.MAX_SAFE_INTEGER);

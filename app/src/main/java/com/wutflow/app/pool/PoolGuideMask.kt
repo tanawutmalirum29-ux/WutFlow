@@ -13,6 +13,14 @@ internal object GuideInk {
     const val SURVEY=0xffe0a625.toInt()
     const val OBSERVED=0xff28ff54.toInt()
     const val GAP=0xffff8c31.toInt()
+    // Distinct from the projection inks. Reserve green for the cue.
+    // Solid and striped balls of the same hue get different shades.
+    private val trailPalette=intArrayOf(OBSERVED,0xffffe256.toInt(),0xff443aff.toInt(),
+        0xffff3755.toInt(),0xffad4cff.toInt(),0xffff8421.toInt(),0xff006d49.toInt(),
+        0xff9c143e.toInt(),0xff192036.toInt(),0xfffff6ac.toInt(),0xff90dcff.toInt(),
+        0xffff9eab.toInt(),0xffdeb1ff.toInt(),0xffffb96b.toInt(),0xff70ffcf.toInt(),0xffff56c6.toInt())
+    fun trailColour(line:BallTrail)=if (line.cue) OBSERVED else trailPalette[1+(line.slot-1)%15]
+    fun observed(ink:Int)=ink in trailPalette
     // Display only. Avoid pure white (game guide) and neon green (observations).
     private val palette=intArrayOf(CUE,0xffffdc35.toInt(),0xff3652ff.toInt(),0xffff3347.toInt(),
         0xffb258ff.toInt(),0xffff8225.toInt(),0xff008952.toInt(),0xff9c2944.toInt(),0xff181523.toInt())
@@ -191,8 +199,12 @@ internal object GuideInk {
             draw(p-dx,p-dy,SECONDARY)
         }
         for((a,b) in d.gaps)draw(pixel(t,a),pixel(t,b),GAP)
-        polyline(d.measured,t,OBSERVED,draw)
-        for (path in d.others) polyline(path,t,OBSERVED,draw)
+        if (d.byBall && d.trails.isNotEmpty()) {
+            for (trail in d.trails) for (path in trail.pieces) polyline(path,t,trailColour(trail),draw)
+        } else {
+            polyline(d.measured,t,OBSERVED,draw)
+            for (path in d.others) polyline(path,t,OBSERVED,draw)
+        }
         for (disk in d.queuedDisks) {
             val center=pixel(t,disk.center)
             val radius=t.h*disk.radius*FACE_CLEARANCE+width(t)
@@ -245,7 +257,7 @@ internal object GuideInk {
             val b=pixel(table,points[i])
             val axis=(b-a).unit()
             // Leave the ball and the game's short contact guide uncovered.
-            val start=if (i==1 && color!=OBSERVED) a+axis*min(table.h*.038,(b-a).length()*.5) else a
+            val start=if (i==1 && !observed(color)) a+axis*min(table.h*.038,(b-a).length()*.5) else a
             draw(start,b,color)
         }
     }

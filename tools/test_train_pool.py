@@ -368,7 +368,7 @@ class PoolTrainingTest(unittest.TestCase):
         assist['actual_deg']=angle
         settings['fine_grid_enabled']=False
         decision['fine_grid_enabled']=True
-        assist.update(solve_ms=201,solve_phase='SEARCH',prepared=True,replans=1)
+        assist.update(solve_ms=201,solve_phase='SEARCH',prepared=True,replans=1,pocket_slot=5)
         row=dict(assist,t_ms=10,kind='ASSIST')
         del row['at_ms']
         vision=dict(t_ms=15,kind='VISION',label='ยังไม่เห็นลูกขาวชัด',code='CUE')
@@ -386,8 +386,17 @@ class PoolTrainingTest(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.assertEqual([item],check(capture)['records'])
         failure['reason']='FRAME_GAP'
+        search=dict(t_ms=20,kind='ASSIST',assist_state='FAILED',from_state='CALCULATING',
+                    label='ไม่พบวิถีที่ลงหลุมนี้อย่างปลอดภัย',moves=0,pending=False,solver=False,
+                    solve_phase='SEARCH',solve_ms=174,actual_deg=46.387,editor=True,control='EDITOR')
+        item['wp_events']['entries'][2]=search
+        self.assertEqual([item],check(capture)['records'])
+        search['pocket_slot']=0
+        self.assertEqual([item],check(capture)['records'])
+        item['wp_events']['entries'][2]=failure
         for obj,key,value in [(assist,'short_rail',True),(assist,'label','custom'),(assist,'label','กำลังเล็ง 80%'),
                               (assist,'solve_ms',-1),(assist,'solve_ms',1.5),(assist,'prepared',1),(assist,'replans',5),
+                              (assist,'pocket_slot',-1),(assist,'pocket_slot',6),(row,'pocket_slot',2.5),
                               (item['wp_events'],'omitted',0),(row,'t_ms',16),(row,'at_ms',0),(row,'kind','UNKNOWN'),
                               (vision,'label','chat'),(vision,'code','OK'),(vision,'extra','text'),(vision,'t_ms',-1),
                               (tracker,'label','โต๊ะนิ่ง • chat'),

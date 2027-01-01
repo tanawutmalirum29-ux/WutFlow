@@ -41,6 +41,13 @@ internal class PoolTracks {
             if (b.number!=null && b.confidence<.74) b.copy(number=null) else b
         }
         val noise=maxOf(.005,2.1/frame.table.h)
+        // A thin cut or a rail can reverse the only object ball between
+        // samples. With a measured cue on both sides of the interval, an
+        // independently painted, unique second disk cannot swap places with
+        // another object. Still enforce physical speed and radius below.
+        val pair=moving && frame.positionsOnly && old.size==2 && input.size==2 &&
+            old.count { it.reading.number==0 }==1 && input.count { it.number==0 }==1 &&
+            input.none { it.remembered } && old.none { it.hidden || it.reading.remembered }
         val costs=old.map { track ->
             val dt=(ms-track.at)/1000.0
             val predicted=if(moving) MotionRegion.project(track.reading.center,track.velocity,dt,track.reading.radius)
@@ -57,6 +64,9 @@ internal class PoolTracks {
                 // Two strong incompatible identities veto a moving association.
                 // A colour or number alone never selects another outline.
                 val prior=track.reading
+                val fastPair=pair && !wasCue && !isCue && dt<=.20 && track.paintedAt==track.at &&
+                    prior.displayNumber!=null && prior.displayNumber==b.displayNumber &&
+                    radiusError<prior.radius*.2 && distance<=minOf(.70,8*dt+noise)
                 val conflict=moving && (prior.number!=null && b.number!=null && prior.number!=b.number ||
                     prior.tint!=null && b.tint!=null && prior.tint!=b.tint && prior.tint%8!=b.tint%8)
                 when {
@@ -65,7 +75,7 @@ internal class PoolTracks {
                     distance>10*dt+noise || wasCue!=isCue -> Double.POSITIVE_INFINITY
                     isCue -> minOf(distance,residual)
                     radiusError>maxOf(noise,track.reading.radius*.45) -> Double.POSITIVE_INFINITY
-                    minOf(distance,residual)>(if (moving) .24 else .12) -> Double.POSITIVE_INFINITY
+                    !fastPair && minOf(distance,residual)>(if (moving) .24 else .12) -> Double.POSITIVE_INFINITY
                     moving && track.velocity!=V.ZERO -> minOf(distance+minOf(.06,track.velocity.length()*dt*.5),residual)+radiusError
                     else -> minOf(distance,residual)+radiusError
                 }

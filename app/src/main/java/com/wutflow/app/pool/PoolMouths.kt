@@ -10,11 +10,12 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
     companion object {
         private const val CORNER_WIDTH=.074
         private const val SIDE_WIDTH=.058
+        fun slot(p:V)=PoolPhysics.pockets.indexOfFirst { abs(it.x-p.x)<.085 && abs(it.y-p.y)<.085 }
         fun read(holes:List<V>):PoolMouths? {
             if (holes.size!=6) return null
             val slots=IntArray(6){ -1 }
             for ((i,p) in holes.withIndex()) {
-                val slot=PoolPhysics.pockets.indexOfFirst { abs(it.x-p.x)<.085 && abs(it.y-p.y)<.085 }
+                val slot=slot(p)
                 if (slot<0 || slots[slot]>=0) return null
                 slots[slot]=i
             }
