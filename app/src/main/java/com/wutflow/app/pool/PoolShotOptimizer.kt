@@ -77,28 +77,36 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         private set
 
     @Suppress("UNUSED_PARAMETER")
-    fun solve(model:Model,history:PullHistory,expert:PoolExpertModel):Double? {
-        if(frame.packed || frame.missingBlockers)return null
+    fun solve(model:Model,history:PullHistory,expert:PoolExpertModel,cancelled:()->Boolean={false}):Double? {
+        if(cancelled() || frame.packed || frame.missingBlockers)return null
         val mouths=PoolMouths.read(frame.pockets) ?: return null
         val balls=frame.positionBodies()
         val selected=balls.getOrNull(target)?.takeUnless{it.id==0} ?: return null
         val spin=frame.ui.spin ?: V.ZERO
         if(pocket !in frame.pockets.indices)return null
         val ratio=if(mouths.recessed) PoolPhysics.RAIL_TANGENT/PoolPhysics.RAIL_NORMAL else 1.0/model.k.cushion
+        // Most nominated pockets are direct. Do not enumerate banks/kicks
+        // across other pockets before testing the nominated direct path.
         val direct=PoolShotPlanner.direct(balls,frame.pockets,target,pocket)
-        val routes=when {
-            verify && chosen!=null -> listOf(chosen.copy(ball=selected.id,pocket=pocket))
-            !allowIndirect -> listOfNotNull(direct)
-            else -> (listOfNotNull(direct)+PoolShotPlanner.routes(balls,frame.pockets,LabGroup.OPEN,
+        fun indirectRoutes()=(PoolShotPlanner.routes(balls,frame.pockets,LabGroup.OPEN,
                 balls.filter{it.id!=0 && it.id!=selected.id}.mapTo(mutableSetOf()){it.id},bankRatio=ratio)
                 .filter{it.ball==selected.id && it.pocket==pocket && it.bank}+
                 PoolCombinations(balls,frame.pockets,ratio).routes(listOf(selected)){it==selected.id}
                     .filter{it.ball==selected.id && it.pocket==pocket && it.kick!=null && it.second==null})
                 .distinctBy{Triple(it.angle,it.kick,it.bankRail)}
-                .sortedWith(compareBy<LabRoute>{it.indirect}.thenBy{it.difficulty})
+                .sortedBy{it.difficulty}
+        val routes=sequence {
+            if(verify && chosen!=null) yield(chosen.copy(ball=selected.id,pocket=pocket))
+            else {
+                if(direct!=null)yield(direct)
+                if(allowIndirect && !cancelled())yieldAll(indirectRoutes())
+            }
         }.filter{PoolAutoAim.shortRange(it.approach,frame.table.h)}
-        if(routes.isEmpty())return null
+        // These are invariant for a force on this snapshot (spin, measured
+        // history and model fixed). Do not rescan the same history per angle.
+        val launches=HashMap<Int,PoolPreviewPhysics.Launch>()
         fun makes(route:LabRoute,angle:Double,force:Int):Boolean {
+            if(cancelled())return false
             val white=if(verify && route.kick==null)frame.ui.guide?.let { g ->
                 val hit=balls.getOrNull(g.target) ?: return false
                 if(g.target!=target || hit.id==0)return false
@@ -106,7 +114,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             } else null
             if(verify && route.kick!=null && frame.ui.guide!=null)return false
             val shot=Shot(angle,force/100.0,spin)
-            val launch=PoolPreviewPhysics.launch(mouths,shot,model,history,force)
+            val launch=launches.getOrPut(force){PoolPreviewPhysics.launch(mouths,shot,model,history,force)}
             val trace=PoolPreviewPhysics.play(balls,shot,model,frame.pockets,white,launch,recordPath=false)
             if(!trace.stopped || !PoolUncertainty.pot(trace,route))return false
             val first=trace.events.indexOfFirst{it.kind==Impact.BALL && (it.id==0 || it.other==0)}
@@ -125,8 +133,17 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         }
         if(verify){
             val angle=frame.ui.aimAngle ?: return null
-            val route=routes.first()
-            return if(makes(route,angle,percent))accept(route,angle,percent) else null
+            val route=routes.firstOrNull() ?: return null
+            // Once aligned, keep the observed white-line direction.
+            // A small change of power may repair the forecast without another
+            // turn. Only a successful simulation can authorize that power.
+            val powers=if(autoPower) (listOf(percent)+(5..100 step 5).sortedBy{abs(it-percent)}).distinct()
+                else listOf(percent)
+            for(force in powers) {
+                if(cancelled())return null
+                if(makes(route,angle,force))return accept(route,angle,force)
+            }
+            return null
         }
         // Lower powers first for direct/short routes. If a rail path needs
         // more energy, continue up to full force. Refine only real forecasts
@@ -139,6 +156,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             for(offset in offsets){
                 val angle=(route.angle+Math.toDegrees(atan2(offset,route.approach))+360)%360
                 for(force in powers){
+                    if(cancelled())return null
                     if(excludedShots.any{it.second==force && abs(PoolAutoAim.error(angle,it.first))<=PoolAutoAim.TOLERANCE})continue
                     if(!makes(route,angle,force))continue
                     val candidate=Solution(route,angle,force)

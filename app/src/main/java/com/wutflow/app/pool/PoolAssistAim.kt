@@ -66,8 +66,12 @@ internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection
         val cue=d.balls.singleOrNull { it.number==0 && !it.remembered } ?: return false
         val offset=cue.center-well
         val axis=V.direction(shaft)
-        val radius=if (abs(well.x-1)<.085) .044 else .051
-        return (offset dot axis) in 2*cue.radius..12*cue.radius &&
+        // Corner openings are wider than the dark fitted centre;
+        // allow the shaft to cross the near rim, not just that centre.
+        val radius=if (abs(well.x-1)<.085) .044 else .085
+        // The actual shaft extends across the entire table. In the clip
+        // the opposite corner rim was covered roughly 30 radii behind cue.
+        return (offset dot axis) in 2*cue.radius..2.24 &&
             abs(offset dot axis.normal())<radius
     }
 
@@ -218,17 +222,19 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
 
     private fun sharedAim(f:AssistFrame)=PoolAutoAim(PoolSwipeMemory(trainedProfile(),f.screen,f.d.table.h,fit=false,drillSeed=true))
 
+    var lastSolveMs:Long?=null
     fun traceState(at:Long)=JSONObject().put("at_ms",at).put("assist_state",state.name)
         .put("label",label).put("control",control?.name).put("goal_deg",goal.takeIf{chosenRoute!=null})
         .put("power_pct",power.takeIf{chosenRoute!=null}).put("route_kind",chosenRoute?.kind)
         .put("actual_deg",live?.d?.ui?.aimAngle).put("moves",aim.moves)
         .put("short_rail",live?.shortRail?.takeIf { it })
-        .put("pending",pending!=null).put("solver",work!=null).put("editor",live?.editor)
+        .put("pending",pending!=null).put("solver",work!=null).put("solve_ms",lastSolveMs).put("editor",live?.editor)
     var work:DirectShot?=null
         private set
 
     fun reset(next:State=State.IDLE) {
         drill?.miss(next!=State.FAILED,live?.at ?: 0)
+        lastSolveMs=null
         failedHeadings.clear()
         chosenRoute=null
         autoPower=true
@@ -258,7 +264,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
     fun previewAgrees(frame:Detection,focus:PoolFocus?):Boolean? {
         if(drill!=null || state!=State.READY)return null
         val board=focus?.board ?: return null
-        if(board.contactOnly)return null
+        if(board.contactOnly || board.previewPct!=power)return null
         val target=ball?.let{matchingDisk(frame,it)} ?: return null
         val pocket=hole ?: return null
         val line=board.lines.firstOrNull{it.index==target} ?: return false
@@ -552,7 +558,22 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             else fail("ไม่พบวิถียิงตรง")
             return
         }
-        if (job.verify) ready(requireNotNull(live),now)
+        if (job.verify) {
+            val f=live ?: return fail("รอภาพใหม่")
+            val measured=f.heading
+            if(!readableTurnFrame || !f.stable || measured==null ||
+                abs(PoolAutoAim.error(angle,measured))>PoolAutoAim.TOLERANCE) {
+                // Async verification cannot certify an old heading while
+                // the fresh camera is correcting or the line is occluded.
+                aim.resetLock()
+                state=State.AIMING
+                return
+            }
+            // Confirm using the selected force on the actually measured
+            // heading; verify may find a better force without moving the cue.
+            job.solution?.let { power=it.percent;chosenRoute=it.route }
+            ready(requireNotNull(live),now)
+        }
         else {
             goal=angle
             job.solution?.let { plan ->
@@ -797,13 +818,13 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             return null
         }
         val fresh=frame!=null && frame.at-last.at in 1..800 && now-frame.at in 0..500 && now<=until
-        val turnPocket=hole?.takeIf { drill==null && control==Control.EDITOR && aim.moves>0 &&
+        val turnPocket=hole?.takeIf { drill==null && control==Control.EDITOR && chosenRoute!=null &&
             signal==PoolTurnGuard.Signal.UNKNOWN }
         val problem=if (frame==null || !fresh) "รอภาพโต๊ะใหม่"
             else frame.blockedBy(ballDrill) ?: "ตรวจตำแหน่งลูกและหลุม".takeUnless { ref.sameBoard(frame,ballDrill,turnPocket) }
         if (frame==null || problem!=null) {
             if (manualTurning && control==Control.EDITOR && signal==PoolTurnGuard.Signal.UNKNOWN &&
-                work==null && aim.moves>0 && frame!=null && fresh &&
+                frame!=null && fresh &&
                 now-last.at in 0..800 && ref.canWaitForAim(frame)) {
                 // Keep the original deadline. Repeated bad frames must not
                 // renew ownership of the pointer or seed a new motor gain.
@@ -913,7 +934,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
                     state=State.AIMING
                 }
                 drill?.lesson==AimLesson.BALL -> ready(frame,now)
-                else -> work=DirectShot(d,target,requireNotNull(pocket),power,verify=true,chosen=chosenRoute)
+                else -> work=DirectShot(d,target,requireNotNull(pocket),power,verify=true,chosen=chosenRoute,autoPower=drill==null && autoPower)
             }
             is AimStep.Turn -> {
                 val meter=requireNotNull(d.ui.meter)

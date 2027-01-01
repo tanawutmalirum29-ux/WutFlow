@@ -59,6 +59,23 @@ class PoolNominatedPredictionTest {
         assertEquals(0,kick.route.pocket)
         verifyPreview(d,kick)
     }
+    @Test fun alignedPredictionRepairsPowerWithoutRotatingAndHonorsManualForce() {
+        val d=board(V(1.0,.92),V(1.0,.62))
+        val p=plan(d)
+        val view=observed(d,p)
+        val fixed=DirectShot(view,1,1,1,verify=true,chosen=p.route)
+        assertNull(fixed.solve(model,history,expert))
+        val adaptive=DirectShot(view,1,1,1,verify=true,chosen=p.route,autoPower=true)
+        assertEquals(p.angle,requireNotNull(adaptive.solve(model,history,expert)),1e-8)
+        val adjusted=requireNotNull(adaptive.solution)
+        assertTrue(adjusted.percent>1)
+        assertEquals(1,adjusted.route.pocket)
+        verifyPreview(d,adjusted)
+        val cancelled=DirectShot(d,1,1,75,autoPower=true)
+        assertNull(cancelled.solve(model,history,expert){true})
+        assertNull(cancelled.solution)
+    }
+
     @Test fun exactPreviewNeverReusesPriorDifferentAngle() {
         val d=board(V(1.0,.84),V(1.0,.25))
         val selected=plan(d)
