@@ -18,6 +18,7 @@ import android.os.Looper
 class WpRemoteConsentActivity:Activity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         val caller=callingPackage
         if(caller!=WpCaller.PACKAGE||!runCatching{WpCaller.verified(this,packageManager.getPackageUid(caller!!,0))}.getOrDefault(false)){
             setResult(RESULT_CANCELED);finish();return

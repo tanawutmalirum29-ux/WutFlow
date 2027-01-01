@@ -86,3 +86,9 @@ Known limitations / rollback:
 ```
 
 อัปเดตไฟล์นี้ใน branch เฟสที่ทำจริง (ถ้าทำงานต่าง repo ฝาก reference และผลในบันทึก PR พร้อมอัปเดตที่นี่เมื่อทำได้). หากเหลือโควตาน้อย ให้ commit/push จุดที่ปลอดภัยและบันทึก WIP ก่อนหยุด; ไม่ซ่อนข้อมูลค้าง ไม่ทำต่อเฟสใหม่และไม่รอ CI โดยไม่จำเป็น. เปิด PR หรืออัปเดต PR ที่มีอยู่ แล้วจบงาน. ห้ามใส่ความลับหรือภาพผู้ใช้ในบันทึก.
+
+## Phase 05 — WutBrowser external Lab
+- PR #67: https://github.com/thanawutmalirum29-creator/Wut-Browser/pull/67 ; commit 4ea7e2bfe516692c1b5980b11d821b1ea9b407f8.
+- เพิ่ม Relay Binder ที่ตรวจ signer/paired lease และ local consent, web/Desktop/Android receiver ที่กรอกเลขตรงได้และดูภาพแยกจากคำสั่ง, fullscreen, preview/replay, revision ACK; คง 10/31 writable ตาม schema. FLAG_SECURE ในหน้าขอสิทธิ์ และ host หยุดการส่งภาพ/รับ input ระหว่าง consent.
+- ผู้ใช้สั่งข้ามทดสอบ Phase05; ยังไม่ได้ build, ไม่ยืนยันอุปกรณ์จริง. PR นี้และ WutBrowser #67 รอรวมและออกแพ็กคู่กัน; WutBrowser 0.7.0 เดิมกำลังเผยแพร่จาก main จึงไม่ทับเลขรุ่นหรืองานเดิม.
+- Phase05B บันทึก MP4 จาก Android host โดยตรง ไม่ใช้ FPS ภาพแชร์: แผนใน WutBrowser docs/WP_LIVE_LAB_PHASE05_TH.md. ยังไม่ได้ implement.
