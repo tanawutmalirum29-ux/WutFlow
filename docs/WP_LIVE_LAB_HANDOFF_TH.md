@@ -3,13 +3,12 @@
 แผนหลัก: [WP_LIVE_PHYSICS_LAB_TH.md](WP_LIVE_PHYSICS_LAB_TH.md)
 
 ## สถานะปัจจุบัน
-- **Phase 02 PR OPEN** [#225](https://github.com/tanawutmalirum29-ux/WutFlow/pull/225) สำหรับรวมกับ Phase 03/04 เมื่อพร้อม
-- **Phase 01 PR OPEN** [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) ต่อจาก [แผน #223](https://github.com/tanawutmalirum29-ux/WutFlow/pull/223) ที่ยังเปิดอยู่ Phase 02 รับช่วงแล้ว; Phase 03/04 ดำเนินการแยกเมื่อเจ้าของมอบหมาย
+- **Phase 01 + 02 รวมอยู่ใน PR เปิดเดียว** [#225](https://github.com/tanawutmalirum29-ux/WutFlow/pull/225); มี commits ของ [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) และ [แผน #223](https://github.com/tanawutmalirum29-ux/WutFlow/pull/223) ครบ. ทั้งสองเฟสยังไม่เข้า main. เก็บสาขาเดิมไว้สำหรับงาน Phase 03/04 ที่แตกออกไปแล้ว
 - อ่าน [ทะเบียนและสัญญาโปรไฟล์](WP_PHYSICS_PARAMETERS_TH.md) ก่อนรับช่วง ตรวจ main และ PR ล่าสุดทั้งสอง repo อีกครั้ง
 
 | Phase | Status | PR / branch / commit | ข้อจำกัด |
 |---|---|---|---|
-| 01 | PR OPEN | [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) · feat/wp-live-lab-p01 · a151937 | ยังไม่ทดสอบเครื่องจริง |
+| 01 | PR OPEN (รวมใน #225) | [#225](https://github.com/tanawutmalirum29-ux/WutFlow/pull/225) · จาก feat/wp-live-lab-p01 · a151937 | ยังไม่ทดสอบเครื่องจริง |
 | 02 | PR OPEN | [#225](https://github.com/tanawutmalirum29-ux/WutFlow/pull/225) · feat/wp-live-lab-p02 · a430d25 | Local Lab เท่านั้น; รอ Android CI/เครื่องจริง |
 | 03 | TODO | — | ต้องต่อจาก 02 |
 | 04 | TODO | — | ต้องต่อจาก 03 |
@@ -33,6 +32,10 @@
 - [คู่มือ/จุดเชื่อม](WP_LIVE_LAB_LOCAL_TH.md): Local Lab UI, input จาก FocusFrame ที่ยืนยันด้วยแถบแรงซ้าย, A/B preview แยกจาก normal tracker/recording, save/reset/undo/redo และภาพพัก. ไม่เปลี่ยน signed model; 10 writable/31 IDs ตาม Phase 01. ขยาย 21 read-only เป็นค่าที่เชื่อมสูตรและมีการทดสอบจริงใน Phase 01B/งานเพิ่มเติมก่อนจูนครบทุกกลุ่ม
 - pure core PoolLivePreview.kt มี PoolLiveEdits / LivePreviewInput / PoolLivePreview; ใช้ interface นี้ต่อกับ Phase 03/04 โดยไม่จำลอง ACK หรืออ้างผลจริง; UI ใน PoolLiveLabPanel.kt, จุดเปิดหน้าใน PoolPanel.kt, focusability ใน FloatingOverlayService.kt. Phase 03/04 แยกไฟล์และใช้ controller interface ภายหลัง
 - Host JVM 22/22 ผ่านจาก 3 คลาส (4 tests ใหม่) และ compile UI ใหม่ด้วย Kotlin compiler/Android API jar + resource stub ผ่าน. ไม่ได้รัน Gradle Android เต็ม/lint/API 35/37/Redfinger; ไม่ได้ทดสอบ UI จริง. ไม่มีภาพคลิปผู้ใช้เพิ่มใน Git; ผลก่อน/หลังเป็น unit fixture ไม่ใช่ประสิทธิภาพเกมจริง
+
+## ตรวจ CI และรวม PR 01–02 (2 ม.ค.)
+
+เจ้าของให้เก็บแผนและทั้งสองเฟสใน PR #225 เดียว ไม่ใช่รวม main. ตรวจ ancestry แล้วพบ #223 และ #224 ครบใน branch ของ #225. รักษาสาขาเดิมไว้สำหรับเฟสอื่น. Android APK CI ของ Phase 02 ก่อนแก้ผ่าน; pool/API 35 ใน Phase 01 รายงาน OK (6 tests) ครบทั้งหก แต่สคริปต์ CI คาดข้อความ OK (5 tests) จึงแดง. ปรับ .github/scripts/device-case.sh ให้ตรวจจำนวนที่ runner ประกาศตรงกับจำนวนผ่านจริงและผลสำเร็จรายกรณี ไม่ลดการตรวจ ไม่มองข้าม failed/skipped. ทวน log จริง 6/6 ผ่าน และจงใจเปลี่ยนจำนวน/ขาดหนึ่งผลถูกปฏิเสธ. รอ CI ใหม่ ไม่อ้างผ่านจนมีผลจริง.
 
 ## แบบฟอร์มอัปเดตก่อนจบเซสชัน
 
