@@ -176,10 +176,20 @@ class PoolAssistAimTest {
     @Test fun lostFramesSilentSwipesAndTurnChangesNeverQueueADrag() {
         var cmd=turn()
         a.delivered(cmd,true,now)
-        repeat(7) { assertNull(observe(rotated(250.0))) }
+        var retries=0
+        // A bounded retry uses the common motor only after fresh unchanged
+        // observations, never while a pointer or callback is outstanding.
+        repeat(50) {
+            observe(rotated(250.0))?.let { next ->
+                retries++
+                assertTrue(a.owns(next))
+                a.delivered(next,true,now)
+            }
+        }
+        assertTrue(retries in 1..3)
         assertEquals(State.FAILED,a.state)
         cmd=turn()
-        a.checkTime(now+1001)
+        a.checkTime(now+7801)
         assertFalse(a.owns(cmd))
         start()
         assertNull(a.observe(null,PoolTurnGuard.Signal.UNKNOWN,now))
