@@ -265,6 +265,13 @@ class PoolAssistAimTest {
         solve()
         assertEquals(State.READY,a.state)
         assertFalse(a.blocksShot)
+        // The UI thread can publish the new force while a capture from the
+        // previous force is still in flight. Never reject the new solution
+        // because its older displayed preview has a different percentage.
+        val oldPower=if(a.plannedPower==1)2 else 1
+        val oldPreview=PoolPreview(PoolCourse.baseline).update(d,oldPower,null,PullHistory(),null,exact=true)
+        assertNotNull(oldPreview?.board)
+        assertNull(a.previewAgrees(d,oldPreview))
         repeat(5) { assertNull(observe()) }
         assertNull(observe(d.copy(ui=d.ui.copy(pull=.25))))
         assertEquals(State.IDLE,a.state)

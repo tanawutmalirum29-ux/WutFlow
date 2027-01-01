@@ -108,6 +108,10 @@ internal class PoolObserver(
     private var region:Rect?=null
     @Volatile private var turnGuard:PoolTurnGuard?=null
     @Volatile private var scheduled:DirectShot?=null
+    // The expensive, pure nominated forecast must not block the camera
+    // queue or its 800ms freshness watchdog. Only immutable snapshots leave
+    // the pool worker; a cancelled/obsolete job cannot deliver a result.
+    private val assistSolver=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val clearAssist=Runnable {
         if (assist?.active==false) {
             assist.reset()
@@ -257,20 +261,36 @@ internal class PoolObserver(
         scheduled=job
         GameSession.poolWorker.execute {
             if (closed || scheduled!==job) return@execute
-            val angle=runCatching {
-                job.solve(activeModel,history ?: store.pulls(),
-                    activeExpert())
-            }
-            main.post {
-                if (closed || scheduled!==job || a.work!==job) return@post
-                scheduled=null
-                if (angle.isFailure) a.fail("คำนวณแนวไม่ได้")
-                else {
-                    a.solved(job,angle.getOrNull(),SystemClock.elapsedRealtime())
-                    if(drill==null && !job.verify && job.solution!=null && a.state==PoolAssistAim.State.AIMING &&
-                        !practice.selectAimPower(a.plannedPower))a.fail("รอไม้แรงพร้อม")
+            runCatching {
+                val model=activeModel
+                val pulls=PullHistory(JSONObject((history ?: store.pulls()).data.toString()))
+                val expert=activeExpert()
+                if(closed || scheduled!==job)return@execute
+                assistSolver.execute solve@{
+                    if(closed || scheduled!==job)return@solve
+                    val started=SystemClock.elapsedRealtime()
+                    val angle=runCatching {
+                        job.solve(model,pulls,expert){closed || scheduled!==job || Thread.currentThread().isInterrupted}
+                    }
+                    val solveMs=SystemClock.elapsedRealtime()-started
+                    main.post {
+                        if (closed || scheduled!==job || a.work!==job) return@post
+                        scheduled=null
+                        if (angle.isFailure) a.fail("คำนวณแนวไม่ได้")
+                        else {
+                            a.solved(job,angle.getOrNull(),SystemClock.elapsedRealtime())
+                            if(drill==null && job.solution!=null &&
+                                a.state in listOf(PoolAssistAim.State.AIMING,PoolAssistAim.State.READY) &&
+                                !practice.selectAimPower(a.plannedPower))a.fail("รอไม้แรงพร้อม")
+                        }
+                        a.lastSolveMs=solveMs
+                        refreshAssist()
+                    }
                 }
-                refreshAssist()
+            }.onFailure {
+                main.post {
+                    if(!closed && scheduled===job) { scheduled=null; a.fail("คำนวณแนวไม่ได้");refreshAssist() }
+                }
             }
         }
         return ok
@@ -649,6 +669,7 @@ internal class PoolObserver(
         traceCallbacks+=done
         if (closed) return
         closed=true
+        assistSolver.shutdownNow()
         assist?.reset()
         // Stop/close is the single completion point, before optional movie
         // processing. Publish incomplete sessions too, independent of video.

@@ -67,6 +67,29 @@ class PoolRevealTest {
         assertFalse(base.sameBoard(shifted(4).copy(editor=false),turnPocket=pocket))
     }
 
+    @Test fun recordedLongShaftCanShiftOneUnselectedCornerWithoutMovingBalls() {
+        // WP 1.2.15 actual clip 8074d24e4ff11cece0d3c0a65a44efbf,
+        // 58.874s -> 60.856s. Coordinates from its paired trace, in table units.
+        val holes=listOf(V(-.0202,-.02147),V(.99946,-.03805),V(2.01944,-.02066),
+            V(-.02008,1.02171),V(.9994,1.03775),V(2.0077,1.01542))
+        val before=d.copy(table=Bounds(122,136,901,525),pockets=holes,
+            balls=listOf(cue.copy(center=V(1.0475,.18509),radius=.0295),
+                target.copy(center=V(.30296,.29049),radius=.0295)),
+            ui=ui.copy(aimAngle=180.78743,cueAngle=181.04623,pull=0.0))
+        val after=before.copy(pockets=holes.mapIndexed{i,p->if(i==2)V(2.0077,-.01542)else p},
+            balls=listOf(before.balls[0].copy(center=V(1.0475,.18766)),
+                before.balls[1].copy(center=V(.30038,.28792))),
+            ui=before.ui.copy(aimAngle=171.33692,cueAngle=171.38223))
+        val a=frame(100,before);val b=frame(220,after)
+        assertFalse(a.positiveBoardChange(b))
+        assertFalse(a.sameBoard(b))
+        assertTrue(a.sameBoard(b,turnPocket=holes[0]))
+        assertFalse(a.sameBoard(b,turnPocket=holes[2]))
+        assertFalse(a.sameBoard(b.copy(editor=false),turnPocket=holes[0]))
+        assertFalse(a.sameBoard(b.copy(d=after.copy(balls=listOf(after.balls[0],
+            after.balls[1].copy(center=V(.4,.4))))),turnPocket=holes[0]))
+    }
+
     @Test fun concentricRingRequiresIvoryBothOutlinesAndANarrowShaft() {
         val raw=d.copy(ui=ui.copy(cueAngle=null),balls=listOf(cue.copy(number=null,confidence=.35,center=V(.75,.97)),target))
         fun read(face:Int=0xffedcb,width:Int=2,ring:Boolean=true):Detection? {
