@@ -108,17 +108,20 @@ internal class PoolLiveLab(
     }
     val rejectedSave=savedData!=null && saved==null
     private var lastRevision=saved?.revision ?: 0L
+    private var commandToken=lastRevision
     @Volatile private var selected=active
 
     fun snapshot()=PoolPhysicsSnapshot(selected,expert,pullData)
+    @Synchronized fun commandRevision()=commandToken
 
     @Synchronized fun edit(changes:Map<String,Double>):PoolPhysicsProfile {
         val next=selected.experiment(changes,Math.addExact(lastRevision,1L))
+        commandToken=Math.addExact(commandToken,1L)
         lastRevision=next.revision
         selected=next
         return next
     }
 
-    @Synchronized fun resume() { selected=requireNotNull(saved) }
-    @Synchronized fun reset() { selected=active }
+    @Synchronized fun resume() { val next=requireNotNull(saved); commandToken=Math.addExact(commandToken,1L); selected=next }
+    @Synchronized fun reset() { commandToken=Math.addExact(commandToken,1L); selected=active }
 }
