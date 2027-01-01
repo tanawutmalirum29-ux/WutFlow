@@ -59,7 +59,14 @@ internal class WpShotTrace(private val recorder:WpShotSink,private val settings:
     }
     fun finish(tick:Long,record:JSONObject?,kind:String){
         val at=start ?: return
-        val evidence=record ?: outcome
+        val evidence=(record ?: outcome)?.let { source ->
+            // A private replay snapshot may be attached to a not-yet-stored
+            // record (grid/study). Never add it to the optional clip upload.
+            if(!source.has("wp_replay_private")) source
+            else JSONObject().also { copy->
+                for(key in source.keys()) if(key!="wp_replay_private") copy.put(key,source.get(key))
+            }
+        }
         val gridVerified=!settings.optBoolean("grid_lab") || evidence?.let {
             it.has("grid_result") && it.optString("stop_basis")=="LEFT_CONTROL" &&
                 it.optJSONObject("power_action")?.optString("status")=="MEASURED"

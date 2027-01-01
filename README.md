@@ -1,4 +1,8 @@
-# WutFlow 1.4.7
+# WutFlow 1.4.9
+
+**WP Live Physics Lab Phase 01–04 • รอตรวจรับ** โปรไฟล์ทดลอง, เทียบเส้นบนภาพจริง, Replay A/B และ Android Command Bridge ที่เชื่อม controller เดียวกัน [วิธีใช้](docs/WP_LIVE_LAB_LOCAL_TH.md) · [Bridge](docs/WP_COMMAND_BRIDGE_TH.md) · [ผลตรวจ](docs/releases/1.4.9.md)
+
+**WP Live Physics Lab Phase 01 • รอตรวจรับ** เพิ่มโปรไฟล์ทดลองแยกจากโมเดลทางการ รองรับการขยายทุกกลุ่ม [ทะเบียนค่า](docs/WP_PHYSICS_PARAMETERS_TH.md) · [บันทึกรุ่น](docs/releases/1.4.8.md)
 
 **WP 1.4.7 • รอตรวจรับ** เพิ่มปุ่ม A ให้เลือกลูกแล้ว WP หาหลุมให้ คงปุ่มเป้าเดิมไว้ให้เลือกหลุมเอง ใช้การคำนวณสดและปรับการอ่านโต๊ะหลายสี [วิธีใช้](docs/WP_TH.md) · [ผลตรวจจากคลิป](docs/releases/1.4.7.md)
 

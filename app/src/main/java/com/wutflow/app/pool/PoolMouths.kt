@@ -8,8 +8,8 @@ import kotlin.math.sqrt
  * All distances, including the ball radius, are in table heights. */
 internal class PoolMouths private constructor(private val holes:List<V>,private val slots:IntArray) {
     companion object {
-        private const val CORNER_WIDTH=.074
-        private const val SIDE_WIDTH=.058
+        const val CORNER_WIDTH=.074
+        const val SIDE_WIDTH=.058
         private fun nearClearance(r:Double)=SIDE_WIDTH-.8*r
         private fun farClearance(r:Double)=.055-.35*r
         fun slot(p:V)=PoolPhysics.pockets.indexOfFirst { abs(it.x-p.x)<.085 && abs(it.y-p.y)<.085 }

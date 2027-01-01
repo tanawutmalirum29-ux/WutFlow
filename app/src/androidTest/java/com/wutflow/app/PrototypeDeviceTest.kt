@@ -434,7 +434,9 @@ class PrototypeDeviceTest {
             assertTrue(ScreenCaptureService.active)
             assertFalse(FloatingOverlayService.poolPaused())
             shot("wp-drag-w")
-            val aimSelector=By.descStartsWith("WP ช่วยเล็ง")
+            val aimSelector=By.desc("WP เลือกลูกและหลุมเอง")
+            val automaticSelector=By.desc("WP เลือกลูก หาหลุมให้อัตโนมัติ")
+            assertNotNull("Automatic pocket selection button present",device.wait(Until.findObject(automaticSelector),5000))
             val cross=requireNotNull(device.wait(Until.findObject(aimSelector),5000)).visibleBounds
             assertTrue(bar.contains(cross) && cross.centerX()>bar.centerX())
             val fixedW=device.findObject(shotSelector).visibleBounds

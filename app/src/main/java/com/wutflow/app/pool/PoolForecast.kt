@@ -10,7 +10,7 @@ internal class PoolForecast private constructor(
     val frame:Detection, private val launch:MeasuredLaunch,
     private val angle:Double, private val end:List<Ball>, private val down:Set<Int>,
     private val rails:Map<Int,Int>, private val previousPocket:V?, private val firstHit:Int?,
-    val focus:PoolFocus,private val selectedSpin:V?
+    val focus:PoolFocus,private val selectedSpin:V?,val replayInput:PoolShotReplayInput
 ) {
     fun json(lead:Long)=JSONObject().put("angle_deg",angle).put("speed",launch.speed.rounded())
         .put("selected_spin",selectedSpin?.vector())
@@ -56,7 +56,7 @@ internal class PoolForecast private constructor(
             val contact=if (aligned) d.ui.guide?.let { g ->
                 balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) }
             } else null
-            return PoolPhysics.play(balls,shot,model.k,holes=d.pockets,white=contact,
+            return PoolPhysics.play(balls,shot,model,holes=d.pockets,white=contact,
                 previewSpeed=speed,expert=expert,recordPath=aligned,practice=model.practice)
         }
 
@@ -65,7 +65,7 @@ internal class PoolForecast private constructor(
             val pull=d.ui.pull ?: return null
             val holes=d.pockets+listOfNotNull(previousPocket)
             if (d.packed || d.missingBlockers || d.balls.size !in 1..16 || pull<.035) return null
-            val mouths=PoolMouths.read(holes) ?: return null
+            if (PoolMouths.read(holes)==null) return null
             val known=d.balls.filter { it.number!=null && it.confidence>=.74 }
             val ids=known.map { requireNotNull(it.number) }.toSet()
             if (0 !in ids || ids.size!=known.size) return null
@@ -80,27 +80,19 @@ internal class PoolForecast private constructor(
             // travel for history lookup and the recorded observation.
             val power=(pull/GaugeSample.ACTIVE_FRACTION).coerceAtMost(1.0)
             val spin=d.ui.spin ?: selectedSpin ?: V.ZERO
-            // The short history fit can capture either late roll on a
-            // soft stroke or the initial slide on a stronger one. Applying
-            // slide loss all the way to rest also disables the measured
-            // rail model. Keep the interval speed and use the preview's
-            // two phases when this is clearly a launch-only fit.
-            val drag=launch.drag
-            val lateRoll=power in .09.. .26 && launch.speed<=.8 &&
-                drag!=null && drag/PoolPhysics.ROLL_DRAG in .75..1.30
-            val earlySlide=power>=.30 && launch.speed>=1.0 &&
-                drag!=null && drag>=3*PoolPhysics.ROLL_DRAG
-            val effective=if (mouths.recessed && spin==V.ZERO && (lateRoll || earlySlide))
-                launch.copy(drag=null) else launch
-            val path=PoolPhysics.play(balls,Shot(angle,power,spin),model.k,
-                holes=holes,launch=effective,white=white)
+            val input=try { PoolShotReplayInput(d.table,d.balls.toList(),balls,holes,Shot(angle,power,spin),
+                pull,d.ui.verifiedPower ?: d.ui.power,launch,white,
+                if (d.ui.spin!=null) "observed" else if (selectedSpin!=null) "selected" else "assumed_center",
+                previousPocket!=null,model) } catch (_:IllegalArgumentException) { return null }
+            val effective=input.effectiveLaunch(model)
+            val path=input.predict()
             if (!path.stopped) return null
             val rails=mutableMapOf<Int,Int>()
             for (e in path.events) if (e.kind==Impact.CUSHION && e.id in ids) rails.putIfAbsent(e.id,e.other)
             val first=path.events.firstOrNull { it.kind==Impact.BALL && (it.id==0 || it.other==0) }
             val hit=first?.let { if (it.id==0) it.other else it.id }?.takeIf { it in ids }
             return PoolForecast(d,effective,angle,path.end.filter { it.id in ids },path.potted.intersect(ids),rails,previousPocket,hit,
-                PoolFocus.fromTrace(balls,path,pockets=holes),selectedSpin.takeIf { d.ui.spin==null })
+                PoolFocus.fromTrace(balls,path,pockets=holes),selectedSpin.takeIf { d.ui.spin==null },input)
         }
 
         private fun clearCue(frame:JSONObject?):JSONArray? {

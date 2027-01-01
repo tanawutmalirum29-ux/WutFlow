@@ -73,6 +73,10 @@ internal class PoolTracker(private val app: String, private var model: Model,
     private var soloStillSince:Long?=null
     private var nextAimSince:Long?=null
     private var trace=JSONArray()
+    private var replayGaps=JSONArray()
+    private fun replayGap(ms:Long,reason:String) {
+        if(replayGaps.length()<64) replayGaps.put(JSONArray(listOf((ms-firstMs).coerceAtLeast(0),reason)))
+    }
     private var potted=mutableSetOf<Int>()
     private var misses=mutableMapOf<Int,Int>()
     private var lost=false
@@ -217,6 +221,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
             status="หลักฐานไม่พอ • ${audit.issue.label} • กำลังตรวจเพิ่ม"
             if (moving) {
                 lost=true
+                replayGap(ms,audit.issue.name)
                 contacts.gap()
                 rolling?.gap()
                 motion?.point((ms-firstMs).toInt(),null,false)
@@ -243,6 +248,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
         val oldMs=lastMs
         lastMs=ms
         if (!same) {
+            if(moving) replayGap(ms,"TABLE_OR_CLOCK_CHANGED")
             stable=0
             confirmed=null
             previousStable=null
@@ -312,8 +318,9 @@ internal class PoolTracker(private val app: String, private var model: Model,
             moving=true
             // Measured post-impact motion does not depend on a visible
             // power slider or a pre-shot aim forecast.
-            rolling=PoolRoll(model.k.cushion,expert())
+            rolling=PoolRoll(model,expert())
             firstMs=oldMs
+            replayGaps=JSONArray()
             val draw=handRelease ?: meter.release(ms,before[0]?.p,current[0]?.p)
             val start=draw ?: requireNotNull(previousStable)
             lost=gap || !start.ready
@@ -380,7 +387,15 @@ internal class PoolTracker(private val app: String, private var model: Model,
             current.none { (id,b) -> id!=0 && before[id]?.let { (it.p-b.p).length()>movementThreshold }==true }
         motion?.point((ms-firstMs).toInt(),cue?.p,clear)
         if (gap) rolling?.gap() else rolling?.observe((ms-firstMs).toInt(),d,trackKeys)
-        if (gap || tracks.incomplete || uncertain || forecast?.frame?.ready==false || current.keys.any { it !in before }) lost=true
+        if (gap || tracks.incomplete || uncertain || forecast?.frame?.ready==false || current.keys.any { it !in before }) {
+            lost=true
+            replayGap(ms,when {
+                gap -> "MISSING_CAPTURE"
+                tracks.incomplete -> "IDENTITY_GAP"
+                uncertain -> "UNVERIFIED_LAYOUT"
+                else -> "UNMATCHED_IDENTITY"
+            })
+        }
         for ((id,b) in before) if (id !in current) {
             if (!uncertain && d.pockets.any { (it-b.p).length()<=b.radius*2.6 }) misses[id]=1
             else lost=true
@@ -395,7 +410,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
             // A dense break can fill the trace before the balls stop.
             // Bound storage, quarantine an incomplete trace and keep the
             // same stroke alive through the measured end of motion.
-            if (trace.length()>=2000) { lost=true; break }
+            if (trace.length()>=2000) { lost=true; replayGap(ms,"TRACE_LIMIT"); break }
             val velocity=(b.p-a.p)*(1000.0/dt)
             trace.put(Sample((ms-firstMs).toInt(),id,b.p,velocity).json())
         }
@@ -533,6 +548,13 @@ internal class PoolTracker(private val app: String, private var model: Model,
         forecast?.let { prediction ->
             record?.let { shot ->
                 shot.put("forecast",prediction.json(leadMs))
+                // Private sidecar; removed before normal record/outbox persistence.
+                runCatching {
+                    prediction.replayInput.freeze(com.wutflow.app.BuildConfig.VERSION_CODE,app,drawnMs,
+                        shot.getString("id")).put("observation_gaps",replayGaps)
+                }.onSuccess { shot.put("wp_replay_private",it) }
+                // Replay is optional; if unavailable, preserve the original
+                // report and its established upload schema unchanged.
                 if (complete) last?.let { prediction.compare(shot,it,potted) }
             }
         }
@@ -545,6 +567,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
             ?.put("failed_cases",if (lost || interrupted) "uncertain" else "none")
             ?.put("usable",false)
         trace=JSONArray()
+        replayGaps=JSONArray()
         moving=false
         soloStillSince=null
         nextAimSince=null

@@ -25,13 +25,18 @@ internal data class Ball(val id: Int, val p: V, val radius: Double = .025)
 internal data class FirstWhiteContact(val target:Int,val ghost:V,val cueExit:V?,val objectExit:V?)
 internal data class Shot(val angle: Double, val power: Double, val spin: V = V.ZERO)
 internal data class Coefficients(
-    val speed: Double = 2.1, val drag: Double = .59, val cushion: Double = .78,
-    val restitution: Double = .91, val spin: Double = .095
-) {
+    val speed: Double = PoolParameter.SPEED.baseline,
+    val drag: Double = PoolParameter.DRAG.baseline,
+    val cushion: Double = PoolParameter.CUSHION.baseline,
+    val restitution: Double = PoolParameter.RESTITUTION.baseline,
+    val spin: Double = PoolParameter.SPIN.baseline
+):PhysicsInput {
+    override val k get()=this
     fun values() = listOf(speed,drag,cushion,restitution,spin)
     init {
-        require(speed in 1.0..3.0 && drag in .25..1.2 && cushion in .5..1.0 &&
-            restitution in .65..1.0 && spin in .0..0.25)
+        for (parameter in PoolParameter.coefficients) {
+            require(parameter.value(this) in requireNotNull(parameter.range)) { "Invalid ${parameter.id}" }
+        }
     }
 }
 /** Per-shot measurements, deliberately outside the signed model. */
@@ -62,30 +67,30 @@ internal object PoolPhysics {
     // WP recessed cloth only. At speed 1.45 the 2/7 slip transition
     // takes ~0.20 s. The old, shorter slide overestimated follow on
     // close cuts. Keep the signed model and measured roll drag separate.
-    private const val SLIDE_DRAG=2.1
+    const val SLIDE_DRAG=2.1
     // On the recessed table the recorded speed is an interval average.
     // Straight runs around the 50% calibration reached pure roll near 1.07
     // table heights/s, versus 1.016 from the uncorrected average. The
     // shorter cuts also show less rotation built up before first contact.
-    private const val CENTRE_SLIDE_DRAG=1.65
-    private const val RELEASE_OFFSET=.078
+    const val CENTRE_SLIDE_DRAG=1.65
+    const val RELEASE_OFFSET=.078
     // On the full gauge the first two clear frames measure an interval
     // (~4.67 heights/s), not the initial speed (~5.26). Limit the added
     // speed and never reduce a faster reading. Both the live preview and
     // the frozen forecast use the same pre-existing calibration.
-    private const val FULL_RELEASE=5.26
-    private const val FULL_CORRECTION=.59
-    private const val FULL_SLIDE_DRAG=1.67
-    private const val FULL_RAIL_NORMAL=.88
-    private const val FULL_RAIL_TANGENT=.85
+    const val FULL_RELEASE=5.26
+    const val FULL_CORRECTION=.59
+    const val FULL_SLIDE_DRAG=1.67
+    const val FULL_RAIL_NORMAL=.88
+    const val FULL_RAIL_TANGENT=.85
     // The fast diagonal kick kept an outgoing slope near .70 for
     // .741 incoming. Preserve this ratio through the transition to the
     // full drive fit, without increasing normal speed or launch power.
-    private const val DIAGONAL_TANGENT=.932
-    private const val QUICK_CUT_TANGENT=.87
+    const val DIAGONAL_TANGENT=.932
+    const val QUICK_CUT_TANGENT=.87
     // Even a cut during launch leaves a visible tangent segment before
     // follow resumes. The launch fit would erase most of this segment.
-    private const val CONTACT_SLIDE_DRAG=1.1
+    const val CONTACT_SLIDE_DRAG=1.1
     // Ratios of settled velocities across isolated rail contacts. These
     // include the slip after the bounce, so apply them only once.
     const val RAIL_NORMAL=.46
@@ -99,13 +104,13 @@ internal object PoolPhysics {
     // Direct cue banks on the recessed cloth in WP 0.15.14. Tracking
     // between rails gave a tangential ratio of ~.99 at grazing incidence
     // and a normal ratio of ~.65 near the end of the launch slide.
-    private const val FAST_TANGENT=.98
-    private const val EARLY_NORMAL=.65
+    const val FAST_TANGENT=.98
+    const val EARLY_NORMAL=.65
     // On an oblique direct bank the first 100–150 ms follow a steeper
     // path than the settled roll. These are impact ratios, not the
     // settled ratios applied to the rest of the path.
-    private const val IMPACT_NORMAL=.90
-    private const val IMPACT_TANGENT=.80
+    const val IMPACT_NORMAL=.90
+    const val IMPACT_TANGENT=.80
 
     fun ramp(x:Double):Double {
         val t=x.coerceIn(0.0,1.0)
@@ -263,7 +268,7 @@ internal object PoolPhysics {
      * cue can still be sliding at the long cushion. For a diagonal start
      * the order is reversed and the first pair can be very close. */
     private fun soloBank(v:V,n:V,edge:Int,ms:Int,events:List<Event>,rolling:Boolean,
-                         p:V,r:Double):Bank? {
+                         p:V,r:Double,impactTangent:Double):Bank? {
         if (events.size !in 1..6) return null
         val normal=-(v dot n)
         val tangent=n.normal()
@@ -372,7 +377,7 @@ internal object PoolPhysics {
             if (events[3].other==opposite && edge==first)
                 return bank(.71-.14*split,.90,roll*skim*(1-close))
             if (events[3].other==first && edge==opposite)
-                return bank(.57,IMPACT_TANGENT,roll*(1-skim))
+                return bank(.57,impactTangent,roll*(1-skim))
         }
         // One more long-rail return after a complete alternating circuit.
         if (events.size==6 && rail(3)==opposite && rail(4)==first &&
@@ -557,7 +562,7 @@ internal object PoolPhysics {
         return target.p - (destination-target.p).unit() * (cue.radius+target.radius)
     }
 
-    private const val CONTACT_TOLERANCE=.20
+    const val CONTACT_TOLERANCE=.20
 
     /** Use a painted branch as evidence of the collision normal only if
      * the ring, target centre and incoming direction agree within the
@@ -725,11 +730,17 @@ internal object PoolPhysics {
 
     /** A step travels less than half a radius even on a full-power break.
      * Projection of overlaps prevents repeated impulses on separating pairs. */
-    fun play(initial: List<Ball>, shot: Shot, model: Coefficients,
+    fun play(initial: List<Ball>, shot: Shot, input: PhysicsInput,
              hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null, white:FirstWhiteContact?=null,
              previewSpeed:Double?=null, firstContactOnly:Boolean=false, expert:PoolExpertModel?=null,
              recordPath:Boolean=true, practice:PracticeTune?=null,releaseSpeed:Double?=null,
              fixedStep:Boolean=false,rejectEvent:((Int,Event)->Boolean)?=null): Trace {
+        val model=input.k
+        val centreSlideDrag=input.dynamics[PoolParameter.CENTRE_SLIDE_DRAG]
+        val releaseOffset=input.dynamics[PoolParameter.RELEASE_OFFSET]
+        val impactNormal=input.dynamics[PoolParameter.IMPACT_NORMAL]
+        val impactAlong=input.dynamics[PoolParameter.IMPACT_TANGENT]
+        val rollDrag=input.dynamics[PoolParameter.ROLL_DRAG]
         require(rejectEvent==null || !recordPath)
         require(previewSpeed==null || launch==null && previewSpeed>0 && previewSpeed<=10)
         require(initial.size in 1..16 && initial.map { it.id }.distinct().size == initial.size)
@@ -738,7 +749,7 @@ internal object PoolPhysics {
         require(hz in 240..1200 && holes.size == 6)
         val mouths=PoolMouths.read(holes)?.takeIf { it.recessed }
         val screenRoll=mouths!=null && launch?.drag==null
-        val rollingLoss=ROLL_DRAG*(practice?.friction ?: 1.0)
+        val rollingLoss=rollDrag*(practice?.friction ?: 1.0)
         val bodies = initial.map { Body(it) }
         // Lab-only, held-out measurements. Match the expert's rolling
         // regime, never substitute a rolling fit for launch or slide.
@@ -763,7 +774,7 @@ internal object PoolPhysics {
             // range. A painted ball contact keeps its own launch fit.
             val direct=if (white==null) ramp((shot.power-.65)/.08)*ramp((.85-shot.power)/.10)*
                 ramp((measured-2.4)/.18) else .0
-            fun missedSlide(anchor:Double)=((anchor-measured)*.8).coerceIn(.0,.060*CENTRE_SLIDE_DRAG)
+            fun missedSlide(anchor:Double)=((anchor-measured)*.8).coerceIn(.0,.060*centreSlideDrag)
             // Near 75% small interval variation can put the first bank
             // on the wrong side of the slide transition. Shrink the high
             // side toward the same free-roll anchor, with bounded influence.
@@ -792,7 +803,7 @@ internal object PoolPhysics {
             val x=clearance(cue.p.x,axis.x,2.0)
             val y=clearance(cue.p.y,axis.y,1.0)
             val rail=min(x,y)
-            val slide=interval*interval*(12.0/49)/CENTRE_SLIDE_DRAG
+            val slide=interval*interval*(12.0/49)/centreSlideDrag
             if (freeKick && measured!=null && shot.power in .50.. .75 && rail in .0..2*slide) {
                 val bounce=if (x<y) V(-axis.x,axis.y) else V(axis.x,-axis.y)
                 val incidence=if (x<y) abs(axis.x) else abs(axis.y)
@@ -808,9 +819,9 @@ internal object PoolPhysics {
         } else 0.0
         // At half gauge a 1.22 interval reached the same free roll
         // (~1.07) as a 1.31 interval. Approach the 1.42 anchor plus
-        // RELEASE_OFFSET (1.07 * 7/5), allowing at most 90 ms more slip.
+        // releaseOffset (1.07 * 7/5), allowing at most 90 ms more slip.
         val half=if (releaseSpeed!=null) .0 else room*ramp((shot.power-.46)/.025)*ramp((.54-shot.power)/.025)*ramp((interval-1.1)/.15)
-        val speed=interval+half*((1.42-interval)*.8).coerceIn(.0,.090*CENTRE_SLIDE_DRAG)
+        val speed=interval+half*((1.42-interval)*.8).coerceIn(.0,.090*centreSlideDrag)
         val fit=room*ramp((speed-1.1)/.3)*ramp((1.8-speed)/.3)
         // Restrict the correction to calibrated, centre-hit power near
         // the end of the active gauge. Explicit drag keeps its own model.
@@ -832,7 +843,7 @@ internal object PoolPhysics {
         val softBand=ramp((.30-shot.power)/.05)
         val ratio=2.70+.56*shot.power
         val soft=shot.power*(2.83+softBand*(ratio-2.83))
-        val estimate=releaseSpeed ?: (speed+RELEASE_OFFSET*fit+drive*(FULL_RELEASE-speed).coerceIn(.0,FULL_CORRECTION)+
+        val estimate=releaseSpeed ?: (speed+releaseOffset*fit+drive*(FULL_RELEASE-speed).coerceIn(.0,FULL_CORRECTION)+
             light*(.96+.04*softBand)*(soft-speed).coerceIn(-.20,.35))
         // The measured interval starts after the tip leaves the ball.
         // Between the half and three-quarter anchors, recover at most
@@ -858,7 +869,7 @@ internal object PoolPhysics {
             val diagonal=ramp((incidence-.50)/.15)
             max(bankFit,diagonal*middle*ramp((speedAtRelease-1.4)/.2)*ramp((2.5-speedAtRelease)/.3))
         } else bankFit
-        val launchDrag=SLIDE_DRAG+(CENTRE_SLIDE_DRAG-SLIDE_DRAG)*fit+(FULL_SLIDE_DRAG-SLIDE_DRAG)*drive
+        val launchDrag=SLIDE_DRAG+(centreSlideDrag-SLIDE_DRAG)*fit+(FULL_SLIDE_DRAG-SLIDE_DRAG)*drive
         // Separate high-speed centre strikes from the lower-speed launch
         // fit. The reviewed 75% interval measured 2.59 table heights/s.
         val fast=if (calibrated)
@@ -1148,7 +1159,7 @@ internal object PoolPhysics {
                             // impact response, not a settled roll ratio.
                             val glancing=if (bankFit>0 && b===cue && events.isEmpty() && jaw==null)
                                 bankFit*ramp((.7+vn/before.length())/.2) else .0
-                            val normal=across+max(weight,pair)*(FULL_RAIL_NORMAL-across)+glancing*(IMPACT_NORMAL-across)
+                            val normal=across+max(weight,pair)*(FULL_RAIL_NORMAL-across)+glancing*(impactNormal-across)
                             // On a direct full-speed bank the white keeps
                             // more of its tangent at shallow incidence.
                             // Carry launch slip through the rail sequence
@@ -1174,7 +1185,7 @@ internal object PoolPhysics {
                                 val earlySquare=if (edge>=2 && white==null) freeDrive*
                                     ramp((incidence-.94)/.04)*ramp((90.0-time)/30) else .0
                                 parallel+(.70-parallel)*earlySquare
-                            } else IMPACT_TANGENT+quickCut*(QUICK_CUT_TANGENT-IMPACT_TANGENT)
+                            } else impactAlong+quickCut*(QUICK_CUT_TANGENT-impactAlong)
                             val squareLoss=if (pair>0) .10*pair*ramp((-vn/before.length()-.90)/.07) else .0
                             val fitted=along+weight*(impactTangent-along)+glancing*(FAST_TANGENT-along)-squareLoss
                             val parallel=fitted+slidingDiagonal*max(.0,normal*DIAGONAL_TANGENT/FULL_RAIL_NORMAL-fitted)
@@ -1213,7 +1224,7 @@ internal object PoolPhysics {
                         // A near-square first bank at three-quarter power
                         // carries ~.80 of the tangent into the next rail.
                         val square=ramp((-vn/before.length()-.94)/.035)
-                        val parallel=(before dot tangent)*IMPACT_TANGENT
+                        val parallel=(before dot tangent)*impactAlong
                         rebound+=tangent*((parallel-(rebound dot tangent))*fast*square)
                     }
                     var settle=.0
@@ -1225,7 +1236,7 @@ internal object PoolPhysics {
                             bankSlide=chain.slide*weight
                             if (chain.slide>0) settle=weight
                         }
-                        val single=if (solo) soloBank(before,n,edge,time,events,rollingRail,b.p,r) else null
+                        val single=if (solo) soloBank(before,n,edge,time,events,rollingRail,b.p,r,impactAlong) else null
                         if (single!=null) {
                             val weight=freeDrive*single.weight
                             rebound+=(single.velocity-rebound)*weight
@@ -1262,7 +1273,7 @@ internal object PoolPhysics {
                         val incidence=-vn/before.length()
                         val weight=b.driveSlide*ramp((incidence-.85)/.05)*ramp((.99-incidence)/.04)*
                             ramp((-vn-2.1)/.8)*ramp((4.4-before.length())/.4)*ramp((time-events[0].ms-70.0)/40)
-                        val target=n*(-vn*IMPACT_NORMAL)+tangent*((before dot tangent)*.88)
+                        val target=n*(-vn*impactNormal)+tangent*((before dot tangent)*.88)
                         rebound+=(target-rebound)*weight
                     }
                     // A cut into a nearby cushion can still carry the
@@ -1333,7 +1344,7 @@ internal object PoolPhysics {
                             // centre away from the rail. The 2/7 solver above
                             // converges back to the same settled velocity.
                             val impact=if (centreCut) (before-n*(2*vn))*model.cushion
-                                else n*(-vn*IMPACT_NORMAL)+tangent*((before dot tangent)*IMPACT_TANGENT)
+                                else n*(-vn*impactNormal)+tangent*((before dot tangent)*impactAlong)
                             val change=(impact-b.v)*slide
                             // A partial settled fit must leave the same
                             // fraction of the original rotation in play.

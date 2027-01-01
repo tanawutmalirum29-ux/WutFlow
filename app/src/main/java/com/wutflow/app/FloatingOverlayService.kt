@@ -749,8 +749,8 @@ class FloatingOverlayService : Service() {
         // A running task owns a movable circle; taps cannot reopen a panel
         // and accidentally obstruct the screen while a gesture is planned.
         if (harvest != null) expanded = false
-        val typing = farm && expanded && menu.editor == OverlayEditor.TITLE
-        val pendingTitle = if (typing) titleField?.text?.toString() else null
+        val typing = expanded && ((farm && menu.editor == OverlayEditor.TITLE) || (pool && wp?.livePhysicsTyping==true && videoOffer==null))
+        val pendingTitle = if (farm && typing) titleField?.text?.toString() else null
         resetBindings()
         val (screenWidth, screenHeight) = safeScreen()
         teacher?.takeIf { it.ready }?.let { live ->

@@ -19,8 +19,11 @@ internal fun Trace.json() = JSONObject().put("path",JSONArray(path.map { it.json
             it.incoming.x.rounded(),it.incoming.y.rounded(),it.outgoing.x.rounded(),it.outgoing.y.rounded()))
     }))
 
-internal fun Model.json() = JSONObject().put("game_id","pool").put("schema",1)
-    .put("version",version).put("coefficients",JSONArray(k.values()))
+internal fun Model.json():JSONObject {
+    require(dynamics==PoolDynamics.DEFAULT) { "Lab dynamics require a WP experiment profile" }
+    return JSONObject().put("game_id","pool").put("schema",1)
+        .put("version",version).put("coefficients",JSONArray(k.values()))
+}
 
 internal fun parseModel(o: JSONObject): Model {
     require(o.length()==4 && o.getString("game_id")=="pool" && o.getInt("schema")==1)

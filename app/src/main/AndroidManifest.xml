@@ -13,6 +13,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Only for opt-in, public gallery videos on Android 8 and 9. -->
     <queries>
+        <package android:name="dev.wut.browser" />
         <package android:name="com.supercell.hayday" />
         <package android:name="com.miniclip.eightballpool" />
         <package android:name="com.playrix.gardenscapes" />
@@ -43,6 +44,9 @@
             android:taskAffinity="${applicationId}.capture" />
         <activity android:name=".block.WbCloudSetupActivity" android:exported="false" />
         <service android:name=".block.WbCloudJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".pool.bridge.WpCommandService" android:exported="true" />
+        <activity android:name=".pool.bridge.WpRemoteConsentActivity" android:exported="true" android:excludeFromRecents="true" />
+        <receiver android:name=".pool.bridge.WpBridgeStopReceiver" android:exported="false" />
         <activity android:name=".pool.WpShotSetupActivity" android:exported="false" />
         <service android:name=".pool.WpAimReportJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".pool.WpShotUploadJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />

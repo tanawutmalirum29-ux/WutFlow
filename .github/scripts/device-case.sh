@@ -29,13 +29,30 @@ if [[ "$name" == profileTransfer ]]; then
   test_class=com.wutflow.app.CaptureTransferStoreTest
 elif [[ "$name" == poolRemoteStore ]]; then
   test_class=com.wutflow.app.pool.PoolRemoteStoreTest
+elif [[ "$name" == poolShotReplayStore ]]; then
+  test_class=com.wutflow.app.pool.PoolShotReplayStoreTest
+elif [[ "$name" == wpCommandService ]]; then
+  test_class=com.wutflow.app.pool.bridge.WpCommandServiceTest
 else
   test_class="com.wutflow.app.PrototypeDeviceTest#$name"
 fi
 timeout 150 adb shell am instrument -w -r -e class "$test_class" com.wutflow.app.test/androidx.test.runner.AndroidJUnitRunner |
   tee "$out/instrumentation.txt"
-if [[ "$name" == poolRemoteStore ]]; then
-  grep -Fq 'OK (5 tests)' "$out/instrumentation.txt"
+if [[ "$name" == poolRemoteStore || "$name" == poolShotReplayStore || "$name" == wpCommandService ]]; then
+  # Class-wide instrumentation can grow as regression cases are added.
+  # Require a nonempty successful summary, agreement with the runner's
+  # discovered count, and one successful result per discovered test.
+  # Do not accept skipped/failed/incomplete runs as a green build.
+  result="$out/instrumentation.txt"
+  announced=$(tr -d '\r' < "$result" | sed -nE 's/^INSTRUMENTATION_STATUS: numtests=([0-9]+)$/\1/p' | sort -u)
+  passed=$(tr -d '\r' < "$result" | sed -nE 's/^OK \(([0-9]+) tests?\)$/\1/p')
+  successful=$(tr -d '\r' < "$result" | grep -xc 'INSTRUMENTATION_STATUS_CODE: 0' || true)
+  [[ "$passed" =~ ^[1-9][0-9]*$ && "$announced" == "$passed" && "$successful" == "$passed" ]]
+  tr -d '\r' < "$result" | grep -Fxq 'INSTRUMENTATION_CODE: -1'
+  if grep -Eq '^(FAILURES!!!|INSTRUMENTATION_STATUS_CODE: -[1-9])' "$result"; then
+    echo "::error::WP class instrumentation reported a failure or skipped test"
+    exit 1
+  fi
 else
   grep -Fq 'OK (1 test)' "$out/instrumentation.txt"
 fi
