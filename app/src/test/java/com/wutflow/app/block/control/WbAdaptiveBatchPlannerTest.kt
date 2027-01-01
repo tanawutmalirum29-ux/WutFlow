@@ -55,4 +55,25 @@ class WbAdaptiveBatchPlannerTest {
             assertEquals(1000L,calls.poll(2,TimeUnit.SECONDS))
         }finally{planner.close()}
     }
+    @Test fun comboPolicyFlowsThroughActualPlannerAndInvalidatesCache(){
+        val shape=SimShape.parse("1")
+        var ctx=WbSearchContext("test","verified",listOf(shape),EvalWeights(),WbAssistPace.BALANCED,WbComboPolicy(2))
+        val planner=WbAdaptiveBatchPlanner({ctx})
+        try{
+            val input=WbPlanInput(127,mapOf(0 to "1"),0,"test")
+            assertTrue(planner.plan(input) is WbPlanDecision.Thinking)
+            val deadline=System.nanoTime()+3_000_000_000L
+            var result:WbPlanDecision=planner.plan(input)
+            while(result is WbPlanDecision.Thinking && System.nanoTime()<deadline){
+                Thread.sleep(10)
+                result=planner.plan(input)
+            }
+            assertTrue(result is WbPlanDecision.Ready)
+            result as WbPlanDecision.Ready
+            assertTrue(result.comboPlanned)
+            assertEquals(0L,result.sequence.single().expectedBoard)
+            ctx=ctx.copy(comboPolicy=null)
+            assertTrue(planner.plan(input) is WbPlanDecision.Thinking)
+        }finally{planner.close()}
+    }
 }

@@ -37,3 +37,6 @@ No actual WB production training dataset or trained model yet exists. User-confi
 - Score research from actual game RGB crops and tracked recommendation vs observed transition; ambiguous events stay candidate-only. No OCR score formula inferred.
 
 - Research Auto (1.3.5 candidate): separate opt-in research session authority, fresh frame/scene/score checks and exactly one drag followed by two observed post-move confirmations. Uses existing gesture port. Score evidence is candidate-only; device calibration, long-run test and signed production gate are not verified.
+
+### 1.3.8 — Combo-aware local planning (candidate)
+Implemented: actual path clear counts are used to rank complete-tray witnesses, with all-clear preference and unchanged legal replay gate; assist/research-auto enable the conservative strength-2 policy. No actual HUD combo reading is asserted. Tested: held-out 30,720 feasible trays per policy, reference replay with no invalid placements; common-board 1,981 matched pairs. See [release notes](../releases/1.3.8.md). Android CI and device verification pending. Existing signed OTA weights remain supported; future new policy fields or algorithms require a compatible runtime, not unsigned downloads.

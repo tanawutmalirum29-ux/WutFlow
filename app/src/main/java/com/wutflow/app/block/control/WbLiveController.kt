@@ -296,7 +296,8 @@ internal class WbLiveController(
         }
         if(mode==WbLiveMode.ASSIST){
             val empty=simulated==0L
-            val message=if(empty)"พบแผนวางครบและล้างกระดาน" else if((decision as? WbPlanDecision.Ready)?.emptySearchExhausted==true)
+            val message=if(empty)"พบแผนวางครบและล้างกระดาน" else if((decision as? WbPlanDecision.Ready)?.comboPlanned==true)
+                "วางครบชุด • คิดคอมโบและพื้นที่" else if((decision as? WbPlanDecision.Ready)?.emptySearchExhausted==true)
                 "วางครบชุด • ไม่พบแผนล้างหมดในกระดานนี้" else "วางครบชุด • ยังค้นไม่ครบทุกทางล้างหมด"
             val hint=WbAssistHint.from(f,action,empty)?:run{report(mode,WbControlState.WAIT_STABLE,"ยืนยันตำแหน่งเงาไม่ได้");return}
             report(mode,WbControlState.ASSISTING,message,action,sequence,empty,hint);return
