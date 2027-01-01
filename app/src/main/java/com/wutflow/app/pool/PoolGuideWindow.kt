@@ -36,8 +36,20 @@ internal class GuidePainter {
         strokeJoin=Paint.Join.ROUND
     }
     private val path=Path()
+    private val gridPaint=Paint().apply {
+        color=PoolFineGrid.INK
+        alpha=(255*PoolFineGrid.OPACITY/GuideInk.WINDOW_OPACITY+.5f).toInt()
+    }
+
+    fun drawGrid(canvas:Canvas,grid:PoolFineGrid) {
+        // A single winding fill keeps intersections at the same opacity.
+        path.rewind()
+        for (s in grid.strips) path.addRect(s.l.toFloat(),s.t.toFloat(),s.r.toFloat(),s.b.toFloat(),Path.Direction.CW)
+        canvas.drawPath(path,gridPaint)
+    }
 
     fun draw(canvas:Canvas,d:RouteDrawing) {
+        d.fineGrid?.let { drawGrid(canvas,it) }
         val width=GuideInk.width(d.table).toFloat()
         val dash=if (d.board!=null && d.rolls.isEmpty()) null
             else DashPathEffect(floatArrayOf(width*4,width*3),0f)
@@ -83,8 +95,12 @@ internal class PoolGuideWindow(context:Context):View(context) {
     private var shown:RouteDrawing?=null
     private var added=false
     private val expire=Runnable { hide() }
-    @Volatile var recent=emptyList<RouteDrawing>()
-        private set
+    @Volatile private var history=emptyList<RouteDrawing>()
+    @Volatile private var hiddenAt:Long?=null
+    val recent:List<RouteDrawing> get() {
+        val hidden=hiddenAt
+        return if (hidden!=null && android.os.SystemClock.elapsedRealtime()-hidden>250) emptyList() else history
+    }
 
     private var picking:Rect?=null
     private var tapped:((V)->Unit)?=null
@@ -137,7 +153,8 @@ internal class PoolGuideWindow(context:Context):View(context) {
             touch.cancel()
         }
         tapped=onTap
-        recent=if (next==shown) listOf(next) else listOfNotNull(next,shown)
+        history=if (next==shown) listOf(next) else listOfNotNull(next,shown)
+        hiddenAt=null
         shown=next
         removeCallbacks(expire)
         // The assist watchdog owns expiry while the player is picking.
@@ -148,11 +165,13 @@ internal class PoolGuideWindow(context:Context):View(context) {
 
     fun hide() {
         removeCallbacks(expire)
+        // A full-screen projection can still deliver the last painted frame.
+        if (shown?.fineGrid!=null) hiddenAt=android.os.SystemClock.elapsedRealtime()
+        else if (shown!=null) history=emptyList()
         shown=null
         picking=null
         tapped=null
         touch.cancel()
-        recent=emptyList()
         if (added) {
             added=false
             runCatching { wm.removeViewImmediate(this) }

@@ -366,11 +366,15 @@ class PoolTrainingTest(unittest.TestCase):
         self.assertEqual([item],check(capture)['records'])
         assist.pop('short_rail')
         assist['actual_deg']=angle
+        settings['fine_grid_enabled']=False
+        decision['fine_grid_enabled']=True
+        self.assertEqual([item],check(capture)['records'])
         for obj,key,value in [(assist,'short_rail',True),(assist,'label','custom'),(assist,'label','กำลังเล็ง 80%'),
                               (assist,'photo','extra'),(assist,'assist_state','other'),(assist,'moves',22),
                               (assist,'goal_deg',361),(assist,'control','other'),(assist,'pending',1),
                               (assist,'route_kind','other'),(assist,'editor',1),(decision,'practice_control',1),
                               (decision,'turn_signal','GO'),(decision,'left_rest','yes'),
+                              (settings,'fine_grid_enabled',1),(decision,'fine_grid_enabled','yes'),
                               (settings,'recording_privacy','other')]:
             before=obj.copy()
             obj[key]=value

@@ -337,6 +337,7 @@ class PrototypeDeviceTest {
             val record=wpFind("อัดหน้าจอเมื่อเริ่มฟังก์ชัน")
             val manual=wpFind("เปิดเส้นทำนาย")
             assertTrue("Recorder precedes Start",record.visibleBounds.top < manual.visibleBounds.top)
+            assertTrue(wpFind("เปิดตาราง 32×16").isEnabled)
             findText("เปิดสิทธิ์ W")
             assertFalse(device.hasObject(By.text("▶ อัตโนมัติ")))
             assertTrue(wpFind("แรงไม่เกิน").isSelected)
@@ -380,14 +381,23 @@ class PrototypeDeviceTest {
             })
             val wpPrefs=context.getSharedPreferences("pool-settings",android.content.Context.MODE_PRIVATE)
             assertFalse(wpPrefs.getBoolean("live-route",false))
+            assertFalse(wpPrefs.getBoolean("live-grid",false))
+            wpBubble().click()
+            wpClick("เปิดตาราง 32×16")
+            assertTrue(eventually { wpPrefs.getBoolean("live-grid",false) && !wpPrefs.getBoolean("live-route",false) &&
+                owner.get()?.share==true && ScreenCaptureService.active && FloatingOverlayService.poolObserver()===owner.get() })
             wpBubble().click()
             wpClick("เปิดเส้นทำนาย")
-            assertTrue(eventually { wpPrefs.getBoolean("live-route",false) && ScreenCaptureService.active &&
+            assertTrue(eventually { wpPrefs.getBoolean("live-route",false) && wpPrefs.getBoolean("live-grid",false) && ScreenCaptureService.active &&
                 FloatingOverlayService.poolObserver()===owner.get() })
             wpBubble().click()
             wpClick("ปิดเส้นทำนาย")
-            assertTrue(eventually { !wpPrefs.getBoolean("live-route",true) && ScreenCaptureService.active &&
-                FloatingOverlayService.poolObserver()===owner.get() })
+            assertTrue(eventually { !wpPrefs.getBoolean("live-route",true) && wpPrefs.getBoolean("live-grid",false) &&
+                ScreenCaptureService.active && FloatingOverlayService.poolObserver()===owner.get() })
+            wpBubble().click()
+            wpClick("ปิดตาราง 32×16")
+            assertTrue(eventually { !wpPrefs.getBoolean("live-grid",true) && owner.get()?.share==true &&
+                ScreenCaptureService.active && FloatingOverlayService.poolObserver()===owner.get() })
             // No pool table on the real app page; never manufacture one.
             assertTrue("Non-table screen cannot produce a trusted detection",eventually(8_000) {
                 owner.get()?.observationStatus?.startsWith("หลักฐานไม่พอ")==true
