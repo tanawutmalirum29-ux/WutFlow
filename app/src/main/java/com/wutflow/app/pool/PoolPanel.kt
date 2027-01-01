@@ -26,6 +26,7 @@ import org.json.JSONObject
 import com.wutflow.app.pool.bridge.PoolLabCommandController
 import com.wutflow.app.pool.bridge.WpBridgeRuntime
 import com.wutflow.app.pool.bridge.WpCombinedLabExtension
+import com.wutflow.app.pool.bridge.WpRecordingExtension
 
 /** One owner per MediaProjection grant, with a bounded capture queue. */
 internal class PoolObserver(

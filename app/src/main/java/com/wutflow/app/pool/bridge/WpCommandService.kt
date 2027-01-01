@@ -55,7 +55,7 @@ internal object WpBridgeRuntime {
         bridge.revoke()
     }
     fun grantFromPaired(c:Context,session:String,device:String,approval:String):WpReply=synchronized(bridge){
-        if(approval in revokedInMemory || approval in approvals(c).getStringSet("revoked",emptySet()).orEmpty())return@synchronized WpReply("NOT_AUTHORIZED")
+        if(approval in revokedInMemory || approval in approvals(c).getStringSet("revoked",emptySet()).orEmpty())return@synchronized WpReply("OWNER_REVOKED")
         val current=bridge.current()
         val g=if(current!=null&&current.session==session&&current.device==device&&current.scope==WpScope.EXPERIMENT&&pairedClaim==(session to approval))current
             else bridge.grant(session,device,WpScope.EXPERIMENT)
