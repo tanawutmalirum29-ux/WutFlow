@@ -860,6 +860,11 @@ internal class PoolPanel(
     private var reviewing:FocusFrame?=null
     private var livePhysicsPanel:PoolLiveLabPanel?=null
     private var livePhysicsLoading=false
+    private val remoteLabOpener:()->Unit={
+        main.post {
+            if(!closed && observer!=null && livePhysicsPanel==null && !livePhysicsLoading)openLivePhysics()
+        }
+    }
     private var liveRemoteController:PoolLabCommandController?=null
     private var liveRemoteExtension:WpCombinedLabExtension?=null
     val livePhysicsTyping get()=page==Page.LIVE_PHYSICS
@@ -1207,6 +1212,7 @@ internal class PoolPanel(
     }
 
     init {
+        WpBridgeRuntime.registerLabOpener(remoteLabOpener)
         // Preserve a saved user choice across upgrades; the default remains off
         // when no preference exists. Only togglePrediction writes live-route.
         if (!prefs.getBoolean("prediction-visibility-v2",false)) prefs.edit {
@@ -1512,6 +1518,7 @@ internal class PoolPanel(
         if (closed) return
         closed=true
         recordStarting=false
+        WpBridgeRuntime.unregisterLabOpener(remoteLabOpener)
         leaveLivePhysics()
         observer?.close()
         observer=null
