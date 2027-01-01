@@ -1565,7 +1565,7 @@ class FloatingOverlayService : Service() {
         internal fun wbShowAssistGhost(owner:com.wutflow.app.block.WbRuntime,hint:com.wutflow.app.block.control.WbAssistHint?) {
             val service=active?:return
             if(service.wb?.runtime!==owner)return
-            if(hint==null||service.stopping||service.expanded||service.captureHidden||owner.isPaused||owner.record||
+            if(hint==null||service.stopping||service.expanded||service.captureHidden||owner.isPaused||
                 owner.controlStatus.mode!=com.wutflow.app.block.control.WbLiveMode.ASSIST){
                 service.hideWbAssistGhost();return
             }

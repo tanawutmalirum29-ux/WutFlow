@@ -128,7 +128,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
         if(ScreenCaptureService.captureInProgress || ScreenCaptureService.active){
             summary="ปิดการจับภาพของเกมเดิมก่อน";refresh();return
         }
-        val record=!assist && prefs.getBoolean("record_game",false)
+        val record=prefs.getBoolean("record_game",false)
         if(record && target.geometry.viewport!=WbRect(0.0,0.0,1.0,1.0)){
             summary="ปิดติ๊กอัดคลิปก่อน • เกมไม่เต็มจอ";refresh();return
         }
@@ -190,12 +190,15 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             }
             addView(ui.note(if(candidate==null)"เปิดเกม Block Puzzle และเปิดสิทธิ์ Accessibility"
                 else "เกมด้านหน้า: ${candidate.geometry.packageId}\nอ่านภาพอย่างเดียว • ไม่แตะเกม"))
+            if(!finishing&&candidate!=null){
+                addView(ui.recordingCheckbox(prefs,refresh))
+                addView(ui.note("ติ๊กอัดคลิปก่อนเริ่มได้ทั้งช่วยวางและเก็บข้อมูล"))
+            }
             addView(ui.button(if(candidate==null)"เปิด Block Blast!" else "เริ่มช่วยวาง (เงา)",OverlayPanelViews.ACCENT){start(candidate,assist=true)}.apply{isEnabled=!finishing})
             if(candidate!=null)addView(paceControl(null))
             if(candidate!=null)addView(ui.button("เริ่มเก็บบล็อกอย่างเดียว",OverlayPanelViews.SURFACE){start(candidate)}.apply{isEnabled=!finishing})
             if(!finishing){
                 addView(WbCloudQueue.controls(context,ui,refresh))
-                addView(ui.recordingCheckbox(prefs,refresh))
                 addView(ui.note("เก็บบล็อก กระดานและผลการวางที่ยืนยันได้อัตโนมัติ • ส่ง Cloud เมื่อเปิดซิงก์ • ไม่ต้องอัดคลิป"))
             }
         }else{
@@ -206,7 +209,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                     else {summary="กลับเข้าเกมก่อน";refresh()}
                 })
             }
-            if(!owner.record){
+            run {
                 addView(paceControl(owner))
                 if(owner.controlStatus.mode!=WbLiveMode.ASSIST)addView(ui.button("ช่วยวาง (เงา)",OverlayPanelViews.ACCENT){
                     if(owner.resume() && owner.startAssist()) {detailsOpen=false;collapse()}
