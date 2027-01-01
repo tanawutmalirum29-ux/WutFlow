@@ -171,12 +171,87 @@ class FloatingOverlayService : Service() {
     private var videoError=false
     private var videoQuotaFull=false
     private val videoWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
-    private fun offerVideo(clip:RecordedClip?) {
+    // Ephemeral opaque IDs refer only to the current, verified WP offer.
+    // Never expose a URI, arbitrary file lookup, media bytes, or signed URL.
+    private var remoteWpClip:RecordedClip?=null
+    private var remoteWpClipId:String?=null
+    private var remoteWpTerminal:org.json.JSONObject?=null
+    private var remoteWpStopOwner:PoolObserver?=null
+    private fun wpClip(clip:RecordedClip)=runCatching{VideoInbox.screenKey(clip.trace)!=null}.getOrDefault(false)
+    private fun wpState(state:String, reason:String?=null)=org.json.JSONObject()
+        .put("state",state).apply{if(reason!=null)put("reason",reason)}
+    private fun wpOfferState(state:String,clip:RecordedClip,id:String)=wpState(state)
+        .put("clipId",id).put("bytes",clip.bytes).put("durationMs",clip.duration).put("progressPct",videoPercent)
+    private fun offerVideo(clip:RecordedClip?,expandOffer:Boolean=true) {
         if(clip==null || stopping || debugMode || harvest!=null)return
-        videoChoice.offer(clip);videoPercent=0;videoError=false;videoQuotaFull=false;expanded=true
+        videoChoice.offer(clip)
+        if(videoChoice.clip!==clip)return
+        videoPercent=0;videoError=false;videoQuotaFull=false
+        if(pool && wpClip(clip)){
+            remoteWpClip=clip;remoteWpClipId=java.util.UUID.randomUUID().toString();remoteWpTerminal=null
+        }
+        // Explicit web stop offers the same private clip in Lab without
+        // taking focus from the table. Opening WP locally still shows it.
+        expanded=expandOffer
+    }
+    private fun wpRecordingStatus():org.json.JSONObject {
+        if(stopping||!pool)return wpState("UNAVAILABLE")
+        val clip=videoOffer
+        val id=remoteWpClipId
+        if(clip!=null && clip===remoteWpClip && id!=null) {
+            return wpOfferState(when{videoCancel!=null->"UPLOADING";videoError->"FAILED";else->"OFFER_READY"},clip,id)
+        }
+        val owner=wp?.observer
+        val rec=owner?.let(ScreenCaptureService::manualPoolRecordingState)
+        if(rec=="STARTING")return wpState("RECORDING").put("pending",true)
+        if(rec=="RECORDING"||rec=="FINALIZING")return wpState(rec)
+        remoteWpTerminal?.let{return org.json.JSONObject(it.toString())}
+        return if(rec==null)wpState("UNAVAILABLE") else wpState("IDLE")
+    }
+    private fun wpRecordingAction(command:String,clipId:String?):org.json.JSONObject {
+        check(Looper.myLooper()==Looper.getMainLooper())
+        if(stopping||!pool)return wpState("UNAVAILABLE","WP_NOT_ACTIVE")
+        fun denied(reason:String)=wpRecordingStatus().put("reason",reason)
+        val owner=wp?.observer
+        when(command) {
+            "startPracticeRecording" -> {
+                // Reuse the existing visible consented WP observer; do not
+                // start a new projection or record arbitrary foreground apps.
+                if(owner==null||owner.lab!=null||owner.drill!=null||owner.boardSurvey||
+                    com.wutflow.app.pool.PoolPowerAccess.researchForeground()!=true)
+                    return denied("WP_TABLE_REQUIRED")
+                val frame=owner.livePhysicsFrame
+                if(frame==null||android.os.SystemClock.elapsedRealtime()-frame.ms !in 0L..1000L)
+                    return denied("FRESH_STATIONARY_TABLE_REQUIRED")
+                if(videoOffer!=null||videoCancel!=null)return denied("PREVIOUS_CLIP_PENDING")
+                if(!ScreenCaptureService.toggleManualPoolRecording(owner,true,false))return denied("RECORDER_BUSY")
+                // Web Lab recording is not the optional auto-send GitHub mode.
+                remoteWpTerminal=null;remoteWpStopOwner=null
+                showOverlay()
+            }
+            "stopPracticeRecording" -> {
+                if(owner==null||owner.lab!=null||owner.drill!=null||owner.autoShotUpload)
+                    return denied("MANUAL_RECORDING_REQUIRED")
+                if(!ScreenCaptureService.toggleManualPoolRecording(owner,false,false))return denied("RECORDER_BUSY")
+                remoteWpStopOwner=owner
+                showOverlay()
+            }
+            "sendPracticeRecording" -> {
+                val clip=videoOffer
+                if(clip==null||clip!==remoteWpClip||clipId==null||clipId!=remoteWpClipId)
+                    return denied("STALE_CLIP")
+                if(videoCancel!=null)return denied("UPLOAD_BUSY")
+                // The exact same local one-shot consent gate, upload worker,
+                // private destination, retry ID and cancellation behavior.
+                videoChoice.choose(clip,true,::sendVideo)
+            }
+            else -> return denied("UNSUPPORTED")
+        }
+        return wpRecordingStatus()
     }
     private fun sendVideo(clip:RecordedClip) {
         if(videoCancel!=null || clip!==videoOffer)return
+        val remoteId=remoteWpClipId?.takeIf{clip===remoteWpClip&&pool}
         val cancel=java.util.concurrent.atomic.AtomicBoolean(false)
         videoCancel=cancel;videoPercent=0;videoError=false;videoQuotaFull=false
         // WP upload is a background transfer: give the table its live view
@@ -191,6 +266,10 @@ class FloatingOverlayService : Service() {
                 if(stopping||videoCancel!==cancel)return@post
                 videoCancel=null
                 videoChoice.finished(transfer.isFailure && !cancel.get())
+                if(remoteId!=null) {
+                    if(transfer.isSuccess)remoteWpTerminal=wpOfferState("SENT",clip,remoteId).put("progressPct",100)
+                    else if(cancel.get())remoteWpTerminal=wpState("FAILED","UPLOAD_CANCELLED")
+                }
                 if(transfer.isSuccess){
                     if(blocks)com.wutflow.app.block.WbClipStore.markSubmitted(applicationContext,clip)
                     result=tr("ส่งคลิปและรายงานเข้าคิวคลังส่วนตัวแล้ว","Video and report queued for private review")
@@ -225,6 +304,7 @@ class FloatingOverlayService : Service() {
             content.line(button(tr("ส่งคลิปนี้","Send this clip"),OverlayPanelViews.ACCENT){videoChoice.choose(clip,true,::sendVideo)})
             content.line(button(tr("ไม่ส่ง","Don't send"),muted){
                 videoChoice.choose(clip,false,::sendVideo)
+                if(clip===remoteWpClip){remoteWpClip=null;remoteWpClipId=null;remoteWpTerminal=null}
                 if(pool)expanded=false
                 showOverlay()
             })
@@ -1647,12 +1727,24 @@ class FloatingOverlayService : Service() {
             service.expanded=clip!=null || service.wp?.predictionRecoveryPending!=true
             service.showOverlay()
         }
+        internal fun remoteWpRecordingStatus():org.json.JSONObject {
+            check(Looper.myLooper()==Looper.getMainLooper())
+            return active?.wpRecordingStatus()?:org.json.JSONObject().put("state","UNAVAILABLE")
+        }
+        internal fun remoteWpRecordingAction(command:String,clipId:String?):org.json.JSONObject {
+            check(Looper.myLooper()==Looper.getMainLooper())
+            return active?.wpRecordingAction(command,clipId)?:org.json.JSONObject().put("state","UNAVAILABLE")
+        }
         internal fun poolManualMovieFinished(owner:PoolObserver,clip:RecordedClip?,stream:Boolean) {
             val service=active?.takeUnless{it.stopping} ?: return
-            if(service.wp?.manualMovieFinished(owner,clip,stream)!=true)return
+            val remoteStop=service.remoteWpStopOwner===owner
+            if(remoteStop)service.remoteWpStopOwner=null
+            val stillOwner=service.wp?.manualMovieFinished(owner,clip,stream)==true
+            if(!stillOwner&&(!remoteStop||!service.pool))return
             // Legacy recording keeps its existing explicit send offer.
             // Automatic GitHub shot upload does not open a modal or stop W.
-            if(clip!=null)service.offerVideo(clip)
+            if(clip!=null)service.offerVideo(clip,expandOffer=!remoteStop)
+            else if(remoteStop)service.remoteWpTerminal=service.wpState("FAILED","CLIP_UNAVAILABLE")
             service.showOverlay()
         }
         internal fun poolStripBusy() = active?.let {

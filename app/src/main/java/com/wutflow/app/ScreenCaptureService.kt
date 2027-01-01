@@ -211,6 +211,18 @@ class ScreenCaptureService : Service() {
             check(Looper.myLooper()==Looper.getMainLooper())
             return currentPoolService?.get()?.changeManualPoolRecording(owner,record,stream)==true
         }
+        // Main-thread only: distinguish a requested recorder from a real
+        // encoder and from the asynchronous finalization of this exact movie.
+        internal fun manualPoolRecordingState(owner:com.wutflow.app.pool.PoolObserver):String? {
+            check(Looper.myLooper()==Looper.getMainLooper())
+            val service=currentPoolService?.get()?:return null
+            if(!sessionReady || service.captureMode!=CaptureMode.POOL || service.poolObserver!==owner)return null
+            return when {
+                service.manualMovieFinalizing -> "FINALIZING"
+                owner.share -> if(service.recording!=null)"RECORDING" else "STARTING"
+                else -> "IDLE"
+            }
+        }
         val active: Boolean get() = sessionReady
         fun requestShot(context: Context, mode: CaptureMode = CaptureMode.NORMAL): Boolean {
             if (!sessionReady || mode==CaptureMode.RESEARCH || mode == CaptureMode.HARVEST || mode == CaptureMode.POOL || mode == CaptureMode.GARDENS || mode==CaptureMode.BLOCK) return false

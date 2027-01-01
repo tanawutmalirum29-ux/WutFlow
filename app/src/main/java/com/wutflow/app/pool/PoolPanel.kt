@@ -921,7 +921,7 @@ internal class PoolPanel(
                     liveRemoteExtension=extension
                     val controller=PoolLabCommandController(edits.lab,{ profile ->
                         store.saveLiveExperiment(profile);edits.saved(profile)
-                    },extension,edits::setAll,edits::reset,labPanel::remoteChanged)
+                    },WpRecordingExtension(extension),edits::setAll,edits::reset,labPanel::remoteChanged)
                     liveRemoteController=controller
                     WpBridgeRuntime.install(controller)
                     labPanel.initialSnapshot(initial,initialPower,freezeInitial)
