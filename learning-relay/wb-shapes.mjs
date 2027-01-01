@@ -19,7 +19,7 @@ export function normalizedMask(mask){
     for(const k of [x>0?n-1:-1,x+1<w?n+1:-1,y>0?n-w:-1,y+1<h?n+w:-1])
       if(nodes.has(k)&&!seen.has(k)){seen.add(k);queue.push(k)}
   }
-  return seen.size===nodes.size;
+  return seen.size===nodes.size || ["01/10","100/010/001","001/010/100"].includes(mask);
 }
 const pngTags=new Set(['IHDR','PLTE','IDAT','IEND','sRGB','gAMA','cHRM','pHYs','sBIT','tRNS']);
 function cropPng(base){

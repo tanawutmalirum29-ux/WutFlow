@@ -71,6 +71,8 @@ def curate(raw, decisions, profile):
                 "evidence_sha256":ident,"reviewer":review[ident]["reviewer"],
                 "review_attestation":review[ident]["attestation"]}
         if kind=="batch":
+            if p.get("provenance")=="observed_tray_snapshot":
+                raise ValueError("tray snapshot is discovery evidence only, not rule/batch training")
             cap=require_sha(p.get("capture_sha256"),"batch capture")
             common["event_evidence_sha256"]=bind_png(review[ident],[p.get("capture_evidence_sha256")])
             if review[ident]["capture_sha256"]!=[cap] or p.get("provenance")!="observed_full_tray":

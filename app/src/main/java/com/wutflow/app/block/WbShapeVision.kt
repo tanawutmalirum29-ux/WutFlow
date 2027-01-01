@@ -27,13 +27,16 @@ internal data class WbShapeMask private constructor(val rows:List<String>) {
                 for(p in listOf(x+1 to y,x-1 to y,x to y+1,x to y-1))
                     if(p in set && seen.add(p))queue.add(p)
             }
-            if(seen.size!=set.size)return null
             val left=pts.minOf{it.first};val right=pts.maxOf{it.first}
             val top=pts.minOf{it.second};val bottom=pts.maxOf{it.second}
-            return WbShapeMask((top..bottom).map{y->input[y].substring(left,right+1)})
+            val normalized=(top..bottom).map{y->input[y].substring(left,right+1)}
+            // Real clip showed single-slot corner-touching chains; no inferred mirror or rotation.
+            if(seen.size!=set.size && !wbObservedDiagonal(normalized.joinToString("/")))return null
+            return WbShapeMask(normalized)
         }
     }
 }
+internal fun wbObservedDiagonal(mask:String)=mask in setOf("01/10","100/010/001","001/010/100")
 internal fun wbSha(value:String):String=MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
     .joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
 

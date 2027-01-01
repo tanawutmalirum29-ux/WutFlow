@@ -1,5 +1,7 @@
 package com.wutflow.app.block.simulator
 
+import com.wutflow.app.block.wbObservedDiagonal
+
 /** Screen-independent, upright logical grid. Bit y*8+x; row 0 is top. */
 data class SimBoard(val bits: Long) {
     operator fun get(x: Int, y: Int): Boolean {
@@ -49,7 +51,7 @@ class SimShape private constructor(val mask:String, val rows:List<String>) {
             require(rows.size in 1..8 && rows[0].length in 1..8 && rows.all { it.length==rows[0].length && it.all { c->c=='0'||c=='1' } }) { "Invalid mask dimensions or characters" }
             require(rows.first().contains('1') && rows.last().contains('1') &&
                 rows.any{it.first()=='1'} && rows.any{it.last()=='1'}) { "Mask must be normalized and nonempty" }
-            // No inferred disconnected objects: geometry must be one orthogonal component.
+            // Orthogonal geometry, except exact corner-chain orientations observed in real play.
             val on=rows.flatMapIndexed{y,row->row.mapIndexedNotNull{x,c->if(c=='1') 8*y+x else null}}.toSet()
             val seen=mutableSetOf(on.first())
             val queue=ArrayDeque<Int>();queue.add(on.first())
@@ -60,7 +62,7 @@ class SimShape private constructor(val mask:String, val rows:List<String>) {
                     if(nx in 0..7 && ny in 0..7) {val n=ny*8+nx;if(n in on && seen.add(n))queue.add(n)}
                 }
             }
-            require(seen.size==on.size) { "Disconnected mask" }
+            require(seen.size==on.size || wbObservedDiagonal(mask)) { "Disconnected mask" }
             return SimShape(mask, rows.toList())
         }
     }

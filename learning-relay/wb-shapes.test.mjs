@@ -21,8 +21,8 @@ async function call(e,path,method='GET',token=TOKEN,body,overrideId){const heade
  const req=new Request('https://localhost/v1/wb/'+path,{method,headers,...(body?{body:JSON.stringify(body)}:{})});
  return wbShapesRoute(req,e,{sha256,response:(status,body)=>Response.json(body,{status})})}
 test('canonical geometry ignores color; rejects disconnected, padded and malformed masks',()=>{
- for(const m of ['1','11/10','111/001/001','1/1/1/1'])assert.equal(normalizedMask(m),true);
- for(const m of ['0','01','10/01','011/010','111111111','11/1','2','1/0'])assert.equal(normalizedMask(m),false)
+ for(const m of ['1','11/10','111/001/001','1/1/1/1','01/10','100/010/001','001/010/100'])assert.equal(normalizedMask(m),true);
+ for(const m of ['0','01','10/01','100/000/001','011/010','111111111','11/1','2','1/0'])assert.equal(normalizedMask(m),false)
 });
 test('only owner confirmed crop and exact hash; rejects full metadata',async()=>{
  const p=await payload();

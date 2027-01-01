@@ -57,7 +57,7 @@ def parse_shape(mask):
             if p in cells and p not in connected:
                 connected.add(p)
                 todo.append(p)
-    if connected != cells:
+    if connected != cells and mask not in ("01/10", "100/010/001", "001/010/100"):
         raise ValueError("disconnected mask")
     return Shape(mask, width, height, tuple(sorted(cells)))
 

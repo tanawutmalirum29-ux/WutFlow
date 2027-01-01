@@ -35,7 +35,7 @@ function expectedHash(record,role){
   // Explicit evidence references are set only when the exact cropped PNG was
   // retained at capture time. Legacy fingerprints are not relabeled as PNGs.
   const allowed=['inferred_unique_rule_match','observed_transition_discrepancy'].includes(record.provenance)?['before','after']:
-    record.provenance==='observed_full_tray'?['capture']:
+    ['observed_full_tray','observed_tray_snapshot'].includes(record.provenance)?['capture']:
     record.provenance==='observed_game_over'?['capture','ui']:[];
   if(!allowed.includes(role))return null;
   const digest=record[role+"_evidence_sha256"];

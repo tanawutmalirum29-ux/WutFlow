@@ -61,3 +61,11 @@ test('capacity and pagination retain source, duplicate succeeds at limit',async(
  assert.ok((await(await call(e,{cursor:page.next})).json()).items.every(row=>row.id>page.next));assert.equal(first.kind,'batch');
  e.d.close();
 });
+
+test('tray snapshot is photo-only candidate, supports uncertain masks and no fabricated board',async()=>{
+ const snap={...common,provenance:'observed_tray_snapshot',sequence:0,masks:['01/10',null,'111'],capture_sha256:h,capture_evidence_sha256:h,stamp_ms:1000};
+ assert.equal(validateObservation(snap,helper),'batch');
+ for(const bad of [{...snap,board:hex(0n)},{...snap,continuity:true},{...snap,capture_evidence_sha256:h2},{...snap,masks:['11','1']},{...snap,review_status:'verified'}])assert.throws(()=>validateObservation(bad,helper));
+ const e=await fixture(),r=await call(e,{method:'POST',payload:snap});assert.equal(r.status,200);
+ const got=await(await call(e)).json();assert.deepEqual(got.items[0].payload,snap);assert.equal(got.items[0].verified,false);e.d.close();
+});

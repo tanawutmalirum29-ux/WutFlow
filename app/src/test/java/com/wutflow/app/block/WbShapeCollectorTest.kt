@@ -58,6 +58,13 @@ class WbShapeCollectorTest {
         assertEquals(mask.id,WbShapeMask.parse(listOf("11","10"))!!.id)
         assertNotEquals(mask.id,WbShapeMask.parse(listOf("01","11"))!!.id)
         assertNull(WbShapeMask.parse(listOf("10","01")))
+        for(mask in listOf("01/10","100/010/001","001/010/100")){
+            val shape=requireNotNull(WbShapeMask.parse(mask.split("/")))
+            assertEquals(mask,shape.serial)
+            val sim=com.wutflow.app.block.simulator.SimShape.parse(mask)
+            assertEquals(shape.cells,sim.cellCount)
+            assertEquals(shape.cells,com.wutflow.app.block.simulator.WbBitboard.apply(com.wutflow.app.block.simulator.SimBoard.EMPTY,sim,0,0)!!.board.occupiedCells)
+        }
         assertNull(WbShapeMask.parse(listOf("0")))
         assertNull(WbShapeMask.parse(listOf("1","11")))
     }
@@ -177,4 +184,30 @@ class WbShapeCollectorTest {
         for(y in 93 until 132)for(x in 33 until 72)p[y*w+x]=72
         assertNull(WbBoardOccupancy.find(w,h,p,board))
     }
+    @Test fun snapshotsSuppressDuplicateFullTraysAndRetryFailedStorage(){
+        val gate=WbTraySnapshotGate()
+        assertTrue(gate.reserve("mask:1|11|01/10"))
+        assertFalse(gate.reserve("mask:1|11|01/10"))
+        gate.finish("mask:1|11|01/10",false)
+        assertTrue(gate.reserve("mask:1|11|01/10"))
+        gate.finish("mask:1|11|01/10",true)
+        assertFalse(gate.reserve("mask:1|11|01/10"))
+        assertTrue(gate.reserve("mask:11|1|01/10"))
+        gate.finish("mask:11|1|01/10",true)
+        assertFalse(gate.reserve("mask:1|11|01/10"))
+        assertEquals(2,gate.saved)
+    }
+
+    @Test fun snapshotPngPreservesColorAndFitsTransportLimit(){
+        val pixels=IntArray(80*40){i->if(i%80<40)0xff22aa44.toInt() else 0xffee7711.toInt()}
+        val png=requireNotNull(com.wutflow.app.block.control.WbTrayPng.encode(80,40,pixels))
+        val img=javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(png))
+        assertEquals(80,img.width);assertEquals(40,img.height)
+        assertEquals(pixels[0],img.getRGB(0,0));assertEquals(pixels[79],img.getRGB(79,0))
+        val r=java.util.Random(71);val noisy=IntArray(720*200){r.nextInt()}
+        val bounded=requireNotNull(com.wutflow.app.block.control.WbTrayPng.encode(720,200,noisy))
+        assertTrue(bounded.size<=65536)
+        val smaller=javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(bounded));assertTrue(smaller.width<=512&&smaller.height>=8)
+    }
+
 }
