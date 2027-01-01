@@ -37,7 +37,8 @@ internal class WpShotRecorder(private val context:Context,private val w:Int,priv
     private val queue=LinkedBlockingQueue<Command>()
     private lateinit var codec:MediaCodec
     private lateinit var input:Surface
-    override val surface get()=input
+    private var privacy:WpPrivacySurface?=null
+    override val surface get()=requireNotNull(privacy).surface
     private lateinit var thread:Thread
     private val session=UUID.randomUUID().toString()
     private var sequence=0
@@ -82,6 +83,15 @@ internal class WpShotRecorder(private val context:Context,private val w:Int,priv
                 runCatching{codec.stop()};runCatching{codec.release()};runCatching{input.release()}
             }
         }.apply { name="WP-shot-encoder";start() }
+        try {
+            privacy=WpPrivacySurface(w,h,input) {
+                invalidate();onError()
+            }
+        }catch(e:Exception){
+            invalidate()
+            runCatching{finish()}
+            throw e
+        }
     }
     fun invalidate(){unsafe=true}
     override fun begin(at:Long){queue.offer(Command.Begin(at))}
@@ -198,6 +208,8 @@ internal class WpShotRecorder(private val context:Context,private val w:Int,priv
         }
     }
     override fun finish():Uri? {
+        if(runCatching{privacy?.close()}.isFailure)invalidate()
+        privacy=null
         queue.offer(Command.Stop)
         thread.join(8000)
         seal.shutdown()

@@ -849,7 +849,7 @@ class ScreenCaptureService : Service() {
         return try {
             val movie = recording ?: (if(captureMode==CaptureMode.POOL && poolObserver?.autoShotUpload==true)
                 com.wutflow.app.pool.WpShotRecorder(applicationContext,width,height)
-                else GameRecording(applicationContext,width,height)).also { video ->
+                else GameRecording(applicationContext,width,height,poolPrivacy=captureMode==CaptureMode.POOL)).also { video ->
                 video.start { main.post { if (recording === video) fail("หยุดอัดวิดีโอ • ตรวจพื้นที่ว่าง") } }
                 recording = video
                 if(video is com.wutflow.app.pool.WpShotRecorder)poolObserver?.shotRecorder(video)

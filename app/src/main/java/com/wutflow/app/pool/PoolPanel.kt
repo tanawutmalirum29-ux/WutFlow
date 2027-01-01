@@ -274,6 +274,7 @@ internal class PoolObserver(
     private var expert:PoolExpertModel?=if (study!=null) PoolExpertModel() else null
     private val showRoutes=drill==null && (lab==null || lab.settings.mode==LabMode.PLAY)
     private fun newClip()=PoolSessionTrace(store,model=study?.controller,study=study,drill=drill,settings=JSONObject()
+        .put("recording_privacy","WP_TABLE_ONLY_HUD_MASK_V1")
         .put("aim_lesson",drill?.lesson?.name)
         .put("learning_role",study?.run?.role?.name)
         .put("locked_pct",study?.run?.lockedPower)
@@ -288,7 +289,7 @@ internal class PoolObserver(
     private var shotTrace:WpShotTrace?=null
     fun shotRecorder(recorder:WpShotRecorder) {
         GameSession.poolWorker.execute {
-            shotTrace=WpShotTrace(recorder,JSONObject().put("target_pct",practice.target)
+            shotTrace=WpShotTrace(recorder,JSONObject().put("recording_privacy","WP_TABLE_ONLY_HUD_MASK_V1").put("target_pct",practice.target)
                 .put("model_versions",activeModel.json()).put("aim_lesson",drill?.lesson?.name)
                 .put("live_route",preferences.getBoolean("live-route",false))
                 .put("lab_mode",lab?.settings?.mode?.name))
