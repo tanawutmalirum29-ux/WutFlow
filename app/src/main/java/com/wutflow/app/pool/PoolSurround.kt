@@ -123,6 +123,7 @@ internal class FrameAudit {
     // Same per-frame surface calibration used by the detector. No pixel buffer is retained.
     var felt:(Int)->Boolean={ false }
     var issue=FrameIssue.OK
+    var lockedTable=false
     var mask=0
     var candidates=0
     var box:Bounds?=null

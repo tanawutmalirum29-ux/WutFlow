@@ -178,6 +178,8 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
         set(value) { field=value; invalidate() }
     var showLines=true
         set(value) { field=value; invalidate() }
+    var isolated:BallTrail?=null
+        set(value) { field=value; invalidate() }
     var mark:V?=null
         set(value) { field=value; invalidate() }
     var pick:((V)->Unit)?=null
@@ -241,7 +243,20 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
             painter.drawGrid(canvas,it)
             canvas.restore()
         }
-        if (showLines) {
+        fun paintGuide(guide:RouteDrawing) {
+            canvas.save()
+            canvas.clipRect(photo)
+            canvas.translate(rect.left,rect.top)
+            canvas.scale(rect.width()/table.w,rect.height()/table.h)
+            canvas.translate(-table.l.toFloat(),-table.t.toFloat())
+            painter.draw(canvas,guide)
+            canvas.restore()
+        }
+        val single=isolated
+        if (showLines && single!=null) {
+            sample.guide?.isolate(single.slot)?.let(::paintGuide)
+            ring(single.start,.038,if (sample.guide?.byBall==true) GuideInk.trailColour(single) else GuideInk.OBSERVED)
+        } else if (showLines) {
             val cue=d.balls.singleOrNull { it.number==0 }
             if (cue!=null) {
                 ring(cue.center,cue.radius*1.26,measured)
@@ -256,20 +271,11 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
                     pen.pathEffect=null
                     if (focus.end!="POCKET") ring(focus.path.last(),cue.radius,color)
                     focus.target?.let { d.balls[it] }?.let { ring(it.center,it.radius*1.3,predicted) }
-                    val guide=sample.guide
-                    if (guide!=null) {
-                        canvas.save()
-                        canvas.clipRect(photo)
-                        canvas.translate(rect.left,rect.top)
-                        canvas.scale(rect.width()/table.w,rect.height()/table.h)
-                        canvas.translate(-table.l.toFloat(),-table.t.toFloat())
-                        painter.draw(canvas,guide)
-                        canvas.restore()
-                    }
                     if (focus.end!="POCKET") focus.touch?.let { cross(it,predicted) }
                     d.ui.contact?.let { cross(it,measured) }
                 }
             }
+            sample.guide?.let(::paintGuide)
         }
         mark?.let { cross(it,marked); ring(it,.045,marked) }
     }
@@ -316,7 +322,9 @@ internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,s
         gravity=Gravity.CENTER
         textSize=12f
         setTextColor(OverlayPanelViews.GOLD)
-        text=if (frame.guide?.byBall==true) "ฟ้า = ลูกขาว   สีตามลูก = ทางทาย   เขียวสด = ทางที่วัดได้"
+        text=if (frame.guide?.byBall==true && frame.guide.trails.isNotEmpty())
+            "เส้นจริงแยกสี • เขียวสดคือลูกขาว • ประส้มคือช่วงขาด"
+            else if (frame.guide?.byBall==true) "ฟ้า = ลูกขาว   สีตามลูก = ทางทาย"
             else "ฟ้า = ลูกขาว   ชมพู = เป้า   ทอง = ลูกอื่น   เขียวสด = ทางที่วัดได้"
     }
     val toolbar=LinearLayout(context).apply { orientation=LinearLayout.HORIZONTAL }
@@ -329,6 +337,7 @@ internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,s
         toolbar.addView(ui.button(text,color,action),LinearLayout.LayoutParams(0,-2,1f))
     }
     val legend=hint.text
+    val paths=frame.guide?.trails.orEmpty().sortedByDescending { it.cue }
     fun normal() {
         toolbar.removeAllViews()
         board.mark=null
@@ -343,9 +352,34 @@ internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,s
         button("กลับ",action=leave)
         if (board.grid!=null) button(fineGridLabel(board.showGrid)) {
             board.showGrid=!board.showGrid
+            board.isolated=null
             normal()
         }
+        if (showPrediction && paths.size>1) {
+            val current=board.isolated
+            if (!board.showGrid) {
+                if (current!=null) {
+                    val kind=if (current.cue) "ลูกขาว" else "ลูกสี"
+                    hint.text="$kind • เส้นที่ ${paths.indexOf(current)+1}/${paths.size} • วงคือจุดเริ่ม"
+                }
+                board.pick={ p ->
+                    val nearest=paths.minByOrNull { (it.start-p).length() }
+                    board.isolated=nearest?.takeIf { it!=board.isolated && (it.start-p).length()<=.06 }
+                    normal()
+                }
+            }
+            button(when (current) {
+                null -> "แยกเส้น"
+                paths.last() -> "ดูทั้งหมด"
+                else -> "ลูกถัดไป"
+            }) {
+                board.showGrid=false
+                board.isolated=if (current==null) paths.first() else paths.getOrNull(paths.indexOf(current)+1)
+                normal()
+            }
+        }
         if (share) button("ให้ข้อมูล") {
+            board.isolated=null
             board.pick=null
             board.mark=null
             toolbar.removeAllViews()

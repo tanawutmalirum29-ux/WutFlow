@@ -699,6 +699,52 @@ class PoolAutoPlayTest {
         assertEquals(LabStop.MOVED,auto.stopCode)
     }
 
+    @Test fun slowPracticeCaptureDiscardsSearchThenRequiresFourFreshFrames() {
+        val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
+        val d=frame.copy(positionsOnly=true)
+        repeat(4) { assertNull(step(d,engine=auto)) }
+        assertEquals("SEARCH",auto.stageName)
+        assertNull(step(d,delay=870,engine=auto))
+        assertTrue(auto.running)
+        repeat(3) {
+            assertNull(step(d,engine=auto))
+            assertEquals("WAIT",auto.stageName)
+        }
+        assertTrue(saved.isEmpty())
+        assertTrue((0..59).firstNotNullOfOrNull { step(d,engine=auto) } is LabAction.Shoot)
+    }
+
+    @Test fun smallConfirmedPracticeTurnCanResumeAfterSilentDrags() {
+        val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
+        fun board(at:Double)=frame.copy(positionsOnly=true,ui=frame.ui.copy(aimAngle=at,cueAngle=at))
+        repeat(125) {
+            val action=step(board(254.57),145,engine=auto) ?: return@repeat
+            assertTrue(action is LabAction.Rotate)
+            assertTrue(auto.claim(action,time))
+            auto.delivered(true,time+120)
+        }
+        assertEquals("WAIT_AIM",auto.stageName)
+        for (angle in listOf(254.74,254.58,254.60,254.77)) {
+            assertNull(step(board(angle),engine=auto))
+            assertEquals("WAIT_AIM",auto.stageName)
+        }
+        assertNull(step(board(254.78),engine=auto))
+        assertEquals("WAIT",auto.stageName)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun practiceCannotRecoverAFrameGapOntoADifferentTableOrReplayADuplicate() {
+        for (other in listOf(false,true)) {
+            val auto=PoolAutoPlay(settings.forPracticeTable(),dataset,practice)
+            val d=frame.copy(positionsOnly=true)
+            repeat(4) { assertNull(step(d,engine=auto)) }
+            val next=if (other) d.copy(table=Bounds(140,136,920,526)) else d
+            assertNull(step(next,delay=if (other) 850 else 0,engine=auto))
+            assertFalse(auto.running)
+            assertTrue(saved.isEmpty())
+        }
+    }
+
     @Test fun verifiedBarDiscardsFalseMotionWithoutReusingTheOldAim() {
         val d=frame.copy(positionsOnly=true)
         repeat(4) { assertNull(step(d)) }

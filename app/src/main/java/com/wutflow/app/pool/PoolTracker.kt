@@ -32,7 +32,10 @@ internal class PoolTracker(private val app: String, private var model: Model,
     private var forecast:PoolForecast?=null
     private var drawnMs=0L
     private var leadMs=0L
-    private val scanner=MotionScanner()
+    // Measurement-only sessions retain independent raw observations.
+    private val steadyPlay=positionsOnly && (manualMatch ||
+        leftControlRestOnly && !soloTraining && !gridTraining && !centrePractice)
+    private val scanner=MotionScanner(rememberTable=steadyPlay)
     private var scanStart=0L
     private var scanEnd=0L
     private var analysed=0
@@ -45,6 +48,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
     fun profileStages(timestamps:LongArray) { scanner.profile(timestamps) }
     private val tracks=PoolTracks()
     private val turn=PoolTurnMemory()
+    private val stationary=if (steadyPlay) PoolStationaryBalls() else null
     private val rest=PoolRestWindow()
     val trackKeys get()=tracks.keys
     private var contacts=PoolContacts()
@@ -109,7 +113,12 @@ internal class PoolTracker(private val app: String, private var model: Model,
         // Exact pixel equality, not an integer hash collision. This single
         // in-memory frame dies with the observation session.
         val raw=when {
-            blank -> { audit=FrameAudit().apply { issue=FrameIssue.BLANK }; null }
+            blank -> {
+                scanner.forgetTable()
+                lastPixels=null
+                audit=FrameAudit().apply { issue=FrameIssue.BLANK }
+                null
+            }
             !scanMotion && !cachedMotion && cachedSolo==armedSolo && prev?.w==f.w && prev.h==f.h && f.rgb.contentEquals(prev.rgb) -> {
                 audit=cachedAudit
                 cached
@@ -174,9 +183,14 @@ internal class PoolTracker(private val app: String, private var model: Model,
         // A visible table with no readable disks is also a gap. Keep
         // the previous matches privately, never draw them on this frame.
         if (!same || moving) turn.reset()
-        val layout=if (raw==null || raw.balls.isEmpty() || moving || !raw.positionsOnly) raw
-            else turn.project(raw,optics.takeIf { idle },centrePractice=centrePractice,
-                learnNew=!manualMatch || idle)
+        if (!same || moving || raw==null) stationary?.reset()
+        val still=steadyPlay && raw?.positionsOnly==true && raw.ui.meter!=null && !raw.ui.placing
+        val layout=if (raw==null || moving || !raw.positionsOnly) raw else {
+            val current=stationary?.read(raw) ?: raw
+            if (current.balls.isEmpty()) current
+            else turn.project(current,optics.takeIf { idle },centrePractice=centrePractice,
+                learnNew=!manualMatch || current.ui.manualAimRest())
+        }
         val measured=if (layout==null || layout.balls.isEmpty()) layout else tracks.update(layout,ms,moving)
         if (tracks.moved) turn.reset()
         // Never carry a solved aim across a gap, motion or a new outline.
@@ -206,6 +220,11 @@ internal class PoolTracker(private val app: String, private var model: Model,
             // returns. Keep the stroke open, never bridge the motion gap.
             if (solo && same && dt<=650 && raw!=null && raw.positionsOnly && raw.pockets.size==6)
                 return null
+            // A burst of missing captures during a manual stroke is time,
+            // not a count of balls or a measured stop. The evidence above
+            // is interrupted immediately. Only the observation stays open
+            // until the short association window expires.
+            if (manualMatch && moving && same && dt in 1..350) return null
             if (!same || retries>=3) {
                 tracks.reset()
                 last=null
@@ -249,7 +268,8 @@ internal class PoolTracker(private val app: String, private var model: Model,
         // outline under it invalidates the aim, never starts another stroke.
         // The first returning frame may include the last real displacement.
         // Later jitter must not invent velocity, collisions or a training label.
-        if (!solo && !(gridTraining && moving) && changed && (idle && (!moving || stayedIdle) || leftControlRestOnly && !moving && !automaticStrokeExpected)) {
+        if (!solo && !(gridTraining && moving) && changed && (idle && (!moving || stayedIdle) ||
+                !moving && (still || leftControlRestOnly && !automaticStrokeExpected))) {
             preview.reset()
             previousStable=null
             draft=null
@@ -257,7 +277,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
             stable=0
             quietSince=ms
             last=measured
-            status=if (idle) "แถบแรงพร้อม • ตรวจตำแหน่งลูกใหม่" else "รอแถบแรงซ้าย • ตรวจตำแหน่งใหม่"
+            status=if (idle || still) "แถบแรงพร้อม • ตรวจตำแหน่งลูกใหม่" else "รอแถบแรงซ้าย • ตรวจตำแหน่งใหม่"
             if (moving) {
                 record?.put("actual_results",PoolData.detection(measured,width,height))
                 if (leftControlRestOnly) record?.put("stop_basis","LEFT_CONTROL")

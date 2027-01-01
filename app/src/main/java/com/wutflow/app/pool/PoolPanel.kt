@@ -620,11 +620,12 @@ internal class PoolObserver(
                     if (action!=null) onLabAction?.invoke(action) ?: lab?.stop("ไม่พบปุ่มหยุด",LabStop.CONTROL)
                     frameIssue=issue
                     frameFailures=0
+                    val d=sample?.detection
+                    val armed=practice.shotInProgress() || (d?.ui?.pull ?: .0)>=.035
                     cadence.complete(SystemClock.elapsedRealtime()-elapsed,
-                        moving || sample?.focus!=null || sample?.detection?.ui?.meter!=null,motion=moving)
+                        moving || sample?.focus!=null || d?.ui?.meter!=null,motion=moving,armed=armed)
                     images.update(sample,moving)
                     val drawn=assistFrame(live,signal,sample,patch)
-                    val d=sample?.detection
                     observationStatus=if (drawn) (if(cleanWindow) "ภาพเกมล้วน • "+status else status) else "แสดงวิถีบนจอไม่ได้ • ตรวจขนาดภาพและสิทธิ์หน้าต่างลอย"
                     if (clips?.events!=null) {
                         if(cleanWindow)notice("CAPTURE_SOURCE","ANDROID_WINDOW_SCREENSHOT")
@@ -633,7 +634,7 @@ internal class PoolObserver(
                     }
                     update(d,observationStatus)
                     next(when {
-                        moving -> cadence.localDelay()
+                        moving || armed -> cadence.localDelay()
                         d==null -> 160L
                         d.ui.meter!=null || sample?.focus!=null -> cadence.localDelay()
                         !d.ready -> 175L

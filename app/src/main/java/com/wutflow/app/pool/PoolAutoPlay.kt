@@ -37,6 +37,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     private var reference:Detection?=null
     private var search:PoolShotOptimizer?=null
     private var aim=PoolAutoAim()
+    private var refineAim=false
+    private var bestMiss=Double.POSITIVE_INFINITY
     private var calibration:PoolSwipeMemory?=null
     private var turn=PoolTurnGuard()
     @Volatile private var practiceReady=false
@@ -66,6 +68,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     @Volatile private var rotationEnd:Long?=null
     @Volatile var trace:PoolPlayTrace?=null
     private var silentAngle:Double?=null
+    private var changedAngle:Double?=null
     private var screen:LabScreen?=null
     private var first=0L
     private var last=0L
@@ -96,6 +99,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     }
 
     private val drills get()=learning?.arranging==true && !soloTraining
+    private val continuousPlay get()=continuousPractice && grid==null
     val continuousPractice get()=settings.untimed && settings.mode==LabMode.PLAY && learning==null
     private val setupPending get()=drills && stage==Stage.WAIT && setup?.ready!=true
     private fun arrange(image:Pixels,s:LabScreen,at:Long,d:Detection?,stableFrame:Boolean):LabAction? {
@@ -287,12 +291,14 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             pending.set(null)
             search=null
             silentAngle=d.ui.aimAngle
+            changedAngle=null
             reference=d
             stage=Stage.WAIT_AIM
             status="รอไม้ขยับ • เลื่อนไม้เล็กน้อยเพื่อเล่นต่อ"
             null
         }
         aim.unresponsive -> abort("ไม้ไม่ขยับหลังลาก 2 ครั้ง • ตรวจการเล็งในเกม",LabStop.NO_RESPONSE)
+        continuousPlay && d.positionsOnly && !opening -> waitForRoute(d)
         opening -> abort("ยืนยันแนวเปิดโต๊ะไม่ได้",LabStop.AIM)
         else -> abort("ยืนยันมุมไม่ได้",LabStop.AIM)
     }
@@ -536,9 +542,26 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         search=null
         reference=d
         silentAngle=d.ui.aimAngle
+        changedAngle=null
         stage=Stage.WAIT_ROUTE
         status="ยังไม่มีแนวปลอดภัย • ขยับไม้เพื่อหาแนวใหม่"
         return null
+    }
+
+    /** Resume on a newly readable heading or a small but repeatable
+     * adjustment. A single noisy sample cannot start another swipe loop. */
+    private fun newHeading(d:Detection):Boolean {
+        val angle=d.ui.aimAngle
+        val prior=changedAngle
+        changedAngle=null
+        if (angle==null) return false
+        val old=silentAngle ?: return true
+        val delta=abs(PoolAutoAim.error(angle,old))
+        if (delta>.35) return true
+        if (!continuousPlay || delta<=.12 || d.ui.cueAngle?.let {
+                abs(PoolAutoAim.error(angle,it))<=2.0 }!=true) return false
+        changedAngle=angle
+        return prior!=null && abs(PoolAutoAim.error(angle,prior))<=.06
     }
 
     private fun sameTable(before:Detection,d:Detection):Boolean {
@@ -580,10 +603,12 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (continuousPractice && rotationEnd?.let { at-it<180 }==true) return AimStep.Wait
         val verified=rotationEnd?.let { at-it in 80..1_200 }==true
         val step=aim.read(d,goal,target,kick,shortCut,verified,patch,practice=settings.untimed,at=at,
-            recoverOversteer=continuousPractice && d.positionsOnly) { delta,learned,command,observed ->
+            recoverOversteer=continuousPractice && d.positionsOnly,
+            fineCorrection=refineAim && d.ui.guide?.target==target) { delta,learned,command,observed ->
             trace?.response(at,delta,learned,command,observed)
             rotationEnd=null
         }
+        if (step!=AimStep.Wait) refineAim=false
         if (step==AimStep.Locked) trace?.locked(at,PoolAutoAim.error(goal,angle))
         if (step is AimStep.Turn) {
             rotationEnd=null
@@ -872,6 +897,16 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         val starting=stage==Stage.WAIT && openingAllowed
         val reacquiring=stage==Stage.WAIT && recovering || stage==Stage.WAIT_TURN
         if (last!=0L && at-last !in 1..500) {
+            // A slow reader on the same untimed practice table loses the
+            // plan, not the session. Never revive a pending shot, held
+            // gesture, out-of-order capture or a timed opponent turn.
+            if (continuousPlay && at-last in 501..1800 && !busy && pending.get()==null &&
+                (stage==Stage.SEARCH || stage==Stage.AIM || stage==Stage.WAIT) &&
+                d!=null && d.positionsOnly && reference?.let { sameTable(it,d) }!=false) {
+                last=at
+                recovering=true
+                return recheck(reason="CONTROL")
+            }
             if ((!starting && !reacquiring) || at<=last) return abort("ภาพขาดช่วง",LabStop.VISION)
             stable=0
             reference=null
@@ -963,33 +998,44 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             if (d==null || !sameTable(base,d)) return abort("ภาพโต๊ะเปลี่ยน",LabStop.VISION)
             if (d.ui.placing) return waitForPlacement()
             if (!moving && idle && stableFrame && d.positionsOnly) {
-                val angle=d.ui.aimAngle ?: return null
-                val changed=silentAngle?.let { abs(PoolAutoAim.error(angle,it))>.35 }==true
+                val changed=newHeading(d)
                 if (changed || updatedRings || !same(base,d)) return recheck()
-            }
+            } else changedAngle=null
             return null
         }
         if (stage==Stage.WAIT_AIM) {
             val base=reference ?: return abort("รอตรวจโต๊ะใหม่",LabStop.VISION)
             if (d==null || !sameTable(base,d)) return abort("ภาพโต๊ะเปลี่ยน",LabStop.VISION)
             if (d.ui.placing) return waitForPlacement()
-            val angle=d.ui.aimAngle ?: return null
-            val previous=silentAngle ?: return null
-            if (!moving && idle && stableFrame && d.positionsOnly &&
-                abs(PoolAutoAim.error(angle,previous))>.35) return recheck()
+            if (!moving && idle && stableFrame && d.positionsOnly) {
+                if (newHeading(d)) return recheck()
+            } else changedAngle=null
             return null
         }
-        if (!reacquiring && !(settings.untimed && stage==Stage.WAIT) && at-first>when(stage) {
+        // The untimed search queue is finite. Let it finish, yielding to
+        // the camera between batches instead of aborting on a slow phone.
+        if (!reacquiring && !(settings.untimed && stage==Stage.WAIT) &&
+            !(continuousPlay && stage==Stage.SEARCH) && at-first>when(stage) {
                 Stage.TRACK -> 30000
                 Stage.SPIN_OPEN,Stage.SPIN_VERIFY -> 2500
                 Stage.SEARCH -> 14000
                 Stage.AIM -> if (aim.moves>=12) 18000 else 12000
                 else -> 12000
-            }) return abort(when(stage) {
+            }) {
+            if (continuousPlay && stage==Stage.AIM && !busy && pending.get()==null &&
+                d!=null && d.positionsOnly && reference?.let { sameTable(it,d) }==true) {
+                if (!idle || moving || !stableFrame || d.ui.aimAngle==null) {
+                    recovering=true
+                    return recheck(reason="CONTROL")
+                }
+                return waitForRoute(d)
+            }
+            return abort(when(stage) {
                 Stage.WAIT -> status
                 Stage.AIM -> "ยืนยันแนวเล็งหรือแรงไม่ทัน"
                 else -> "ยืนยันภาพไม่ทัน"
             },LabStop.TIMEOUT)
+        }
         if ((starting || reacquiring) && (d==null || d.ui.placing || d.balls.isEmpty() || moving)) {
             stable=0
             reference=null
@@ -1128,6 +1174,13 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             }
             if (stage==Stage.SEARCH && positional && !moving &&
                 (bar!=null || atRest && (!stableFrame || d.ui.aimAngle==null || observedSpin==null))) return recheck(reason="CONTROL")
+            if (continuousPlay && positional && !busy && (stage==Stage.SEARCH || stage==Stage.AIM) &&
+                previous!=null && sameTable(previous,d)) {
+                recovering=true
+                recheck(reason="CONTROL")
+                status=problem
+                return null
+            }
             if (stage!=Stage.WAIT && stage!=Stage.SPIN_VERIFY) return abort(problem)
             if (stage==Stage.WAIT) reference=null
             stable=0
@@ -1161,6 +1214,8 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
                 calibration=if (learning==null) PoolSwipeMemory(memory.state,s,d.table.h)
                     else learning.swipeProfile(s,d.table.h)
                 aim=PoolAutoAim(calibration)
+                refineAim=false
+                bestMiss=Double.POSITIVE_INFINITY
             }
             if (opening!=null) {
                 if (!opening.reaches(physicsFrame,settings.target,active,history)) return abort("แรงไม่ถึงลูกหน้า • ลองเพิ่มแรง")
@@ -1269,6 +1324,16 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         if (plan.frame!==d || !PoolAutoStroke.valid(plan,s,c.percent,c.route.angle,at,settings)) return abort("แถบแรงไม่ตรง",LabStop.CONTROL)
         val forecast=optimizer.freeze(physicsFrame,c) ?: return moved(d,"ตำแหน่งลูกเปลี่ยน")
         if (!optimizer.safe(forecast,c)) {
+            val error=abs(PoolAutoAim.error(c.route.angle,requireNotNull(d.ui.aimAngle)))
+            if (continuousPlay && positional && d.ui.guide?.target==target && d.ui.manualAimRest() &&
+                error in PoolAutoAim.FINE_STEP..PoolAutoAim.TOLERANCE && error+.02<bestMiss) {
+                bestMiss=error
+                refineAim=true
+                aim.resetLock()
+                first=at
+                status="ตรวจวิถีอีกครั้ง • ปรับมุมละเอียด"
+                return null
+            }
             // A small alignment error can send a long bank toward a jaw.
             // Drop the plan and try another safe lane at the same power.
             if (setup?.goal?.soloPower!=null) {

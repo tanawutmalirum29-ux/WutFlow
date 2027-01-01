@@ -37,6 +37,91 @@ class MotionTrackTest {
         assertFalse(tracks.keys.single() in earlier)
     }
 
+    @Test fun aFastBankCanKeepOnlyTheUniquelyPaintedObjectBesideAMeasuredCue() {
+        fun test(tint:Int?,other:Boolean):Boolean {
+            val tracks=PoolTracks()
+            fun onTable(x:Double,ink:Int?)=frame(ball(.14),ball(x,null).copy(tint=ink),
+                *if(other) arrayOf(ball(1.88,null)) else emptyArray())
+            tracks.update(onTable(.54,6),100,true)
+            val key=tracks.keys[1]
+            tracks.update(onTable(.91,tint),194,true)
+            return key==tracks.keys[1]
+        }
+        assertTrue(test(6,false))
+        assertFalse(test(3,false))
+        assertFalse(test(null,false))
+        assertFalse(test(6,true))
+    }
+
+    @Test fun eachPathHasAStableColourAndCanBeReviewedAloneAfterReordering() {
+        val h=RouteHistory(followAll=true)
+        val a=ball(.5,null).copy(tint=6)
+        val b=ball(.8,null).copy(tint=6)
+        h.update(frame(ball(.2),a,b),840,440,10,null,listOf(3,5,7),true)
+        val second=frame(b.copy(center=V(.77,.45)),ball(.23),a.copy(center=V(.53,.45)))
+        val shot=requireNotNull(h.update(second,840,440,85,null,listOf(7,3,5),true))
+        val colours=shot.copy(byBall=true)
+        fun observed(view:RouteDrawing)=buildList {
+            GuideInk.lines(view) { _,_,color -> if (GuideInk.observed(color)) add(color) }
+        }
+        assertEquals(3,observed(colours).distinct().size)
+        assertEquals(listOf(GuideInk.OBSERVED),observed(shot).distinct())
+        for (path in shot.trails) {
+            val single=requireNotNull(colours.isolate(path.slot))
+            assertEquals(listOf(path),single.trails)
+            assertEquals(listOf(GuideInk.trailColour(path)),observed(single))
+            assertEquals(path.start,single.others.single().first())
+            assertNull(single.board)
+            assertTrue(single.rolls.isEmpty())
+        }
+        assertNull(colours.isolate(77))
+        val third=frame(ball(.26),a.copy(center=V(.56,.45)),b.copy(center=V(.74,.45)))
+        val last=requireNotNull(h.update(third,840,440,120,null,listOf(3,5,7),true))
+        assertEquals(shot.trails.map { it.slot },last.trails.map { it.slot })
+        assertEquals(listOf(2,2,2),shot.trails.map { it.pieces.single().size })
+        assertEquals(listOf(.26,.56,.74),last.trails.map { it.pieces.single().last().x })
+    }
+
+    @Test fun oneLostCueRestartsWithItsOwnDashedGapAndDoesNotCutTheOtherPath() {
+        val h=RouteHistory(followAll=true)
+        fun tick(t:Long,d:Detection,keys:List<Int>)=requireNotNull(h.update(d,840,440,t,null,keys,true))
+        tick(10,frame(ball(.2),ball(.7,5)),listOf(1,2))
+        tick(60,frame(ball(.25),ball(.72,5)),listOf(1,2))
+        tick(110,frame(ball(.74,5)),listOf(2))
+        tick(160,frame(ball(.76,5),ball(.35)),listOf(2,7))
+        val last=tick(210,frame(ball(.4),ball(.78,5)),listOf(7,2))
+        val cue=last.trails.single { it.cue }
+        val colour=last.trails.single { !it.cue }
+        assertEquals(listOf(listOf(.2,.25),listOf(.35,.4)),cue.pieces.map { p->p.map { it.x } })
+        assertEquals(listOf(V(.25,.45) to V(.35,.45)),cue.gaps)
+        assertEquals(5,colour.pieces.single().size)
+        assertTrue(requireNotNull(last.isolate(colour.slot)).gaps.isEmpty())
+        assertEquals(cue.gaps,requireNotNull(last.isolate(cue.slot)).gaps)
+    }
+
+    @Test fun unresolvedAnonymousReplacementStartsFreshWithoutCrossingTheLostInterval() {
+        val h=RouteHistory(followAll=true)
+        fun tick(t:Long,x:Double,k:Int)=h.update(frame(ball(x,null)),840,440,t,null,listOf(k),true)
+        tick(10,.2,1)
+        tick(50,.3,1)
+        tick(100,.9,3)
+        val saved=requireNotNull(tick(150,1.0,3))
+        assertEquals(2,saved.trails.size)
+        assertTrue(saved.gaps.isEmpty())
+        assertEquals(listOf(listOf(.2,.3),listOf(.9,1.0)),saved.trails.map { it.pieces.single().map(V::x) })
+    }
+
+    @Test fun pullArmsFastSamplingBeforeTheFirstJumpButHeatAndCapacityStillWin() {
+        val c=PoolCadence()
+        repeat(8) { c.complete(34,true,armed=true) }
+        assertTrue(c.recordDelay(false,1) in 16..34)
+        assertEquals(2L,c.localDelay())
+        assertTrue(c.recordDelay(false,2)>=85)
+        assertEquals(150L,c.recordDelay(true,1))
+        c.complete(34,true)
+        assertTrue(c.recordDelay(false,1)>=50)
+    }
+
     @Test fun delayedRailUsesMeasuredTimeNotAnInventedIntersection() {
         fun banks(interrupt:Boolean):String {
             val c=PoolContacts()

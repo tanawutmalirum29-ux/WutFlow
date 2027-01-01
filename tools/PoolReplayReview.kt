@@ -54,7 +54,10 @@ fun main(args:Array<String>) {
             history=PullHistory()
             routes=RouteHistory()
             engine=PoolTracker(clip.getString("app_version"),parseModel(clip.getJSONObject("model_versions")),
-                positionsOnly=drill || manual,leftControlRestOnly=drill,aimVision=drill || manual) { history }
+                // Offline replay has no dispatched gestures. Keep optical
+                // motion detection while using the manual table/ball locks.
+                positionsOnly=drill || manual,leftControlRestOnly=drill,aimVision=drill || manual,
+                manualMatch=manual) { history }
         }
         val tracker=requireNotNull(engine)
         previous=clip

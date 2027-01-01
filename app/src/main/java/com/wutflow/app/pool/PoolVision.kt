@@ -322,7 +322,8 @@ internal object PoolVision {
 
     fun detect(f:Pixels):Detection?=detect(f,FrameAudit())
     // One workspace per capture session. No shared pixels or cross-game state.
-    class Scratch {
+    class Scratch(val layout:PoolTableLock?=null) {
+        val still=layout?.let { StillBands() }
         // Offline replay opts in. Android pays no timer cost by default.
         var profile:LongArray?=null
         fun mark(stage:Int) { profile?.let { it[stage]=System.nanoTime() } }
@@ -347,8 +348,50 @@ internal object PoolVision {
             return distances
         }
     }
-    private data class TableEvidence(val box:Bounds,val holes:List<V>,val surface:Cloth,
+    internal data class TableEvidence(val box:Bounds,val holes:List<V>,val surface:Cloth,
         val pale:Boolean,val glossySeam:Boolean)
+
+    /** While the left control is present, skip empty felt in the expensive
+     * distance transform. Sample a grid finer than the smallest disk core
+     * on every image, including areas where there was no ball before. Leave
+     * room around every hit for the full rim. Blue paint, jaws and guide
+     * detection retain their independent searches across the whole cloth. */
+    internal class StillBands {
+        var left=IntArray(0)
+            private set
+        var right=IntArray(0)
+            private set
+        fun measure(f:Pixels,box:Bounds,surface:Cloth) {
+            val h=box.h
+            val w=box.w
+            if (left.size!=h) {
+                left=IntArray(h)
+                right=IntArray(h)
+            }
+            left.fill(w)
+            right.fill(0)
+            val step=max(2,h/90)
+            val pad=max(3*step,(h*.04).roundToInt())
+            for (y in step until h step step) {
+                val row=(box.t+y)*f.w+box.l
+                var first=w
+                var last=0
+                for (x in step until w step step) {
+                    val c=f.rgb[row+x]
+                    if (surface.matches(c) && !cyan(c)) continue
+                    first=min(first,x)
+                    last=x
+                }
+                if (last==0) continue
+                val start=max(1,first-pad)
+                val end=min(w-1,last+pad+1)
+                for (j in max(1,y-pad)..min(h-2,y+pad)) {
+                    left[j]=min(left[j],start)
+                    right[j]=max(right[j],end)
+                }
+            }
+        }
+    }
     private fun findTable(f:Pixels,audit:FrameAudit,scratch:Scratch?=null):TableEvidence? {
         fun reject(issue:FrameIssue):TableEvidence? { audit.reject(issue); return null }
         if (f.w<200 || f.h<100 || f.w>4096 || f.h>4096) return reject(FrameIssue.SIZE)
@@ -410,7 +453,7 @@ internal object PoolVision {
         val holes=mutableListOf<V>()
         for ((row,y) in listOf(box.t,box.b).withIndex()) {
             for ((column,x) in listOf(box.l,(box.l+box.r)/2,box.r).withIndex()) {
-                val centre=pocket(f,x,y,h) ?: if (!pale)
+                val centre=pocket(f,x,y,h,scratch) ?: if (!pale)
                     shadow(f,x,y,h,column-1,2*row-1) else null
                 if (centre!=null) {
                     audit.mask=audit.mask or (1 shl (row*3+column))
@@ -520,8 +563,23 @@ internal object PoolVision {
         // A practice editor can place duplicate-number balls beyond a
         // regulation rack. Only the rotation-only lesson uses this path.
         val expanded=positionsOnly && centrePractice && !opticalOnly
-        val table=if(region==null) findTable(f,audit,scratch) ?: return null
-            else motionTable(f,audit,region,scratch) ?: return null
+        val layout=scratch.layout?.takeIf { positionsOnly && !opticalOnly && !centrePractice && !soloStroke }
+        val fixed=layout?.current(f,audit)
+        val table=when {
+            fixed!=null -> {
+                if (resultPanel(f)) {
+                    layout.reset()
+                    return audit.reject(FrameIssue.OVERLAY)
+                }
+                if (region!=null && region.box!=fixed.box) return null
+                scratch.mark(0)
+                scratch.mark(1)
+                fixed
+            }
+            region==null -> findTable(f,audit,scratch).also { layout?.observe(f,it) } ?: return null
+            layout!=null -> return null // reacquire with the full reader on this frame
+            else -> motionTable(f,audit,region,scratch) ?: return null
+        }
         // A returning shaft must go through the regular control and aim reader.
         // Absence of a shaft can never end a shot or authorise another one.
         val rollingUI=region?.let { controls(f,table.box) }
@@ -531,6 +589,8 @@ internal object PoolVision {
         val holes=table.holes
         val surface=table.surface
         val pale=table.pale
+        val manualUI=if (fixed!=null && region==null) controls(f,box) else null
+        val still=if (manualUI?.meter!=null) scratch.still?.also { it.measure(f,box,surface) } else null
         fun felt(x:Int,y:Int)=if (pale) f[x,y].let { c -> low(c)>128 && high(c)-low(c)<42 && blue(c)>=red(c) }
             else surface.matches(f[x,y])
         // Chamfer distance peaks retain individual centres when balls touch.
@@ -548,8 +608,8 @@ internal object PoolVision {
         var count=0
         for (y in 1 until h-1) {
             val row=(box.t+y)*f.w+box.l
-            val from=region?.left?.get(y) ?: 1
-            val to=region?.right?.get(y) ?: w-1
+            val from=region?.left?.get(y) ?: still?.left?.get(y) ?: 1
+            val to=region?.right?.get(y) ?: still?.right?.get(y) ?: w-1
             for (x in from until to) {
                 val i=y*w+x
                 if (!pale) {
@@ -649,7 +709,16 @@ internal object PoolVision {
             val colour=classify(f,x,y,sampleRadius,p,h,rim,glossy,surface,positionsOnly) ?: continue
             if (selected && colour.number!=0) continue
             if (glossy && (colour.number==null || colour.number==0) && caption(f,x,y,h)) continue
-            val reading=if (h<190 || opticalOnly) colour.copy(radius=(radius/h).coerceIn(.014,.04)) else colour
+            // A partly exposed selection halo leaves 6–9 cloth votes.
+            // Recount the *current* ivory face, dark edge, white halo and
+            // outer cloth instead of dropping an otherwise visible cue.
+            val reading=when {
+                h<190 || opticalOnly -> colour.copy(radius=(radius/h).coerceIn(.014,.04))
+                fixed!=null && surface.blue && colour.number==0 && rim in 6..9 &&
+                    radius/h in .023.. .039 && selectionRim(f,box,x,y,surface)>=12 &&
+                    soloFace(f,box,x,y,surface) -> colour.copy(confidence=.80)
+                else -> colour
+            }
             if (reading.number==0 && radius/h<.0215) balls+=reading.copy(number=null,confidence=.35)
             else balls+=reading
         }
@@ -744,9 +813,11 @@ internal object PoolVision {
                 if ((full.center-ball.center).length()<.021) balls[i]=full
             }
         }
-        // Only an armed SOLO stroke can use this second optical pass.
         // Revisit present peaks, never project a centre from the last frame.
-        if (soloStroke && positionsOnly && recessed && surface.blue && disk!=null && balls.size<=1 &&
+        // On a locked empty play table also require the live meter, aiming
+        // line and stick. A cue alone cannot nominate a target or fire.
+        val emptyAim=manualUI?.meter!=null && balls.isEmpty()
+        if ((soloStroke || emptyAim) && positionsOnly && recessed && surface.blue && disk!=null && balls.size<=1 &&
             balls.none { it.confidence>=.74 || it.darkDisk || it.tint!=null }) {
             val old=balls.singleOrNull()
             val peaks=if (old==null) (candidates+blueSeeds).sortedByDescending { dist[it] }.take(24)
@@ -759,7 +830,10 @@ internal object PoolVision {
                 if (found!=null && (found.center-p).length()>.012) { found=null; break }
                 if (found==null) found=Reading(0,p,.0295,.80)
             }
-            if (found!=null) {
+            if (found!=null && (!emptyAim || indicators(f,box,found,null,surface,manualUI).let { u ->
+                    !u.placing && u.cueAngle!=null && u.aimAngle!=null &&
+                        abs(PoolAutoAim.error(u.cueAngle,u.aimAngle))<=2.0
+                })) {
                 if (old==null) balls+=found else balls[0]=found
             }
         }
@@ -790,7 +864,7 @@ internal object PoolVision {
         }
         val cue=unique.singleOrNull { it.number==0 }
         scratch.mark(3)
-        val observed=handUI ?: indicators(f,box,cue,lip,surface)
+        val observed=handUI ?: indicators(f,box,cue,lip,surface,manualUI)
         val ui=if (positionsOnly && recessed && cue!=null && draggingHand(f,box,cue,observed))
             observed.copy(placing=true) else observed
         val guide=if(cue!=null && ui.aimAngle!=null && ui.contact!=null)
@@ -911,6 +985,64 @@ internal object PoolVision {
             n+=total
         }
         return sum>=n*.82
+    }
+
+    /** A clipped rolling disk needs its own complete physical edge. The
+     * old board only tells us whether a contour may be missing. Neither
+     * a forecast nor the projected search point can label the cue. */
+    internal fun recoverMovingCue(f:Pixels,d:Detection,prior:Detection):Detection {
+        val b=d.table
+        if (!d.positionsOnly || d.balls.size>16 || d.balls.any { it.remembered } ||
+            d.balls.count { it.number==0 }>1) return d
+        val r=b.h*.0295
+        val pad=ceil(1.96*r).toInt()
+        val surface=Cloth()
+        val edge=DiskEdge(f.w,b.h)
+        fun fit(x:Int,y:Int):Reading? {
+            if (x !in pad until f.w-pad || y !in pad until f.h-pad ||
+                x !in b.l+r.toInt()..b.r-r.toInt() || y !in b.t+r.toInt()..b.b-r.toInt()) return null
+            val p=b.point(x.toDouble(),y.toDouble())
+            if (d.pockets.any { (it-p).length()<.074 }) return null
+            val ball=Reading(0,p,.0295,.78)
+            if (!soloFace(f,b,x,y,surface) && !crossedIvory(f,x,y,r)) return null
+            return ball
+        }
+        var found:Reading?=null
+        var index=-1
+        for ((i,old) in d.balls.withIndex()) {
+            if (old.darkDisk || old.tint!=null || old.number!=null && old.number!=0 ||
+                old.radius !in .018.. .035 || d.balls.any { it!==old && (it.center-old.center).length()<.078 }) continue
+            val c=b.onScreen(old.center)
+            val x=c.x.roundToInt()
+            val y=c.y.roundToInt()
+            val candidate=fit(x,y) ?: run {
+                val (u,v)=edge.refine(f,b,x,y)
+                fit(u,v)
+            } ?: continue
+            if (found!=null) return d
+            found=candidate
+            index=i
+        }
+        if (found==null && d.balls.size<prior.balls.size && prior.balls.count { it.number==0 }==1) {
+            // A missing peak (e.g. a crossing immediately after contact).
+            // Bound the extra pass and require strong four-quadrant ivory,
+            // shadow, exterior cloth and a unique, unoccupied physical disk.
+            val step=max(3,(r*.55).toInt())
+            var inspected=0
+            for (y in b.t+step until b.b step step) for (x in b.l+step until b.r step step) {
+                if (!ivory(f[x,y])) continue
+                if (++inspected>128) return d
+                val (u,v)=edge.refine(f,b,x,y)
+                val candidate=fit(u,v) ?: continue
+                if (!motionIvory(f,b,candidate) || !soloFace(f,b,u,v,surface) ||
+                    d.balls.any { (it.center-candidate.center).length()<.078 }) continue
+                if (found!=null && (found.center-candidate.center).length()>.012) return d
+                if (found==null) found=candidate
+            }
+        }
+        val cue=found ?: return d
+        if (d.balls.indices.any { it!=index && d.balls[it].number==0 }) return d
+        return d.copy(balls=d.balls.toMutableList().apply { if (index<0) add(cue) else set(index,cue) })
     }
 
     internal fun soloFace(f:Pixels,b:Bounds,x:Int,y:Int,surface:Cloth=Cloth()):Boolean {
@@ -2317,8 +2449,8 @@ internal object PoolVision {
 
     private fun woodPixel(c:Int)=red(c)>100 && red(c)>green(c)+14 && green(c)>blue(c)+12
 
-    private fun indicators(f: Pixels,b: Bounds,cue: Reading?,lip:Reading?,surface:Cloth): Indicators {
-        val controls=controls(f,b)
+    private fun indicators(f: Pixels,b: Bounds,cue: Reading?,lip:Reading?,surface:Cloth,measured:Indicators?=null): Indicators {
+        val controls=measured ?: controls(f,b)
         if (cue==null) return controls
         val x=(b.l+cue.center.x*b.w/2).roundToInt()
         val y=(b.t+cue.center.y*b.h).roundToInt()

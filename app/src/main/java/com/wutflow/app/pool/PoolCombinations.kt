@@ -36,7 +36,15 @@ internal class PoolCombinations(private val balls:List<Ball>,private val holes:L
         return out
     }
 
-    fun routes(targets:List<Ball>,canStart:(Int)->Boolean):List<LabRoute> {
+    fun routes(targets:List<Ball>,canStart:(Int)->Boolean):List<LabRoute> =
+        routes(targets,null,canStart)
+
+    // For a nominated bank, a ball a fraction of a radius from a cushion
+    // can rebound almost immediately. Use the actual length of both clear
+    // legs in paths(), without the general planner's 8% shortlist cutoff.
+    fun indirect(target:Ball,pocket:Int)=routes(listOf(target),pocket) { it==target.id }
+
+    private fun routes(targets:List<Ball>,nominated:Int?,canStart:(Int)->Boolean):List<LabRoute> {
         if (PoolMouths.read(holes)==null) return emptyList()
         val starters=targets.filter { canStart(it.id) }
         if (starters.isEmpty()) return emptyList()
@@ -52,9 +60,10 @@ internal class PoolCombinations(private val balls:List<Ball>,private val holes:L
             if (!inside(ghost,cue.radius)) return
             val legs=approaches.getOrPut(first.id to ghost) { paths(cue,ghost,first.id) }
             for (leg in legs) {
-                if (leg.rail==null && second==null) continue
+                val objectBank=leg.rail==null && second==null && nominated!=null && bank!=null
+                if (leg.rail==null && second==null && !objectBank) continue
                 val contact=(ghost-leg.end).unit() dot normal
-                if (contact<.35) continue
+                if (contact<if (objectBank) .30 else .35) continue
                 val ray=leg.start-cue.p
                 routes+=LabRoute(first.id,pocket,(ray.degrees()+360)%360,
                     acos(contact.coerceAtMost(1.0))+secondCut,leg.length+remaining,ray.length(),
@@ -62,6 +71,7 @@ internal class PoolCombinations(private val balls:List<Ball>,private val holes:L
             }
         }
         for (last in targets) for ((i,hole) in holes.withIndex()) {
+            if (nominated!=null && i!=nominated) continue
             for (finish in paths(last,hole,null)) {
                 if (canStart(last.id)) aim(last,finish.start,i,finish.length,finish.rail)
                 for (first in starters) {
