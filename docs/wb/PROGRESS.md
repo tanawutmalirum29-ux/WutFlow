@@ -1,15 +1,23 @@
-# WB phase status
+# WB implementation and acceptance status
 
-Status at first implementation: audit and data contract established, Phase 1 read-only capture and calibration source implemented; pure JVM and actual static replay tested. Real device evidence not yet available. Do not label any phase Verified until its explicit gate passes.
+Source development proceeds in parallel; activation remains gated on independently reviewed real-game evidence. The owner confirmed simultaneous full horizontal and vertical lines, and clarified survival/clearing only, no score. First useful workflow is automatic shape discovery + one-tap review + durable Cloudflare storage.
 
-| Phase | Status | Evidence/gap |
+| Phase | Code status | Evidence / outstanding gate |
 |---|---|---|
-| 0 | Implemented | exact main audit, roadmap, v1 data contract and JSON Schema Draft 2020-12 checked, test plan |
-| 1 | Tested (JVM + static replay only) | shared read-only capture, window guards, grayscale stability and high-resolution board proposal, manual calibration preview/profile, opt-in private recording; 13/13 JVM tests including private static replay, actual Android/Redfinger capture and resource gate not verified |
-| 2–14 | Not Started | gated on real evidence and later PRs |
+| 0 Audit/contracts | Implemented | Main audit, module boundaries, schema and test plan |
+| 1 Capture/calibration | Tested | Real Redfinger 1.1.11 capture and board outline; compact auto-tray correction CI passed on prerequisite PR #183; corrected live UI and rotation/long-run tests pending |
+| 2 Discovery | Tested offline | Geometry independent of color; actual private replay, pending/confirmed ledger, one prompt per new shape; Android/live review cards pending |
+| 3 Cloud | Tested locally | Scoped D1, shape/observation/evidence and signed artifact APIs, durable offline queue; remote schema, token, account plan, deployment and device receipt to verify |
+| 4 Review | Implemented | User on-device shape confirmation; deterministic local validator and reviewer export/import, no paid GPT required; external API reviewer remains optional/not configured |
+| 5 Rules | Implemented, data blocked | Exact real candidate observations; independently review actual evidence; no invented scoring, refill or game-over facts |
+| 6 Simulator | Tested synthetic | Independent matrix/bitboard comparison; real verified replay gate not yet passed |
+| 7 Solver | Tested synthetic | Batch search all distinct orders, strict legal placements, budget/cancellation, survival evaluation and structured trace |
+| 8 Gameplay | Implemented, activation blocked | Observe default; Assist/Auto gated by actual corpus and device proof; no live gesture validation |
+| 9 Dataset | Implemented, data blocked | Immutable corpus, review provenance, verified-only masks/batches, whole-session holdout |
+| 10 Future planning | Implemented | Observed-batch replay and conditional uncertainty, no claim game distribution known |
+| 11 Training | Tested synthetic | Standard-library CPU search/heuristic optimization, paired benchmark, checkpoint/resume, hard-case mining; real training blocked until data, no RL/neural benchmark claim |
+| 12 Model updates | Implemented, data blocked | Signed data-only weights/compatibility, atomic model version and rollback; no production signing or promotion |
+| 13 Dashboard | Tested API/fixture | Actual library, evidence, simulator, trace and training handoff; browser CI and remote deployment pending |
+| 14 Visualizer | Implemented | Actual search trace replay only, no fabricated animation/results |
 
-No real gameplay, dataset, simulator validation, trained model, benchmark, paid service, or production APK is claimed.
-
-Synchronization: merged current main `1300d0ac231b272253576a25f7a930f9009d8851` (WP #178) into draft only, preserving WP 1.1.9 release notes and bumping WB candidate to 1.1.10 / code 130. Prior head `21cbda9` full Android JVM/instrumentation compile and lint passed; exact resync CI pending. Device workflow farm failed at SDK archive unpack before emulator; capture/pool/recording/overlay had passed, profiles still running at resync. No Redfinger live verification.
-
-Latest synchronization: prior exact draft `83b5c294bf36967fe4b3523487e7038b5cda9844` passed both Android APK workflow 53032215634 and independent device workflow 53032215704. Owner subsequently authorized #177 only. Main advanced to `3072ddefbcb8c1d37087292a03ec963e91428c53` (WP #180, 1.1.10/code 130); preserved existing WP changes and bumped WB candidate to 1.1.11/code 131. Fresh exact-head CI pending before merge; no real WB Redfinger capture or long-run gate claim.
+No actual WB production training dataset or trained model yet exists. User-confirmed shape evidence, actual rule/transition review, live deployment and field acceptance are separate from unit or static screenshot replay results. No 100% shape-coverage, endless survival or scores claimed.

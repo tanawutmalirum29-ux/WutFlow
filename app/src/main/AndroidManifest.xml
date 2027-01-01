@@ -40,6 +40,8 @@
             android:theme="@style/Theme.WutFlow.CaptureConsent"
             android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.capture" />
+        <activity android:name=".block.WbCloudSetupActivity" android:exported="false" />
+        <service android:name=".block.WbCloudJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity android:name=".pool.WpShotSetupActivity" android:exported="false" />
         <service android:name=".pool.WpAimReportJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".pool.WpShotUploadJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
@@ -47,6 +49,7 @@
         <activity android:name=".pool.research.ResearchActivity" android:exported="false"
             android:taskAffinity="${applicationId}.research" android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".block.control.WbKnowledgeImportActivity" android:exported="false" />
         <activity android:name=".GameLibraryActivity" android:exported="false" />
         <activity android:name=".ZoomCheckActivity" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden" />
