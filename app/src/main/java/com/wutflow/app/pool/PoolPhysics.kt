@@ -78,6 +78,7 @@ internal object PoolPhysics {
     private const val FULL_SLIDE_DRAG=1.67
     private const val FULL_RAIL_NORMAL=.88
     private const val FULL_RAIL_TANGENT=.85
+    private const val QUICK_CUT_TANGENT=.87
     // Even a cut during launch leaves a visible tangent segment before
     // follow resumes. The launch fit would erase most of this segment.
     private const val CONTACT_SLIDE_DRAG=1.1
@@ -594,6 +595,24 @@ internal object PoolPhysics {
         var down = false
     }
 
+    // The usual bank fit includes the following slide. A nearby disk
+    // interrupts that slide before the cue loses its initial tangent.
+    // Fade the correction across both the gap and a grazing clearance.
+    private fun interruptedBank(bodies:List<Body>,cue:Body,ray:V):Double {
+        val side=ray.normal()
+        var weight=.0
+        for (other in bodies) {
+            if (other===cue || other.down) continue
+            val delta=other.p-cue.p
+            val span=cue.start.radius+other.start.radius
+            val distance=delta dot ray
+            if (distance<=0 || distance>=5*span) continue
+            val near=ramp((5*span-distance)/(2*span))
+            weight=max(weight,near*ramp((1.15-abs(delta dot side)/span)/.30))
+        }
+        return weight
+    }
+
     /** A step travels less than half a radius even on a full-power break.
      * Projection of overlaps prevents repeated impulses on separating pairs. */
     fun play(initial: List<Ball>, shot: Shot, model: Coefficients,
@@ -732,6 +751,7 @@ internal object PoolPhysics {
         var cueAfterCut=false
         var drivenCut=.0
         var bankCut=.0
+        var bankSlip=.0
         var cutRail:Int?=null
         var railDrag=SLIDE_DRAG
         val guidedTarget=if (screenRoll && white!=null) bodies.singleOrNull {
@@ -871,6 +891,12 @@ internal object PoolPhysics {
                         freeDrive*ramp((180.0-(events.firstOrNull()?.ms ?: time))/50) else .0
                     val pair=if (earlyDrive>0 && events.size==1 && (events[0].other<2)!=(edge<2))
                         earlyDrive*ramp((150.0-(time-events[0].ms))/30) else .0
+                    // A thin cut can put the still-sliding cue into a
+                    // rail almost immediately. Its initial exit keeps
+                    // nearly the incident angle.
+                    val quickCut=if (b===cue && drivenCut>0 && cutRail==null && fitBanks && jaw==null)
+                        ramp(before.length()-3.5)*ramp((-vn/before.length()-.75)/.15)*
+                            ramp((100.0-(time-events.first().ms))/60) else .0
                     val base=when {
                         rollingRail -> {
                             val approach=if (centreCut) (-(settled dot n)).coerceIn(0.0,-vn) else -(settled dot n)
@@ -971,13 +997,19 @@ internal object PoolPhysics {
                                 val extra=if (solo && edge<2 && n.y==.0)
                                     .025*ramp((incidence-.95)/.03)*ramp((time-260.0)/100)*
                                         ramp((abs(before dot tangent)-.33)/.12) else .0
-                                val parallel=driveTangent(incidence,time,freeDrive)+extra
+                                var parallel=driveTangent(incidence,time,freeDrive)+extra
+                                if (freeDrive>0 && white==null && incidence in .62.. .96) {
+                                    val blocked=interruptedBank(bodies,cue,(before-n*(2*vn)).unit())
+                                    val atImpact=FULL_RAIL_TANGENT+
+                                        ramp((.96-incidence)/.20)*(RAIL_TANGENT-FULL_RAIL_TANGENT)
+                                    parallel+=blocked*max(.0,atImpact-parallel)
+                                }
                                 // A square drive released close to a long rail
                                 // has not yet built up the usual rotation.
                                 val earlySquare=if (edge>=2 && white==null) freeDrive*
                                     ramp((incidence-.94)/.04)*ramp((90.0-time)/30) else .0
                                 parallel+(.70-parallel)*earlySquare
-                            } else IMPACT_TANGENT
+                            } else IMPACT_TANGENT+quickCut*(QUICK_CUT_TANGENT-IMPACT_TANGENT)
                             val squareLoss=if (pair>0) .10*pair*ramp((-vn/before.length()-.90)/.07) else .0
                             val parallel=along+weight*(impactTangent-along)+glancing*(FAST_TANGENT-along)-squareLoss
                             n*(-vn*normal) +
@@ -1026,6 +1058,17 @@ internal object PoolPhysics {
                             bankSlide+=(single.slide-bankSlide)*weight
                             if (single.slide>0) settle=weight
                         }
+                    }
+                    if (bankSlip!=.0 && b===cue && cueAfterCut && !rollingRail && jaw==null &&
+                        (events.first().other<2)!=(edge<2)) {
+                        // A sliding bank can impart side rotation through
+                        // a cut to an adjacent rail. Bound its contribution
+                        // by the tangent lost on the first cushion.
+                        val along=before dot tangent
+                        val weight=drive*ramp((300.0-(time-events.first().ms))/100)*
+                            ramp((before.length()-2.0)/.8)*ramp(bankSlip*along/.10)
+                        val target=n*(-vn*EARLY_NORMAL)+tangent*(along*FAST_TANGENT+bankSlip)
+                        rebound+=(target-rebound)*weight
                     }
                     // On the first rebound of a sliding cut, rotation
                     // into the cushion can still oppose the motion along
@@ -1082,6 +1125,10 @@ internal object PoolPhysics {
                     // speed would erase follow on an almost immediate bank.
                     val cap=if (centreCut) settled.length() else before.length()
                     b.v = rebound.unit() * min(rebound.length(),cap)
+                    if (b===cue) {
+                        bankSlip=if (freeDrive>0 && events.isEmpty() && white==null && jaw==null && !rollingRail)
+                            (before-b.v) dot tangent else .0
+                    }
                     b.fromRollingCut=false
                     if (screenRoll) {
                         // Blend rotation by the same amount so the slide
@@ -1131,8 +1178,11 @@ internal object PoolPhysics {
                     // At full speed a tick can span half a radius.
                     // Return the unused part of the tick to the outgoing
                     // path, including the change in tangential speed.
-                    val resolve=if (b===cue && white==null && events.size<=2)
-                        freeDrive else earlyDrive
+                    val resolve=when {
+                        b===cue && white==null && events.size<=2 -> freeDrive
+                        quickCut>0 -> drivenCut*quickCut
+                        else -> earlyDrive
+                    }
                     val residual=if (resolve>0 && depth<= -vn*dt*1.02)
                         min(dt,-depth/vn)*resolve else .0
                     if (residual>0) b.p-=tangent*((before dot tangent)*residual)
@@ -1230,12 +1280,14 @@ internal object PoolPhysics {
                             abs(offset dot toward.normal())>radii*.08) continue
                     }
                     val relative=a.v-b.v
-                    val axis=relative.unit()
+                    val relativeSpeed=relative.length()
+                    val axis=relative.unit(relativeSpeed)
                     val side=d dot axis.normal()
                     // At a cut, a full tick of penetration rotates the normal.
                     // Back up only within this tick, never through a prior hit.
                     val rewind=sqrt(max(0.0,radii*radii-side*side))-(d dot axis)
-                    val geometric=if (mouths!=null && rewind>0 && rewind<=relative.length()*dt+1e-6)
+                    val inStep=mouths!=null && rewind>0 && rewind<=relativeSpeed*dt+1e-6
+                    val geometric=if (inStep)
                         (d+axis*rewind).unit() else d*(1/dist)
                     if (dist<=radii) {
                         val separate = (geometric*radii-d)*.5
@@ -1257,6 +1309,7 @@ internal object PoolPhysics {
                         cutRail=null
                         railDrag=SLIDE_DRAG
                         cueAfterCut=screenRoll && shot.spin==V.ZERO && target.v==V.ZERO
+                        if (!cueAfterCut || rollingHit || events.size!=1 || freeDrive==.0) bankSlip=.0
                         bankCut=if (white==null && cueAfterCut && !rollingHit && events.size==2) freeDrive else .0
                         if (bankCut>0 && events[0].other>=2 && events[1].other==(events[0].other xor 1)) {
                             // A thick hit just after two sliding banks has
@@ -1321,6 +1374,18 @@ internal object PoolPhysics {
                         restitution+=drivenCut*(1-restitution)
                     }
                     val impulse = n * ((1+restitution)*closing*.5)
+                    // Splitting penetration equally loses the relative
+                    // motion after impact. At full speed that can reverse
+                    // the order of the next ball and cushion. Restore the
+                    // unused fraction for fast cue cuts. Keep secondary
+                    // object clusters and the square-hit fit unchanged.
+                    if (drive>0 && (a===cue || b===cue) && dist<=radii && inStep && relativeSpeed>1.8) {
+                        val cut=ramp((.85-closing/relativeSpeed)/.10)
+                        val weight=drive*cut*ramp((relativeSpeed-1.8)/.6)
+                        val advance=(impulse*(rewind/relativeSpeed)-(geometric*radii-d)*.5)*weight
+                        a.p-=advance
+                        b.p+=advance
+                    }
                     a.v -= impulse
                     b.v += impulse
                     active=active or (1 shl i) or (1 shl j)

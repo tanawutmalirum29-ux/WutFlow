@@ -62,6 +62,57 @@ class PoolRestTest {
         assertFalse(tracker.moving)
     }
 
+    @Test fun opponentAimEndsOnlyTheManualObservationBeforeTheirStroke() {
+        val tracker=PoolTracker("test",PoolCourse.baseline,positionsOnly=true,leftControlRestOnly=true,manualMatch=true)
+        var at=0L
+        fun feed(dx:Double,ui:Indicators,bar:GaugeSample?=null)=tracker.observe(
+            frame(dx).copy(ui=ui,positionsOnly=true),++at*100,at*100,1024,576,bar)
+        val own=frame(.0).ui
+        val other=Indicators(aimAngle=41.0)
+        repeat(5) { assertNull(feed(.0,own,idle)) }
+        tracker.automaticStrokeExpected=true
+        assertNull(feed(15.0,Indicators()))
+        assertTrue(tracker.moving)
+        repeat(10) { assertNull(feed(15.0,Indicators())) }
+        repeat(7) { assertNull(feed(15.0,other.copy(cueAngle=41.0))) }
+        repeat(4) { assertNull(feed(15.0,other)) }
+        // A gap or a moving anonymous disk breaks the aim window.
+        at++
+        assertNull(tracker.observe(null,at*100,at*100,1024,576))
+        repeat(5) { assertNull(feed(15.0,other)) }
+        assertNull(feed(25.0,other))
+        repeat(7) { assertNull(feed(25.0,other)) }
+        val end=requireNotNull(feed(25.0,other.copy(aimAngle=30.0)))
+        assertEquals("NEXT_AIM",end.getString("stop_basis"))
+        assertTrue(end.has("actual_results"))
+        assertEquals("uncertain",end.getString("failed_cases"))
+        assertFalse(end.getBoolean("usable"))
+        assertFalse(end.has("endpoint_errors"))
+        assertFalse(tracker.moving || tracker.settledResult)
+        assertNull(tracker.confirmed)
+        tracker.automaticStrokeExpected=false
+        repeat(6) { assertNull(feed(25.0,other)) }
+        assertNull(feed(39.0,Indicators()))
+        assertFalse(tracker.moving)
+    }
+
+    @Test fun manualTimeoutDoesNotRecordAnotherPlayersPositionAsTheStop() {
+        val tracker=PoolTracker("test",PoolCourse.baseline,positionsOnly=true,leftControlRestOnly=true,manualMatch=true)
+        var at=0L
+        fun feed(dx:Double,ui:Indicators)=tracker.observe(
+            frame(dx).copy(ui=ui,positionsOnly=true),++at*200,at*200,1024,576)
+        repeat(4) { assertNull(feed(.0,Indicators())) }
+        tracker.automaticStrokeExpected=true
+        assertNull(feed(12.0,Indicators()))
+        assertTrue(tracker.moving)
+        repeat(124) { assertNull(feed(12.0,Indicators())) }
+        val end=requireNotNull(feed(30.0,Indicators()))
+        assertEquals("TIMEOUT",end.getString("stop_basis"))
+        assertFalse(end.has("actual_results"))
+        assertFalse(tracker.moving || tracker.settledResult)
+        assertNull(tracker.confirmed)
+    }
+
     @Test fun onlyTheCurrentFullIdleScaleCanOverrideMotion() {
         val ui=frame(0.0).ui
         assertTrue(idle.confirmsRest(ui))
