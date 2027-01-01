@@ -5,9 +5,77 @@ import kotlin.math.roundToInt
 
 /** Current aiming pixels only. These checks cannot authorize a shot. */
 internal class AimDrillVision(private val image:Pixels,private val felt:(Int)->Boolean) {
+    private companion object {
+        val rim=List(32) { V.direction(it*11.25) }
+    }
+
+    fun read(d:Detection):Detection {
+        val measured=withoutFragment(d)
+        val u=measured.ui
+        if (!measured.positionsOnly || u.placing || u.aimOnly || u.prohibited!=null ||
+            u.meter==null || u.aimAngle==null || u.cueAngle==null ||
+            abs(PoolAutoAim.error(u.cueAngle,u.aimAngle))>2.0) return measured
+        val cue=measured.balls.singleOrNull { it.number==0 && !it.remembered && it.confidence>=.74 }
+            ?: return measured
+        var changed:MutableList<Reading>?=null
+        for ((i,disk) in measured.balls.withIndex()) {
+            if (disk.number!=null || disk.remembered || disk.blackCandidate || disk.radius !in .025.. .033 ||
+                u.contact!=null && u.guide?.target!=i) continue
+            val guide=u.guide
+            if (guide!=null && (guide.centre!=u.contact || guide.objectExit==null)) continue
+            if (measured.balls.any { it!==disk && (it.center-disk.center).length()<3*disk.radius }) continue
+            val centre=outline(measured.table,disk,guide!=null) ?: continue
+            if (guide!=null) {
+                val exit=guide.objectExit ?: continue
+                if ((centre-guide.centre-exit*(disk.radius+cue.radius)).length()>.22*disk.radius) continue
+            }
+            if (changed==null) changed=measured.balls.toMutableList()
+            changed[i]=disk.copy(center=centre)
+        }
+        return if (changed==null) measured else measured.copy(balls=changed)
+    }
+
+    // A line through a disk biases the distance peak. Refit only a weak
+    // peak from opposing transitions to actual cloth. The painted exit can
+    // veto a fit, but cannot supply a centre without the surrounding rim.
+    private fun outline(b:Bounds,disk:Reading,contact:Boolean):V? {
+        val p=GuideInk.pixel(b,disk.center)
+        val x=p.x.roundToInt()
+        val y=p.y.roundToInt()
+        val r=disk.radius*b.h
+        val pad=(1.8*r).roundToInt()
+        if (r<7 || minOf(x-b.l,b.r-x,y-b.t,b.b-y)<pad ||
+            minOf(x,image.w-1-x,y,image.h-1-y)<pad) return null
+        fun votes(cx:Int,cy:Int):Int {
+            var mask=0
+            var hits=0
+            for ((i,v) in rim.withIndex()) {
+                if (felt(image[cx+(v.x*r*.93).roundToInt(),cy+(v.y*r*.93).roundToInt()]) ||
+                    !felt(image[cx+(v.x*r*1.20).roundToInt(),cy+(v.y*r*1.20).roundToInt()])) continue
+                mask=mask or (1 shl i)
+                hits++
+            }
+            return if ((mask and (mask ushr 16)).countOneBits()>=7) hits else 0
+        }
+        val initial=votes(x,y)
+        if (initial>=25) return null
+        val range=minOf(7,(.5*r).roundToInt())
+        var best=maxOf(if (contact) 20 else 26,initial+3)
+        var centre:V?=null
+        for (dy in -range..range) for (dx in -range..range) {
+            if (dx*dx+dy*dy>.25*r*r) continue
+            val score=votes(x+dx,y+dy)
+            if (score>best) {
+                centre=b.point((x+dx).toDouble(),(y+dy).toDouble())
+                best=score
+            }
+        }
+        return centre
+    }
+
     // The white contact ring and the target highlight can enclose a small
     // crescent. Reject just that duplicate before it enters turn memory.
-    fun read(d:Detection):Detection {
+    private fun withoutFragment(d:Detection):Detection {
         val guide=d.ui.guide ?: return d
         val duplicate=d.balls.indices.singleOrNull { i ->
             i!=guide.target && ringFragment(d,d.balls[i])

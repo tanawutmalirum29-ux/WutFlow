@@ -53,6 +53,29 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         private fun pickupClearance(ball:Reading,table:Bounds)=
             max(ball.radius,.0295)*EDITOR_PICKUP_RADII+3.0/table.h
 
+        // One short chord on exposed cloth. No held pointer, learned
+        // response or follow-up gesture without a fresh visible line.
+        fun reveal(d:Detection,patch:AimPatch):LabDrag? {
+            val cue=d.balls.singleOrNull { it.number==0 && !it.remembered && it.confidence>=.74 } ?: return null
+            val shaft=d.ui.cueAngle ?: return null
+            val meter=d.ui.meter ?: return null
+            val inward=(V(1.0,.5)-cue.center).degrees()
+            val gap=error(inward,shaft)
+            val step=abs(gap).coerceIn(14.0,55.0).withSign(gap)
+            val table=d.table
+            for (radius in listOf(.24,.31,.21)) for (offset in listOf(0,45,-45,90,-90,135,-135,180)) {
+                fun point(turn:Double)=GuideInk.pixel(table,cue.center+V.direction(inward+offset+turn)*radius)
+                val drag=LabDrag(point(-step/2),point(step/2))
+                if (!listOf(drag.from,drag.to).all { p ->
+                    p.x>max(table.l,meter.r)+.07*table.h && p.x<table.r-.07*table.h &&
+                        p.y>table.t+.07*table.h && p.y<table.b-.07*table.h
+                }) continue
+                if (clearTurn(d,drag,patch,practice=true) && clearTurn(d,drag,practice=false) &&
+                    patch.clear((drag.from+drag.to)*.5,table) && patch.clear(drag.to,table)) return drag
+            }
+            return null
+        }
+
         fun clearTurn(d:Detection,drag:LabDrag,patch:AimPatch?=null,practice:Boolean=d.positionsOnly,unrestrictedDrill:Boolean=false):Boolean {
             val b=d.table
             if (b.h<=0 || b.w<=0 || d.ui.placing || d.balls.isEmpty()) return false
