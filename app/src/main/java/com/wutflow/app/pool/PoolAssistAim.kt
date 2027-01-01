@@ -3,6 +3,11 @@ package com.wutflow.app.pool
 import kotlin.math.abs
 import org.json.JSONObject
 
+// The game displays the left force control only on a stopped table.
+// This is independent of optical disk tracking; a visible pull or ball
+// placement still cannot authorise a rotation or a W stroke.
+internal fun Indicators.manualAimRest():Boolean = meter!=null && !placing && (pull ?: .0) in .0.. .015
+
 internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection,
                                val idle:Boolean,val stable:Boolean,val editor:Boolean=false,
                                val shortRail:Boolean=false) {
@@ -198,6 +203,36 @@ internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection
         return copy(d=d.copy(balls=d.balls.map { if(it===disk) fresh else it })).sameBoard(other)
     }
 
+    /** Before any rotation, a fresh editor view may replace a stale picker
+     * reference, but only on the same table and with the same measured cue. */
+    fun samePickerField(other:AssistFrame):Boolean {
+        val a=d.table;val b=other.d.table
+        if (!editor || !other.editor || screen!=other.screen || !d.positionsOnly || !other.d.positionsOnly ||
+            !other.stable || !other.usable() || other.d.ui.prohibited!=null ||
+            maxOf(abs(a.l-b.l),abs(a.r-b.r),abs(a.t-b.t),abs(a.b-b.b))>3 ||
+            ((d.ui.spin ?: V.ZERO)-(other.d.ui.spin ?: V.ZERO)).length()>.05) return false
+        val white=d.balls.singleOrNull { it.number==0 && !it.remembered } ?: return false
+        if (matchingDisk(other.d,white)==null) return false
+        val old=pocketSlots(d.pockets) ?: return false
+        val fresh=pocketSlots(other.d.pockets) ?: return false
+        return old.size==6 && old.keys==fresh.keys && old.all { (slot,p)->(p-fresh.getValue(slot)).length()<.012 }
+    }
+
+    /** Retain a nominated disk across one vanished *virtual contact* only
+     * when every real disk still matches uniquely. Never drop an independent
+     * blocker, a remembered ball or a different selected target. */
+    fun pickerContactRefit(other:AssistFrame,target:Reading):Boolean {
+        if (!samePickerField(other) || d.balls.size!=other.d.balls.size+1 ||
+            d.balls.any { it.remembered } || matchingDisk(other.d,target)==null) return false
+        val oldRing=d.ui.contact ?: return false
+        val newRing=other.d.ui.contact ?: return false
+        val extra=d.balls.singleOrNull { matchingDisk(other.d,it)==null } ?: return false
+        if (extra.number!=null || extra.darkDisk || extra.tint!=null || extra===target ||
+            (extra.center-oldRing).length()>.45*extra.radius || (oldRing-newRing).length()>.45*extra.radius ||
+            abs((target.center-oldRing).length()-target.radius-extra.radius)>.35*extra.radius) return false
+        return copy(d=d.copy(balls=d.balls.filterNot { it===extra })).sameBoard(other)
+    }
+
     fun point(raw:V):V {
         val scale=minOf(screen.w.toDouble()/screen.sw,screen.h.toDouble()/screen.sh)
         return d.table.point(raw.x*scale+(screen.w-screen.sw*scale)/2,
@@ -272,6 +307,14 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
     private var deliveredAt:Long?=null
     private var readableTurnFrame=true
     private var recheck:AssistFrame?=null
+    // A practice picker does not own a game gesture yet. Keep that user's
+    // explicit nomination through a short camera gap, not a stale aim plan.
+    private var pickerSeenAt=0L
+    private var pickerRecovering=false
+    private var pickerCandidate:AssistFrame?=null
+    private var pickerPocket:V?=null
+    private val editorPicker get()=drill==null && selecting && base?.editor==true && pending==null
+
     private var changedCandidate:AssistFrame?=null
     private var changeFirst=0L
     private var changeCount=0
@@ -348,6 +391,10 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         probeFrom=null
         readableTurnFrame=true
         recheck=null
+        pickerSeenAt=0L
+        pickerRecovering=false
+        pickerCandidate=null
+        pickerPocket=null
         changedCandidate=null
         changeCount=0
         retryRound=false
@@ -530,6 +577,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         base=frame
         live=frame
         until=now+30_000
+        pickerSeenAt=frame.at
         if(queue!=null && queueAnchor!=null) {
             state=State.WAIT_TARGET
             queue.advance()
@@ -625,6 +673,19 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             return
         }
         val f=live ?: return
+        if (editorPicker) {
+            if (now>until || now-pickerSeenAt !in 0..1800) {
+                if (checkReason==null)checkReason=if(now>until) "TIME_LIMIT" else "STALE"
+                return fail(if (!readableTurnFrame) waitLabel else "หมดเวลาช่วยเล็ง")
+            }
+            if (now-f.at !in 0..500) {
+                readableTurnFrame=false
+                pickerRecovering=true
+                preparation=null
+                waitLabel="รอภาพโต๊ะใหม่"
+            }
+            return
+        }
         // Continuous practice pauses input during missing frames. A failed
         // attempt is scored on the next verified board, not a session stop.
         if (continuous) {
@@ -646,8 +707,17 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
 
     fun tap(raw:V,now:Long) {
         checkTime(now)
-        if (!selecting || !readableTurnFrame) return
+        if (!selecting) return
         val f=live ?: return
+        if (!readableTurnFrame) {
+            // Remember only a user's explicit pocket tap in the existing
+            // picker. It may be used after a fresh, strict board match.
+            if (editorPicker && state==State.SELECT_POCKET && ball!=null && now-pickerSeenAt in 0..1800) {
+                val p=f.point(raw)
+                pickerPocket=f.d.pockets.singleOrNull { (it-p).length()<=GuideInk.POCKET_RADIUS }
+            }
+            return
+        }
         if (now-f.at>500) { if(queue==null)fail("รอภาพโต๊ะใหม่");return }
         val point=f.point(raw)
         val nearest=f.d.balls.minByOrNull { (it.center-point).length() } ?: return
@@ -672,7 +742,9 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
                     after=now
                 } else {
                     state=State.SELECT_POCKET
-                    preparation=if (drill==null && autoPower && f.stable && f.usable())
+                    // A practice picker must not compete with fresh optical
+                    // acquisition for CPU before the player picks a pocket.
+                    preparation=if (drill==null && !f.editor && autoPower && f.stable && f.usable())
                         AimPreparation(f.d,f.d.balls.indexOf(nearest),power) else null
                 }
             }
@@ -682,6 +754,9 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         val pocket=f.d.pockets.singleOrNull { (it-point).length()<=GuideInk.POCKET_RADIUS } ?: return
         val index=matchingDisk(f.d,target) ?: return fail("ตรวจเป้าและหลุมใหม่")
         if (!f.stable) return fail("รอโต๊ะนิ่ง")
+        pickerPocket=null
+        pickerCandidate=null
+        pickerRecovering=false
         hole=pocket
         drill?.select(f,target,pocket,now)
         base=f
@@ -882,10 +957,73 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         state=State.VERIFYING
     }
 
+    /** A short selection-time mismatch is not a verified board change.
+     * Reacquire two fresh complete observations before re-arming the picker.
+     * The normal solver and motor never receive the stale reference. */
+    private fun recoverEditorPicker(ref:AssistFrame,last:AssistFrame,frame:AssistFrame?,
+                                    signal:PoolTurnGuard.Signal,now:Long):Boolean {
+        if (!editorPicker) return false
+        if (signal!=PoolTurnGuard.Signal.UNKNOWN) { fail("รอเทิร์นเรา");return true }
+        checkTime(now)
+        if (!editorPicker) return true
+        if (frame!=null && frame.at>pickerSeenAt && now-frame.at in 0..500) pickerSeenAt=frame.at
+        val fresh=frame!=null && frame.at>last.at && now-frame.at in 0..500
+        val changedCount=frame!=null && frame.d.balls.size!=ref.d.balls.size
+        val gap=frame==null || frame.at-last.at>800
+        val readable=frame!=null && fresh && frame.editor && frame.stable && frame.usable()
+        // A visible left power bar keeps the picker on this table. A
+        // coordinate/count disagreement is a new fit, not a new turn.
+        val same=frame!=null && ref.sameBoard(frame)
+        val smallRefit=frame!=null && ref.editorRefit(frame,null)
+        if (!pickerRecovering && !changedCount && !gap && readable && (same || smallRefit)) return false
+        readableTurnFrame=false
+        pickerRecovering=true
+        preparation=null
+        aim.resetLock()
+        waitLabel=if (gap || !readable) "รอภาพโต๊ะใหม่" else "ตรวจตำแหน่งลูกและหลุม"
+        checkReason=if (gap) "FRAME_GAP" else if (changedCount) "BALL_COUNT" else "UNREADABLE"
+        cameraGap=frame?.let { (it.at-last.at).coerceAtLeast(0) }
+        cameraAge=(now-(frame?.at ?: pickerSeenAt)).coerceAtLeast(0)
+        if (!readable || frame==null) {
+            pickerCandidate=null
+            // A measured frame without the left control is not stationary.
+            // Revoke any old pocket request; a missing capture alone is not
+            // evidence that the game state changed.
+            if (frame!=null && fresh && frame.d.ui.meter==null) {
+                ball=null;pickerPocket=null;state=State.SELECT_BALL
+            }
+            return true
+        }
+        if (ref.screen!=frame.screen) { fail("ขนาดหน้าจอเปลี่ยน • เปิดตัวเลือกใหม่");return true }
+        val prior=pickerCandidate
+        pickerCandidate=frame
+        if (prior==null || frame.at-prior.at !in 1..500 || !prior.sameBoard(frame)) return true
+        val nominated=ball
+        val retain=nominated!=null && matchingDisk(frame.d,nominated)!=null &&
+            (ref.sameBoard(frame) || ref.editorRefit(frame,null) || ref.pickerContactRefit(frame,nominated))
+        val requested=pickerPocket.takeIf { retain }
+        base=frame;live=frame
+        pickerSeenAt=frame.at
+        pickerCandidate=null;pickerPocket=null;pickerRecovering=false;recheck=null
+        readableTurnFrame=true
+        checkReason="REFIT"
+        // A real addition/removal or ambiguous old contour is not ignored.
+        // Start a fresh selection instead of cancelling the entire picker.
+        if (!retain) { ball=null;state=State.SELECT_BALL }
+        else {
+            ball=frame.d.balls[requireNotNull(matchingDisk(frame.d,requireNotNull(nominated)))]
+            state=State.SELECT_POCKET
+            val hole=requested?.let { p->frame.d.pockets.singleOrNull { (it-p).length()<.012 } }
+            if (hole!=null) tap(frame.screen.project(GuideInk.pixel(frame.d.table,hole)),now)
+        }
+        return true
+    }
+
     fun observe(observedFrame:AssistFrame?,signal:PoolTurnGuard.Signal,now:Long,patch:AimPatch?=null):AssistTurn? {
         val frame=if(ballDrill)observedFrame?.measuredForBallDrill() else observedFrame
         val ref=base ?: return null
         val last=live ?: return null
+        if (recoverEditorPicker(ref,last,frame,signal,now)) return null
         if (continuous) {
             if (signal!=PoolTurnGuard.Signal.UNKNOWN || frame?.d?.ui?.placing==true) {
                 // Never rotate outside the authorised editor or while moving a ball.

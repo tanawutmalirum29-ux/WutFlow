@@ -246,10 +246,11 @@ internal class PoolObserver(
 
     val fineGridEnabled get()=lab==null && drill==null && !boardSurvey && preferences.getBoolean("live-grid",false)
     private fun drawGuide(sample:FocusFrame?):Boolean {
-        val drawing=sample?.overlays(drill==null && (assist?.active!=true || assist.state==PoolAssistAim.State.READY) &&
-            preferences.getBoolean("live-route",false),
-            fineGridEnabled,boardSurvey)
         val a=assist
+        val inspecting=a?.active==true && a.state!=PoolAssistAim.State.READY
+        val drawing=sample?.overlays(drill==null && !inspecting &&
+            preferences.getBoolean("live-route",false),
+            fineGridEnabled && !inspecting,boardSurvey)
         if (sample==null || a==null || !a.active) return guide.update(drawing)
         // Keep the game contact ring and target rim clear throughout a
         // manual rotation. Restore the forecast after final verification.
@@ -257,7 +258,9 @@ internal class PoolObserver(
         val d=sample.detection
         val shown=drawing ?: RouteDrawing(d.table,sample.pixels.w,sample.pixels.h,
             PoolRoute(emptyList(),"PICK"),disks=d.balls)
-        val axis=if (drill==null) null else a.ball?.let { ball ->
+        // Keep the game-painted contact and exit branches clear during
+        // manual selection too, not just during a rotation lesson.
+        val axis=a.ball?.let { ball ->
             val from=d.ui.contact?.takeIf { (it-ball.center).length()<3*ball.radius }
                 ?: d.balls.singleOrNull { it.number==0 }?.center
             from?.let { (it-ball.center).unit() }
@@ -540,8 +543,7 @@ internal class PoolObserver(
                 val editor=guard!=null && signal==PoolTurnGuard.Signal.UNKNOWN && d!=null &&
                     (PoolPracticeToolbar.visible(image,d.table) ||
                         (PoolPracticeToolbar.triangle(image,d.table)!=null || PoolPracticeToolbar.controlVisible(image,d.table)))
-                val rail=if (editor && drill==null && !t.moving && item==null &&
-                    t.gauge?.confirmsRest(d.ui)==true) PoolVision.editorRail(image,d) else null
+                val rail=if (editor && drill==null && d.ui.manualAimRest()) PoolVision.editorRail(image,d) else null
                 val cueCell=survey?.let { grid -> d?.balls?.singleOrNull{it.number==0 && !it.remembered && it.confidence>=.74}
                     ?.let{grid.cell(it.center)} }
                 if(boardSurvey) {
@@ -597,10 +599,10 @@ internal class PoolObserver(
                 clips?.events?.notice(capturedTick,"TRACK",detail)
                 ObservedFrame(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),
                     t.moving,evidence.issue,action,
-                    if (lab!=null || d==null || drill==null && !editor && (t.moving || item!=null) || evidence.issue==FrameIssue.OVERLAY) null
+                    if (lab!=null || d==null || evidence.issue==FrameIssue.OVERLAY) null
                     else AssistFrame(LabScreen(w,h,screenW,screenH),capturedTick,rail ?: d,
-                        t.gauge?.confirmsRest(d.ui)==true,if(drill!=null) drillRest else
-                            if(editor) !t.moving && item==null && t.gauge?.confirmsRest(d.ui)==true else t.confirmed!=null,editor,rail!=null),signal,patch)
+                        if(drill!=null) drillRest else d.ui.manualAimRest(),
+                        if(drill!=null) drillRest else d.ui.meter!=null,editor,rail!=null),signal,patch)
             }
             frame.recycle()
             main.post {
