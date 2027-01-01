@@ -72,3 +72,26 @@ is removed once. It deliberately ignores game score and combo formulas.
 - This component has no Cloud, gesture, score-reading or capture API, no
   mutable production model and no app version change. Integration requires the
   other WB modules and phase gate approval.
+
+## Exact state plan memory (local Assist only)
+
+WB can recall a previously exhausted complete search after reopening the app.
+The canonical key covers profile, rule/registry/dataset/model revision, actual
+normalized corpus masks, evaluation weights, combo policy, selected thinking
+pace, algorithm revision, exact 64-bit board and slot-indexed remaining masks.
+A different slot, board, corpus, rule, model, weighting or pace is a cache miss.
+Only an exhausted complete search is written; timeout/node/cancelled results,
+partial plans, and non-advisory requests are not memorized. This is not a model
+of the next tray and does not claim that future game outcomes are known.
+
+Storage is in Android's private no-backup directory grouped by game and
+profile, with at most 512 small entries per group, integrity checks and atomic
+replacement. No screenshots, owner ID, score, gesture data or cloud upload
+are involved. Both read and write run on the solver worker. A cache hit
+independently replays all actions against the current logical board and masks;
+the live controller still requires a fresh screen, matching stable frames and
+current foreground game. No Auto or research Auto request uses this cache.
+The Assist label marks a recalled decision as “จำแผนเดิม”. Corruption or I/O
+failure silently falls back to ordinary search. Bump
+`WbExactPlanCache.ALGORITHM_REVISION` whenever solver, scoring, rule or learned
+predictor semantics change. Device capture/animation latency is unchanged.

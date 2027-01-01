@@ -307,7 +307,8 @@ internal class WbLiveController(
             assistPlanMemory.remember(f,decision as WbPlanDecision.Ready,order)
             val instruction="วางชิ้นเลข "+hint.placements.single().order+
                 if(hint.remainingSteps>1)" • วางแล้วจะแสดงชิ้นถัดไป" else ""
-            report(mode,WbControlState.ASSISTING,"$instruction • $message",action,sequence,empty,hint);return
+            val memoryNote=if(decision.reusedMemory)" • จำแผนเดิม" else ""
+            report(mode,WbControlState.ASSISTING,"$instruction • $message$memoryNote",action,sequence,empty,hint);return
         }
         if(!authorityValid()){pause("สิทธิ์หรือเกมเปลี่ยน");return}
         val p=permit
