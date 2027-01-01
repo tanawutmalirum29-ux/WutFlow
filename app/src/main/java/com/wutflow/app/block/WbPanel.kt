@@ -142,7 +142,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             fullBoardPhotos=auto||prefs.getBoolean("full_board_photos",false))
         runtime?.setAssistPace(pace())
         if(auto){
-            if(runtime?.armResearchAuto(target.geometry,prefs.getInt("research_lift",0)/2.0)!=true){
+            if(runtime?.armResearchAuto(target.geometry,prefs.getInt("research_lift_trim_v2",0)/2.0)!=true){
                 runtime?.close();runtime=null;summary="เริ่ม Auto ไม่ได้ • ตรวจสิทธิ์และหน้าต่างเกม";refresh();return
             }
         }else if(assist)runtime?.startAssist()
@@ -161,7 +161,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             summary="กลับเข้าเกมที่ยืนยันก่อนเริ่ม Auto";refresh();return
         }
         if(owner.fullBoardPhotos&&!ScreenCaptureService.cleanObservation){
-            if(owner.resume()&&owner.armResearchAuto(target.geometry,prefs.getInt("research_lift",0)/2.0)){
+            if(owner.resume()&&owner.armResearchAuto(target.geometry,prefs.getInt("research_lift_trim_v2",0)/2.0)){
                 detailsOpen=false;collapse()
             }else{summary="เริ่ม Auto ไม่ได้ • กลับเข้าเกมก่อน";refresh()}
             return
@@ -314,8 +314,9 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                     addView(ui.note("แนะนำบล็อก "+(a.slot+1)+" ไปคอลัมน์ "+(a.x+1)+" แถว "+(a.y+1)))
                 }
                 addView(ui.note("เล่นเองเพื่อเก็บคะแนนเป็นโหมดทดลอง ใช้กติกาที่เจ้าของยืนยัน • หากลากไม่ตรงจะหยุด ไม่ลองซ้ำ"))
-                if(!owner.record)addView(ui.button("ชดเชยการยกบล็อก: ${prefs.getInt("research_lift",0)/2.0} ช่อง",OverlayPanelViews.SURFACE){
-                    prefs.edit().putInt("research_lift",(prefs.getInt("research_lift",0)+1)%5).apply();refresh()
+                if(!owner.record)addView(ui.button("ยกบล็อกอัตโนมัติ • ปรับเพิ่ม/ลด ${prefs.getInt("research_lift_trim_v2",0)/2.0} ช่อง",OverlayPanelViews.SURFACE){
+                    val old=prefs.getInt("research_lift_trim_v2",0)
+                    prefs.edit().putInt("research_lift_trim_v2",if(old>=4)-4 else old+1).apply();refresh()
                 })
                 addView(ui.note("ช่วยวางเป็นคำแนะนำตามกติกาที่เจ้าของระบุ • ไม่ลากแทน • หยุดเงาเมื่อภาพไม่ชัด"))
                 if(owner.corpusReady && !owner.record){
