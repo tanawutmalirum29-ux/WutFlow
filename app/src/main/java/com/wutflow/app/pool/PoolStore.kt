@@ -127,6 +127,12 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
     }
     fun physicsExpert()=PoolExpertTrainer(physicsExpertState()).model()
     fun saveObserved(record: JSONObject,share:Boolean=false,linked:Boolean=false,expertSession:String?=null,updateLearning:Boolean=true) = transaction {
+        val replaySnapshot=record.remove("wp_replay_private") as? JSONObject
+        if(replaySnapshot!=null && record.optString("source")=="observation") {
+            writableDatabase.execSQL("CREATE TABLE IF NOT EXISTS wp_replay_private (id TEXT PRIMARY KEY, session TEXT, snapshot TEXT NOT NULL)")
+            writableDatabase.execSQL("INSERT INTO wp_replay_private VALUES(?,?,?)",
+                arrayOf(record.getString("id"),expertSession,replaySnapshot.toString()))
+        }
         if(updateLearning && expertSession!=null && record.optString("source")=="observation") {
             val examples=PoolExpertEvidence.extract(record)
             if(examples.isNotEmpty()) {
@@ -184,6 +190,37 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         val bar=power?.let { "เป้า ${it.getInt("target_pct")}% • วัด ${it.opt("measured_pct") ?: "–"}% • " }.orEmpty()
         add(record,bar+detail+label+" • ${record.getJSONArray("trajectories").length()} จุด • "+
             if (record.getString("failed_cases")=="none") "หยุดแล้ว" else "ข้อมูลไม่ครบ",share,linked)
+    }
+
+    /** Local-only reads for Lab/bridge. No new public or upload endpoint. */
+    fun replayIndex(limit:Int=50,beforeSeq:Long=Long.MAX_VALUE):org.json.JSONArray {
+        require(limit in 1..200 && beforeSeq>0)
+        val db=readableDatabase
+        val exists=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='wp_replay_private'",null)
+            .use { it.moveToFirst() }
+        val sql=if(exists)
+            "SELECT r.seq,r.id,s.session,s.id FROM records r LEFT JOIN wp_replay_private s ON r.id=s.id WHERE r.source='observation' AND r.seq<? ORDER BY r.seq DESC LIMIT ?"
+        else "SELECT seq,id,NULL,NULL FROM records WHERE source='observation' AND seq<? ORDER BY seq DESC LIMIT ?"
+        return db.rawQuery(sql,arrayOf(beforeSeq.toString(),limit.toString())).use { rows->
+            org.json.JSONArray().also { a->
+                while(rows.moveToNext()) a.put(JSONObject().put("seq",rows.getLong(0)).put("shot_id",rows.getString(1))
+                    .put("session_id",rows.getString(2)).put("has_snapshot",!rows.isNull(3)))
+            }
+        }
+    }
+
+    fun replayShot(id:String,a:PoolPhysicsProfile?=null,b:PoolPhysicsProfile?=null):JSONObject? {
+        require(id.length in 1..128)
+        val db=readableDatabase
+        val record=db.rawQuery("SELECT payload FROM records WHERE id=? AND source='observation'",arrayOf(id)).use {
+            if(it.moveToFirst()) JSONObject(it.getString(0)) else null
+        } ?: return null
+        val exists=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='wp_replay_private'",null)
+            .use { it.moveToFirst() }
+        val snapshot=if(!exists) null else db.rawQuery("SELECT snapshot FROM wp_replay_private WHERE id=?",arrayOf(id)).use {
+            if(it.moveToFirst()) JSONObject(it.getString(0)) else null
+        }
+        return PoolShotComparison.compare(record,snapshot,a,b)
     }
 
     fun saveScreen(record:JSONObject) {
