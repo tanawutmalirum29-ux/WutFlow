@@ -67,6 +67,8 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     // This explicit mode uses the owner's stated line-clear hypothesis and
     // current independently read geometry. It has NO Auto gesture permit.
     @Volatile private var advisoryMode=false
+    @Volatile private var observationTargetMode=true
+    fun captureTarget()=com.wutflow.app.HarvestAccess.wbTarget(gamePackage,observationTargetMode)
     @Volatile private var advisoryObserved=emptySet<String>()
     val assistActive get()=advisoryMode
     @Volatile private var autoActive=false
@@ -107,8 +109,10 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
                 if(advisoryMode||researchAutoMode)WbComboPolicy(2) else null)
         }
     },trace={lastTrace=it})
-    private val controller=WbLiveController(WbAndroidControlClock,WbAndroidGesturePort(gamePackage),planner,{it in confirmed || ((advisoryMode||researchAutoMode) && it in advisoryObserved)},onStatus={status->
+    private val livePort=WbAndroidGesturePort(gamePackage,observation={observationTargetMode})
+    private val controller=WbLiveController(WbAndroidControlClock,livePort,planner,{it in confirmed || ((advisoryMode||researchAutoMode) && it in advisoryObserved)},onStatus={status->
         autoActive=status.mode==WbLiveMode.AUTO_PLAY
+        observationTargetMode=!autoActive
         if(status.mode!=WbLiveMode.AUTO_PLAY)researchAutoMode=false
         if(status.mode!=WbLiveMode.ASSIST){advisoryMode=false;if(!researchAutoMode)advisoryObserved=emptySet()}
         if(Looper.myLooper()==Looper.getMainLooper())onStatus(status)else main.post{onStatus(status)}})
@@ -242,21 +246,23 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     }
     /** Always explicit fresh local tap; rejected if field gate absent. */
     fun beginAuto():Boolean{
-        researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet()
+        researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet();observationTargetMode=false
+        com.wutflow.app.HarvestAccess.resetWbObservationIdentity()
         val gate=installedGate?.certificate
         return controller.beginAuto(gate,gate?.scope)
     }
     fun beginResearchAuto(liftY:Double):Boolean{
         if(closed)return false
-        advisoryMode=false;researchAutoMode=true;advisoryObserved=emptySet()
+        advisoryMode=false;researchAutoMode=true;advisoryObserved=emptySet();observationTargetMode=false
+        com.wutflow.app.HarvestAccess.resetWbObservationIdentity()
         return controller.beginResearch(liftY).also{if(!it)researchAutoMode=false}
     }
     fun beginAssist():Boolean{
         if(closed)return false
-        researchAutoMode=false;advisoryMode=true;advisoryObserved=emptySet()
+        researchAutoMode=false;advisoryMode=true;advisoryObserved=emptySet();observationTargetMode=true
         controller.beginObserve(true);return true
     }
-    fun observeOnly(){researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet();controller.beginObserve(false)}
+    fun observeOnly(){researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet();observationTargetMode=true;controller.beginObserve(false)}
     fun clearAssistAdvice(reason:String,keepPlan:Boolean=false)=controller.clearAssistAdvice(reason,keepPlan)
     fun researchMotion(){enqueue{researchGate.reset()}}
     fun researchGap(){enqueue{researchGate.reset();transitionRecorder.gap();batches.invalidate()}}
@@ -284,7 +290,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     fun resetVision(){vision.reset()} // worker thread, before new epoch
     /** Main-side call, only after WbRuntime final foreground validation. */
     fun accept(frame:WbLiveFrame,gameOverMatch:WbGameOverTemplateMatch?=null){
-        if(closed || frame.target!=WbAndroidGesturePort(gamePackage).currentTarget())return
+        if(closed || frame.target!=livePort.currentTarget())return
         val acceptedAt=WbAndroidControlClock.elapsedMs()
         if(!frame.validCapture(acceptedAt))return
         if(advisoryMode||researchAutoMode)advisoryObserved=frame.masks()?.filterNotNull()?.toSet().orEmpty()
