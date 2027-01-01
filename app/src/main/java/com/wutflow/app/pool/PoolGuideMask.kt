@@ -259,8 +259,65 @@ internal class GuideMask {
     private val colors=IntArray(indices.size)
     private var size=0
 
-    fun clean(image:Pixels,previous:List<RouteDrawing>) {
+    // A display projection can contain our translucent map. Inspect only
+    // painted strips. Require flat neighbours AND the expected composite,
+    // leaving moving disks, game ink and patterned areas alone.
+    private fun cleanGrid(image:Pixels,grid:PoolFineGrid,retain:Boolean) {
+        val t=grid.table
+        val thickness=max(1,(t.h*.0016).roundToInt())+1
+        val rgb=image.rgb
+        for (s in grid.strips) {
+            val vertical=s.h>s.w
+            val across=if (vertical) 1 else image.w
+            val along=if (vertical) image.w else 1
+            val width=if (vertical) s.w else s.h
+            val length=if (vertical) s.h else s.w
+            val step=if (vertical) t.h.toDouble()/PoolFineGrid.ROWS else t.w.toDouble()/PoolFineGrid.COLUMNS
+            val origin=if (vertical) s.t-t.t else s.l-t.l
+            var first=s.t*image.w+s.l
+            for (i in 0 until length) {
+                // At an intersection both immediate neighbours are tinted.
+                val at=origin+i+.5
+                val crossed=abs(at-round(at/step)*step)<=thickness*.5+.5
+                val anchor=if (crossed) first+along*(thickness+1) else first
+                val left=rgb[anchor-across]
+                val right=rgb[anchor+across*width]
+                if (diff(left,right)<=30) {
+                    val bg=(left and right)+(((left xor right) and 0xfefefe) ushr 1)
+                    for (j in 0 until width) {
+                        val k=first+j*across
+                        val input=rgb[k]
+                        if (!gridTint(input,bg)) continue
+                        if (retain) {
+                            if (size==indices.size) return
+                            indices[size]=k
+                            colors[size++]=input
+                        }
+                        rgb[k]=(bg and 0xffffff) or (input and -0x1000000)
+                    }
+                }
+                first+=along
+            }
+        }
+    }
+    private fun gridTint(input:Int,bg:Int):Boolean {
+        if (diff(input,bg)<20) return false
+        for (shift in 0..16 step 8) {
+            val base=bg shr shift and 255
+            val expected=base+((PoolFineGrid.INK shr shift and 255)-base)*PoolFineGrid.OPACITY
+            if (abs((input shr shift and 255)-expected)>7) return false
+        }
+        return true
+    }
+    fun clean(image:Pixels,previous:List<RouteDrawing>,retain:Boolean=true) {
         size=0
+        var lastGrid:PoolFineGrid?=null
+        for (d in previous) {
+            val grid=d.fineGrid ?: continue
+            if (d.width!=image.w || d.height!=image.h || grid==lastGrid) continue
+            cleanGrid(image,grid,retain)
+            lastGrid=grid
+        }
         for (d in previous) {
             if (d.width!=image.w || d.height!=image.h) continue
             val t=d.table
@@ -311,9 +368,11 @@ internal class GuideMask {
                                 val r=disk.radius*t.h*GuideInk.FACE_CLEARANCE
                                 x0*x0+y0*y0<=r*r
                             }) continue
-                            if (size==indices.size) return
-                            indices[size]=k
-                            colors[size++]=input
+                            if (retain) {
+                                if (size==indices.size) return
+                                indices[size]=k
+                                colors[size++]=input
+                            }
                             image.rgb[k]=bg or (input and -0x1000000)
                         }
                     }

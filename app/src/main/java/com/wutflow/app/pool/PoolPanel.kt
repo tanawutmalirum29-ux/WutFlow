@@ -219,13 +219,10 @@ internal class PoolObserver(
         refreshAssist()
     }
 
+    val fineGridEnabled get()=lab==null && drill==null && !boardSurvey && preferences.getBoolean("live-grid",false)
     private fun drawGuide(sample:FocusFrame?):Boolean {
-        var drawing=sample?.guide?.takeIf { drill==null && preferences.getBoolean("live-route",false) }
-        if(boardSurvey && sample?.survey!=null) {
-            val d=sample.detection
-            drawing=(drawing ?: RouteDrawing(d.table,sample.pixels.w,sample.pixels.h,
-                PoolRoute(emptyList(),"SURVEY"),disks=d.balls)).copy(survey=sample.survey)
-        }
+        val drawing=sample?.overlays(drill==null && preferences.getBoolean("live-route",false),
+            fineGridEnabled,boardSurvey)
         val a=assist
         if (sample==null || a==null || !a.active) return guide.update(drawing)
         // Keep the game contact ring and target rim clear throughout a
@@ -338,6 +335,7 @@ internal class PoolObserver(
     private fun newClip()=PoolSessionTrace(store,model=study?.controller,study=study,drill=drill,settings=JSONObject()
         .put("recording_privacy","WP_TABLE_ONLY_HUD_MASK_V1")
         .put("board_survey_enabled",boardSurvey)
+        .put("fine_grid_enabled",fineGridEnabled.takeIf { lab==null && drill==null && !boardSurvey })
         .put("grid_lab",true.takeIf{lab?.grid!=null})
         .put("aim_lesson",drill?.lesson?.name)
         .put("learning_role",study?.run?.role?.name)
@@ -357,6 +355,7 @@ internal class PoolObserver(
                 .put("model_versions",activeModel.json()).put("aim_lesson",drill?.lesson?.name)
                 .put("grid_lab",true.takeIf{lab?.grid!=null})
                 .put("live_route",preferences.getBoolean("live-route",false))
+                .put("fine_grid_enabled",fineGridEnabled.takeIf { lab==null && drill==null && !boardSurvey })
                 .put("lab_mode",lab?.settings?.mode?.name))
         }
         drill?.shotBegin={at->GameSession.poolWorker.execute { shotTrace?.begin(at) }}
@@ -465,7 +464,10 @@ internal class PoolObserver(
                 val target=practice.target
                 var item:JSONObject?=null
                 val begin=System.nanoTime()
-                ink.clean(image,visible)
+                // GameRecording owns the original surface. Keep the cleaned
+                // pixels through aim checks, frozen review and the next scan.
+                val retainInk=visible.none { it.fineGrid!=null }
+                ink.clean(image,visible,retain=retainInk)
                 val audit=try {
                     t.selectedSpin=lab?.selectedSpin
                     t.automaticStrokeExpected=practice.shotInProgress()
@@ -516,10 +518,11 @@ internal class PoolObserver(
                     surveyStatus=if(survey==null)"รอจุดอ้างอิงโต๊ะ" else
                         "${cueCell ?: "–"}  ${survey.diamonds.size}/18 • ${surveyCoverage.count}/32"
                 }
-                ink.restore(image)
+                if (retainInk) ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null && drill==null) (tracker?.decision(us,item,observed,drawing?.board) ?: JSONObject())
                     .apply{assistTrace?.let{put("assist",it)};put("turn_signal",signal.name)
+                        .put("fine_grid_enabled",fineGridEnabled.takeIf { lab==null && drill==null && !boardSurvey })
                         .put("practice_control",editor || grid?.tools!=null).put("left_rest",d!=null && t.gauge?.confirmsRest(d.ui)==true)
                         if(boardSurvey)put("survey",JSONObject().put("diamonds",survey?.diamonds?.size ?: 0)
                             .put("cue_cell",cueCell ?: JSONObject.NULL).put("verified",survey!=null).put("all_diamonds_visible",survey?.complete==true)
@@ -795,7 +798,8 @@ internal class PoolPanel(
         val owner=observer ?: return null
         fun leave() { reviewing=null; redraw() }
         fun read() { reviewing=null; resume() }
-        return focusReview(context,ui,frame,owner.share,prefs.getBoolean("live-route",false),::leave,::read) { kind,point ->
+        return focusReview(context,ui,frame,owner.share,prefs.getBoolean("live-route",false),
+            owner.fineGridEnabled,::leave,::read) { kind,point ->
             owner.mark(frame.index,kind,point)
             read()
         }
@@ -839,11 +843,13 @@ internal class PoolPanel(
 
     private var recordStarting=false
     private val predictionLifecycle=PoolPredictionLifecycle()
-    val predictionRecoveryPending get()=observer==null && !finishingClip && prefs.getBoolean("live-route",false) && predictionLifecycle.canStart()
+    private val liveOverlayEnabled get()=prefs.getBoolean("live-route",false) || prefs.getBoolean("live-grid",false)
+    val predictionRecoveryPending get()=observer==null && !finishingClip && liveOverlayEnabled && predictionLifecycle.canStart()
     // A menu does not own the prediction switch. Only full-screen frozen
     // image review or a training controller may suspend a live route.
-    val expandedPredictionAllowed get()=reviewing==null && prefs.getBoolean("live-route",false) &&
-        observer?.let { it.lab==null && it.drill==null }==true
+    val expandedPredictionAllowed get()=reviewing==null && observer?.let {
+        it.lab==null && it.drill==null && (prefs.getBoolean("live-route",false) || it.fineGridEnabled)
+    }==true
     val recordButtonVisible get()=observer?.let{it.lab==null && it.drill==null} ?: true
     fun ensurePassive() {
         if(predictionLifecycle.canStart() && !finishingClip && !recordStarting && observer==null &&
@@ -881,9 +887,11 @@ internal class PoolPanel(
         predictionLifecycle.starting()
         observe(manualRecord=share)
     }
-    private fun togglePrediction() {
-        val on=!prefs.getBoolean("live-route",false)
-        prefs.edit { putBoolean("live-route",on) }
+    private fun togglePrediction()=toggleOverlay("live-route")
+    private fun toggleGrid()=toggleOverlay("live-grid")
+    private fun toggleOverlay(key:String) {
+        val on=!prefs.getBoolean(key,false)
+        prefs.edit { putBoolean(key,on) }
         val owner=observer
         if(on && owner==null) { predictionLifecycle.explicitEnable(); startManual(false) }
         else if(owner!=null) resume()
@@ -1314,7 +1322,7 @@ internal class PoolPanel(
         val owner=observer ?: return
         observer=null
         if(owner.lab!=null || owner.drill!=null) predictionLifecycle.trainingEnded()
-        else if(fromCapture) predictionLifecycle.captureEnded(reason,prefs.getBoolean("live-route",false))
+        else if(fromCapture) predictionLifecycle.captureEnded(reason,prefs.getBoolean("live-route",false) || owner.fineGridEnabled)
         owner.lab?.stop(reason.removePrefix("หยุด • "))
         val willFinish=owner.share && (fromCapture || ScreenCaptureService.active)
         pendingMovie=owner.takeIf { willFinish }
@@ -1496,7 +1504,8 @@ internal class PoolPanel(
                 note(report.optString("grid","กำลังอ่านข้อมูลห้องทดลอง"))
             }
             Page.FUNCTIONS -> {
-                add(auto.launch(::access,{ settings->observe(settings) },::togglePrediction,!updateBusy,prefs.getBoolean("live-route",false)))
+                add(auto.launch(::access,{ settings->observe(settings) },::togglePrediction,!updateBusy,
+                    if(observer?.boardSurvey==true) null else ::toggleGrid))
                 action("ฝึกหันคิว") { show(Page.AIM_DRILL) }
                 action("เก็บข้อมูลกระดาน") { show(Page.BOARD_SURVEY) }
                 action("ตั้งค่าออโต้") { show(Page.LAB_OPTIONS) }
@@ -1508,7 +1517,7 @@ internal class PoolPanel(
                     owner==null -> {
                         add(auto.launch(::access,{ settings ->
                             if (!closed && page==Page.HOME && observer==null && !updateBusy) observe(settings)
-                        },::togglePrediction,!updateBusy,prefs.getBoolean("live-route",false)))
+                        },::togglePrediction,!updateBusy,::toggleGrid))
                         shotUploadOption()
                         action("ฝึกหันคิว") { show(Page.AIM_DRILL) }
                         action("เก็บข้อมูลกระดาน") { show(Page.BOARD_SURVEY) }
@@ -1529,7 +1538,9 @@ internal class PoolPanel(
                                 LinearLayout.LayoutParams(0,-2,1f))
                         })
                         grid("ปรับแรง $targetPct%" to { show(Page.POWER) },"เพิ่มเติม" to { show(Page.MORE) })
-                        action(if(prefs.getBoolean("live-route",false)) "ปิดเส้นทำนาย" else "เปิดเส้นทำนาย") { togglePrediction() }
+                        val routeLabel=if(prefs.getBoolean("live-route",false)) "ปิดเส้นทำนาย" else "เปิดเส้นทำนาย"
+                        if(owner.boardSurvey) action(routeLabel,click=::togglePrediction)
+                        else pair(routeLabel,::togglePrediction,fineGridLabel(owner.fineGridEnabled),::toggleGrid)
                         if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ W") { access() }
                         if (!owner.share) {
                             shotUploadOption()

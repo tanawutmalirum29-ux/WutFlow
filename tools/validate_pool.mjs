@@ -515,7 +515,9 @@ function record(o) {
                             'WAIT_PULL','CALIBRATE','CHECK_POCKETS','CHECK_AIM']);
       array(o.decisions,o.frames.length).forEach((d,i)=>{
         if (d===null) return;
-        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage lab_goal_deg lab_turn_deg lab_turns lab_retries lab_bank lab_route lab_kick_rail lab_target_basis lab_wait lab_spin_basis lab_spin_selected lab_clock lab_green assist turn_signal practice_control left_rest survey lab_cue');
+        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage lab_goal_deg lab_turn_deg lab_turns lab_retries lab_bank lab_route lab_kick_rail lab_target_basis lab_wait lab_spin_basis lab_spin_selected lab_clock lab_green assist turn_signal practice_control left_rest survey lab_cue fine_grid_enabled');
+        if ('fine_grid_enabled' in d) check(typeof d.fine_grid_enabled==='boolean' &&
+          (!d.fine_grid_enabled || !o.capture_settings?.lab && !o.capture_settings?.board_survey_enabled && !o.capture_settings?.aim_lesson));
         if ('lab_cue' in d) check(['PLACING','AIM_ONLY'].includes(d.lab_cue));
         if ('survey' in d) {
           const s=d.survey;
@@ -695,8 +697,10 @@ function record(o) {
         if('point' in r) numbers(r.point,2);
       }
       check(typeof o.report_sampling==='string');
-      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role','aim_lesson','training_drill','practice_winner','locked_pct','manual_solo','recording_privacy','board_survey_enabled','board_survey','grid_lab'].includes(k)));
+      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','fine_grid_enabled','lab','learning_role','aim_lesson','training_drill','practice_winner','locked_pct','manual_solo','recording_privacy','board_survey_enabled','board_survey','grid_lab'].includes(k)));
       const s=o.capture_settings;
+      if ('fine_grid_enabled' in s) check(typeof s.fine_grid_enabled==='boolean' &&
+        (!s.fine_grid_enabled || !s.lab && !s.board_survey_enabled && !s.aim_lesson));
       if ('board_survey_enabled' in s) check(typeof s.board_survey_enabled==='boolean');
       if ('grid_lab' in s) check(s.grid_lab===true && s.board_survey_enabled && !s.learning_role &&
         s.lab?.untimed===true && !s.lab.fixed && !s.lab.spin && s.lab.cap===100);

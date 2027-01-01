@@ -44,7 +44,8 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
     fun startProblem()=poolAutoStartProblem(PoolPowerAccess.connected,
         context.resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE)
 
-    fun launch(access:()->Unit,start:(LabSettings)->Unit,manual:()->Unit,enabled:Boolean,showPrediction:Boolean):View {
+    fun launch(access:()->Unit,start:(LabSettings)->Unit,manual:()->Unit,enabled:Boolean,toggleGrid:(()->Unit)?):View {
+        val showPrediction=prefs.getBoolean("live-route",false)
         val config=settings()
         val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
         val gap=(4*context.resources.displayMetrics.density).toInt()
@@ -127,6 +128,9 @@ internal class PoolAutoPanel(private val context:Context,private val ui:OverlayP
             addView(confirm,LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=gap })
             addView(ui.button(if(showPrediction) "ปิดเส้นทำนาย" else "เปิดเส้นทำนาย",OverlayPanelViews.PRIMARY,manual).apply { isEnabled=enabled },
                 LinearLayout.LayoutParams(0,-2,1f))
+            if (toggleGrid!=null) addView(ui.button(fineGridLabel(prefs.getBoolean("live-grid",false)),
+                OverlayPanelViews.SURFACE,toggleGrid).apply { isEnabled=enabled },
+                LinearLayout.LayoutParams(0,-2,1f).apply { marginStart=gap })
         }
         // Keep the standard optional recording control before both Start actions.
         body.addView(ui.recordingCheckbox(prefs) {},0,LinearLayout.LayoutParams(-1,-2))

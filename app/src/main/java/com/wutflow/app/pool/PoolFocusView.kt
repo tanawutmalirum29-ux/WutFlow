@@ -173,6 +173,9 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
     private val pen=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val painter=GuidePainter()
     private val density=resources.displayMetrics.density
+    val grid by lazy { PoolFineGrid.from(sample.detection,sample.pixels.w,sample.pixels.h) }
+    var showGrid=false
+        set(value) { field=value; invalidate() }
     var showLines=true
         set(value) { field=value; invalidate() }
     var mark:V?=null
@@ -229,6 +232,14 @@ internal class FocusTable(context:Context,val sample:FocusFrame):View(context) {
                 canvas.drawLine(a-5*u,b,a+5*u,b,pen)
                 canvas.drawLine(a,b-5*u,a,b+5*u,pen)
             }
+        }
+        if (showGrid) grid?.let {
+            canvas.save()
+            canvas.translate(rect.left,rect.top)
+            canvas.scale(rect.width()/table.w,rect.height()/table.h)
+            canvas.translate(-table.l.toFloat(),-table.t.toFloat())
+            painter.drawGrid(canvas,it)
+            canvas.restore()
         }
         if (showLines) {
             val cue=d.balls.singleOrNull { it.number==0 }
@@ -287,13 +298,14 @@ private fun FocusFrame.description():String {
 }
 
 /** Full-size review is mounted only in the expanded, paused WP window. */
-internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,share:Boolean,showPrediction:Boolean,
+internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,share:Boolean,showPrediction:Boolean,showGrid:Boolean,
                          leave:()->Unit,resume:()->Unit,submit:(String,V?)->Unit):View {
     val content=LinearLayout(context).apply {
         orientation=LinearLayout.VERTICAL
         setBackgroundColor(OverlayPanelViews.INSET)
     }
     val board=FocusTable(context,frame).apply { showLines=showPrediction }
+    board.showGrid=showGrid && board.grid!=null
     val status=TextView(context).apply {
         gravity=Gravity.CENTER
         textSize=13f
@@ -321,9 +333,21 @@ internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,s
         toolbar.removeAllViews()
         board.mark=null
         board.pick=null
-        hint.text=legend
+        hint.text=if (board.showGrid) "แตะเพื่อดูช่อง • นับจากซ้ายบน" else legend
+        if (board.showGrid) board.pick={ p ->
+            PoolFineGrid.cell(p)?.let { (x,y) ->
+                board.mark=p
+                hint.text="คอลัมน์ $x • แถว $y"
+            }
+        }
         button("กลับ",action=leave)
+        if (board.grid!=null) button(fineGridLabel(board.showGrid)) {
+            board.showGrid=!board.showGrid
+            normal()
+        }
         if (share) button("ให้ข้อมูล") {
+            board.pick=null
+            board.mark=null
             toolbar.removeAllViews()
             hint.text="เลือกสิ่งที่จะตรวจ • เมื่อยืนยันจะส่งกับคลิปชิ้นถัดไป"
             button("ยกเลิก") { normal() }
