@@ -1,6 +1,8 @@
 package com.wutflow.app.block
 
 import android.content.Context
+import android.content.Intent
+import com.wutflow.app.Game
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.BitmapFactory
@@ -100,7 +102,13 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
     private fun start(candidate:WbCaptureTarget?) {
         if(finishing || runtime!=null)return
         if(candidate==null){
-            summary="เปิดเกม Block Puzzle และสิทธิ์ Accessibility ก่อน แล้วกดเริ่ม";refresh();return
+            val launched=runCatching{
+                val intent=context.packageManager.getLaunchIntentForPackage(Game.BLOCK.packageName)?:return@runCatching false
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));true
+            }.getOrDefault(false)
+            if(launched){summary="เปิด Block Blast! แล้ว • แตะ WB เพื่อเริ่มเก็บ";collapse()}
+            else{summary="ไม่พบ Block Blast! (com.block.juggle) • เปิดเกมและสิทธิ์ Accessibility ก่อน";refresh()}
+            return
         }
         val target=HarvestAccess.wbTarget(candidate.geometry.packageId)
         if(target==null || target.geometry!=candidate.geometry){
@@ -171,7 +179,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             }
             addView(ui.note(if(candidate==null)"เปิดเกม Block Puzzle และเปิดสิทธิ์ Accessibility"
                 else "เกมด้านหน้า: ${candidate.geometry.packageId}\nอ่านภาพอย่างเดียว • ไม่แตะเกม"))
-            addView(ui.button("เริ่มเก็บบล็อก",OverlayPanelViews.ACCENT){start(candidate)}.apply{isEnabled=!finishing})
+            addView(ui.button(if(candidate==null)"เปิด Block Blast!" else "เริ่มเก็บบล็อก",OverlayPanelViews.ACCENT){start(candidate)}.apply{isEnabled=!finishing})
             if(!finishing){
                 addView(WbCloudQueue.controls(context,ui,refresh))
                 addView(ui.recordingCheckbox(prefs,refresh))

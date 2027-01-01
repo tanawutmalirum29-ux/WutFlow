@@ -1,5 +1,5 @@
 # WB Android / Redfinger — first use
-1. In the existing WutFlow app select WB, enable existing overlay/Accessibility permissions, open the authorized Block Puzzle game.
+1. In the existing WutFlow app select WB, enable existing overlay/Accessibility permissions, WutFlow opens the owner-confirmed Block Blast! package com.block.juggle automatically. Other foreground apps are excluded.
 2. Tap WB. For durable backup, connect **Cloud WB** once using the issued owner-scoped pairing credential. No API payment, account password or root. The status shows acknowledged, waiting and blocked records; offline collection keeps originals. If cloud is not connected yet, local evidence remains private and is reconciled after opt-in.
 3. Tap **เริ่มเก็บบล็อก** once and allow Android screen capture. Leave the existing optional recording checkbox off for instant shape review; when recording is on, new shapes are still collected and staged for confirmation after the recording ends. The panel collapses automatically. Keep WB bubble out of the tray; live planning also requires an unobscured measured board.
 4. Play normally. WB waits for still frames and measures the board/tray; if fewer than three pieces remain at initial calibration, play the rest of the set. No manual geometry in the normal flow.

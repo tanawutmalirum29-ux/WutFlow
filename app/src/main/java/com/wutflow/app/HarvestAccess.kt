@@ -86,7 +86,8 @@ class HarvestAccess : AccessibilityService() {
             return runCatching {
                 val root=service.rootInActiveWindow?:return null
                 val id=root.packageName?.toString()?:return null
-                if((expected!=null && expected!=id) || !com.wutflow.app.block.WbGeometry.packageAllowed(id))return null
+                if(id!=Game.BLOCK.packageName || (expected!=null && expected!=id) ||
+                    !com.wutflow.app.block.WbGeometry.packageAllowed(id))return null
                 val app=service.packageManager.getApplicationInfo(id,0)
                 if((app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ||
                     service.packageManager.getLaunchIntentForPackage(id)==null)return null
