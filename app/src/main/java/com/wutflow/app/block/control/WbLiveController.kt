@@ -149,8 +149,9 @@ internal class WbLiveController(
             pause("ยังยืนยันผลการวางไม่ได้ • หยุดอัตโนมัติ")
     }
     private fun pause(reason:String){
+        val keepAssist=status.mode==WbLiveMode.ASSIST
         clearAuthority()
-        report(WbLiveMode.OBSERVE,WbControlState.SAFE_PAUSE,reason)
+        report(if(keepAssist)WbLiveMode.ASSIST else WbLiveMode.OBSERVE,WbControlState.SAFE_PAUSE,reason)
     }
     private fun authorityValid():Boolean{
         val p=permit?:return false
@@ -167,8 +168,10 @@ internal class WbLiveController(
             invalidate("หน้าต่างเกมไม่ตรงหรือภาพไม่ใช่เกมจริง");return
         }
         if(f.surface==WbSurface.GAME_OVER && f.stable && f.capturedAtMs>lastStamp && now>=f.capturedAtMs && now-f.capturedAtMs<=1600){
-            clearAuthority();stopped=true;observe?.invalidate();batches?.invalidate()
-            report(WbLiveMode.OBSERVE,WbControlState.GAME_OVER,"เกมจบ • ไม่เริ่มใหม่เอง");return
+            val keepAssist=status.mode==WbLiveMode.ASSIST
+            clearAuthority();stopped=!keepAssist;observe?.invalidate();batches?.invalidate()
+            report(if(keepAssist)WbLiveMode.ASSIST else WbLiveMode.OBSERVE,WbControlState.GAME_OVER,
+                if(keepAssist)"เกมจบ • รอคุณเริ่มเกมใหม่" else "เกมจบ • ไม่เริ่มใหม่เอง");return
         }
         if(f.surface!=WbSurface.PLAYABLE){
             invalidate("ไม่อยู่บนกระดานที่ยืนยันได้");return

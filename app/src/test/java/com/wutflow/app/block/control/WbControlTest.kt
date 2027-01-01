@@ -205,4 +205,54 @@ class WbControlTest {
         assertEquals(WbControlState.PLANNING,controller.status.state);assertEquals(0,p.calls)
         c.time=1600;controller.onFrame(frame(1600));assertEquals(1,p.calls)
     }
+    @Test fun assistSurvivesManualRestartAndTemporaryBackground(){
+        val c=Clock();val p=Port(target,c)
+        val controller=WbLiveController(c,p,WbControlPlanner{complete()},{true})
+        controller.beginObserve(true)
+        fun feed(t:Long,surface:WbSurface=WbSurface.PLAYABLE){c.time=t;controller.onFrame(frame(t,surface=surface))}
+        feed(1000);feed(1300);assertEquals(WbControlState.ASSISTING,controller.status.state)
+        feed(1600,WbSurface.GAME_OVER);assertEquals(WbLiveMode.ASSIST,controller.status.mode);assertNull(controller.status.hint)
+        p.active=null;feed(1900);assertEquals(WbLiveMode.ASSIST,controller.status.mode);assertNull(controller.status.hint)
+        p.active=target;feed(2200);feed(2500);assertEquals(WbControlState.ASSISTING,controller.status.state)
+        // Repeated stable frames stay active for arbitrarily many user turns.
+        repeat(100){feed(2800L+it*300L);assertEquals(WbLiveMode.ASSIST,controller.status.mode)}
+        controller.stop();feed(34000);assertEquals(WbLiveMode.OBSERVE,controller.status.mode);assertNull(controller.status.hint)
+        assertEquals(0,p.calls)
+    }
+    @Test fun researchRequiresTwoFreshLogicalStatesAndNeverLabelsUnknown(){
+        val gate=WbResearchFrameGate()
+        val a=frame(1000)
+        assertFalse(gate.accept(a,1000))
+        assertFalse(gate.accept(a.copy(capturedAtMs=1050),1050))
+        assertTrue(gate.accept(a.copy(capturedAtMs=1200),1200))
+        assertFalse(gate.accept(frame(1500,1,listOf(WbObservedSlot.Empty,two,three)),1500))
+        assertTrue(gate.accept(frame(1700,1,listOf(WbObservedSlot.Empty,two,three)),1700))
+        assertFalse(gate.accept(frame(1900,1,listOf(WbObservedSlot.Unknown,two,three)),1900))
+        assertFalse(gate.accept(frame(2100,1,listOf(WbObservedSlot.Empty,two,three)),2100))
+        assertFalse(gate.accept(frame(2200,1,listOf(WbObservedSlot.Empty,two,three)),5000))
+    }
+    @Test fun acknowledgedArchiveRollsButPendingNeverDeleted(){
+        val dir=java.nio.file.Files.createTempDirectory("wb-roll-fixture").toFile()
+        try{
+            val store=WbTransitionStore(dir,maxRecords=2)
+            fun record(i:Int)=JSONObject().put("sequence",i)
+            assertTrue(store.appendRecord(record(1)));val first=store.pending().single()
+            assertTrue(store.acknowledge(first.evidenceSha256,first.evidenceSha256))
+            assertTrue(store.appendRecord(record(2)));val pending=store.pending().single()
+            assertTrue(store.appendRecord(record(3)));assertEquals(2,store.pending().size)
+            assertTrue(store.pending().any{it.evidenceSha256==pending.evidenceSha256})
+            assertFalse(store.appendRecord(record(4)));assertEquals(2,store.pending().size)
+        }finally{dir.deleteRecursively()}
+    }
+    @Test fun colorEvidenceRetainsActualRgbAndExcludesOutside(){
+        val w=240;val h=320;val p=IntArray(w*h){0xffff00ff.toInt()}
+        val b=WbRect(.1,.1,.9,.6);val t=WbRect(.1,.7,.9,.9)
+        for(y in 32 until 192)for(x in 24 until 216)p[y*w+x]=0xff00d0c8.toInt()
+        for(y in 224 until 288)for(x in 24 until 216)p[y*w+x]=0xffed6e10.toInt()
+        val png=WbEvidenceImage.colorCapture(w,h,p,b,t)!!.png()!!
+        val im=javax.imageio.ImageIO.read(png.inputStream())
+        assertTrue(im.width>8&&im.height>8)
+        val colors=(0 until im.height).flatMap{y->(0 until im.width).map{x->im.getRGB(x,y) and 0xffffff}}.toSet()
+        assertTrue(colors.contains(0x00d0c8));assertTrue(colors.contains(0xed6e10));assertFalse(colors.contains(0xff00ff))
+    }
 }

@@ -39,4 +39,20 @@ class WbAdaptiveBatchPlannerTest {
             assertTrue(planner.plan(input.copy(board=1)) is WbPlanDecision.Thinking)
         }finally{planner.close()}
     }
+    @Test fun paceChangeUsesNewBudgetAndNeverReturnsCachedPlan(){
+        val shape=SimShape.parse("1")
+        var ctx=WbSearchContext("test","reviewed",listOf(shape),EvalWeights(),WbAssistPace.FAST)
+        val calls=java.util.concurrent.LinkedBlockingQueue<Long>()
+        val planner=WbAdaptiveBatchPlanner({ctx},solver={b,ps,opts,_->
+            calls.offer(opts.timeBudgetMs);WbSolver.plan(b,ps,SearchOptions(timeBudgetMs=1000,nodeBudget=20000),listOf(shape))
+        })
+        try{
+            val input=WbPlanInput(0,mapOf(0 to "1"),0,"test")
+            assertTrue(planner.plan(input) is WbPlanDecision.Thinking)
+            assertEquals(100L,calls.poll(2,TimeUnit.SECONDS))
+            ctx=ctx.copy(assistPace=WbAssistPace.DEEP)
+            assertTrue(planner.plan(input) is WbPlanDecision.Thinking)
+            assertEquals(1000L,calls.poll(2,TimeUnit.SECONDS))
+        }finally{planner.close()}
+    }
 }

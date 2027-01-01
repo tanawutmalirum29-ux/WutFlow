@@ -54,7 +54,7 @@ test('candidate append exact bytes, auth scopes, owner isolation, no promotion',
 test('capacity and pagination retain source, duplicate succeeds at limit',async()=>{
  const e=await fixture();const first=await (await call(e,{method:'POST',payload:batch})).json();
  const s=e.d.prepare('INSERT INTO wb_observations VALUES(?,?,?,?,?,?)');
- e.d.exec('BEGIN');for(let i=0;i<4095;i++)s.run(owner,i.toString(16).padStart(64,'0'),'batch',profile,JSON.stringify(batch),1);e.d.exec('COMMIT');
+ e.d.exec('BEGIN');for(let i=0;i<8191;i++)s.run(owner,i.toString(16).padStart(64,'0'),'batch',profile,JSON.stringify(batch),1);e.d.exec('COMMIT');
  assert.equal((await call(e,{method:'POST',payload:{...batch,sequence:1}})).status,429);
  assert.equal((await call(e,{method:'POST',payload:batch})).status,200);
  const page=await(await call(e)).json();assert.equal(page.items.length,32);assert.equal(page.next,page.items.at(-1).id);

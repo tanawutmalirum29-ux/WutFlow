@@ -17,6 +17,7 @@ import com.wutflow.app.RecordedClip
 import com.wutflow.app.RecordingTrace
 import com.wutflow.app.ScreenCaptureService
 import com.wutflow.app.block.control.WbLiveMode
+import com.wutflow.app.block.control.WbAssistPace
 import java.io.File
 import org.json.JSONObject
 
@@ -30,6 +31,10 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             .putBoolean("image_discovery_v1",true).apply()
     }
     private val store=WbCalibrationStore(context.applicationContext)
+    private fun pace()=WbAssistPace.load(prefs.getString("assist_pace",null))
+    private fun paceControl(owner:WbRuntime?)=ui.button("ความเร็วคิด: ${pace().label} • แตะเปลี่ยน",OverlayPanelViews.SURFACE){
+        val next=pace().next();prefs.edit().putString("assist_pace",next.name).apply();owner?.setAssistPace(next);refresh()
+    }
     var runtime:WbRuntime?=null
         private set
     private var summary="ยังไม่เริ่ม"
@@ -126,6 +131,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             summary="ปิดติ๊กอัดคลิปก่อน • เกมไม่เต็มจอ";refresh();return
         }
         runtime=WbRuntime(context.applicationContext,target.geometry.packageId,record,::update)
+        runtime?.setAssistPace(pace())
         if(assist)runtime?.startAssist()
         WbCloudQueue.reconcileConfirmed(context)
         draft.clear();draftGeometry=null;region=WbRegion.BOARD
@@ -183,15 +189,17 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             addView(ui.note(if(candidate==null)"เปิดเกม Block Puzzle และเปิดสิทธิ์ Accessibility"
                 else "เกมด้านหน้า: ${candidate.geometry.packageId}\nอ่านภาพอย่างเดียว • ไม่แตะเกม"))
             addView(ui.button(if(candidate==null)"เปิด Block Blast!" else "เริ่มช่วยวาง (เงา)",OverlayPanelViews.ACCENT){start(candidate,assist=true)}.apply{isEnabled=!finishing})
+            if(candidate!=null)addView(paceControl(null))
             if(candidate!=null)addView(ui.button("เริ่มเก็บบล็อกอย่างเดียว",OverlayPanelViews.SURFACE){start(candidate)}.apply{isEnabled=!finishing})
             if(!finishing){
                 addView(WbCloudQueue.controls(context,ui,refresh))
                 addView(ui.recordingCheckbox(prefs,refresh))
-                addView(ui.note("ปกติเก็บภาพเฉพาะถาดใหม่ครบ 3 ชิ้นและส่งผ่าน Cloud WB • อัดคลิปเมื่อแก้ปัญหาเท่านั้น"))
+                addView(ui.note("เก็บบล็อก กระดานและผลการวางที่ยืนยันได้อัตโนมัติ • ส่ง Cloud เมื่อเปิดซิงก์ • ไม่ต้องอัดคลิป"))
             }
         }else{
             addView(ui.button("กลับไปเล่น",OverlayPanelViews.ACCENT){resume(owner)})
             if(!owner.record){
+                addView(paceControl(owner))
                 if(owner.controlStatus.mode!=WbLiveMode.ASSIST)addView(ui.button("ช่วยวาง (เงา)",OverlayPanelViews.ACCENT){
                     if(owner.resume() && owner.startAssist()) {detailsOpen=false;collapse()}
                     else {summary="กลับเข้าเกมก่อน";refresh()}
