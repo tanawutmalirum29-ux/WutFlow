@@ -58,6 +58,8 @@ internal class PoolObserver(
     private val study=lab?.learning
     // Expose only a fresh, independently observed stationary table to the
     // local prediction lab; never use old positions after movement or a lost frame.
+    @Volatile var remotePracticeFrame:RemotePracticeFrame?=null
+        private set
     var livePhysicsFrame:FocusFrame?=null
         private set
     // Resolve on the pool worker, once per confirmed practice run. A
@@ -458,7 +460,7 @@ internal class PoolObserver(
     }
     @Volatile private var closed=false
     private data class ObservedFrame(val sample:FocusFrame?,val status:String,val moving:Boolean,val issue:FrameIssue,val action:LabAction?,
-        val live:AssistFrame?,val signal:PoolTurnGuard.Signal,val patch:AimPatch)
+        val live:AssistFrame?,val signal:PoolTurnGuard.Signal,val patch:AimPatch,val remote:RemotePracticeFrame?)
     var frameIssue=FrameIssue.OK
         private set
     // Expose the same observed status already shown in the panel for the
@@ -597,6 +599,18 @@ internal class PoolObserver(
                 else if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
                 if(grid==null)item?.let(::save)
                 val patch=AimPatch(image,evidence.felt)
+                val remote=if(d!=null && sample!=null && lab==null && drill==null && !boardSurvey &&
+                    d.positionsOnly && evidence.issue==FrameIssue.OK && !t.moving &&
+                    d.ui.prohibited==null && !d.ui.placing && !d.ui.aimOnly && d.ui.manualAimRest() &&
+                    t.gauge?.confirmsRest(d.ui)==true && PoolMouths.read(d.pockets)!=null &&
+                    d.balls.none{it.remembered}) {
+                    val edit=StudyTools.read(image,d.table)!=null || PoolPracticeToolbar.visible(image,d.table)
+                    val offline=edit || PoolPracticeToolbar.controlVisible(image,d.table)
+                    val aim=d.ui.aimAngle;val cue=d.ui.cueAngle
+                    if(offline) RemotePracticeFrame("elapsed:${sample.ms}:${sample.index}",d,
+                        LabScreen(w,h,screenW,screenH),capturedTick,edit,
+                        aim!=null && cue!=null && kotlin.math.abs(PoolAutoAim.error(aim,cue))<=2.0,patch) else null
+                } else null
                 val action=lab?.frame(image,LabScreen(w,h,screenW,screenH),capturedTick,d,
                     d!=null && t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,t.moving,activeModel,
                     history ?: stats,activeExpert(),patch)
@@ -613,14 +627,14 @@ internal class PoolObserver(
                     if (lab!=null || d==null || evidence.issue==FrameIssue.OVERLAY) null
                     else AssistFrame(LabScreen(w,h,screenW,screenH),capturedTick,rail ?: d,
                         if(drill!=null) drillRest else d.ui.manualAimRest(),
-                        if(drill!=null) drillRest else d.ui.meter!=null,editor,rail!=null),signal,patch)
+                        if(drill!=null) drillRest else d.ui.meter!=null,editor,rail!=null),signal,patch,remote)
             }
             frame.recycle()
             main.post {
                 if (closed) return@post
-                result.fold({ (sample,status,moving,issue,action,live,signal,patch) ->
+                result.fold({ (sample,status,moving,issue,action,live,signal,patch,remote) ->
                     if (epoch!=generation || com.wutflow.app.FloatingOverlayService.poolVisionPaused()) {
-                        livePhysicsFrame=null
+                        livePhysicsFrame=null;remotePracticeFrame=null
                         if (epoch==generation && !com.wutflow.app.FloatingOverlayService.poolStripBusy())
                             lab?.stop("พักการอ่านภาพ")
                         if(assist?.recoverInput("รอกลับโต๊ะฝึก")!=true)cancelAssist()
@@ -639,6 +653,7 @@ internal class PoolObserver(
                     images.update(sample,moving)
                     livePhysicsFrame=sample?.takeIf { !moving && !armed && issue==FrameIssue.OK &&
                         LivePreviewInput.readable(it.detection) && lab==null && drill==null && !boardSurvey }
+                    remotePracticeFrame=remote
                     val drawn=assistFrame(live,signal,sample,patch)
                     observationStatus=if (drawn) (if(cleanWindow) "ภาพเกมล้วน • "+status else status) else "แสดงวิถีบนจอไม่ได้ • ตรวจขนาดภาพและสิทธิ์หน้าต่างลอย"
                     if (clips?.events!=null) {
@@ -657,7 +672,7 @@ internal class PoolObserver(
                         else -> 120L
                     })
                 }, { cause ->
-                    livePhysicsFrame=null
+                    livePhysicsFrame=null;remotePracticeFrame=null
                     if(drill?.queue!=null && cause !is Error) {
                         // Recover transient frame/decoder exceptions without
                         // ending the training or claiming a completed target.
@@ -697,7 +712,7 @@ internal class PoolObserver(
 
     fun flush() {
         if (closed) return
-        livePhysicsFrame=null
+        livePhysicsFrame=null;remotePracticeFrame=null
         lab?.stop("เปิดเมนู",LabStop.USER)
         generation++
         if(assist?.recoverInput("รอกลับโต๊ะฝึก")!=true)cancelAssist()
@@ -862,9 +877,10 @@ internal class PoolPanel(
     private var livePhysicsLoading=false
     private val remoteLabOpener:()->Unit={
         main.post {
-            if(!closed && observer!=null && livePhysicsPanel==null && !livePhysicsLoading)openLivePhysics(freezeInitial=false)
+            if(!closed && observer!=null && livePhysicsPanel==null && !livePhysicsLoading)openLivePhysics(freezeInitial=false,remoteOnly=true)
         }
     }
+    private val remotePractice=PoolRemotePractice{observer}
     private var liveRemoteController:PoolLabCommandController?=null
     private var liveRemoteExtension:WpCombinedLabExtension?=null
     val livePhysicsTyping get()=page==Page.LIVE_PHYSICS
@@ -874,20 +890,19 @@ internal class PoolPanel(
         liveRemoteExtension?.close();liveRemoteExtension=null
         livePhysicsPanel?.close();livePhysicsPanel=null
     }
-    private fun openLivePhysics(freezeInitial:Boolean=true) {
+    private fun openLivePhysics(freezeInitial:Boolean=true,remoteOnly:Boolean=false) {
         if (closed || updateBusy || finishingClip || observer?.let { it.lab!=null || it.drill!=null || it.boardSurvey }==true)return
         val initial=observer?.livePhysicsFrame
         val initialPower=observer?.practice?.target ?: targetPct
-        page=Page.LIVE_PHYSICS
-        observer?.cancelAssist()
-        if(livePhysicsPanel!=null || livePhysicsLoading){redraw();return}
+        if(!remoteOnly){page=Page.LIVE_PHYSICS;observer?.cancelAssist()}
+        if(livePhysicsPanel!=null || livePhysicsLoading){if(!remoteOnly)redraw();return}
         livePhysicsLoading=true
-        redraw()
+        if(!remoteOnly)redraw()
         GameSession.poolWorker.execute {
             val loaded=runCatching { PoolLiveEdits(store.livePhysics()) }
             main.post {
                 livePhysicsLoading=false
-                if(closed || page!=Page.LIVE_PHYSICS)return@post
+                if(closed || (remoteOnly && observer==null) || (!remoteOnly && page!=Page.LIVE_PHYSICS && observer==null))return@post
                 loaded.onSuccess { edits ->
                     val labPanel=PoolLiveLabPanel(context,ui,edits,{ profile,done ->
                         GameSession.poolWorker.execute {
@@ -900,7 +915,9 @@ internal class PoolPanel(
                     })
                     livePhysicsPanel=labPanel
                     val extension=WpCombinedLabExtension(edits,labPanel::remotePreview,labPanel::remoteFreeze,
-                        labPanel::stopRemote,{store.replayIndex()},{id,profile->store.replayShot(id,b=profile)},labPanel::remoteBoard)
+                        labPanel::stopRemote,{store.replayIndex()},{id,profile->store.replayShot(id,b=profile)},
+                        {labPanel.remoteBoard()?.let{remotePractice.expose(observer?.remotePracticeFrame,it)}},
+                        remotePractice::command,remotePractice::stop)
                     liveRemoteExtension=extension
                     val controller=PoolLabCommandController(edits.lab,{ profile ->
                         store.saveLiveExperiment(profile);edits.saved(profile)
@@ -908,8 +925,8 @@ internal class PoolPanel(
                     liveRemoteController=controller
                     WpBridgeRuntime.install(controller)
                     labPanel.initialSnapshot(initial,initialPower,freezeInitial)
-                    redraw()
-                }.onFailure{message("เปิดห้องทดลองไม่ได้");redraw()}
+                    if(page==Page.LIVE_PHYSICS)redraw()
+                }.onFailure{if(!remoteOnly){message("เปิดห้องทดลองไม่ได้");redraw()}}
             }
         }
     }
@@ -1324,7 +1341,6 @@ internal class PoolPanel(
     }
 
     private fun show(next: Page) {
-        if(next!=Page.LIVE_PHYSICS)leaveLivePhysics()
         page=next
         if (next in listOf(Page.BOARD_SURVEY,Page.LAB_STATS,Page.HISTORY,Page.MODEL,Page.STATS,Page.PHYSICS)) refresh()
         redraw()
@@ -1413,7 +1429,7 @@ internal class PoolPanel(
             }
             val sample=observer?.images?.current
             mini?.update(sample)
-            if(page==Page.LIVE_PHYSICS) livePhysicsPanel?.takeIf{it.isAttachedToWindow || it.hasRemoteWork()}?.let{panel->
+            livePhysicsPanel?.takeIf{it.isAttachedToWindow || it.hasRemoteWork()}?.let{panel->
                 val stationary=observer?.livePhysicsFrame
                 panel.offer(stationary,practice.target)
                 panel.observeBoard(sample,stationary!=null,observer?.frameIssue?:FrameIssue.OVERLAY)

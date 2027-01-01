@@ -43,7 +43,7 @@ internal object WpBridgeRuntime {
     private fun approvals(c:Context)=c.getSharedPreferences("wp_paired_owner",Context.MODE_PRIVATE)
     fun isPairedGrant(g:WpGrant)=pairedClaim?.first==g.session
     fun stopByOwner(c:Context)=synchronized(bridge){
-        val id=pairedClaim?.takeIf{it.first==bridge.current()?.session}?.second
+        val id=pairedClaim?.second
         if(id!=null){
             revokedInMemory.add(id)
             val prefs=approvals(c)
@@ -56,7 +56,6 @@ internal object WpBridgeRuntime {
     }
     fun grantFromPaired(c:Context,session:String,device:String,approval:String):WpReply=synchronized(bridge){
         if(approval in revokedInMemory || approval in approvals(c).getStringSet("revoked",emptySet()).orEmpty())return@synchronized WpReply("NOT_AUTHORIZED")
-        if(installed==null){labOpener?.invoke();return@synchronized WpReply("NOT_READY")}
         val current=bridge.current()
         val g=if(current!=null&&current.session==session&&current.device==device&&current.scope==WpScope.EXPERIMENT&&pairedClaim==(session to approval))current
             else bridge.grant(session,device,WpScope.EXPERIMENT)
@@ -64,10 +63,22 @@ internal object WpBridgeRuntime {
         // The already-approved paired host supplies the local stop/revoke path.
         // An extra notification is optional, not another consent gate.
         if(WpRemoteNotice.available(c))WpRemoteNotice.show(c,g)
-        WpReply(data=org.json.JSONObject().put("paired",true))
+        if(installed==null)labOpener?.invoke()
+        WpReply(data=org.json.JSONObject().put("paired",true).put("ready",installed!=null))
     }
-    fun install(controller:WpLabController)=synchronized(bridge){ bridge.revoke(); installed=controller }
-    fun uninstall(controller:WpLabController)=synchronized(bridge){ if(installed===controller){bridge.revoke();installed=null} }
+    private fun detachController(){
+        val existing=bridge.current()
+        if(existing!=null && isPairedGrant(existing)) runCatching{installed?.stopRemote(existing.session)}
+        else bridge.revoke()
+        installed=null
+    }
+    fun install(controller:WpLabController)=synchronized(bridge){
+        if(installed!==controller){detachController();installed=controller}
+    }
+    fun uninstall(controller:WpLabController)=synchronized(bridge){
+        if(installed===controller)detachController()
+    }
+    fun resumeLabIfNeeded(){if(installed==null)labOpener?.invoke()}
     val bridge=WpCommandBridge(System::currentTimeMillis,SystemClock::elapsedRealtime,
         {installed},{PoolLabCommandController.schema()}){ session->WpRemoteNotice.clear(session) }
 }
@@ -101,7 +112,10 @@ class WpCommandService:Service(){
     }
     private fun attach(lease:IBinder,generation:Long,expectedEpoch:Long):Boolean=synchronized(leaseLock){
         if(leaseEpoch!=expectedEpoch)return@synchronized false
-        if(activeLease!=null&&(activeGeneration!=generation||activeLease?.isBinderAlive!=true))detachLocked()
+        // This new lease has already passed the signed host live-grant check.
+        // A re-bound host transport can replace its prior Binder without
+        // revoking the current owner approval or clearing replay history.
+        if(activeLease!=null&&(activeGeneration!=generation||activeLease?.isBinderAlive!=true||activeLease!=lease))detachLocked()
         if(activeLease!=null)return@synchronized activeLease==lease
         val death=IBinder.DeathRecipient { synchronized(leaseLock){if(activeLease==lease)detachLocked()} }
         try{lease.linkToDeath(death,0)}catch(_:Exception){return@synchronized false}
@@ -171,7 +185,10 @@ class WpCommandService:Service(){
                                         if(!attach(lease,grant.generation,epoch)||!lease.isBinderAlive)WpReply("NOT_AUTHORIZED")
                                         else if(!WpBridgeRuntime.isPairedGrant(grant)&&!WpRemoteNotice.available(this@WpCommandService)){WpBridgeRuntime.bridge.revoke();WpReply("NOT_AUTHORIZED")}
                                         else if(command.action=="stop"&&command.args.length()==0&&WpBridgeRuntime.isPairedGrant(grant)){WpBridgeRuntime.stopByOwner(this@WpCommandService);WpReply(data=org.json.JSONObject().put("remoteStopped",true))}
-                                        else WpBridgeRuntime.bridge.execute(command,true,grant.generation)
+                                        else {
+                                            if(command.action=="getStatus"&&WpBridgeRuntime.isPairedGrant(grant))WpBridgeRuntime.resumeLabIfNeeded()
+                                            WpBridgeRuntime.bridge.execute(command,true,grant.generation)
+                                        }
                                     }
                                 }finally{Binder.restoreCallingIdentity(identity)}
                             }
