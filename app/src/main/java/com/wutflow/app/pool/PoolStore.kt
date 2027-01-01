@@ -53,6 +53,21 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         writableDatabase.execSQL("INSERT OR REPLACE INTO state VALUES(?,?)",arrayOf(key,value.toString()))
     }
 
+    // Separate local laboratory journal. Never queue these paths in the
+    // signed learner, normal record outbox or another game's data.
+    private fun gridKey(model:Model)="grid-v1/${model.version}/${model.k.values().joinToString(",")}"
+    fun gridBook(model:Model=model()):GridBook {
+        read(gridKey(model))?.let{return GridBook(it)}
+        val seed=assets.open("wp-grid-v1.json").bufferedReader().use{JSONObject(it.readText())}
+        return if(parseModel(seed.getJSONObject("model"))==model) GridBook(seed) else GridBook()
+    }
+    fun saveGrid(state:JSONObject,item:JSONObject)=transaction { db ->
+        val model=parseModel(item.getJSONObject("observed").getJSONObject("model"))
+        db.execSQL("CREATE TABLE IF NOT EXISTS grid_shots (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        db.execSQL("INSERT INTO grid_shots VALUES(?,?)",arrayOf(item.getString("id"),item.toString()))
+        write(gridKey(model),state)
+    }
+
     fun model()=read("current")?.let(::parseModel) ?: PoolCourse.baseline
     fun officialVersion()=read("official")?.getString("version") ?: PoolCourse.baseline.version
     // Only a verified install or the embedded baseline can supply Original.

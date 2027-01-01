@@ -23,6 +23,9 @@ export async function wpShotRoute(req,env,{response,sha256,github=fetch}) {
     if(!HASH.test(digest||"") || !Number.isSafeInteger(size) || size<=0 || size>=2147483648 || !req.body)return fail(400,"metadata");
     const parts=Number(req.headers.get("X-WP-Parts")||0),whole=req.headers.get("X-WP-Video-SHA256")||"";
     const part=ext.startsWith("part-");
+    const manifest=req.headers.get("X-WP-Manifest-SHA256");
+    if ((whole && !HASH.test(whole)) ||
+        (manifest!==null && (ext!=="json" || !parts || !HASH.test(manifest))))return fail(400,"pair_metadata");
     if(!Number.isSafeInteger(parts)||parts<0||parts>998||parts>0&&!HASH.test(whole)||
         part&&(parts===0||Number(ext.slice(5))>=parts)||ext==="mp4"&&parts>0)return fail(400,"parts");
     const type=part?"application/octet-stream":ext==="mp4"?"video/mp4":"application/json";
@@ -51,9 +54,23 @@ export async function wpShotRoute(req,env,{response,sha256,github=fetch}) {
     const reviewed=list.find(a=>a.name==="wp-"+id+".reviewed.json" && a.state==="uploaded");
     if(reviewed) {
       const [videoHash,reportHash]=(reviewed.label||"").split(":");
-      if((part?videoHash===whole:(ext==="mp4"?videoHash:reportHash)===digest))
+      if((!whole || videoHash===whole) && (part?videoHash===whole:(ext==="mp4"?videoHash:reportHash)===digest))
         return response(200,{stored:true,sha256:digest,reviewed:true});
       return fail(409,"reviewed_conflict");
+    }
+    if(ext==="json"){
+      // Check even on a lost response followed by a retry. Older senders
+      // did not bind the JSON request to the single MP4 or ordered manifest.
+      const required=parts>0?Array.from({length:parts},(_,i)=>"wp-"+id+".part-"+i):["wp-"+id+".mp4"];
+      const uploaded=new Map(list.filter(a=>a.state==="uploaded").map(a=>[a.name,a]));
+      if(!required.every(n=>uploaded.has(n)))return fail(409,"video_first");
+      if(!parts && whole && uploaded.get(required[0]).digest!=="sha256:"+whole)return fail(409,"video_conflict");
+      if(manifest){
+        const rows=required.map(n=>uploaded.get(n));
+        if(rows.some(a=>!a.digest?.startsWith("sha256:")||!HASH.test(a.digest.slice(7))))return fail(409,"part_digest");
+        const text=rows.map(a=>a.size+":"+a.digest.slice(7)).join("\n");
+        if(await sha256(new TextEncoder().encode(text))!==manifest)return fail(409,"part_conflict");
+      }
     }
     const existing=list.find(a=>a.name===name);
     if(existing){
@@ -61,11 +78,6 @@ export async function wpShotRoute(req,env,{response,sha256,github=fetch}) {
       if(existing.state!=="starter")return fail(409,"conflict");
       const deleted=await api("/releases/assets/"+existing.id,{method:"DELETE"});
       if(!deleted.ok)return fail(502,"retry");
-    }
-    if(ext==="json"){
-      const required=parts>0?Array.from({length:parts},(_,i)=>"wp-"+id+".part-"+i):["wp-"+id+".mp4"];
-      const uploaded=new Set(list.filter(a=>a.state==="uploaded").map(a=>a.name));
-      if(!required.every(n=>uploaded.has(n)))return fail(409,"video_first");
     }
     // Stream the request directly to GitHub. GitHub computes/checks the uploaded digest.
     const upload="https://uploads.github.com/repos/"+REPO+"/releases/"+release.id+"/assets?name="+encodeURIComponent(name);

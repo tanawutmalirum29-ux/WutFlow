@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>WP • เทียบวิถีจากคลิปจริง</title>
+<style>
+*{box-sizing:border-box}body{background:#0e1821;color:#f0f6fa;font:16px/1.55 system-ui;margin:auto;max-width:1050px;padding:24px}
+h1{font-size:clamp(22px,3vw,31px);margin:0}header,nav,.legend,.time{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+header{justify-content:space-between}nav{margin:15px 0}select,button{border:1px solid #517084;border-radius:8px;padding:8px 14px;color:inherit;background:#1d3344;font:inherit}
+button{cursor:pointer}button:hover{background:#2c4e64}.legend{justify-content:center;font-weight:600}.time input{flex:1;accent-color:#71e4bf;min-width:85px}
+canvas{width:100%;display:block}output{font-variant-numeric:tabular-nums}article{padding:14px;background:#152533;border-radius:14px;margin:12px 0}
+table{width:100%;text-align:right;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{padding:6px;border-bottom:1px solid #314658}th:first-child,td:first-child{text-align:left}
+.scroll{overflow:auto}p{margin:8px 0}small,footer{color:#b7ccda}#flag{color:#ffcf83}.actual{color:#fff}.before{color:#ffb65e}.after{color:#52e7bf}footer{font-size:14px;margin-top:20px}
+</style>
+<header><h1>WP · เทียบวิถีจากคลิปจริง</h1><small>ห้องทดลองฟิสิกส์ &nbsp; / &nbsp; H = ความสูงผ้าโต๊ะ</small></header>
+<nav><select id="role" aria-label="ชุดข้อมูล"><option value="train">ชุดปรับสูตร</option><option value="test">ชุดทดสอบ</option></select>
+<select id="shot" aria-label="ช็อต"></select></nav>
+<div id="totals"></div>
+<p id="flag"></p>
+<section id="detail">
+<article><div class="legend"><span class="actual">● ภาพจริง</span><span class="before">┄ ก่อนปรับ</span><span class="after">━ หลังปรับ</span></div>
+<canvas id="view" width="1100" height="600" aria-label="เส้นทางลูกขาวในพิกัดผ้าโต๊ะ"></canvas>
+<div class="time"><button id="play">เล่น</button><input type="range" id="at" min="0" aria-label="เฟรมจากคลิป"><output id="clock"></output></div>
+<div id="metrics"></div>
+<canvas id="graph" width="1100" height="130" aria-label="ความคลาดเคลื่อนของสูตรเดิมและสูตรใหม่ตามเวลา"></canvas></article>
+<div id="info"></div>
+<div class="scroll"><table><thead><tr><th>ขอบ</th><th>เวลา (ms)</th><th>x, y (H)</th><th>เข้าจากแนวฉาก</th><th>สะท้อน</th><th>คลาดหลังชิ่ง (H)<br>เดิม → ใหม่</th></tr></thead><tbody id="banks"></tbody></table></div>
+</section>
+<footer>เส้นสีขาวเชื่อมตำแหน่งที่วัดได้ จุดชิ่งใช้เฟรมที่เข้าใกล้ขอบที่สุด มุมที่แยกไม่ได้แสดงเป็นขีด
+เวลาเริ่มใช้เฟรมสุดท้ายที่ยังดึงไม้ค้าง แรงมาจากแถบในเกม ความเร็วคือค่าเฉลี่ยช่วงแรก ระยะทางประมาณจากเส้นหักตามภาพ
+ค่าหลังชิ่งใช้ภาพแรกตั้งแต่ 250 ms หลังจุดชิ่ง ค่าเฉลี่ยจุดหยุดนับเฉพาะช็อตที่จำลองหยุดบนโต๊ะ
+ชุดทดสอบรุ่นเก่าไม่ได้รายงานสปิน จึงจำลองโดยสมมติว่าตีกลาง และไม่มีชุดเพชรสำหรับแสดงตาราง</footer>
+<script>
+const data=/*METRICS*/null;
+const el=id=>document.getElementById(id), ctx=el('view').getContext('2d');
+const reasons={NO_STROKE:'ไม่มีจังหวะยิง',UNCERTAIN:'ตัวติดตามไม่ยืนยัน',NO_METER:'วัดแรงไม่ครบ',GAP:'เฟรมขาดช่วง',NO_PLATEAU:'อ่านระยะดึงค้างไม่ได้',TABLE_OR_CUE:'ยืนยันโต๊ะหรือลูกขาวไม่ได้',NO_REST_OR_ENDPOINT:'ยืนยันไม้กลับหรือจุดหยุดไม่ได้',ANGLE_DISAGREES:'มุมไม่ตรง',STOP_DISAGREES:'จุดหยุดไม่ตรง',POWER_DISAGREES:'แรงไม่ตรง',UNVERIFIED_SPIN:'สปินไม่ยืนยัน',RADIUS:'รัศมีไม่ตรง',SHORT:'ตัวอย่างไม่พอ'};
+const f=(x,n=4)=>x==null?'–':x.toFixed(n),xy=p=>f(p[1],3)+', '+f(p[2],3);
+let row, path, timer=0;
+function pause(){cancelAnimationFrame(timer);timer=0;el('play').textContent='เล่น'}
+function draw(){
+  const i=+el('at').value,ms=path[i][0],obs=row.observed;
+  const X=x=>50+x*500,Y=y=>50+y*500;
+  function line(points,color,width=2,dash=[]){
+    ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=width;ctx.setLineDash(dash);
+    points.forEach(([x,y],j)=>j?ctx.lineTo(X(x),Y(y)):ctx.moveTo(X(x),Y(y)));ctx.stroke();
+  }
+  function point(x,y,r,color){ctx.fillStyle=color;ctx.beginPath();ctx.arc(X(x),Y(y),r,0,Math.PI*2);ctx.fill()}
+  ctx.clearRect(0,0,1100,600);ctx.fillStyle='#12525c';ctx.fillRect(50,50,1000,500);
+  if(el('role').value==='train'){
+    for(const u of data.survey.columns_uv)line([[u*2,0],[u*2,1]],'#468089');
+    for(const v of data.survey.rows_uv)line([[0,v],[2,v]],'#468089');
+    for(const d of data.survey.diamonds)point(d.uv[0]*2,d.uv[1],4,'#d0e3e9');
+  }
+  for(const [u,v] of obs.holes_uv)point(u*2,v,23,'#071018');
+  function prediction(key,color,dash){
+    const p=row[key].trace.path, trail=[];
+    for(let j=0;j<p.length;j++){
+      const [t,,u,v]=p[j];
+      if(t>ms){
+        const [t0,,a,b]=p[j-1],k=(ms-t0)/(t-t0);
+        trail.push([2*(a+k*(u-a)),b+k*(v-b)]);break;
+      }
+      trail.push([2*u,v]);
+    }
+    line(trail,color,4,dash);point(...trail.at(-1),9,color);
+  }
+  prediction('before','#ffb65e',[12,7]);prediction('after','#52e7bf',[]);
+  line(path.slice(0,i+1).map(p=>p.slice(1)),'#fff',3);
+  for(const b of obs.banks)if(b.at[0]<=ms)point(b.at[1],b.at[2],6,'#ff86a2');
+  point(path[i][1],path[i][2],500*obs.radius,'#ffffff');
+  const g=el('graph').getContext('2d');
+  const high=Math.max(.01,...row.before.errors_h,...row.after.errors_h);
+  const time=t=>100+980*t/path.at(-1)[0];
+  g.clearRect(0,0,1100,130);g.fillStyle='#bedaed';g.font='18px system-ui';
+  g.fillText(f(high,3)+' H',0,26);g.fillText('0',56,112);
+  g.strokeStyle='#43607a';g.beginPath();g.moveTo(100,16);g.lineTo(100,110);g.lineTo(1080,110);g.stroke();
+  for(const k of ['before','after']){
+    g.strokeStyle=k==='before'?'#ffb65e':'#52e7bf';g.lineWidth=3;g.beginPath();
+    row[k].errors_h.forEach((e,j)=>g.lineTo(time(path[j][0]),110-e/high*90));g.stroke();
+  }
+  g.beginPath();g.strokeStyle='#fff';g.lineWidth=2;g.moveTo(time(ms),10);g.lineTo(time(ms),117);g.stroke();
+  el('clock').textContent=f(ms/1000,3)+' / '+f(path.at(-1)[0]/1000,3)+' s';
+  el('metrics').textContent='ภาพจริง ('+xy(path[i])+') H   •   คลาดเดิม '+f(row.before.errors_h[i])+' H   •   ใหม่ '+f(row.after.errors_h[i])+' H';
+}
+function choose(){
+  pause();const role=el('role').value;
+  row=data.results[role][+el('shot').value];
+  el('detail').hidden=!!row.exclude.length;
+  el('flag').textContent=row.exclude.map(v=>reasons[v]||v).join(' • ');
+  if(row.exclude.length)return;
+  if(row.before.miss || row.after.miss)el('flag').textContent='จำลองลงหลุมหรือไม่หยุด แต่ภาพจริงยังมีลูกบนโต๊ะ ดูเครื่องหมายขีดในผลจุดหยุด';
+  const o=row.observed;
+  path=o.path_h;el('at').max=path.length-1;el('at').value=path.length-1;
+  el('info').textContent='เริ่มที่ '+f(row.t0/1000,3)+' s   •   สั่ง '+row.command+'%   •   วัดได้ '+f(row.measured,2)+'%   •   เล็ง '+f(row.aim,2)+'°   •   จากภาพ '+f(row.heading,2)+'°   •   ความเร็ว '+f(o.speed_h_s,3)+' H/s ใน '+o.interval_ms+' ms   •   ระยะ '+f(o.travel_h,3)+' H   •   จุดเริ่ม ('+xy(path[0])+') → หยุด ('+xy(path.at(-1))+')   •   คลาดวิถี '+f(row.before.mae_h)+' → '+f(row.after.mae_h)+' H   •   คลาดหยุด '+f(row.before.stop_h)+' → '+f(row.after.stop_h)+' H';
+  const table=el('banks');table.replaceChildren();
+  o.banks.forEach((b,j)=>{
+    const tr=table.insertRow();
+    for(const text of [['ซ้าย','ขวา','บน','ล่าง'][b.rail],b.at[0],xy(b.at),f(b.incidence_deg,1)+'°',f(b.reflection_deg,1)+'°',f(row.before.post_bank_h[j])+' → '+f(row.after.post_bank_h[j])])tr.insertCell().textContent=text;
+  });
+  if(!o.banks.length)table.insertRow().insertCell().textContent='ไม่พบชิ่งที่ยืนยันได้';
+  draw();
+}
+function change(){
+  const role=el('role').value,a=data.summary[role],rows=data.results[role];
+  const show=k=>f(a.before[k][0])+' → '+f(a.after[k][0])+' H ('+a.after[k][1]+')';
+  el('totals').textContent='ผ่าน '+a.n+'/'+a.total+' รายการ   •   คลาดวิถีเฉลี่ย '+show('path')+'   •   หยุด '+show('stop')+'   •   หลังชิ่ง '+show('post');
+  el('shot').replaceChildren(...rows.map((s,i)=>new Option('ช็อต '+s.index+(s.exclude.length?' · แยกออก':' · '+f(s.measured,2)+'%'),i)));
+  el('shot').value=rows.findIndex(s=>!s.exclude.length);
+  if(el('shot').value==='')el('shot').value='0';
+  choose();
+}
+el('play').onclick=()=>{
+  if(timer)return pause();
+  const at=el('at');let i=+at.value;if(i===path.length-1)i=0;
+  const start=performance.now()-path[i][0];el('play').textContent='พัก';
+  function advance(now){while(i+1<path.length && path[i+1][0]<=now-start)i++;at.value=i;draw();if(i+1===path.length)pause();else timer=requestAnimationFrame(advance)}
+  timer=requestAnimationFrame(advance);
+};
+el('role').onchange=change;el('shot').onchange=choose;el('at').oninput=()=>{pause();draw()};
+if(data)change();
+</script>
+</html>

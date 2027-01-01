@@ -69,6 +69,7 @@ internal object WpShotInbox {
     }
     fun pending(c:Context)=folder(c).listFiles()?.count { it.extension=="json" } ?: 0
     fun sent(c:Context)=prefs(c).getLong("sent",0)
+    fun issue(c:Context)=prefs(c).getString("issue",null)?.takeIf{pending(c)>0}
     fun sha(file:File):String {
         val digest=MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
@@ -117,62 +118,111 @@ internal object WpShotInbox {
         connectTimeout=15000;readTimeout=90000;instanceFollowRedirects=false
         setRequestProperty("Authorization","Bearer $token")
     }
-    private fun upload(path:String,file:File,type:String,token:String,digest:String,
-                       parts:Int=0,whole:String?=null,offset:Long=0,length:Long=file.length()) {
-        val conn=connection(path,token)
+    internal data class Upload(val path:String,val file:File,val type:String,val digest:String,
+        val parts:Int=0,val whole:String?=null,val offset:Long=0,val length:Long=file.length(),
+        val manifest:String?=null)
+    private class Rejected(val code:Int):Exception()
+    private fun upload(request:Upload,token:String):JSONObject {
+        val conn=connection(request.path,token)
         try {
-            conn.requestMethod="PUT";conn.doOutput=true;conn.setFixedLengthStreamingMode(length)
-            conn.setRequestProperty("Content-Type",type);conn.setRequestProperty("X-WP-SHA256",digest)
-            if(parts>0){conn.setRequestProperty("X-WP-Parts",parts.toString());conn.setRequestProperty("X-WP-Video-SHA256",whole)}
+            conn.requestMethod="PUT";conn.doOutput=true;conn.setFixedLengthStreamingMode(request.length)
+            conn.setRequestProperty("Content-Type",request.type)
+            conn.setRequestProperty("X-WP-SHA256",request.digest)
+            if(request.parts>0)conn.setRequestProperty("X-WP-Parts",request.parts.toString())
+            request.whole?.let{conn.setRequestProperty("X-WP-Video-SHA256",it)}
+            request.manifest?.let{conn.setRequestProperty("X-WP-Manifest-SHA256",it)}
             conn.outputStream.use { out ->
-                java.io.RandomAccessFile(file,"r").use { input ->
-                    input.seek(offset);val buffer=ByteArray(65536);var remaining=length
+                java.io.RandomAccessFile(request.file,"r").use { input ->
+                    input.seek(request.offset);val buffer=ByteArray(65536);var remaining=request.length
                     while(remaining>0){
                         val n=input.read(buffer,0,minOf(buffer.size.toLong(),remaining).toInt());check(n>0)
                         out.write(buffer,0,n);remaining-=n
                     }
                 }
             }
-            check(conn.responseCode in 200..201)
-            val receipt=JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            check(receipt.optBoolean("stored") && receipt.optString("sha256")==digest)
+            val code=conn.responseCode
+            if(code !in 200..201)throw Rejected(code)
+            return JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         } finally { conn.disconnect() }
     }
-    @Synchronized fun drain(c:Context,stopped:()->Boolean):Boolean {
-        val token=token(c) ?: return false
-        val dir=folder(c)
-        // A rename is the durable ack. Recover after process death during cleanup.
+    private fun pair(file:File):List<Upload> {
+        val report=JSONObject(file.readText())
+        val id=report.getString("shot_id")
+        val session=report.getString("session_id")
+        val seq=report.getInt("sequence")
+        require(report.getString("game_id")=="pool" && file.nameWithoutExtension==id &&
+            java.util.UUID.fromString(id).toString()==id && java.util.UUID.fromString(session).toString()==session &&
+            seq in 0..99999999)
+        val video=File(file.parentFile,"$id.mp4")
+        val digest=report.getString("video_sha256")
+        check(video.isFile && video.length()>0 && video.length()==report.getLong("video_bytes") && sha(video)==digest)
+        val path="$session/$seq/$id"
+        val parts=report.optJSONArray("video_parts")
+        val count=parts?.length() ?: 0
+        val units=mutableListOf<Upload>()
+        if(parts==null)units+=Upload("$path.mp4",video,"video/mp4",digest)
+        else {
+            require(count in 1..998)
+            var offset=0L
+            for(i in 0 until count) {
+                val part=parts.getJSONObject(i)
+                val bytes=part.getLong("bytes")
+                val hash=part.getString("sha256")
+                require(part.getInt("index")==i && part.getLong("offset")==offset &&
+                    bytes in 1..PART_BYTES && hash.matches(Regex("[0-9a-f]{64}")))
+                units+=Upload("$path.part-$i",video,"application/octet-stream",hash,count,digest,offset,bytes)
+                offset+=bytes
+            }
+            require(offset==video.length())
+        }
+        val manifest=if(count==0)null else {
+            val text=units.joinToString("\n"){"${it.length}:${it.digest}"}
+            MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString(""){"%02x".format(it)}
+        }
+        units+=Upload("$path.json",file,"application/json",sha(file),count,digest,manifest=manifest)
+        return units
+    }
+
+    /** A broken local pair must not block all later captures. A global
+     * network or permission failure still uses JobScheduler backoff. */
+    internal fun deliver(dir:File,stopped:()->Boolean,send:(Upload)->JSONObject,accepted:()->Unit):String? {
         dir.listFiles().orEmpty().filter{it.extension=="sent"}.forEach {
             val video=File(dir,it.nameWithoutExtension+".mp4")
             if(!video.exists() || video.delete())it.delete()
         }
+        val retry="ส่งยังไม่ครบ • เก็บไฟล์ไว้ลองใหม่"
+        var problem:String?=null
         for(file in dir.listFiles().orEmpty().filter{it.extension=="json"}.sortedBy{it.lastModified()}) {
-            if(stopped())return false
-            if(!runCatching {
-                val report=JSONObject(file.readText())
-                val id=report.getString("shot_id")
-                check(file.nameWithoutExtension==id)
-                val video=File(dir,"$id.mp4")
-                val digest=report.getString("video_sha256")
-                check(video.isFile && sha(video)==digest)
-                val path=report.getString("session_id")+"/"+report.getInt("sequence")+"/"+id
-                val parts=report.optJSONArray("video_parts")
-                val count=parts?.length() ?: 0
-                if(count==0)upload("$path.mp4",video,"video/mp4",token,digest)
-                else for(i in 0 until count){
-                    val part=requireNotNull(parts).getJSONObject(i)
-                    upload("$path.part-$i",video,"application/octet-stream",token,part.getString("sha256"),
-                        count,digest,part.getLong("offset"),part.getLong("bytes"))
+            if(stopped())return retry
+            val requests=try { pair(file) } catch(_:Exception) {
+                problem="คู่ MP4 และ JSON ไม่ครบหรือแฮชผิด • เก็บไว้ตรวจสอบ"
+                continue
+            }
+            try {
+                for(request in requests) {
+                    if(stopped())return retry
+                    val receipt=send(request)
+                    check(receipt.optBoolean("stored") && receipt.optString("sha256")==request.digest)
                 }
-                upload("$path.json",file,"application/json",token,sha(file),count,digest)
-                // Completion receipt is durable before local raw media goes away.
-                val receipt=File(dir,"$id.sent")
+                val receipt=File(dir,file.nameWithoutExtension+".sent")
                 check(file.renameTo(receipt))
-                prefs(c).edit().putLong("sent",sent(c)+1).apply()
-                if(video.delete())receipt.delete()
-            }.isSuccess)return false
+                accepted()
+                if(requests.first().file.delete())receipt.delete()
+            } catch(e:Rejected) {
+                if(e.code==403)return "เชื่อมสิทธิ์ส่ง WP ใหม่ • ยังเก็บช็อตในเครื่อง"
+                if(e.code !in setOf(400,409,413,422))return retry
+                problem="คลังยังไม่ยืนยันคู่ไฟล์ • เก็บไฟล์ไว้ตรวจสอบ"
+            } catch(_:Exception) { return retry }
         }
-        return true
+        return problem
+    }
+    @Synchronized fun drain(c:Context,stopped:()->Boolean):Boolean {
+        val token=token(c) ?: return false
+        val problem=deliver(folder(c),stopped,{upload(it,token)}) {
+            prefs(c).edit().putLong("sent",sent(c)+1).apply()
+        }
+        prefs(c).edit().putString("issue",problem).apply()
+        return problem==null
     }
 }
 

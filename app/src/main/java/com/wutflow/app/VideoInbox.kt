@@ -55,6 +55,22 @@ internal class VideoInbox(private val context:Context) {
             }
             return trace.toByteArray().sha256()
         }
+        /** Persist the upload identity across WP screen retries. The original
+         * trace includes a unique session_id. A lost finish response must not
+         * produce a second upload. Other games retain their existing path. */
+        internal fun screenKey(trace:String):String? {
+            if(!trace.contains("pool_screen"))return null
+            val root=JSONObject(trace)
+            val s=root.optJSONObject("settings") ?: return null
+            if(s.optString("game_id")!="pool" || s.optString("mode")!="POOL_REPLAY")return null
+            val events=root.getJSONArray("events")
+            if(events.length()!=1)return null
+            val event=events.getJSONObject(0)
+            if(event.optString("type")!="pool_screen")return null
+            val data=event.getJSONObject("data")
+            if(data.optString("source")!="screen" || data.optString("session_id").isBlank())return null
+            return trace.toByteArray().sha256()
+        }
         internal fun replayStored(receipt:JSONObject,id:String,sha:String,size:Long,key:String):Boolean {
             check(receipt.getBoolean("accepted") && receipt.getString("id")==id &&
                 receipt.getString("sha256")==sha && receipt.getLong("bytes")==size &&
@@ -105,7 +121,7 @@ internal class VideoInbox(private val context:Context) {
     internal class MissingSession:IOException("missing receipt")
     internal class Rejected(val code:Int):IOException("upload rejected")
     fun submit(clip:RecordedClip,cancel:AtomicBoolean,progress:(Int)->Unit) {
-        val key=if (clip.training || clip.aimDrill) trainingKey(clip.trace) else null
+        val key=if (clip.training || clip.aimDrill) trainingKey(clip.trace) else screenKey(clip.trace)
         val receipt=upload(clip.bytes,clip.duration,clip.trace,cancel,progress,key) {
             requireNotNull(context.contentResolver.openInputStream(clip.uri))
         }

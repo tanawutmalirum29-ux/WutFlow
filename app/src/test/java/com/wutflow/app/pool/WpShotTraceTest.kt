@@ -27,6 +27,16 @@ class WpShotTraceTest {
         assertEquals(listOf(1000L,3000L),s.begins)
         assertEquals(2,s.reports.size)
     }
+    @Test fun gridConfirmationRequiresTheSameEvidenceAsTheJournal() {
+        val sink=Sink()
+        val trace=WpShotTrace(sink,JSONObject().put("grid_lab",true))
+        trace.boundary(10,false,false,true,shot())
+        assertFalse(sink.reports.single().getBoolean("confirmed"))
+        val result=shot().put("grid_result",JSONObject()).put("stop_basis","LEFT_CONTROL")
+            .put("power_action",JSONObject().put("status","MEASURED"))
+        trace.boundary(20,false,false,true,result)
+        assertTrue(sink.reports.last().getBoolean("confirmed"))
+    }
     @Test fun uncertainAndAimRoundsStaySeparate() {
         val s=Sink();val t=WpShotTrace(s,JSONObject())
         t.boundary(1000,true,false,false,null)

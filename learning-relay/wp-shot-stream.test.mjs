@@ -23,10 +23,10 @@ function mock(priv=true){
   };
   return {github,assets:()=>assets,writes:()=>writes};
 }
-async function call(m,ext="mp4",body="clip",key=token,digest){
+async function call(m,ext="mp4",body="clip",key=token,digest,more={}){
   const req=new Request("https://worker/v1/wp-shots/"+session+"/0/"+id+"."+ext,{method:"PUT",headers:{
     Authorization:"Bearer "+key,"Content-Length":String(body.length),"Content-Type":ext==="mp4"?"video/mp4":"application/json",
-    "X-WP-SHA256":digest||await sha256(new TextEncoder().encode(body))},body});
+    "X-WP-SHA256":digest||await sha256(new TextEncoder().encode(body)),...more},body});
   return wpShotRoute(req,env,{response,sha256,github:m.github});
 }
 test("reject unauthorized and public repos",async()=>{
@@ -38,6 +38,17 @@ test("video before report, idempotent pair and conflict",async()=>{
   assert.equal((await call(m)).status,201);assert.equal((await call(m)).status,200);
   assert.equal((await call(m,"mp4","other")).status,409);
   assert.equal((await call(m,"json","{}")).status,201);assert.equal((await call(m,"json","{}")).status,200);
+  assert.equal(m.writes(),2);
+});
+test("a matching JSON alone cannot acknowledge a missing or different video",async()=>{
+  const m=mock();await call(m);
+  const put=hash=>call(m,"json","{}",token,undefined,{"X-WP-Video-SHA256":hash});
+  const vd=m.assets()[0].digest.slice(7);
+  assert.equal((await put("f".repeat(64))).status,409);
+  assert.equal((await put(vd)).status,201);
+  assert.equal((await put(vd)).status,200);
+  m.assets().shift();
+  assert.equal((await put(vd)).status,409);
   assert.equal(m.writes(),2);
 });
 test("digest mismatch removes uploaded corrupt asset",async()=>{
@@ -53,16 +64,21 @@ test("review receipt prevents raw re-upload after cleanup",async()=>{
 
 test("large shots split at transport limit and report commits only after every part",async()=>{
   const m=mock(),whole=await sha256(new TextEncoder().encode("ab"));
-  async function put(ext,body){
+  async function put(ext,body,more={}){
     const req=new Request("https://worker/v1/wp-shots/"+session+"/4/"+id+"."+ext,{method:"PUT",headers:{
       Authorization:"Bearer "+token,"Content-Length":String(body.length),"Content-Type":ext==="json"?"application/json":"application/octet-stream",
-      "X-WP-SHA256":await sha256(new TextEncoder().encode(body)),"X-WP-Parts":"2","X-WP-Video-SHA256":whole},body});
+      "X-WP-SHA256":await sha256(new TextEncoder().encode(body)),"X-WP-Parts":"2","X-WP-Video-SHA256":whole,...more},body});
     return wpShotRoute(req,env,{response,sha256,github:m.github});
   }
   assert.equal((await put("part-0","a")).status,201);
   assert.equal((await put("json","{}")).status,409);
   assert.equal((await put("part-1","b")).status,201);
-  assert.equal((await put("json","{}")).status,201);
+  const text=m.assets().map(a=>a.size+":"+a.digest.slice(7)).join("\n");
+  const bind={"X-WP-Manifest-SHA256":await sha256(new TextEncoder().encode(text))};
+  assert.equal((await put("json","{}",{"X-WP-Manifest-SHA256":"0".repeat(64)})).status,409);
+  assert.equal((await put("json","{}",bind)).status,201);
+  assert.equal((await put("json","{}",bind)).status,200);
+  assert.equal((await put("json","{}")).status,200);
   assert.equal((await put("part-1","b")).status,200);
   assert.equal(m.writes(),3);
 });

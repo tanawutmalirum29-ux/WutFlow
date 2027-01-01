@@ -11,8 +11,12 @@ internal enum class LabStop { ENDED, USER, CONTROL, VISION, MOVED, AIM, NO_RESPO
  * may propose one action. The UI thread consumes that exact proposal once.
  * STOP is terminal, including while a search or a gesture is in flight. */
 internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAutoDataset,
-    private val practice:PowerPractice,val learning:LearningSession?=null) {
-    init { require(settings.learning==(learning!=null)) }
+    private val practice:PowerPractice,val learning:LearningSession?=null,val grid:GridSession?=null) {
+    init {
+        require(settings.learning==(learning!=null))
+        require(grid==null || settings.untimed && learning==null && settings.cap==100 &&
+            !settings.spin && !settings.fixed)
+    }
     private enum class Stage { WAIT, WAIT_TURN, RACK, SEARCH, SPIN_OPEN, SPIN_VERIFY, AIM, WAIT_AIM, WAIT_ROUTE, TRACK }
     private var stage=Stage.WAIT
     val stageName get()=if (running) stage.name else "STOP"
@@ -203,7 +207,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         // Like the measured frame, this describes the state BEFORE the next
         // action. End-of-session diagnostics carry the terminal decision.
         if (current=="AIM") {
-            decision.put("lab_goal_deg",search?.winner?.route?.angle)
+            decision.put("lab_goal_deg",grid?.goal?.let { g->g.angle(grid.placed ?: g.point) } ?: search?.winner?.route?.angle)
                 .put("lab_turn_deg",aim.command)
                 .put("lab_turns",aim.moves)
                 .put("lab_retries",aim.retries)
@@ -231,8 +235,11 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     /** Main thread rejection due solely to the old capture, before claim.
      * Finish the cancelled journal entry on the worker, never dispatch it. */
     fun deferStaleSolo(action:LabAction,now:Long):Boolean =
-        soloTraining && now-action.time>200 && pending.compareAndSet(action,null) &&
+        (soloTraining || grid!=null) && now-action.time>200 && pending.compareAndSet(action,null) &&
             staleSolo.compareAndSet(null,action)
+    fun blockedPlacement(action:LabAction.Edit):Boolean =
+        grid!=null && pending.compareAndSet(action,null) && staleSolo.compareAndSet(null,action)
+
     fun delivered(ok:Boolean,at:Long) {
         learning?.callback(ok,at)
         if (!ok) stop("ส่งคำสั่งไม่สำเร็จ",LabStop.CONTROL)
@@ -303,6 +310,12 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
     // or rack tap just because the status strip moved.
     fun stripTouched() {
         if (!running) return
+        if (grid!=null) {
+            pending.getAndSet(null)?.let{staleSolo.set(it)}
+            practiceReady=false
+            last=0
+            return
+        }
         if (learning!=null) {
             stop("พักห้องฝึก • ยืนยันสนามใหม่",LabStop.CONTROL)
             return
@@ -336,6 +349,20 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
      * a permission to shoot. A failed action cannot score a later shot. */
     fun complete(shot:JSONObject):Boolean {
         val action=shot.optJSONObject("power_action") ?: return false
+        if(grid!=null) {
+            if(stage!=Stage.TRACK)return false
+            val accepted=grid.finish(shot)
+            grid.reset(accepted)
+            if(accepted)count++
+            status=if(accepted)"ยืนยัน ${grid.book.count} • ตรวจสนาม" else "หลักฐานไม่ครบ • จัดโจทย์ใหม่"
+            stage=Stage.WAIT
+            practiceReady=false
+            stable=0
+            aim=PoolAutoAim()
+            rotationEnd=null
+            if(accepted && grid.book.done)stop("ข้อมูลครบและผลทดสอบคงที่",LabStop.LIMIT)
+            return false
+        }
         if (!running || stage!=Stage.TRACK) return false
         if (learning!=null) {
             val judged=learning.complete(shot)
@@ -722,9 +749,108 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
         return offer(LabAction.Shoot(s,at,plan),choice,forecast=forecast,shadow=shadow,baseline=baseline)
     }
 
+    private fun gridFrame(g:GridSession,image:Pixels,s:LabScreen,at:Long,d:Detection?,idle:Boolean,
+                          stableFrame:Boolean,moving:Boolean,patch:AimPatch?,model:Model):LabAction? {
+        if(!s.valid || image.w!=s.w || image.h!=s.h || screen?.let{it!=s}==true)
+            return abort("ตรวจจอแนวนอนใหม่",LabStop.MOVED)
+        screen=s
+        fun retry():LabAction? {
+            g.reset()
+            trace?.abandon()
+            recheck(reason="PLACEMENT")
+            status="เปลี่ยนจุด • ตรวจสนามใหม่"
+            return null
+        }
+        if(staleSolo.getAndSet(null)!=null)return retry()
+        val verified=g.verified(d,at)
+        if(busy && rotating)turnFrame=TurnFrame(at,d?.takeIf{verified && !moving && !it.ui.placing})
+        if(busy || pending.get()!=null || at<after)return null
+        if(stage==Stage.TRACK || practice.shotInProgress()) {
+            status="รอไม้แรงซ้ายกลับ • ${g.book.count}"
+            return null
+        }
+        if(last!=0L && at-last !in 1..500) {
+            stable=0
+            g.placed=null
+            aim=PoolAutoAim()
+            if(at<=last)return null
+        }
+        last=at
+        practiceReady=false
+        if(!verified || d==null || !idle || !stableFrame || moving || d.ui.placing ||
+            d.ui.aimOnly || d.ui.prohibited!=null) {
+            stable=0
+            g.placed=null
+            aim.resetLock()
+            status=when {
+                g.signal!=PoolTurnGuard.Signal.UNKNOWN -> "พบตัวจับเวลา • งดควบคุม"
+                g.tools==null -> "รอตัวแก้ไขฝึก • ลูกขาวลูกเดียว"
+                g.board==null -> "รอเพชรครบ 18 จุด"
+                else -> "รอไม้แรงซ้ายและตรวจภาพ"
+            }
+            if(g.goal!=null && at-g.start>12_000)return retry()
+            return null
+        }
+        if(++stable<2)return null
+        val cue=d.balls.single()
+        if(g.book.done)return abort("ข้อมูลครบและผลทดสอบคงที่",LabStop.LIMIT)
+        if(g.goal==null) {
+            val next=g.select(cue,at,model) ?: return retry()
+            status=next.label()
+            return null // selection can take longer than the input freshness window
+        }
+        val goal=requireNotNull(g.goal)
+        if(at-g.start>25_000)return retry()
+        practiceReady=true
+        if(practice.target!=goal.percent)practice.select(goal.percent)
+        if((cue.center-goal.point).length()>.014) {
+            if(g.issued!=null) {
+                if(at-requireNotNull(g.issued)>1800)return retry()
+                status="ตรวจพิกัดจริง ${goal.zone}"
+                return null
+            }
+            if(stage==Stage.AIM)return retry()
+            val layout=StudyLayout(StudyDrill.SOLO,goal.point,goal.rim,null,V.ZERO,goal.percent)
+            val drag=LabDrag(d.table.onScreen(cue.center),d.table.onScreen(goal.point))
+            status="วาง ${goal.label()}"
+            stable=0
+            return offer(LabAction.Edit(s,at,drag,TableEdit.CUE,layout,d,requireNotNull(g.tools)))
+                ?.also{g.issued=at}
+        }
+        val previous=g.placed
+        if(previous==null || (previous-cue.center).length()>.006) {
+            g.placed=cue.center
+            aim=PoolAutoAim()
+            status="ยืนยัน ${goal.zone} จากภาพซ้ำ"
+            return null
+        }
+        if(d.ui.aimAngle==null || d.ui.spin!=V.ZERO) {
+            status="รออ่านแนวเล็งและสปินกลาง"
+            if(at-g.start>6500)return retry()
+            return null
+        }
+        stage=Stage.AIM
+        val angle=goal.angle(cue.center)
+        status=goal.label()
+        when(val step=steer(d,s,at,patch,angle,0,goal.rail)) {
+            AimStep.Abort -> return retry()
+            AimStep.Wait -> return null
+            is AimStep.Turn -> return offer(LabAction.Rotate(s,at,step.path))
+            AimStep.Locked -> Unit
+        }
+        val plan=practice.currentPlan() ?: return null
+        if(plan.frame!==d || !PoolAutoStroke.valid(plan,s,goal.percent,angle,at,settings))return null
+        return offer(LabAction.Shoot(s,at,plan))?.also {
+            g.arm(plan)
+            stage=Stage.TRACK
+            status="เก็บวิถี • ${goal.percent}%"
+        }
+    }
+
     fun frame(image:Pixels,s:LabScreen,at:Long,d:Detection?,idle:Boolean,stableFrame:Boolean,
               moving:Boolean,model:Model,history:PullHistory,expert:PoolExpertModel,patch:AimPatch?=null):LabAction? {
         if (!running) return null
+        if (grid!=null) return gridFrame(grid,image,s,at,d,idle,stableFrame,moving,patch,model)
         if (soloTraining) return soloFrame(image,s,at,d,idle,stableFrame,moving,expert)
         val active=learning?.controller ?: model
         if (learning!=null) {

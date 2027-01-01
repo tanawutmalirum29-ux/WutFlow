@@ -94,7 +94,8 @@ function controlLog(log,settings,role) {
       check([180,300,450,600].includes(e.hold_ms) && e.drag_ms===Math.max(600,e.hold_ms/3*5));
     } else if (e.kind==='SETUP') {
       fields(e,base+' operation','delivered end_ms');
-      check(role==='TRAIN'&&settings.untimed===true&&['CLEAR','ADD','CUE','TARGET'].includes(e.operation));
+      check(settings.untimed===true && (role==='GRID' ? e.operation==='CUE' :
+        role==='TRAIN' && ['CLEAR','ADD','CUE','TARGET'].includes(e.operation)));
     } else if (e.kind==='RACK') {
       fields(e,base,'delivered end_ms');
       check(settings.untimed===true);
@@ -308,6 +309,15 @@ function forecast(f,frame,stationary,uncertain) {
 }
 // The focus belongs to the same stationary frame. Its target is a
 // zero-based outline index, never an inferred number or a global track ID.
+function motionScan(v) {
+  fields(v,'frames local missing_cue span_ms read_us');
+  int(v.frames,2,1000000);
+  int(v.local,0,v.frames);
+  int(v.missing_cue,0,v.frames);
+  int(v.span_ms,1,Number.MAX_SAFE_INTEGER);
+  int(v.read_us,0,Number.MAX_SAFE_INTEGER);
+}
+
 function focus(f,frame,decision) {
   fields(f,'basis end path','target_index touch');
   check(frame && decision.stable>=2 && !['RETRY','TRACK','CONFIRM','INTERRUPTED'].includes(decision.state));
@@ -415,11 +425,40 @@ function physicsExamples(o) {
     num(e.measured,e.kind==='DRAG'?.025:.25,e.kind==='DRAG'?.25:1);
   });
 }
+function survey(s,resolution) {
+  fields(s,'schema source resolution cloth_px pockets_uv diamonds columns_uv rows_uv measured_count complete rail_counts supported_grid');
+  check(s.schema===1 && s.source==='real_screen' && s.supported_grid===true);
+  array(s.resolution,2).forEach((n,i)=>check(n===resolution[i]));
+  array(s.cloth_px,4).forEach((n,i)=>int(n,0,resolution[i%2]));
+  const [l,t,r,b]=s.cloth_px;
+  check(r>l && b>t);
+  array(s.pockets_uv,6).forEach(point);
+  const counts=[0,0,0,0], found=new Set();
+  int(s.measured_count,8,18);
+  array(s.diamonds,s.measured_count).forEach(d=>{
+    fields(d,'rail step pixel uv');
+    int(d.rail,0,3);
+    int(d.step,1,d.rail<2?7:3);
+    check(d.step!==4 && !found.has(8*d.rail+d.step));
+    found.add(8*d.rail+d.step);
+    counts[d.rail]++;
+    array(d.pixel,2).forEach((n,i)=>num(n,0,resolution[i]));
+    point(d.uv);
+    check(Math.abs((d.pixel[0]-l)/(r-l)-d.uv[0])<.0001 && Math.abs((d.pixel[1]-t)/(b-t)-d.uv[1])<.0001);
+  });
+  array(s.rail_counts,4).forEach((n,i)=>check(n===counts[i]));
+  check(s.complete===(found.size===18));
+  for(const [axis,n] of [[s.columns_uv,8],[s.rows_uv,4]]) {
+    array(axis,n+1).forEach((v,i)=>num(v,i/n-.035,i/n+.035));
+    check(axis[0]===0 && axis[n]===1);
+  }
+}
 function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
     fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
-           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock lab_stop lab_control training aim_drill');
+           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock lab_stop lab_control training aim_drill recording_end_reason');
+    if('recording_end_reason' in o) check(typeof o.recording_end_reason==='string' && /^(?:[A-Z_]{1,48}|[ก-๛][ก-๛0-9 A-Za-z.()%•…/–+×<>°\-]{0,160})$/u.test(o.recording_end_reason));
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
     let t=-1;
@@ -437,7 +476,7 @@ function record(o) {
       check(o.video_clock==='surface_elapsed' && o.capture_settings?.lab && 'frame_indices' in o);
       const settings=o.capture_settings;
       const lab=settings.locked_pct===undefined?settings.lab:{...settings.lab,cap:settings.locked_pct};
-      controlLog(o.lab_control,lab,settings.learning_role);
+      controlLog(o.lab_control,lab,settings.grid_lab?'GRID':settings.learning_role);
       if (settings.manual_solo) check(o.lab_control.events.every(e=>e.kind==='SHOOT'||e.kind==='RECHECK'));
     }
     if ('lab_stop' in o) {
@@ -476,7 +515,17 @@ function record(o) {
                             'WAIT_PULL','CALIBRATE','CHECK_POCKETS','CHECK_AIM']);
       array(o.decisions,o.frames.length).forEach((d,i)=>{
         if (d===null) return;
-        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage lab_goal_deg lab_turn_deg lab_turns lab_retries lab_bank lab_route lab_kick_rail lab_target_basis lab_wait lab_spin_basis lab_spin_selected lab_clock lab_green assist turn_signal practice_control left_rest');
+        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage lab_goal_deg lab_turn_deg lab_turns lab_retries lab_bank lab_route lab_kick_rail lab_target_basis lab_wait lab_spin_basis lab_spin_selected lab_clock lab_green assist turn_signal practice_control left_rest survey lab_cue');
+        if ('lab_cue' in d) check(['PLACING','AIM_ONLY'].includes(d.lab_cue));
+        if ('survey' in d) {
+          const s=d.survey;
+          fields(s,'diamonds cue_cell verified all_diamonds_visible covered_cells');
+          check(o.capture_settings.board_survey_enabled && typeof s.verified==='boolean');
+          int(s.diamonds,0,18);
+          check(s.all_diamonds_visible===(s.diamonds===18));
+          check(s.cue_cell===null || /^[A-H][1-4]$/.test(s.cue_cell));
+          int(s.covered_cells,0,32);
+        }
         if ('assist' in d || 'turn_signal' in d || 'practice_control' in d || 'left_rest' in d) {
           check(['LEFT','RIGHT','STILL','UNKNOWN'].includes(d.turn_signal));
           check(typeof d.practice_control==='boolean' && typeof d.left_rest==='boolean');
@@ -561,7 +610,37 @@ function record(o) {
       int(o.shot_count,0,Number.MAX_SAFE_INTEGER);
       int(o.omitted_shot_details,0,o.shot_count);
       array(o.shot_records,o.shot_count-o.omitted_shot_details).forEach(shot=>{
-        fields(shot,'t_ms id','lab lab_recovery solo_result stop_basis positional_outcome cue_route potted time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs');
+        fields(shot,'t_ms id','lab lab_recovery solo_result stop_basis positional_outcome cue_route potted time_ms failed_cases usable stroke power_action impact observed_contacts forecast actual_results roll_predictions physics_session physics_examples physics_expert_outputs survey_start_cell grid_result grid_path motion_scan');
+        if ('motion_scan' in shot) motionScan(shot.motion_scan);
+        if ('grid_path' in shot) {
+          check('grid_result' in shot);
+          let last=-1;
+          array(shot.grid_path,5,13).forEach(p=>{
+            const [ms,x,y,u,v,e]=array(p,6);
+            int(ms,last+1,30000); if(last<0)check(ms===0); last=ms;
+            num(x,0,2); num(y); num(u,-.12,2.12); num(v,-.12,1.12); num(e,0,3);
+            check(Math.abs(Math.hypot(x-u,y-v)-e)<.0001);
+          });
+        }
+        if ('grid_result' in shot) {
+          const g=shot.grid_result;
+          fields(g,'revision validation origin target angle power before after');
+          check(o.capture_settings.grid_lab===true && shot.stop_basis==='LEFT_CONTROL' &&
+            shot.failed_cases==='none' && typeof g.validation==='boolean' && shot.stroke?.cue_continuous===true);
+          int(g.revision,0,Number.MAX_SAFE_INTEGER);
+          numbers(g.origin,2); numbers(g.target,2);
+          num(g.angle,0,360); num(g.power,10,100);
+          if (shot.power_action) check(shot.power_action.status==='MEASURED' &&
+            Math.abs(shot.power_action.measured_pct-g.power)<.001 && shot.power_action.aim_deg===g.angle);
+          for (const a of [g.before,g.after]) {
+            fields(a,'mae_h stop_h bank_deg post_bank_h extra_banks miss');
+            num(a.mae_h,0,3); if (a.miss) check(a.stop_h===null); else num(a.stop_h,0,3);
+            array(a.bank_deg,0,200).forEach(v=>{if(v!==null)num(v,0,180);});
+            array(a.post_bank_h,a.bank_deg.length).forEach(v=>{if(v!==null)num(v,0,3);});
+            int(a.extra_banks,0,200); check(typeof a.miss==='boolean');
+          }
+        }
+        if ('survey_start_cell' in shot) check(o.capture_settings.board_survey_enabled && /^[A-H][1-4]$/.test(shot.survey_start_cell));
         if ('stop_basis' in shot) check(shot.stop_basis==='LEFT_CONTROL');
         if ('solo_result' in shot) {
           const r=shot.solo_result;
@@ -616,8 +695,12 @@ function record(o) {
         if('point' in r) numbers(r.point,2);
       }
       check(typeof o.report_sampling==='string');
-      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role','aim_lesson','training_drill','practice_winner','locked_pct','manual_solo','recording_privacy'].includes(k)));
+      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role','aim_lesson','training_drill','practice_winner','locked_pct','manual_solo','recording_privacy','board_survey_enabled','board_survey','grid_lab'].includes(k)));
       const s=o.capture_settings;
+      if ('board_survey_enabled' in s) check(typeof s.board_survey_enabled==='boolean');
+      if ('grid_lab' in s) check(s.grid_lab===true && s.board_survey_enabled && !s.learning_role &&
+        s.lab?.untimed===true && !s.lab.fixed && !s.lab.spin && s.lab.cap===100);
+      if ('board_survey' in s) { check(s.board_survey_enabled); survey(s.board_survey,o.resolution); }
       if ('recording_privacy' in s) check(s.recording_privacy==='WP_TABLE_ONLY_HUD_MASK_V1');
       if ('locked_pct' in s) {
         check(o.training && s.learning_role==='TRAIN' && s.lab?.fixed===true && s.target_pct===s.locked_pct);
@@ -648,7 +731,8 @@ function record(o) {
       if (d!==null) observed(d);
     }
   } else if (o.source==='observation') {
-    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts power_action impact roll_predictions physics_session physics_examples physics_expert_outputs stop_basis');
+    fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts power_action impact roll_predictions physics_session physics_examples physics_expert_outputs stop_basis motion_scan');
+    if ('motion_scan' in o) motionScan(o.motion_scan);
     if ('stop_basis' in o) check(o.stop_basis==='LEFT_CONTROL');
     if ('power_action' in o) powerAction(o.power_action,o);
     if ('roll_predictions' in o) rollPredictions(o.roll_predictions);

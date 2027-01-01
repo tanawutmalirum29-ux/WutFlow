@@ -73,7 +73,7 @@ internal class PoolClipTrace(training:Boolean=false) {
         shotCount++
         val summary=JSONObject().put("t_ms",ms)
         for(key in listOf("id","time_ms","failed_cases","usable","lab","lab_recovery","solo_result","stop_basis","positional_outcome","cue_route","potted","stroke","power_action","impact",
-            "observed_contacts","survey_start_cell","forecast","actual_results","roll_predictions","physics_session","physics_examples","physics_expert_outputs")) {
+            "observed_contacts","motion_scan","survey_start_cell","grid_result","grid_path","forecast","actual_results","roll_predictions","physics_session","physics_examples","physics_expert_outputs")) {
             record.opt(key)?.let { summary.put(key,it) }
         }
         // Keep both endpoints as long as possible. Reclaim bulky optional
@@ -81,7 +81,7 @@ internal class PoolClipTrace(training:Boolean=false) {
         val action=Action(summary)
         actions.add(action)
         actionBytes+=action.bytes
-        for (key in listOf("roll_predictions","observed_contacts","motion","power_action")) {
+        for (key in listOf("roll_predictions","observed_contacts","motion","grid_path","power_action")) {
             if (action.bytes>8_000) actionBytes-=action.trim(key)
             if (actionBytes>actionLimit) for (row in actions) {
                 actionBytes-=row.trim(key)

@@ -191,6 +191,39 @@ class PoolTrainingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(trace(row))
 
+    def test_grid_clip_requires_solo_and_separates_real_and_virtual_paths(self):
+        settings = dict(mode='PLAY', cap=100, explore=20, limit=10, group='OPEN', spin=False, depth=2,
+                        fixed=False, untimed=True)
+        fit = dict(mae_h=.1, stop_h=.2, bank_deg=[2., None], post_bank_h=[.01, .14], extra_banks=0, miss=False)
+        result = dict(revision=2, validation=True, origin=[.3, .4], target=[.301, .402], angle=0, power=27.8,
+                      before=fit, after=fit)
+        path = [[i*100, .6+i*.01, .4, .6+i*.02, .4, i*.01] for i in range(5)]
+        shot = dict(t_ms=0, id=str(uuid.uuid4()), failed_cases='none', stop_basis='LEFT_CONTROL',
+                    motion_scan=dict(frames=20,local=12,missing_cue=3,span_ms=900,read_us=15610),
+                    stroke=dict(cue_continuous=True), survey_start_cell='C2', grid_result=result, grid_path=path)
+        log = dict(count=1, omitted=0, events=[dict(kind='SETUP', t_ms=0, shot=1, operation='CUE')])
+        item = dict(id=str(uuid.uuid4()), source='screen', time_ms=1200, app_version='1.2.15',
+                    resolution=[1024,576], model_versions=pool.BASELINE, encode_ms=0, frames=[[0,None]],
+                    usable=False, failed_cases='uncertain', session_id=str(uuid.uuid4()), part=0, session_ms=0,
+                    first_frame=0, diagnostics=[['BLANK',0,0,None]], decisions=[None], frame_indices=[0],
+                    captured_frames=1, sample_stride=1, frame_issues={'BLANK':1}, unreadable_frames=1,
+                    shot_records=[shot], shot_count=1, omitted_shot_details=0, focus_reviews=[], review_count=0,
+                    report_sampling='shared surface recording', video_clock='surface_elapsed', lab_control=log,
+                    capture_settings=dict(lab=settings, grid_lab=True, board_survey_enabled=True),
+                    recording_end_reason='GRID_USER')
+        capture = trace(item)
+        capture['events'][0]['type'] = 'pool_screen'
+        self.assertEqual([item], check(capture)['records'])
+        for obj, key, bad in [(settings,'untimed',False), (shot,'stop_basis','PIXEL'), (shot,'failed_cases','uncertain'),
+                              (log['events'][0],'operation','CLEAR'), (item,'recording_end_reason','a secret'),
+                              (path[3],5,.5), (path[2],0,0), (result,'power',0),
+                              (shot['motion_scan'],'missing_cue',21), (shot['motion_scan'],'span_ms',0)]:
+            original = obj[key]
+            obj[key] = bad
+            with self.assertRaises(ValueError):
+                check(capture)
+            obj[key] = original
+
     def test_surface_recording_report_does_not_fabricate_ai_frames(self):
         item=dict(id=str(uuid.uuid4()),source='screen',time_ms=1200,app_version='0.14.16',
                   resolution=[1024,576],model_versions=pool.BASELINE,encode_ms=0,
