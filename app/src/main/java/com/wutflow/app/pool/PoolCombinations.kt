@@ -44,6 +44,11 @@ internal class PoolCombinations(private val balls:List<Ball>,private val holes:L
     // legs in paths(), without the general planner's 8% shortlist cutoff.
     fun indirect(target:Ball,pocket:Int)=routes(listOf(target),pocket) { it==target.id }
 
+    /** Keep a manual nomination on the same ball through a carom.
+     * A transfer finishing on a different ball is a lab-only exercise. */
+    fun caroms(target:Ball,pocket:Int)=routes(balls.filter { it.id!=0 },pocket) { it==target.id }
+        .filter { it.glance && it.finisher==target.id }
+
     private fun routes(targets:List<Ball>,nominated:Int?,canStart:(Int)->Boolean):List<LabRoute> {
         if (PoolMouths.read(holes)==null) return emptyList()
         val starters=targets.filter { canStart(it.id) }
