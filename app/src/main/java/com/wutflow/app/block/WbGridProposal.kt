@@ -110,3 +110,20 @@ internal object WbGridProposal {
         return min(v.first,h.first)*3+v.second+h.second-abs(b.width.toDouble()/b.height-1)*50
     }
 }
+
+/** Advisory-only optimization: compare all grayscale pixels of the freshly
+ * captured frame. Reuse only a successful grid proposal for an exactly
+ * identical frame (never similarity, timestamps or an old board state).
+ * Occupancy, tray, foreground and ghost position are independently re-read. */
+internal class WbAssistGridCache(private val probe:(Int,Int,IntArray)->WbBoardProposal.Candidate?=WbGridProposal::find){
+    private var width=0;private var height=0;private var pixels:IntArray?=null
+    private var candidate:WbBoardProposal.Candidate?=null
+    fun reset(){pixels=null;candidate=null;width=0;height=0}
+    fun find(w:Int,h:Int,gray:IntArray):WbBoardProposal.Candidate?{
+        val old=pixels
+        if(w==width&&h==height&&candidate!=null&&old!=null&&old.contentEquals(gray))return candidate
+        val next=probe(w,h,gray)
+        if(next==null){reset();return null}
+        width=w;height=h;pixels=gray.copyOf();candidate=next;return next
+    }
+}

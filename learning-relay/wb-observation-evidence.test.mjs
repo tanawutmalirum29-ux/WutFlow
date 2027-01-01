@@ -48,15 +48,15 @@ test('crop immutable exact hash owner-bound, only reference role, legacy record 
  const legacy=await(await call(e,'',{method:'POST',body:JSON.stringify(await batch(false))})).json();
  assert.equal((await call(e,'/'+legacy.id+'/evidence/capture',{method:'POST',body:image,type:'image/png'})).status,404);e.d.close();
 });
-test('256 part cap preserves already stored crop and blocks new until space',async()=>{
+test('1024 part cap preserves already stored crop and blocks new until space',async()=>{
  const e=await fixture(),record=await batch(),parent=await(await call(e,'',{method:'POST',body:JSON.stringify(record)})).json();
  const path='/'+parent.id+'/evidence/capture';assert.equal((await call(e,path,{method:'POST',body:image,type:'image/png'})).status,200);
  const s=e.d.prepare('INSERT INTO wb_observation_evidence VALUES(?,?,?,?,?,?,?,?,?)');
- e.d.exec('BEGIN');for(let i=0;i<255;i++)s.run(owner,i.toString(16).padStart(64,'0'),'capture',image.toString('base64'),record.capture_evidence_sha256,image.length,8,8,1);e.d.exec('COMMIT');
+ e.d.exec('BEGIN');for(let i=0;i<1023;i++)s.run(owner,i.toString(16).padStart(64,'0'),'capture',image.toString('base64'),record.capture_evidence_sha256,image.length,8,8,1);e.d.exec('COMMIT');
  const next=await(await call(e,'',{method:'POST',body:JSON.stringify({...record,sequence:1})})).json();
  assert.equal((await call(e,'/'+next.id+'/evidence/capture',{method:'POST',body:image,type:'image/png'})).status,429);
  assert.equal((await call(e,path,{method:'POST',body:image,type:'image/png'})).status,200);
- assert.equal(e.d.prepare('SELECT used FROM wb_observation_evidence_counts WHERE owner=?').get(owner).used,256);e.d.close()
+ assert.equal(e.d.prepare('SELECT used FROM wb_observation_evidence_counts WHERE owner=?').get(owner).used,1024);e.d.close()
 });
 test('partial evidence pair rejected; explicit discrepancy has no guessed action',async()=>{
  const e=await fixture(),pngHash=await sha256(image),base={...common,provenance:'observed_transition_discrepancy',before:'0000000000000000',after:'0000000000000000',before_tray:['11',null,null],after_tray:[null,null,null],before_capture_sha256:a,after_capture_sha256:b,before_stamp_ms:1000,after_stamp_ms:2000,slot:0,mask:'11',refill_observed:false,reason:'no_rule_match'};

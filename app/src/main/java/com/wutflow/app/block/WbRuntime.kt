@@ -13,6 +13,7 @@ import com.wutflow.app.block.control.WbRuntimeControl
 import com.wutflow.app.block.control.WbLiveFrame
 import com.wutflow.app.block.control.WbLiveTarget
 import com.wutflow.app.block.control.WbLiveMode
+import com.wutflow.app.block.control.WbAssistPace
 import com.wutflow.app.block.control.WbKnowledgeImportActivity
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -36,6 +37,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private val main=Handler(Looper.getMainLooper())
     private val worker=Executors.newSingleThreadExecutor()
     private val stability=WbStability()
+    private val assistGridCache=WbAssistGridCache()
     private val proof=WbAutoCalibration()
     private val shapeProof=WbShapeProof()
     private val pieceProof=WbPieceProof()
@@ -74,7 +76,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     fun refreshKnowledge()=control.refreshKnowledge{if(!closed)report(it)}
     private fun maybeRefreshKnowledge(){
         val now=SystemClock.elapsedRealtime()
-        if(!WbCloudQueue.canRefreshKnowledge(context)||control.controlStatus.mode!=WbLiveMode.OBSERVE ||
+        if(!WbCloudQueue.canRefreshKnowledge(context)||control.controlStatus.mode==WbLiveMode.AUTO_PLAY ||
             (knowledgePollAt!=0L&&now-knowledgePollAt<6*60*60*1000L))return
         knowledgePollAt=now
         control.refreshKnowledge{if(!closed)report(it)}
@@ -83,6 +85,13 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     fun latestSearchTrace()=control.latestSearchTrace()
 
     val controlStatus get()=control.controlStatus
+    val continuousAssist get()=!closed && !record && control.assistActive
+    @Volatile private var assistPace=WbAssistPace.BALANCED
+    fun setAssistPace(pace:WbAssistPace){
+        if(pace==assistPace)return
+        assistPace=pace;control.setAssistPace(pace)
+        if(continuousAssist)FloatingOverlayService.wbHideAssistGhost(this)
+    }
     val fieldGateReady get()=control.fieldGateReady
     val activeModelVersion get()=control.activeModelVersion
     fun startAssist():Boolean=control.beginAssist()
@@ -225,7 +234,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         worker.execute {
             var owned:Bitmap?=null
             val result=runCatching {
-                if(stabilityToken!=token){stability.reset();control.resetVision();stabilityToken=token;wasStable=false;lastProposalAttempt=0L;proposalGeometry=null}
+                if(stabilityToken!=token){stability.reset();assistGridCache.reset();control.resetVision();stabilityToken=token;wasStable=false;lastProposalAttempt=0L;proposalGeometry=null}
                 val v=captured.geometry.viewport
                 // Crop inward: never retain pixels outside the confirmed game's window.
                 val x0=ceil(v.left*bitmap.width).toInt().coerceIn(0,bitmap.width)
@@ -269,7 +278,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     lastProposalAttempt=stamp
                     val (pw,ph,rgba)=requireNotNull(source)
                     val pdata=toGray(rgba)
-                    val fresh=WbGridProposal.find(pw,ph,pdata)?.relative
+                    val fresh=if(control.assistActive)assistGridCache.find(pw,ph,pdata)?.relative else WbGridProposal.find(pw,ph,pdata)?.relative
                     freshBoard=fresh!=null && !viewport.within(fresh).overlaps(bubble)
                     if(freshBoard)measuredBoard=fresh
                     // Existing measured calibration can locate a visible tray even
@@ -304,9 +313,15 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     pieceCandidates=WbPieceDiscovery.find(pw,ph,rgba,requireNotNull(measuredBoard))
                         .filter{!viewport.within(it.piece.relative).overlaps(bubble)}
                 }
-                if(control.assistActive&&attempt&&freshBoard&&source!=null&&measuredBoard!=null){
+                if(control.readOnlyResearchActive&&attempt&&freshBoard&&source!=null&&measuredBoard!=null){
                     val (pw,ph,rgba)=source
-                    liveFrame=control.analyzeAdvisory(WbLiveTarget(captured.geometry,captured.generation),viewport,stamp,pw,ph,rgba,toGray(rgba),requireNotNull(measuredBoard),bubble,pieceCandidates)
+                    // Read-only candidate capture works even with flat tiles
+                    // and without a full-tray reference. Never replace a
+                    // positive signed game-over template or an Auto frame.
+                    val advisory=control.analyzeAdvisory(WbLiveTarget(captured.geometry,captured.generation),viewport,stamp,pw,ph,rgba,toGray(rgba),requireNotNull(measuredBoard),bubble,pieceCandidates)
+                    if(control.assistActive||liveFrame?.surface!=com.wutflow.app.block.control.WbSurface.GAME_OVER){
+                        if(advisory!=null||control.assistActive)liveFrame=advisory
+                    }
                 }
                 wasStable=stable;proposalGeometry=geometry
                 WbAnalysis(record,assessment,attempt,regions,shapes,boardBits,liveFrame,freshBoard,pieceCandidates,trayPieces)
@@ -361,7 +376,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     .put("collection_reason",when{!attempted->"wait_stable";proposal==null->"board_missing";regions.size<5->"tray_geometry_missing";shapes==null->"mask_uncertain";else->"candidate"}),sample=true)
                 if(assessment.state==WbFrameState.STABLE || (control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG)){
                     accepted++
-                    if(control.assistActive&&attempted&&liveFrame==null)control.clearAssistAdvice("รอกระดานและช่องที่อ่านได้ครบ")
+                    if(attempted&&liveFrame==null){control.researchGap();if(control.assistActive)control.clearAssistAdvice("รอกระดานและช่องที่อ่านได้ครบ")}
                     if(attempted&&!freshBoard)control.invalidate("กระดานไม่ยืนยัน • เก็บเฉพาะรูปร่าง")
                     liveFrame?.let{control.accept(it)}
                     if(control.assistActive&&liveFrame!=null)FloatingOverlayService.wbShowAssistGhost(this,control.controlStatus.hint)
@@ -411,6 +426,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         clearPreview();preview=WbPreview(metadata,frame,proposal,bubble,regions)
                     }else frame.recycle()
                     report(when {
+                        continuousAssist -> control.controlStatus.message
                         latestComplete && calibration!=null -> "กรอบพร้อม ✓ เล่นต่อได้ตามปกติ"
                         latestComplete -> "พบกระดานและบล็อกครบ 3 ชิ้น • กำลังยืนยัน"
                         preview?.proposal!=null && calibration!=null -> "บันทึกกรอบแล้ว • กำลังอ่านภาพ"
@@ -418,7 +434,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         else -> "ยังไม่พบกระดาน • เปิดเกมให้เห็นทั้งกระดาน"
                     })
                 }else{
-                    if(control.assistActive)control.clearAssistAdvice("กำลังอ่านหลังเคลื่อนบล็อก")
+                    control.researchMotion();if(control.assistActive)control.clearAssistAdvice("กำลังอ่านหลังเคลื่อนบล็อก")
                     FloatingOverlayService.wbHideAssistGhost(this)
                     frame.recycle()
                     shapeProof.reset();latestObservation=null
@@ -435,7 +451,8 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         else -> "กำลังอ่านภาพ… เล่นต่อได้ตามปกติ"
                     })
                 }
-                next(if(assessment.state==WbFrameState.STABLE||control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG)450L else 250L)
+                val steady=assessment.state==WbFrameState.STABLE||control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG
+                next(if(continuousAssist){if(steady)assistPace.stableDelayMs else assistPace.changingDelayMs}else if(steady)450L else 250L)
             }
         }
     }

@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicLong
  * occupancy and normalized slot masks; a stale result cannot be retrieved
  * under a changed key. No background job directly calls a gesture port. */
 internal data class WbSearchContext(
-    val profileId:String,val revision:String,val shapes:List<SimShape>,val weights:EvalWeights
+    val profileId:String,val revision:String,val shapes:List<SimShape>,val weights:EvalWeights,val assistPace:WbAssistPace?=null
 )
 internal class WbAdaptiveBatchPlanner(
     private val context:()->WbSearchContext?,
@@ -21,7 +21,7 @@ internal class WbAdaptiveBatchPlanner(
     private val solver:(SimBoard,List<SimPiece>,SearchOptions,List<SimShape>)->SearchPlan=WbSolver::plan
 ):WbControlPlanner,AutoCloseable {
     private data class Key(val target:WbLiveTarget?,val profileId:String,val board:Long,
-        val pieces:List<Pair<Int,String>>,val revision:String,val weights:List<Int>)
+        val pieces:List<Pair<Int,String>>,val revision:String,val weights:List<Int>,val assistPace:WbAssistPace?)
     private val executor=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(1))
     private val generation=AtomicLong(0)
     private var key:Key?=null
@@ -30,7 +30,7 @@ internal class WbAdaptiveBatchPlanner(
     private var attempt=0
     private var lastNodes=0
     private var shut=false
-    private val budgets=listOf(350L to 150_000,1200L to 500_000,4000L to 1_500_000,12_000L to 4_000_000,20_000L to 10_000_000)
+    private val defaultBudgets=listOf(350L to 150_000,1200L to 500_000,4000L to 1_500_000,12_000L to 4_000_000,20_000L to 10_000_000)
 
     @Synchronized override fun plan(state:WbPlanInput):WbPlanDecision{
         val c=context()?:run{cancel();return WbPlanDecision.Unavailable}
@@ -38,13 +38,14 @@ internal class WbAdaptiveBatchPlanner(
             state.pieces.keys.any{it !in 0..2}){cancel();return WbPlanDecision.Unavailable}
         val byMask=c.shapes.associateBy{it.mask}
         if(state.pieces.values.any{it !in byMask}){cancel();return WbPlanDecision.Unavailable}
-        val next=Key(state.target,state.profileId,state.board,state.pieces.toSortedMap().toList(),c.revision,c.weights.values.toList())
+        val next=Key(state.target,state.profileId,state.board,state.pieces.toSortedMap().toList(),c.revision,c.weights.values.toList(),c.assistPace)
         if(next!=key){cancel();key=next}
         outcome?.let{return it}
         if(future?.isDone==false)return thinking()
         // After a cutoff, only a subsequent fresh stable request may start
         // a deeper pass. The largest bounded pass is not repeated endlessly
         // on an unchanged game screen; it is unknown, never a loss or move.
+        val budgets=c.assistPace?.budgets?:defaultBudgets
         if(attempt>=budgets.size)return WbPlanDecision.Thinking("ยังไม่ยืนยันวิธีครบชุดในงบค้นหา • รอตรวจภาพใหม่ ไม่กดบล็อก")
         val (ms,nodes)=budgets[attempt++]
         val lease=generation.get()
@@ -74,7 +75,7 @@ internal class WbAdaptiveBatchPlanner(
         }}catch(_:RejectedExecutionException){attempt--;null}
         return thinking()
     }
-    private fun thinking()=WbPlanDecision.Thinking("กำลังคิดให้วางครบทุกชิ้น • รอบค้นหา $attempt/${budgets.size} • ตรวจแล้ว $lastNodes สถานะ")
+    private fun thinking()=WbPlanDecision.Thinking("กำลังคิดให้วางครบทุกชิ้น • รอบค้นหา $attempt/${key?.assistPace?.budgets?.size?:defaultBudgets.size} • ตรวจแล้ว $lastNodes สถานะ")
     @Synchronized override fun cancel(){
         generation.incrementAndGet();future?.cancel(true);executor.purge();future=null;key=null;outcome=null;attempt=0;lastNodes=0
     }

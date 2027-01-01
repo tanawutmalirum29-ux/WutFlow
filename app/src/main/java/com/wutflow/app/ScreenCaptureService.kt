@@ -266,24 +266,52 @@ class ScreenCaptureService : Service() {
     private var wbMovieFinalizing=false
     private var wbMissingWindow=0
     private var wbCleanAfterMs=0L
-    private val wbTimeout=Runnable { if(!received && !cancelled)fail(if(blankFrames>0)"WB • ภาพดำหรือว่าง • หยุดอ่านภาพ" else "WB • ไม่พบภาพใหม่ • หยุดอ่านภาพ") }
-    private val wbFrame=object:Runnable {
+    private var wbRetries=0
+    /** Keep only the existing authorized projection. Detach the reader while
+     * outside the game, with bounded backoff. Never capture another app or
+     * bypass lock/thermal checks, and never run this recovery for Auto/video. */
+    private fun retryWbAssist(message:String):Boolean {
+        val owner=wbOwner
+        if(captureMode!=CaptureMode.BLOCK||owner==null||!owner.continuousAssist||
+            owner!==FloatingOverlayService.wbRuntime()||cancelled||destroyed||!active||leaseToken==0L||projection==null)return false
+        detachReader();main.removeCallbacks(wbTimeout);main.removeCallbacks(wbFrame)
+        wbTarget=null;wbBubble=null;wbCleanAfterMs=0L;received=true
+        wbRetries=(wbRetries+1).coerceAtMost(8)
+        if(wbRetries==1)owner.invalidateFrame(message)
+        main.postDelayed(wbFrame,(350L*wbRetries).coerceAtMost(2000L))
+        return true
+    }
+    private val wbTimeout:Runnable=Runnable {
+        if(!received && !cancelled){
+            val message=if(blankFrames>0)"WB • ภาพดำหรือว่าง • รอภาพใหม่" else "WB • ไม่พบภาพใหม่ • รออ่านอีกครั้ง"
+            if(!retryWbAssist(message))fail(message)
+        }
+    }
+    private val wbFrame:Runnable=object:Runnable {
         override fun run(){
             if(cancelled || destroyed)return
             val owner=wbOwner
             if(owner==null || owner!==FloatingOverlayService.wbRuntime()){fail("WB หยุดแล้ว");return}
             val target=owner.target()
             if(target==null){
+                if(retryWbAssist("WB • รอกลับเข้าเกม • ช่วยวางยังเปิดอยู่"))return
                 owner.invalidateFrame("ยังยืนยันเกมด้านหน้าไม่ได้")
                 if(++wbMissingWindow>=8){fail("WB • เกมไม่อยู่ด้านหน้าหรือมีหน้าต่างอื่นทับ");return}
                 main.postDelayed(this,350);return
             }
             wbMissingWindow=0
-            if(wbTarget?.geometry?.let{it!=target.geometry}==true){fail("WB • ขนาด ทิศ หรือพื้นที่เกมเปลี่ยน • อนุญาตใหม่");return}
+            if(wbTarget?.geometry?.let{it!=target.geometry}==true){
+                val prev=wbTarget?.geometry
+                if(owner.continuousAssist && prev!=null && prev.screenWidth==target.geometry.screenWidth&&prev.screenHeight==target.geometry.screenHeight&&prev.rotation==target.geometry.rotation){
+                    if(retryWbAssist("WB • พื้นที่เกมเปลี่ยน • ตรวจใหม่"))return
+                }
+                fail("WB • ขนาด ทิศ หรือพื้นที่เกมเปลี่ยน • อนุญาตใหม่");return
+            }
             if(!owner.captureReady()){main.postDelayed(this,350);return}
+            blockedReason()?.let{if(!retryWbAssist(it))fail(it);return}
             // A ghost is a display-only suggestion, never an input to vision.
             val clean=FloatingOverlayService.wbPrepareCleanCapture(owner)
-            if(clean==null){fail("WB • ปิดเงาก่อนอ่านภาพไม่ได้");return}
+            if(clean==null){if(!retryWbAssist("WB • ปิดเงาก่อนอ่านภาพไม่ได้ • รออ่านใหม่"))fail("WB • ปิดเงาก่อนอ่านภาพไม่ได้");return}
             if(clean>0L){wbCleanAfterMs=clean;main.postDelayed(this,110);return}
             if(android.os.SystemClock.elapsedRealtime()<wbCleanAfterMs){main.postDelayed(this,20);return}
             val bubble=FloatingOverlayService.bubbleBounds()
@@ -640,7 +668,7 @@ class ScreenCaptureService : Service() {
         FloatingOverlayService.isDebugCaptureReady(this)
     private fun beginFrame() {
         if(cancelled || !active || leaseToken == 0L) return
-        blockedReason()?.let { fail(it); return }
+        blockedReason()?.let { if(!retryWbAssist(it))fail(it); return }
         if (!debugReady()) {
             shotFailed("หน้าต่างและกรอบ Debug ยังไม่พร้อม ไม่บันทึกภาพ")
             return
@@ -657,7 +685,7 @@ class ScreenCaptureService : Service() {
     }
     private fun captureFrame(source: ImageReader) {
         if(received || cancelled || source !== reader || leaseToken == 0L) { runCatching { source.acquireLatestImage()?.close() }; return }
-        blockedReason()?.let { fail(it); return }
+        blockedReason()?.let { if(!retryWbAssist(it))fail(it); return }
         if (!debugReady()) { shotFailed("หน้าต่าง Debug หายระหว่างแคป ไม่บันทึกภาพ"); return }
         val metrics = runCatching { realMetrics() }.getOrNull()
         if (metrics == null || sourceWidth != metrics.widthPixels || sourceHeight != metrics.heightPixels) {
@@ -671,7 +699,7 @@ class ScreenCaptureService : Service() {
                 wbCleanAfterMs=0L
             }
             if(wbTarget==null || wbOwner?.target()!=wbTarget || image.timestamp<=0L){
-                image.close();fail("WB • หน้าต่างเกมหรือเวลาภาพเปลี่ยนระหว่างจับภาพ");return
+                image.close();if(!retryWbAssist("WB • หน้าต่างเกมหรือเวลาภาพเปลี่ยน • รออ่านใหม่"))fail("WB • หน้าต่างเกมหรือเวลาภาพเปลี่ยนระหว่างจับภาพ");return
             }
             if(wbBubble!=FloatingOverlayService.bubbleBounds()){
                 image.close();detachReader();main.removeCallbacks(wbTimeout)
@@ -737,7 +765,7 @@ class ScreenCaptureService : Service() {
                 if(owner.record && (!owner.prepareRecording(target,stamp,sourceWidth,sourceHeight) || !resumeMovie())){
                     frame.recycle();(recording as? GameRecording)?.discard();fail("WB • ไม่สามารถยืนยันคลิปเกมเต็มจอ")
                 }else if(firstMovie){frame.recycle();again(400L)}
-                else owner.receive(frame,stamp,sourceWidth,sourceHeight,target,::again)
+                else {wbRetries=0;owner.receive(frame,stamp,sourceWidth,sourceHeight,target,::again)}
             }
             return
         }
@@ -1098,7 +1126,7 @@ class ScreenCaptureService : Service() {
             if(it.record && !hadWbMovie)FloatingOverlayService.wbMovieFinished(it,null)
             it.close()
         }
-        wbOwner=null;wbTarget=null;wbBubble=null;wbCleanAfterMs=0L
+        wbOwner=null;wbTarget=null;wbBubble=null;wbCleanAfterMs=0L;wbRetries=0
         main.removeCallbacks(poolFrame)
         main.removeCallbacks(poolTimeout)
         main.removeCallbacks(poolRefresh)
