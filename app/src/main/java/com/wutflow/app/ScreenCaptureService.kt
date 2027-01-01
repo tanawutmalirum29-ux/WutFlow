@@ -308,20 +308,37 @@ class ScreenCaptureService : Service() {
     // retry policy. Bound outstanding bitmaps even on a slow encoder.
     private var poolPending=0
     private var poolDue=0L
+    private val poolRecovery=com.wutflow.app.pool.PoolFrameRecovery()
     private val poolTimeout=Runnable {
-        if (FloatingOverlayService.poolPaused()) {
+        if (FloatingOverlayService.poolVisionPaused()) {
             received=true
             resumePoolWhenReady()
+        } else if(poolObserver?.let { it.lab==null && it.drill==null && it===FloatingOverlayService.poolObserver() }==true &&
+            !cancelled && !destroyed && display!=null) {
+            // Reuse the authorized projection and recreate only its reader.
+            // The movie, if present, keeps its encoder surface between attempts.
+            retryPassivePoolFrame()
         } else fail("ไม่พบเฟรมใหม่ • หยุดสังเกต")
+    }
+    private fun retryPassivePoolFrame() {
+        received=true
+        main.removeCallbacks(poolRefresh)
+        detachReader()
+        if(recording==null || resumeMovie())main.postDelayed(poolFrame,poolRecovery.retryDelay())
     }
     private fun resumePoolWhenReady() { main.postDelayed(poolFrame,250) }
     private val poolRefresh=Runnable {
-        if (!cancelled && !destroyed && !received && poolObserver!=null && !FloatingOverlayService.poolPaused()) {
+        if (!cancelled && !destroyed && !received && poolObserver!=null && !FloatingOverlayService.poolVisionPaused()) {
             val r=reader
             if (r!=null) runCatching {
                 display?.surface=null
                 display?.surface=r.surface
-            }.onFailure { fail("เชื่อมภาพ WP ไม่สำเร็จ") }
+            }.onFailure {
+                // Passive timeout will rebuild only the reader if this
+                // compositor reconnection fails; keep the existing session.
+                if(poolObserver?.let { it.lab==null && it.drill==null }!=true)
+                    fail("เชื่อมภาพ WP ไม่สำเร็จ")
+            }
         }
     }
     private val poolFrame=object : Runnable {
@@ -331,7 +348,7 @@ class ScreenCaptureService : Service() {
                 fail("หยุดสังเกตแล้ว")
                 return
             }
-            if (FloatingOverlayService.poolPaused()) {
+            if (FloatingOverlayService.poolVisionPaused()) {
                 if(poolObserver?.share==true && recording!=null && reader!=null) {
                     detachReader()
                     if(!resumeMovie())return
@@ -732,13 +749,14 @@ class ScreenCaptureService : Service() {
             return
         }
         if (captureMode==CaptureMode.POOL) {
+            poolRecovery.recovered()
             main.removeCallbacks(poolRefresh)
             main.removeCallbacks(poolTimeout)
             val observer=poolObserver
             if (observer==null || observer!==FloatingOverlayService.poolObserver()) {
                 frame.recycle()
                 fail("หยุดสังเกตแล้ว")
-            } else if (FloatingOverlayService.poolPaused()) {
+            } else if (FloatingOverlayService.poolVisionPaused()) {
                 frame.recycle()
                 if(observer.share && recording!=null && !resumeMovie())return
                 main.postDelayed(poolFrame,250)
@@ -911,6 +929,7 @@ class ScreenCaptureService : Service() {
         main.removeCallbacks(movieGuard)
         val app = applicationContext
         val pool=poolObserver.takeIf { captureMode==CaptureMode.POOL }
+        pool?.recordingEnding(endStatus ?: "CAPTURE_SERVICE_ENDED")
         val wg=wgOwner.takeIf { captureMode==CaptureMode.GARDENS }
         val wb=wbOwner.takeIf{captureMode==CaptureMode.BLOCK}
         if(wb!=null){wbMovieFinalizing=true;if(!wb.recordingSafe())(movie as? GameRecording)?.discard()}

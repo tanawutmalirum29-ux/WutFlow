@@ -45,9 +45,10 @@ internal class PoolSessionTrace(private val store:PoolStore,private val settings
         if(point!=null && (point.x !in 0.0..2.0 || point.y !in 0.0..1.0))return
         trace.review(JSONObject().put("frame",frame).put("kind",kind).put("point",point?.xy()))
     }
-    fun finish(stop:LabStop?=null,play:PoolPlayTrace?=null):String?=item?.let {
+    fun finish(stop:LabStop?=null,play:PoolPlayTrace?=null,recordingEndReason:String?=null):String?=item?.let {
         val data=trace.finish(it,stop).put("encode_ms",0).put("lab_control",play?.finish())
             .put("report_sampling","shared surface recording; diagnostics sampled on elapsed clock")
+            .put("recording_end_reason",recordingEndReason)
         drill?.let {
             data.put("aim_drill",it.report(data.getString("session_id")))
             AimDrill.verify(data)
