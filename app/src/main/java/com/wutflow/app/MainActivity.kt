@@ -272,6 +272,23 @@ class MainActivity : Activity() {
             debug && page == 2 -> diagnostics(body)
             else -> home(body, ui, wide)
         }
+        if(!GameSession.switching){
+            val supported=Build.VERSION.SDK_INT>=CleanWindowPolicy.MIN_API
+            val enabled=settings.getBoolean(CleanWindowPolicy.PREFERENCE,false)
+            body.addBlock(ui.row(tr("อ่านภาพเกมล้วน (ไม่เห็น Overlay)","Clean game-window vision"),R.drawable.ic_camera,
+                if(!supported)tr("ต้องใช้ Android 14+ • ใช้วิธีเดิม","Android 14+ required • legacy source")
+                else if(enabled)tr("เปิด • โหมดสังเกตเท่านั้น","On • observation only")
+                else tr("ปิด • ใช้ระบบอ่านภาพเดิม","Off • standard source"),enabled && supported){
+                if(!supported)Toast.makeText(this,tr("เครื่องนี้ใช้วิธีซ่อนหรือกรองชั้นวาดเดิม","This device uses legacy hiding or masking"),Toast.LENGTH_LONG).show()
+                else if(ScreenCaptureService.active || ScreenCaptureService.captureInProgress)
+                    Toast.makeText(this,tr("หยุดเซสชันจับภาพก่อนเปลี่ยนโหมด","Stop the capture session before changing source"),Toast.LENGTH_LONG).show()
+                else{
+                    settings.edit().putBoolean(CleanWindowPolicy.PREFERENCE,!enabled).apply()
+                    if(!enabled)Toast.makeText(this,tr("อ่านภาพอย่างเดียว • ไม่ส่งคำสั่งแตะ • เปิด Accessibility ใหม่หากจำเป็น","Observation only. No injected touches. Re-enable Accessibility if needed."),Toast.LENGTH_LONG).show()
+                    render()
+                }
+            },10)
+        }
         if (debug && farm) root.addBlock(ui.nav(page) { page = it; render(false) }, 0)
         setContentView(root)
         root.requestApplyInsets()
