@@ -16,6 +16,8 @@ internal class AtlasOptions(args:Array<String>) {
     val revision=args[5].toInt()
     val rounds=args[6].toInt()
     val profile=args[7]
+    val holdoutSplit=args.getOrNull(9)?.toIntOrNull() ?: 2
+    init { require(holdoutSplit in 2..3) }
     val model=if (modelName=="grid")
         parseModel(JSONObject(File("app/src/main/assets/wp-grid-v1.json").readText()).getJSONObject("model"))
         else PoolCourse.baseline

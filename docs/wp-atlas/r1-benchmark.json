@@ -1,0 +1,3460 @@
+{
+  "source": "simulation_only",
+  "comparison": "same solver with/without atlas, fresh holdout split 3 excluded all training and prior evaluation geometry; 70 cases per model per split, two host workers, concurrent runs, not Android latency",
+  "1.0.0": {
+    "schema": 1,
+    "jvm": "21.0.13.1+2-1-deb13u1-Debian",
+    "os": "amd64",
+    "force_noise_pp": 2,
+    "profile": "quick",
+    "threads": 2,
+    "source": "simulation",
+    "storage": {
+      "sha256": "91f1fbbd593b10ad47e3b1200b9e963967170fd4fbe5e78d55853b96cc22e744",
+      "jvm_heap_delta_bytes": -152288,
+      "array_bytes": 76645,
+      "warm_load_ms": {
+        "median": 1.13044,
+        "p95": 2.2538
+      },
+      "first_load_ms": 24.05735,
+      "file_bytes": 52065,
+      "rows": 1622,
+      "revision": 1,
+      "warm_load_count": 25
+    },
+    "pockets_uv": [
+      [
+        -0.01013,
+        -0.01378
+      ],
+      [
+        0.49936,
+        -0.04627
+      ],
+      [
+        1.00986,
+        -0.01327
+      ],
+      [
+        -0.01004,
+        1.02171
+      ],
+      [
+        0.4997,
+        1.03775
+      ],
+      [
+        1.00385,
+        1.01542
+      ]
+    ],
+    "revision": 1,
+    "holdout_split": 3,
+    "dynamics": "6a779da315f60beccaad1fc349c13873affe3bcc4fc69dc17f290f561e672b2b",
+    "angle_noise_deg": 0.2,
+    "limit": 70,
+    "model": {
+      "schema": 1,
+      "coefficients": [
+        2.1,
+        0.59,
+        0.78,
+        0.91,
+        0.095
+      ],
+      "version": "1.0.0",
+      "game_id": "pool"
+    },
+    "holdout": {
+      "scene_sha256": "519af1cf4f6e31ab1b51315ccd58c417e472e572fb1343dd85ba6c7d202ff899",
+      "gained": 0,
+      "atlas": {
+        "mean_stability": 0.43811,
+        "mean_travel_h": 3.48899,
+        "source_hits": 21,
+        "perturbed_total": 443,
+        "latency_ms": {
+          "median": 53.64503,
+          "p95": 468.82147
+        },
+        "simulations": {
+          "total": 21795,
+          "median": 182,
+          "mean": 311.35714,
+          "p95": 1142
+        },
+        "found": 61,
+        "mean_rails": 2.59016,
+        "direct_or_cut": 21,
+        "calls": 70,
+        "mean_power_pct": 71.21311,
+        "mean_rails_before_pot": 1.77049,
+        "perfect_neighbourhood": 16,
+        "perturbed_made": 203,
+        "failed_fixed_step": 0
+      },
+      "lost": 0,
+      "scenes": 70,
+      "control": {
+        "mean_stability": 0.42049,
+        "mean_travel_h": 3.27562,
+        "source_hits": 0,
+        "perturbed_total": 467,
+        "latency_ms": {
+          "median": 97.72919,
+          "p95": 416.64641
+        },
+        "simulations": {
+          "total": 24220,
+          "median": 215,
+          "mean": 346,
+          "p95": 1142
+        },
+        "found": 61,
+        "mean_rails": 2.44262,
+        "direct_or_cut": 21,
+        "calls": 70,
+        "mean_power_pct": 63.93443,
+        "mean_rails_before_pot": 1.88525,
+        "perfect_neighbourhood": 12,
+        "perturbed_made": 201,
+        "failed_fixed_step": 0
+      },
+      "direct_to_indirect": 0,
+      "families": {
+        "crowd-partial": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 0.51518,
+              "p95": 0.51518
+            },
+            "simulations": {
+              "total": 0,
+              "median": 0,
+              "mean": 0,
+              "p95": 0
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 0.02659,
+              "p95": 0.02659
+            },
+            "simulations": {
+              "total": 0,
+              "median": 0,
+              "mean": 0,
+              "p95": 0
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "cut": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.31231,
+            "source_hits": 3,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 1.1324,
+              "p95": 1.26675
+            },
+            "simulations": {
+              "total": 15,
+              "median": 5,
+              "mean": 5,
+              "p95": 5
+            },
+            "found": 3,
+            "mean_rails": 0.33333,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 3,
+            "perturbed_made": 24,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.875,
+            "mean_travel_h": 1.10396,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 0.88228,
+              "p95": 1.35851
+            },
+            "simulations": {
+              "total": 14,
+              "median": 4,
+              "mean": 4.66667,
+              "p95": 6
+            },
+            "found": 3,
+            "mean_rails": 0.66667,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 26.66667,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 21,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "heading": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.05421,
+            "source_hits": 1,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 0.95094,
+              "p95": 0.95094
+            },
+            "simulations": {
+              "total": 5,
+              "median": 5,
+              "mean": 5,
+              "p95": 5
+            },
+            "found": 1,
+            "mean_rails": 1,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 35,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 1,
+            "mean_travel_h": 0.89518,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 0.80465,
+              "p95": 0.80465
+            },
+            "simulations": {
+              "total": 5,
+              "median": 5,
+              "mean": 5,
+              "p95": 5
+            },
+            "found": 1,
+            "mean_rails": 0,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "spin-cut": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.15789,
+            "source_hits": 2,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 31.65718,
+              "p95": 45.20582
+            },
+            "simulations": {
+              "total": 14,
+              "median": 7,
+              "mean": 7,
+              "p95": 9
+            },
+            "found": 2,
+            "mean_rails": 1,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 57,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 16,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.8125,
+            "mean_travel_h": 0.87672,
+            "source_hits": 0,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 86.09329,
+              "p95": 141.49613
+            },
+            "simulations": {
+              "total": 127,
+              "median": 63.5,
+              "mean": 63.5,
+              "p95": 121
+            },
+            "found": 2,
+            "mean_rails": 0.5,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 35,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 13,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "blocked-kick": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.95833,
+            "mean_travel_h": 1.33682,
+            "source_hits": 1,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 17.62456,
+              "p95": 37.41372
+            },
+            "simulations": {
+              "total": 133,
+              "median": 43,
+              "mean": 44.33333,
+              "p95": 85
+            },
+            "found": 3,
+            "mean_rails": 1,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 31.66667,
+            "mean_rails_before_pot": 0.66667,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 23,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.95833,
+            "mean_travel_h": 1.2234,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 15.65443,
+              "p95": 19.58086
+            },
+            "simulations": {
+              "total": 123,
+              "median": 37,
+              "mean": 41,
+              "p95": 81
+            },
+            "found": 3,
+            "mean_rails": 0.66667,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 0.66667,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 23,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "crowd-exit": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 771.06329,
+              "p95": 1542.07748
+            },
+            "simulations": {
+              "total": 720,
+              "median": 360,
+              "mean": 360,
+              "p95": 720
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 559.12308,
+              "p95": 1118.15022
+            },
+            "simulations": {
+              "total": 720,
+              "median": 360,
+              "mean": 360,
+              "p95": 720
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "crowd-screen": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.25,
+            "mean_travel_h": 2.75666,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 108.10795,
+              "p95": 215.78628
+            },
+            "simulations": {
+              "total": 361,
+              "median": 180.5,
+              "mean": 180.5,
+              "p95": 361
+            },
+            "found": 1,
+            "mean_rails": 3,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": 70,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 2,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.25,
+            "mean_travel_h": 2.75666,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 94.59174,
+              "p95": 189.15033
+            },
+            "simulations": {
+              "total": 361,
+              "median": 180.5,
+              "mean": 180.5,
+              "p95": 361
+            },
+            "found": 1,
+            "mean_rails": 3,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": 70,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 2,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "two-blockers": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.75,
+            "mean_travel_h": 2.8171,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 6.08733,
+              "p95": 6.08733
+            },
+            "simulations": {
+              "total": 15,
+              "median": 15,
+              "mean": 15,
+              "p95": 15
+            },
+            "found": 1,
+            "mean_rails": 4,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": 70,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 6,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.75,
+            "mean_travel_h": 2.8171,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 3.47947,
+              "p95": 3.47947
+            },
+            "simulations": {
+              "total": 9,
+              "median": 9,
+              "mean": 9,
+              "p95": 9
+            },
+            "found": 1,
+            "mean_rails": 4,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": 70,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 6,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "blocked-direct": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 431.48572,
+              "p95": 431.48572
+            },
+            "simulations": {
+              "total": 1620,
+              "median": 1620,
+              "mean": 1620,
+              "p95": 1620
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 414.50458,
+              "p95": 414.50458
+            },
+            "simulations": {
+              "total": 1620,
+              "median": 1620,
+              "mean": 1620,
+              "p95": 1620
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "rail-object": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.3125,
+            "mean_travel_h": 3.67667,
+            "source_hits": 0,
+            "perturbed_total": 32,
+            "latency_ms": {
+              "median": 179.38397,
+              "p95": 468.82147
+            },
+            "simulations": {
+              "total": 1607,
+              "median": 391,
+              "mean": 401.75,
+              "p95": 667
+            },
+            "found": 4,
+            "mean_rails": 2.5,
+            "direct_or_cut": 1,
+            "calls": 4,
+            "mean_power_pct": 63.75,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 10,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.3125,
+            "mean_travel_h": 3.67667,
+            "source_hits": 0,
+            "perturbed_total": 32,
+            "latency_ms": {
+              "median": 197.30557,
+              "p95": 333.28344
+            },
+            "simulations": {
+              "total": 1594,
+              "median": 386.5,
+              "mean": 398.5,
+              "p95": 666
+            },
+            "found": 4,
+            "mean_rails": 2.5,
+            "direct_or_cut": 1,
+            "calls": 4,
+            "mean_power_pct": 63.75,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 10,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "rail-cue": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.58333,
+            "mean_travel_h": 3.18702,
+            "source_hits": 2,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 6.23002,
+              "p95": 99.38874
+            },
+            "simulations": {
+              "total": 329,
+              "median": 15,
+              "mean": 109.66667,
+              "p95": 309
+            },
+            "found": 3,
+            "mean_rails": 2,
+            "direct_or_cut": 2,
+            "calls": 3,
+            "mean_power_pct": 55,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 14,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.625,
+            "mean_travel_h": 3.20624,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 89.54352,
+              "p95": 184.51397
+            },
+            "simulations": {
+              "total": 549,
+              "median": 238,
+              "mean": 183,
+              "p95": 306
+            },
+            "found": 3,
+            "mean_rails": 2.33333,
+            "direct_or_cut": 2,
+            "calls": 3,
+            "mean_power_pct": 55,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 15,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "crowd-open": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.875,
+            "mean_travel_h": 2.91077,
+            "source_hits": 1,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 56.34118,
+              "p95": 81.92872
+            },
+            "simulations": {
+              "total": 13,
+              "median": 6.5,
+              "mean": 6.5,
+              "p95": 8
+            },
+            "found": 2,
+            "mean_rails": 3.5,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 67.5,
+            "mean_rails_before_pot": 0.5,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 14,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.6875,
+            "mean_travel_h": 0.68709,
+            "source_hits": 0,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 30.54928,
+              "p95": 56.37194
+            },
+            "simulations": {
+              "total": 10,
+              "median": 5,
+              "mean": 5,
+              "p95": 6
+            },
+            "found": 2,
+            "mean_rails": 1,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 11,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "blocked-exit": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0,
+            "mean_travel_h": 8.4463,
+            "source_hits": 0,
+            "perturbed_total": 13,
+            "latency_ms": {
+              "median": 412.91168,
+              "p95": 1021.44131
+            },
+            "simulations": {
+              "total": 3724,
+              "median": 1142,
+              "mean": 1241.33333,
+              "p95": 2040
+            },
+            "found": 2,
+            "mean_rails": 6.5,
+            "direct_or_cut": 0,
+            "calls": 3,
+            "mean_power_pct": 97.5,
+            "mean_rails_before_pot": 5,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0,
+            "mean_travel_h": 8.4463,
+            "source_hits": 0,
+            "perturbed_total": 13,
+            "latency_ms": {
+              "median": 376.15035,
+              "p95": 975.57933
+            },
+            "simulations": {
+              "total": 3724,
+              "median": 1142,
+              "mean": 1241.33333,
+              "p95": 2040
+            },
+            "found": 2,
+            "mean_rails": 6.5,
+            "direct_or_cut": 0,
+            "calls": 3,
+            "mean_power_pct": 97.5,
+            "mean_rails_before_pot": 5,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "carom": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.01017,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 4.67426,
+              "p95": 4.67426
+            },
+            "simulations": {
+              "total": 9,
+              "median": 9,
+              "mean": 9,
+              "p95": 9
+            },
+            "found": 1,
+            "mean_rails": 1,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.01017,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 1.65626,
+              "p95": 1.65626
+            },
+            "simulations": {
+              "total": 5,
+              "median": 5,
+              "mean": 5,
+              "p95": 5
+            },
+            "found": 1,
+            "mean_rails": 1,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "pocket-cue": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.2,
+            "mean_travel_h": 3.5511,
+            "source_hits": 1,
+            "perturbed_total": 5,
+            "latency_ms": {
+              "median": 6.06336,
+              "p95": 6.06336
+            },
+            "simulations": {
+              "total": 10,
+              "median": 10,
+              "mean": 10,
+              "p95": 10
+            },
+            "found": 1,
+            "mean_rails": 3,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": 100,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 1,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.375,
+            "mean_travel_h": 2.42684,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 164.44424,
+              "p95": 164.44424
+            },
+            "simulations": {
+              "total": 311,
+              "median": 311,
+              "mean": 311,
+              "p95": 311
+            },
+            "found": 1,
+            "mean_rails": 2,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": 55,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 3,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "grid": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.27143,
+            "mean_travel_h": 3.93319,
+            "source_hits": 8,
+            "perturbed_total": 247,
+            "latency_ms": {
+              "median": 114.08529,
+              "p95": 332.88176
+            },
+            "simulations": {
+              "total": 13202,
+              "median": 305,
+              "mean": 347.42105,
+              "p95": 1042
+            },
+            "found": 35,
+            "mean_rails": 2.88571,
+            "direct_or_cut": 5,
+            "calls": 38,
+            "mean_power_pct": 79.71429,
+            "mean_rails_before_pot": 2.2,
+            "perfect_neighbourhood": 5,
+            "perturbed_made": 70,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.27929,
+            "mean_travel_h": 3.8578,
+            "source_hits": 0,
+            "perturbed_total": 262,
+            "latency_ms": {
+              "median": 149.50324,
+              "p95": 416.64641
+            },
+            "simulations": {
+              "total": 14857,
+              "median": 324,
+              "mean": 390.97368,
+              "p95": 1040
+            },
+            "found": 35,
+            "mean_rails": 2.82857,
+            "direct_or_cut": 5,
+            "calls": 38,
+            "mean_power_pct": 75.42857,
+            "mean_rails_before_pot": 2.31429,
+            "perfect_neighbourhood": 4,
+            "perturbed_made": 74,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "partial": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.7,
+            "mean_travel_h": 3.36634,
+            "source_hits": 2,
+            "perturbed_total": 10,
+            "latency_ms": {
+              "median": 4.57809,
+              "p95": 4.79355
+            },
+            "simulations": {
+              "total": 18,
+              "median": 9,
+              "mean": 9,
+              "p95": 11
+            },
+            "found": 2,
+            "mean_rails": 1.5,
+            "direct_or_cut": 1,
+            "calls": 2,
+            "mean_power_pct": 100,
+            "mean_rails_before_pot": 0.5,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 7,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.4375,
+            "mean_travel_h": 1.77814,
+            "source_hits": 0,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 33.63261,
+              "p95": 65.09144
+            },
+            "simulations": {
+              "total": 191,
+              "median": 95.5,
+              "mean": 95.5,
+              "p95": 187
+            },
+            "found": 2,
+            "mean_rails": 1.5,
+            "direct_or_cut": 1,
+            "calls": 2,
+            "mean_power_pct": 45,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 7,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        }
+      },
+      "population": 11260
+    },
+    "radius_h": 0.0295,
+    "rounds": 1,
+    "train": {
+      "scene_sha256": "ac482a63039849eb2863ad3849ae6b35d2cb2d2047b28fb11c0098366f0d6337",
+      "gained": 0,
+      "atlas": {
+        "mean_stability": 0.44802,
+        "mean_travel_h": 3.71866,
+        "source_hits": 23,
+        "perturbed_total": 474,
+        "latency_ms": {
+          "median": 31.99022,
+          "p95": 319.57896
+        },
+        "simulations": {
+          "total": 13431,
+          "median": 148,
+          "mean": 191.87143,
+          "p95": 663
+        },
+        "found": 63,
+        "mean_rails": 2.74603,
+        "direct_or_cut": 27,
+        "calls": 70,
+        "mean_power_pct": 70.25397,
+        "mean_rails_before_pot": 1.7619,
+        "perfect_neighbourhood": 16,
+        "perturbed_made": 218,
+        "failed_fixed_step": 0
+      },
+      "lost": 0,
+      "scenes": 70,
+      "control": {
+        "mean_stability": 0.42937,
+        "mean_travel_h": 3.55567,
+        "source_hits": 0,
+        "perturbed_total": 486,
+        "latency_ms": {
+          "median": 49.24386,
+          "p95": 271.32515
+        },
+        "simulations": {
+          "total": 16160,
+          "median": 182.5,
+          "mean": 230.85714,
+          "p95": 663
+        },
+        "found": 63,
+        "mean_rails": 2.5873,
+        "direct_or_cut": 27,
+        "calls": 70,
+        "mean_power_pct": 67.46032,
+        "mean_rails_before_pot": 1.87302,
+        "perfect_neighbourhood": 12,
+        "perturbed_made": 211,
+        "failed_fixed_step": 0
+      },
+      "direct_to_indirect": 0,
+      "families": {
+        "blocked-exit": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.08125,
+            "mean_travel_h": 5.39287,
+            "source_hits": 1,
+            "perturbed_total": 26,
+            "latency_ms": {
+              "median": 106.16116,
+              "p95": 679.46651
+            },
+            "simulations": {
+              "total": 1408,
+              "median": 188,
+              "mean": 281.6,
+              "p95": 543
+            },
+            "found": 4,
+            "mean_rails": 4.75,
+            "direct_or_cut": 0,
+            "calls": 5,
+            "mean_power_pct": 96.25,
+            "mean_rails_before_pot": 4.5,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 2,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.08125,
+            "mean_travel_h": 5.39287,
+            "source_hits": 0,
+            "perturbed_total": 26,
+            "latency_ms": {
+              "median": 105.04944,
+              "p95": 684.261
+            },
+            "simulations": {
+              "total": 1592,
+              "median": 202,
+              "mean": 318.4,
+              "p95": 540
+            },
+            "found": 4,
+            "mean_rails": 4.75,
+            "direct_or_cut": 0,
+            "calls": 5,
+            "mean_power_pct": 96.25,
+            "mean_rails_before_pot": 4.5,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 2,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "carom": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.17788,
+            "source_hits": 1,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 1.70811,
+              "p95": 1.70811
+            },
+            "simulations": {
+              "total": 5,
+              "median": 5,
+              "mean": 5,
+              "p95": 5
+            },
+            "found": 1,
+            "mean_rails": 1,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 35,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.02096,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 12.84067,
+              "p95": 12.84067
+            },
+            "simulations": {
+              "total": 39,
+              "median": 39,
+              "mean": 39,
+              "p95": 39
+            },
+            "found": 1,
+            "mean_rails": 0,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "pocket-cue": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.4375,
+            "mean_travel_h": 4.08977,
+            "source_hits": 1,
+            "perturbed_total": 13,
+            "latency_ms": {
+              "median": 7.21369,
+              "p95": 11.12896
+            },
+            "simulations": {
+              "total": 46,
+              "median": 23,
+              "mean": 23,
+              "p95": 40
+            },
+            "found": 2,
+            "mean_rails": 3.5,
+            "direct_or_cut": 1,
+            "calls": 2,
+            "mean_power_pct": 95,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 7,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.75,
+            "mean_travel_h": 4.24568,
+            "source_hits": 0,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 37.64645,
+              "p95": 62.88677
+            },
+            "simulations": {
+              "total": 224,
+              "median": 112,
+              "mean": 112,
+              "p95": 189
+            },
+            "found": 2,
+            "mean_rails": 3.5,
+            "direct_or_cut": 1,
+            "calls": 2,
+            "mean_power_pct": 90,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 12,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "cut": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.14307,
+            "source_hits": 1,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 5.90403,
+              "p95": 28.75029
+            },
+            "simulations": {
+              "total": 125,
+              "median": 29,
+              "mean": 41.66667,
+              "p95": 91
+            },
+            "found": 3,
+            "mean_rails": 1,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 35,
+            "mean_rails_before_pot": 0.66667,
+            "perfect_neighbourhood": 3,
+            "perturbed_made": 24,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.10638,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 4.4159,
+              "p95": 27.80712
+            },
+            "simulations": {
+              "total": 116,
+              "median": 25,
+              "mean": 38.66667,
+              "p95": 86
+            },
+            "found": 3,
+            "mean_rails": 0.66667,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 33.33333,
+            "mean_rails_before_pot": 0.66667,
+            "perfect_neighbourhood": 3,
+            "perturbed_made": 24,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "heading": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.66314,
+            "source_hits": 3,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 2.34774,
+              "p95": 4.12571
+            },
+            "simulations": {
+              "total": 25,
+              "median": 5,
+              "mean": 8.33333,
+              "p95": 15
+            },
+            "found": 3,
+            "mean_rails": 0,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 35,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 3,
+            "perturbed_made": 24,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.875,
+            "mean_travel_h": 1.67629,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 2.31663,
+              "p95": 31.49831
+            },
+            "simulations": {
+              "total": 85,
+              "median": 6,
+              "mean": 28.33333,
+              "p95": 74
+            },
+            "found": 3,
+            "mean_rails": 0.33333,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 36.66667,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 21,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "grid": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.39375,
+            "mean_travel_h": 3.88236,
+            "source_hits": 11,
+            "perturbed_total": 273,
+            "latency_ms": {
+              "median": 33.74925,
+              "p95": 301.39476
+            },
+            "simulations": {
+              "total": 7368,
+              "median": 170,
+              "mean": 199.13514,
+              "p95": 723
+            },
+            "found": 36,
+            "mean_rails": 2.86111,
+            "direct_or_cut": 14,
+            "calls": 37,
+            "mean_power_pct": 72.52778,
+            "mean_rails_before_pot": 1.77778,
+            "perfect_neighbourhood": 6,
+            "perturbed_made": 108,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.37083,
+            "mean_travel_h": 3.744,
+            "source_hits": 0,
+            "perturbed_total": 276,
+            "latency_ms": {
+              "median": 41.91881,
+              "p95": 325.88255
+            },
+            "simulations": {
+              "total": 9146,
+              "median": 183,
+              "mean": 247.18919,
+              "p95": 720
+            },
+            "found": 36,
+            "mean_rails": 2.75,
+            "direct_or_cut": 14,
+            "calls": 37,
+            "mean_power_pct": 69.72222,
+            "mean_rails_before_pot": 1.91667,
+            "perfect_neighbourhood": 4,
+            "perturbed_made": 102,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "spin-cut": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.47314,
+            "source_hits": 2,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 31.93735,
+              "p95": 32.40805
+            },
+            "simulations": {
+              "total": 10,
+              "median": 5,
+              "mean": 5,
+              "p95": 5
+            },
+            "found": 2,
+            "mean_rails": 1,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 55,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 16,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.8125,
+            "mean_travel_h": 1.42707,
+            "source_hits": 0,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 40.41754,
+              "p95": 41.10301
+            },
+            "simulations": {
+              "total": 14,
+              "median": 7,
+              "mean": 7,
+              "p95": 8
+            },
+            "found": 2,
+            "mean_rails": 0.5,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 50,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 13,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "blocked-kick": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.74167,
+            "mean_travel_h": 2.82155,
+            "source_hits": 1,
+            "perturbed_total": 21,
+            "latency_ms": {
+              "median": 31.57238,
+              "p95": 35.95718
+            },
+            "simulations": {
+              "total": 256,
+              "median": 85,
+              "mean": 85.33333,
+              "p95": 161
+            },
+            "found": 3,
+            "mean_rails": 2.66667,
+            "direct_or_cut": 2,
+            "calls": 3,
+            "mean_power_pct": 53.33333,
+            "mean_rails_before_pot": 1.33333,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 16,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.66667,
+            "mean_travel_h": 1.58321,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 34.09031,
+              "p95": 59.47031
+            },
+            "simulations": {
+              "total": 425,
+              "median": 156,
+              "mean": 141.66667,
+              "p95": 188
+            },
+            "found": 3,
+            "mean_rails": 1.66667,
+            "direct_or_cut": 2,
+            "calls": 3,
+            "mean_power_pct": 43.33333,
+            "mean_rails_before_pot": 1.66667,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 16,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "pocket-object": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 118.60229,
+              "p95": 237.11598
+            },
+            "simulations": {
+              "total": 901,
+              "median": 450.5,
+              "mean": 450.5,
+              "p95": 901
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 117.99148,
+              "p95": 235.8692
+            },
+            "simulations": {
+              "total": 900,
+              "median": 450,
+              "mean": 450,
+              "p95": 900
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "rail-object": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.16667,
+            "mean_travel_h": 4.77859,
+            "source_hits": 1,
+            "perturbed_total": 45,
+            "latency_ms": {
+              "median": 60.93776,
+              "p95": 319.57896
+            },
+            "simulations": {
+              "total": 2329,
+              "median": 306,
+              "mean": 258.77778,
+              "p95": 663
+            },
+            "found": 6,
+            "mean_rails": 3.5,
+            "direct_or_cut": 1,
+            "calls": 9,
+            "mean_power_pct": 79.16667,
+            "mean_rails_before_pot": 2.5,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.16667,
+            "mean_travel_h": 4.51795,
+            "source_hits": 0,
+            "perturbed_total": 48,
+            "latency_ms": {
+              "median": 66.41924,
+              "p95": 227.60051
+            },
+            "simulations": {
+              "total": 2493,
+              "median": 302,
+              "mean": 277,
+              "p95": 663
+            },
+            "found": 6,
+            "mean_rails": 3.33333,
+            "direct_or_cut": 1,
+            "calls": 9,
+            "mean_power_pct": 75.83333,
+            "mean_rails_before_pot": 2.66667,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "rail-cue": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.20833,
+            "mean_travel_h": 5.0268,
+            "source_hits": 1,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 128.1251,
+              "p95": 185.30428
+            },
+            "simulations": {
+              "total": 958,
+              "median": 348,
+              "mean": 319.33333,
+              "p95": 605
+            },
+            "found": 3,
+            "mean_rails": 3,
+            "direct_or_cut": 0,
+            "calls": 3,
+            "mean_power_pct": 83.33333,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 5,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.20833,
+            "mean_travel_h": 5.0268,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 123.75073,
+              "p95": 200.17234
+            },
+            "simulations": {
+              "total": 1126,
+              "median": 341,
+              "mean": 375.33333,
+              "p95": 602
+            },
+            "found": 3,
+            "mean_rails": 3,
+            "direct_or_cut": 0,
+            "calls": 3,
+            "mean_power_pct": 83.33333,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 5,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        }
+      },
+      "population": 968
+    }
+  },
+  "1.0.2": {
+    "schema": 1,
+    "jvm": "21.0.13.1+2-1-deb13u1-Debian",
+    "os": "amd64",
+    "force_noise_pp": 2,
+    "profile": "quick",
+    "threads": 2,
+    "source": "simulation",
+    "storage": {
+      "sha256": "2e514017bf33e130858968c5f980301e72976ba934ad93a96110102d91a98c6e",
+      "jvm_heap_delta_bytes": -155288,
+      "array_bytes": 76613,
+      "warm_load_ms": {
+        "median": 1.26107,
+        "p95": 4.09513
+      },
+      "first_load_ms": 25.42614,
+      "file_bytes": 52033,
+      "rows": 1621,
+      "revision": 1,
+      "warm_load_count": 25
+    },
+    "pockets_uv": [
+      [
+        -0.01013,
+        -0.01378
+      ],
+      [
+        0.49936,
+        -0.04627
+      ],
+      [
+        1.00986,
+        -0.01327
+      ],
+      [
+        -0.01004,
+        1.02171
+      ],
+      [
+        0.4997,
+        1.03775
+      ],
+      [
+        1.00385,
+        1.01542
+      ]
+    ],
+    "revision": 1,
+    "holdout_split": 3,
+    "dynamics": "6a779da315f60beccaad1fc349c13873affe3bcc4fc69dc17f290f561e672b2b",
+    "angle_noise_deg": 0.2,
+    "limit": 70,
+    "model": {
+      "schema": 1,
+      "coefficients": [
+        2.24,
+        0.64,
+        0.82,
+        0.95,
+        0.12001
+      ],
+      "version": "1.0.2",
+      "game_id": "pool"
+    },
+    "holdout": {
+      "scene_sha256": "519af1cf4f6e31ab1b51315ccd58c417e472e572fb1343dd85ba6c7d202ff899",
+      "gained": 0,
+      "atlas": {
+        "mean_stability": 0.445,
+        "mean_travel_h": 3.46821,
+        "source_hits": 19,
+        "perturbed_total": 444,
+        "latency_ms": {
+          "median": 6.96928,
+          "p95": 160.76925
+        },
+        "simulations": {
+          "total": 22274,
+          "median": 191.5,
+          "mean": 318.2,
+          "p95": 1262
+        },
+        "found": 60,
+        "mean_rails": 2.45,
+        "direct_or_cut": 21,
+        "calls": 70,
+        "mean_power_pct": 67.91667,
+        "mean_rails_before_pot": 1.91667,
+        "perfect_neighbourhood": 13,
+        "perturbed_made": 207,
+        "failed_fixed_step": 0
+      },
+      "lost": 0,
+      "scenes": 70,
+      "control": {
+        "mean_stability": 0.43,
+        "mean_travel_h": 3.33324,
+        "source_hits": 0,
+        "perturbed_total": 462,
+        "latency_ms": {
+          "median": 8.78477,
+          "p95": 285.96395
+        },
+        "simulations": {
+          "total": 24006,
+          "median": 261.5,
+          "mean": 342.94286,
+          "p95": 1262
+        },
+        "found": 60,
+        "mean_rails": 2.43333,
+        "direct_or_cut": 21,
+        "calls": 70,
+        "mean_power_pct": 63.08333,
+        "mean_rails_before_pot": 2.01667,
+        "perfect_neighbourhood": 12,
+        "perturbed_made": 204,
+        "failed_fixed_step": 0
+      },
+      "direct_to_indirect": 0,
+      "families": {
+        "crowd-partial": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 0.54378,
+              "p95": 0.54378
+            },
+            "simulations": {
+              "total": 0,
+              "median": 0,
+              "mean": 0,
+              "p95": 0
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 0.0347,
+              "p95": 0.0347
+            },
+            "simulations": {
+              "total": 0,
+              "median": 0,
+              "mean": 0,
+              "p95": 0
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "cut": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.30598,
+            "source_hits": 3,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 0.26511,
+              "p95": 0.27492
+            },
+            "simulations": {
+              "total": 15,
+              "median": 5,
+              "mean": 5,
+              "p95": 5
+            },
+            "found": 3,
+            "mean_rails": 0.33333,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 3,
+            "perturbed_made": 24,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.875,
+            "mean_travel_h": 1.10165,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 0.11551,
+              "p95": 0.20749
+            },
+            "simulations": {
+              "total": 16,
+              "median": 4,
+              "mean": 5.33333,
+              "p95": 8
+            },
+            "found": 3,
+            "mean_rails": 0.66667,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 26.66667,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 21,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "heading": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.0303,
+            "source_hits": 1,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 0.27162,
+              "p95": 0.27162
+            },
+            "simulations": {
+              "total": 5,
+              "median": 5,
+              "mean": 5,
+              "p95": 5
+            },
+            "found": 1,
+            "mean_rails": 0,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 35,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.625,
+            "mean_travel_h": 0.67186,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 0.14987,
+              "p95": 0.14987
+            },
+            "simulations": {
+              "total": 4,
+              "median": 4,
+              "mean": 4,
+              "p95": 4
+            },
+            "found": 1,
+            "mean_rails": 0,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 20,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 5,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "spin-cut": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.06154,
+            "source_hits": 2,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 2.28108,
+              "p95": 2.8507
+            },
+            "simulations": {
+              "total": 13,
+              "median": 6.5,
+              "mean": 6.5,
+              "p95": 8
+            },
+            "found": 2,
+            "mean_rails": 0.5,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 45,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 16,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 1,
+            "mean_travel_h": 0.89527,
+            "source_hits": 0,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 12.51317,
+              "p95": 22.29636
+            },
+            "simulations": {
+              "total": 128,
+              "median": 64,
+              "mean": 64,
+              "p95": 122
+            },
+            "found": 2,
+            "mean_rails": 0.5,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 35,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 16,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "blocked-kick": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.95833,
+            "mean_travel_h": 1.33333,
+            "source_hits": 1,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 1.13391,
+              "p95": 2.0041
+            },
+            "simulations": {
+              "total": 133,
+              "median": 43,
+              "mean": 44.33333,
+              "p95": 85
+            },
+            "found": 3,
+            "mean_rails": 1,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 31.66667,
+            "mean_rails_before_pot": 0.66667,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 23,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.95833,
+            "mean_travel_h": 1.21973,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 0.9622,
+              "p95": 1.70092
+            },
+            "simulations": {
+              "total": 123,
+              "median": 37,
+              "mean": 41,
+              "p95": 81
+            },
+            "found": 3,
+            "mean_rails": 0.66667,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 0.66667,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 23,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "crowd-exit": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 296.9996,
+              "p95": 593.96288
+            },
+            "simulations": {
+              "total": 720,
+              "median": 360,
+              "mean": 360,
+              "p95": 720
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 278.24477,
+              "p95": 556.42771
+            },
+            "simulations": {
+              "total": 720,
+              "median": 360,
+              "mean": 360,
+              "p95": 720
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "crowd-screen": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 67.12319,
+              "p95": 133.90528
+            },
+            "simulations": {
+              "total": 361,
+              "median": 180.5,
+              "mean": 180.5,
+              "p95": 361
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 66.91561,
+              "p95": 133.81502
+            },
+            "simulations": {
+              "total": 360,
+              "median": 180,
+              "mean": 180,
+              "p95": 360
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "two-blockers": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.875,
+            "mean_travel_h": 2.86252,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 1.49279,
+              "p95": 1.49279
+            },
+            "simulations": {
+              "total": 18,
+              "median": 18,
+              "mean": 18,
+              "p95": 18
+            },
+            "found": 1,
+            "mean_rails": 4,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": 70,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 7,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.875,
+            "mean_travel_h": 2.86252,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 0.82533,
+              "p95": 0.82533
+            },
+            "simulations": {
+              "total": 11,
+              "median": 11,
+              "mean": 11,
+              "p95": 11
+            },
+            "found": 1,
+            "mean_rails": 4,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": 70,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 7,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "blocked-direct": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0,
+            "mean_travel_h": 10.06701,
+            "source_hits": 0,
+            "perturbed_total": 5,
+            "latency_ms": {
+              "median": 29.10764,
+              "p95": 29.10764
+            },
+            "simulations": {
+              "total": 1262,
+              "median": 1262,
+              "mean": 1262,
+              "p95": 1262
+            },
+            "found": 1,
+            "mean_rails": 8,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": 100,
+            "mean_rails_before_pot": 8,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0,
+            "mean_travel_h": 10.06701,
+            "source_hits": 0,
+            "perturbed_total": 5,
+            "latency_ms": {
+              "median": 28.63773,
+              "p95": 28.63773
+            },
+            "simulations": {
+              "total": 1262,
+              "median": 1262,
+              "mean": 1262,
+              "p95": 1262
+            },
+            "found": 1,
+            "mean_rails": 8,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": 100,
+            "mean_rails_before_pot": 8,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "rail-object": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.3,
+            "mean_travel_h": 3.80387,
+            "source_hits": 0,
+            "perturbed_total": 29,
+            "latency_ms": {
+              "median": 25.58725,
+              "p95": 318.76016
+            },
+            "simulations": {
+              "total": 1618,
+              "median": 390.5,
+              "mean": 404.5,
+              "p95": 678
+            },
+            "found": 4,
+            "mean_rails": 2.75,
+            "direct_or_cut": 1,
+            "calls": 4,
+            "mean_power_pct": 65,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 9,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.3,
+            "mean_travel_h": 3.80387,
+            "source_hits": 0,
+            "perturbed_total": 29,
+            "latency_ms": {
+              "median": 24.81372,
+              "p95": 285.96395
+            },
+            "simulations": {
+              "total": 1607,
+              "median": 387,
+              "mean": 401.75,
+              "p95": 677
+            },
+            "found": 4,
+            "mean_rails": 2.75,
+            "direct_or_cut": 1,
+            "calls": 4,
+            "mean_power_pct": 65,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 9,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "rail-cue": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.56667,
+            "mean_travel_h": 3.40734,
+            "source_hits": 2,
+            "perturbed_total": 21,
+            "latency_ms": {
+              "median": 4.05071,
+              "p95": 11.78637
+            },
+            "simulations": {
+              "total": 329,
+              "median": 15,
+              "mean": 109.66667,
+              "p95": 309
+            },
+            "found": 3,
+            "mean_rails": 2,
+            "direct_or_cut": 2,
+            "calls": 3,
+            "mean_power_pct": 56.66667,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 13,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.60833,
+            "mean_travel_h": 3.43301,
+            "source_hits": 0,
+            "perturbed_total": 21,
+            "latency_ms": {
+              "median": 4.14084,
+              "p95": 11.37862
+            },
+            "simulations": {
+              "total": 547,
+              "median": 236,
+              "mean": 182.33333,
+              "p95": 306
+            },
+            "found": 3,
+            "mean_rails": 2.33333,
+            "direct_or_cut": 2,
+            "calls": 3,
+            "mean_power_pct": 56.66667,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 14,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "crowd-open": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.8125,
+            "mean_travel_h": 0.70466,
+            "source_hits": 0,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 3.74852,
+              "p95": 6.5334
+            },
+            "simulations": {
+              "total": 18,
+              "median": 9,
+              "mean": 9,
+              "p95": 10
+            },
+            "found": 2,
+            "mean_rails": 1,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 13,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.8125,
+            "mean_travel_h": 0.70466,
+            "source_hits": 0,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 35.51412,
+              "p95": 70.75797
+            },
+            "simulations": {
+              "total": 10,
+              "median": 5,
+              "mean": 5,
+              "p95": 6
+            },
+            "found": 2,
+            "mean_rails": 1,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 13,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "blocked-exit": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.125,
+            "mean_travel_h": 8.36116,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 39.52012,
+              "p95": 65.24946
+            },
+            "simulations": {
+              "total": 4263,
+              "median": 1440,
+              "mean": 1421,
+              "p95": 2040
+            },
+            "found": 1,
+            "mean_rails": 8,
+            "direct_or_cut": 0,
+            "calls": 3,
+            "mean_power_pct": 95,
+            "mean_rails_before_pot": 8,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 1,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.125,
+            "mean_travel_h": 8.36116,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 48.01274,
+              "p95": 64.98659
+            },
+            "simulations": {
+              "total": 4263,
+              "median": 1440,
+              "mean": 1421,
+              "p95": 2040
+            },
+            "found": 1,
+            "mean_rails": 8,
+            "direct_or_cut": 0,
+            "calls": 3,
+            "mean_power_pct": 95,
+            "mean_rails_before_pot": 8,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 1,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "carom": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.00681,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 0.53006,
+              "p95": 0.53006
+            },
+            "simulations": {
+              "total": 9,
+              "median": 9,
+              "mean": 9,
+              "p95": 9
+            },
+            "found": 1,
+            "mean_rails": 1,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.00681,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 0.27056,
+              "p95": 0.27056
+            },
+            "simulations": {
+              "total": 5,
+              "median": 5,
+              "mean": 5,
+              "p95": 5
+            },
+            "found": 1,
+            "mean_rails": 1,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "pocket-cue": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.6,
+            "mean_travel_h": 3.52622,
+            "source_hits": 1,
+            "perturbed_total": 5,
+            "latency_ms": {
+              "median": 0.62569,
+              "p95": 0.62569
+            },
+            "simulations": {
+              "total": 10,
+              "median": 10,
+              "mean": 10,
+              "p95": 10
+            },
+            "found": 1,
+            "mean_rails": 3,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": 100,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 3,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.375,
+            "mean_travel_h": 2.59229,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 10.51274,
+              "p95": 10.51274
+            },
+            "simulations": {
+              "total": 323,
+              "median": 323,
+              "mean": 323,
+              "p95": 323
+            },
+            "found": 1,
+            "mean_rails": 2,
+            "direct_or_cut": 0,
+            "calls": 1,
+            "mean_power_pct": 80,
+            "mean_rails_before_pot": 2,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 3,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "grid": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.26929,
+            "mean_travel_h": 3.92397,
+            "source_hits": 7,
+            "perturbed_total": 259,
+            "latency_ms": {
+              "median": 10.25131,
+              "p95": 160.76925
+            },
+            "simulations": {
+              "total": 13482,
+              "median": 322.5,
+              "mean": 354.78947,
+              "p95": 1042
+            },
+            "found": 35,
+            "mean_rails": 2.74286,
+            "direct_or_cut": 5,
+            "calls": 38,
+            "mean_power_pct": 76.85714,
+            "mean_rails_before_pot": 2.25714,
+            "perfect_neighbourhood": 3,
+            "perturbed_made": 73,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.27214,
+            "mean_travel_h": 3.86169,
+            "source_hits": 0,
+            "perturbed_total": 271,
+            "latency_ms": {
+              "median": 10.77216,
+              "p95": 300.20217
+            },
+            "simulations": {
+              "total": 14435,
+              "median": 322,
+              "mean": 379.86842,
+              "p95": 1040
+            },
+            "found": 35,
+            "mean_rails": 2.71429,
+            "direct_or_cut": 5,
+            "calls": 38,
+            "mean_power_pct": 73.42857,
+            "mean_rails_before_pot": 2.37143,
+            "perfect_neighbourhood": 3,
+            "perturbed_made": 75,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "partial": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.6375,
+            "mean_travel_h": 3.50571,
+            "source_hits": 2,
+            "perturbed_total": 13,
+            "latency_ms": {
+              "median": 0.54837,
+              "p95": 0.68507
+            },
+            "simulations": {
+              "total": 18,
+              "median": 9,
+              "mean": 9,
+              "p95": 11
+            },
+            "found": 2,
+            "mean_rails": 1.5,
+            "direct_or_cut": 1,
+            "calls": 2,
+            "mean_power_pct": 95,
+            "mean_rails_before_pot": 0.5,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 9,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.5625,
+            "mean_travel_h": 1.79768,
+            "source_hits": 0,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 2.22984,
+              "p95": 4.29466
+            },
+            "simulations": {
+              "total": 192,
+              "median": 96,
+              "mean": 96,
+              "p95": 188
+            },
+            "found": 2,
+            "mean_rails": 1.5,
+            "direct_or_cut": 1,
+            "calls": 2,
+            "mean_power_pct": 45,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 9,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        }
+      },
+      "population": 11260
+    },
+    "radius_h": 0.0295,
+    "rounds": 1,
+    "train": {
+      "scene_sha256": "ac482a63039849eb2863ad3849ae6b35d2cb2d2047b28fb11c0098366f0d6337",
+      "gained": 0,
+      "atlas": {
+        "mean_stability": 0.47262,
+        "mean_travel_h": 3.73981,
+        "source_hits": 23,
+        "perturbed_total": 468,
+        "latency_ms": {
+          "median": 33.83587,
+          "p95": 270.11639
+        },
+        "simulations": {
+          "total": 14354,
+          "median": 141.5,
+          "mean": 205.05714,
+          "p95": 667
+        },
+        "found": 63,
+        "mean_rails": 2.85714,
+        "direct_or_cut": 27,
+        "calls": 70,
+        "mean_power_pct": 69.93651,
+        "mean_rails_before_pot": 1.85714,
+        "perfect_neighbourhood": 16,
+        "perturbed_made": 228,
+        "failed_fixed_step": 0
+      },
+      "lost": 0,
+      "scenes": 70,
+      "control": {
+        "mean_stability": 0.44881,
+        "mean_travel_h": 3.58217,
+        "source_hits": 0,
+        "perturbed_total": 480,
+        "latency_ms": {
+          "median": 59.6648,
+          "p95": 254.89836
+        },
+        "simulations": {
+          "total": 17089,
+          "median": 183,
+          "mean": 244.12857,
+          "p95": 662
+        },
+        "found": 63,
+        "mean_rails": 2.74603,
+        "direct_or_cut": 27,
+        "calls": 70,
+        "mean_power_pct": 67.30159,
+        "mean_rails_before_pot": 1.93651,
+        "perfect_neighbourhood": 12,
+        "perturbed_made": 219,
+        "failed_fixed_step": 0
+      },
+      "direct_to_indirect": 0,
+      "families": {
+        "blocked-exit": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.15,
+            "mean_travel_h": 4.81236,
+            "source_hits": 1,
+            "perturbed_total": 23,
+            "latency_ms": {
+              "median": 209.62892,
+              "p95": 745.87372
+            },
+            "simulations": {
+              "total": 2668,
+              "median": 367,
+              "mean": 533.6,
+              "p95": 1740
+            },
+            "found": 4,
+            "mean_rails": 5.25,
+            "direct_or_cut": 0,
+            "calls": 5,
+            "mean_power_pct": 96.25,
+            "mean_rails_before_pot": 4.5,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 3,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.15,
+            "mean_travel_h": 4.81236,
+            "source_hits": 0,
+            "perturbed_total": 23,
+            "latency_ms": {
+              "median": 190.01337,
+              "p95": 924.15685
+            },
+            "simulations": {
+              "total": 2851,
+              "median": 363,
+              "mean": 570.2,
+              "p95": 1740
+            },
+            "found": 4,
+            "mean_rails": 5.25,
+            "direct_or_cut": 0,
+            "calls": 5,
+            "mean_power_pct": 96.25,
+            "mean_rails_before_pot": 4.5,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 3,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "carom": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.15972,
+            "source_hits": 1,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 2.9277,
+              "p95": 2.9277
+            },
+            "simulations": {
+              "total": 5,
+              "median": 5,
+              "mean": 5,
+              "p95": 5
+            },
+            "found": 1,
+            "mean_rails": 0,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 35,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.0043,
+            "source_hits": 0,
+            "perturbed_total": 8,
+            "latency_ms": {
+              "median": 10.33286,
+              "p95": 10.33286
+            },
+            "simulations": {
+              "total": 40,
+              "median": 40,
+              "mean": 40,
+              "p95": 40
+            },
+            "found": 1,
+            "mean_rails": 0,
+            "direct_or_cut": 1,
+            "calls": 1,
+            "mean_power_pct": 30,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "pocket-cue": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.4375,
+            "mean_travel_h": 3.85603,
+            "source_hits": 1,
+            "perturbed_total": 13,
+            "latency_ms": {
+              "median": 6.90654,
+              "p95": 10.10116
+            },
+            "simulations": {
+              "total": 45,
+              "median": 22.5,
+              "mean": 22.5,
+              "p95": 39
+            },
+            "found": 2,
+            "mean_rails": 3.5,
+            "direct_or_cut": 1,
+            "calls": 2,
+            "mean_power_pct": 90,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 7,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.75,
+            "mean_travel_h": 4.01798,
+            "source_hits": 0,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 30.20189,
+              "p95": 52.15951
+            },
+            "simulations": {
+              "total": 224,
+              "median": 112,
+              "mean": 112,
+              "p95": 190
+            },
+            "found": 2,
+            "mean_rails": 3.5,
+            "direct_or_cut": 1,
+            "calls": 2,
+            "mean_power_pct": 85,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 12,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "cut": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.13992,
+            "source_hits": 1,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 4.81035,
+              "p95": 29.96371
+            },
+            "simulations": {
+              "total": 125,
+              "median": 29,
+              "mean": 41.66667,
+              "p95": 91
+            },
+            "found": 3,
+            "mean_rails": 1,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 35,
+            "mean_rails_before_pot": 0.66667,
+            "perfect_neighbourhood": 3,
+            "perturbed_made": 24,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.10083,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 3.82204,
+              "p95": 27.56754
+            },
+            "simulations": {
+              "total": 116,
+              "median": 25,
+              "mean": 38.66667,
+              "p95": 86
+            },
+            "found": 3,
+            "mean_rails": 0.66667,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 33.33333,
+            "mean_rails_before_pot": 0.66667,
+            "perfect_neighbourhood": 3,
+            "perturbed_made": 24,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "heading": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.63767,
+            "source_hits": 3,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 2.05015,
+              "p95": 7.70144
+            },
+            "simulations": {
+              "total": 25,
+              "median": 5,
+              "mean": 8.33333,
+              "p95": 15
+            },
+            "found": 3,
+            "mean_rails": 0,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 35,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 3,
+            "perturbed_made": 24,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.875,
+            "mean_travel_h": 1.65855,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 2.26064,
+              "p95": 27.29448
+            },
+            "simulations": {
+              "total": 83,
+              "median": 6,
+              "mean": 27.66667,
+              "p95": 72
+            },
+            "found": 3,
+            "mean_rails": 0,
+            "direct_or_cut": 3,
+            "calls": 3,
+            "mean_power_pct": 36.66667,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 21,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "grid": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.42361,
+            "mean_travel_h": 4.03267,
+            "source_hits": 11,
+            "perturbed_total": 270,
+            "latency_ms": {
+              "median": 36.9672,
+              "p95": 276.3471
+            },
+            "simulations": {
+              "total": 6968,
+              "median": 171,
+              "mean": 188.32432,
+              "p95": 611
+            },
+            "found": 36,
+            "mean_rails": 3,
+            "direct_or_cut": 14,
+            "calls": 37,
+            "mean_power_pct": 73.36111,
+            "mean_rails_before_pot": 1.88889,
+            "perfect_neighbourhood": 6,
+            "perturbed_made": 116,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.39028,
+            "mean_travel_h": 3.90399,
+            "source_hits": 0,
+            "perturbed_total": 273,
+            "latency_ms": {
+              "median": 62.30601,
+              "p95": 242.06024
+            },
+            "simulations": {
+              "total": 8752,
+              "median": 185,
+              "mean": 236.54054,
+              "p95": 610
+            },
+            "found": 36,
+            "mean_rails": 2.94444,
+            "direct_or_cut": 14,
+            "calls": 37,
+            "mean_power_pct": 71.11111,
+            "mean_rails_before_pot": 1.97222,
+            "perfect_neighbourhood": 4,
+            "perturbed_made": 107,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "spin-cut": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 1,
+            "mean_travel_h": 1.47552,
+            "source_hits": 2,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 54.47305,
+              "p95": 62.20993
+            },
+            "simulations": {
+              "total": 10,
+              "median": 5,
+              "mean": 5,
+              "p95": 5
+            },
+            "found": 2,
+            "mean_rails": 1,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 55,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 2,
+            "perturbed_made": 16,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.9375,
+            "mean_travel_h": 1.42694,
+            "source_hits": 0,
+            "perturbed_total": 16,
+            "latency_ms": {
+              "median": 60.93621,
+              "p95": 78.00404
+            },
+            "simulations": {
+              "total": 13,
+              "median": 6.5,
+              "mean": 6.5,
+              "p95": 7
+            },
+            "found": 2,
+            "mean_rails": 0.5,
+            "direct_or_cut": 2,
+            "calls": 2,
+            "mean_power_pct": 45,
+            "mean_rails_before_pot": 0,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 15,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "blocked-kick": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.74167,
+            "mean_travel_h": 2.81256,
+            "source_hits": 1,
+            "perturbed_total": 21,
+            "latency_ms": {
+              "median": 29.1646,
+              "p95": 49.47117
+            },
+            "simulations": {
+              "total": 255,
+              "median": 85,
+              "mean": 85,
+              "p95": 160
+            },
+            "found": 3,
+            "mean_rails": 2,
+            "direct_or_cut": 2,
+            "calls": 3,
+            "mean_power_pct": 53.33333,
+            "mean_rails_before_pot": 1,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 16,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.66667,
+            "mean_travel_h": 1.57839,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 33.12597,
+              "p95": 60.20967
+            },
+            "simulations": {
+              "total": 424,
+              "median": 155,
+              "mean": 141.33333,
+              "p95": 188
+            },
+            "found": 3,
+            "mean_rails": 1.33333,
+            "direct_or_cut": 2,
+            "calls": 3,
+            "mean_power_pct": 43.33333,
+            "mean_rails_before_pot": 1.33333,
+            "perfect_neighbourhood": 1,
+            "perturbed_made": 16,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "pocket-object": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 67.87762,
+              "p95": 135.67563
+            },
+            "simulations": {
+              "total": 900,
+              "median": 450,
+              "mean": 450,
+              "p95": 900
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": null,
+            "mean_travel_h": null,
+            "source_hits": 0,
+            "perturbed_total": 0,
+            "latency_ms": {
+              "median": 128.2604,
+              "p95": 256.41154
+            },
+            "simulations": {
+              "total": 900,
+              "median": 450,
+              "mean": 450,
+              "p95": 900
+            },
+            "found": 0,
+            "mean_rails": null,
+            "direct_or_cut": 0,
+            "calls": 2,
+            "mean_power_pct": null,
+            "mean_rails_before_pot": null,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 0,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "rail-object": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.2,
+            "mean_travel_h": 4.63337,
+            "source_hits": 1,
+            "perturbed_total": 45,
+            "latency_ms": {
+              "median": 69.03184,
+              "p95": 252.915
+            },
+            "simulations": {
+              "total": 2690,
+              "median": 341,
+              "mean": 298.88889,
+              "p95": 667
+            },
+            "found": 6,
+            "mean_rails": 3.83333,
+            "direct_or_cut": 1,
+            "calls": 9,
+            "mean_power_pct": 75.83333,
+            "mean_rails_before_pot": 2.83333,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 9,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.16667,
+            "mean_travel_h": 4.36443,
+            "source_hits": 0,
+            "perturbed_total": 48,
+            "latency_ms": {
+              "median": 64.83709,
+              "p95": 261.70739
+            },
+            "simulations": {
+              "total": 2854,
+              "median": 338,
+              "mean": 317.11111,
+              "p95": 662
+            },
+            "found": 6,
+            "mean_rails": 3.66667,
+            "direct_or_cut": 1,
+            "calls": 9,
+            "mean_power_pct": 72.5,
+            "mean_rails_before_pot": 3,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 8,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        },
+        "rail-cue": {
+          "gained": 0,
+          "atlas": {
+            "mean_stability": 0.20833,
+            "mean_travel_h": 4.92973,
+            "source_hits": 1,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 119.24263,
+              "p95": 226.66421
+            },
+            "simulations": {
+              "total": 663,
+              "median": 310,
+              "mean": 221,
+              "p95": 348
+            },
+            "found": 3,
+            "mean_rails": 3.33333,
+            "direct_or_cut": 0,
+            "calls": 3,
+            "mean_power_pct": 76.66667,
+            "mean_rails_before_pot": 2.33333,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 5,
+            "failed_fixed_step": 0
+          },
+          "lost": 0,
+          "control": {
+            "mean_stability": 0.20833,
+            "mean_travel_h": 4.92973,
+            "source_hits": 0,
+            "perturbed_total": 24,
+            "latency_ms": {
+              "median": 120.04405,
+              "p95": 254.89836
+            },
+            "simulations": {
+              "total": 832,
+              "median": 306,
+              "mean": 277.33333,
+              "p95": 343
+            },
+            "found": 3,
+            "mean_rails": 3.33333,
+            "direct_or_cut": 0,
+            "calls": 3,
+            "mean_power_pct": 76.66667,
+            "mean_rails_before_pot": 2.33333,
+            "perfect_neighbourhood": 0,
+            "perturbed_made": 5,
+            "failed_fixed_step": 0
+          },
+          "direct_to_indirect": 0
+        }
+      },
+      "population": 968
+    }
+  }
+}

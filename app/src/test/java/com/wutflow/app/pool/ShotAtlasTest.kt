@@ -41,6 +41,20 @@ class ShotAtlasTest {
     }
     private fun rejected(block:()->Unit)=assertTrue(runCatching(block).isFailure)
 
+    @Test fun bundledAtlasPacksMatchTheirExactModels() {
+        val assets=listOf(File("src/main/assets"),File("app/src/main/assets"))
+            .first { File(it,"wp-grid-v1.json").isFile }
+        val seeded=parseModel(JSONObject(File(assets,"wp-grid-v1.json").readText()).getJSONObject("model"))
+        for (expected in listOf(model,seeded)) {
+            val bytes=File(assets,ShotAtlas.asset(expected.version)).readBytes()
+            val atlas=ShotAtlas.read(bytes,expected)
+            assertEquals(1,atlas.revision)
+            assertTrue(atlas.size>0)
+            assertTrue(atlas.size<=ShotAtlas.MAX_ROWS)
+            rejected { ShotAtlas.read(bytes,expected.copy(k=expected.k.copy(drag=expected.k.drag+.001))) }
+        }
+    }
+
     @Test fun sameGridAndGeometrySurviveQuantisationNearCellBoundaries() {
         assertEquals(32,PoolGrid.COUNT)
         for (i in 0 until 32) {

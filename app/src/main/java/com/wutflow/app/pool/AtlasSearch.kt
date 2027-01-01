@@ -72,9 +72,14 @@ internal class AtlasLibrary(val model:Model,private val reference:ShotAtlas?,pri
 internal class AtlasSearch(private val hints:List<AtlasHint>,private val radiusSum:Double,
                            private val cancelled:()->Boolean,
                            private val predict:(LabRoute,Double,Int)->Trace?) {
-    private data class Ranked(val choice:DirectShot.Solution,val stability:Int,val rails:Int)
+    private data class Ranked(val choice:DirectShot.Solution,val stability:Int,val rails:Int,val approachRails:Int)
+    private data class Candidate(val hint:AtlasHint,val route:LabRoute,val angle:Double)
     private val order=compareByDescending<Ranked> { it.stability }
-        .thenBy { it.rails }.thenBy { it.choice.route.distance }.thenBy { it.choice.percent }
+        .thenBy { it.approachRails }.thenBy { it.choice.route.distance }
+        .thenBy { it.rails }.thenBy { it.choice.percent }
+    // Re-rank the nearby seeds using CURRENT route geometry. A robust long
+    // bank on a training table must not crowd out a shorter available line.
+    private fun plannedRails(r:LabRoute)=listOf(r.kick,r.bankRail,r.relayRail).count { it!=null }
     val hasCarom get()=hints.any { it.kind==AtlasHint.CAROM }
     private val tried=mutableSetOf<Triple<LabRoute,Int,Int>>()
 
@@ -94,16 +99,26 @@ internal class AtlasSearch(private val hints:List<AtlasHint>,private val radiusS
         var best:Ranked?=null
         var count=0
         var valid=0
-        for (hint in hints) {
+        val candidates=hints.mapNotNull { hint ->
+            if ((hint.kind>=AtlasHint.RAIL)!=indirect) return@mapNotNull null
+            val route=routeFor(hint) ?: return@mapNotNull null
+            val angle=hint.project(route,radiusSum) ?: return@mapNotNull null
+            Candidate(hint,route,angle)
+        }.sortedWith(compareBy<Candidate> { plannedRails(it.route) }
+            .thenBy { it.route.distance }.thenByDescending { it.hint.stability/25 }
+            .thenBy { it.hint.rails }.thenBy { it.hint.percent })
+        for ((hint,route,angle) in candidates) {
             if (cancelled()) return null
-            if ((hint.kind>=AtlasHint.RAIL)!=indirect) continue
-            val route=routeFor(hint) ?: continue
-            val angle=hint.project(route,radiusSum) ?: continue
             val force=hint.percent
             if (!tried.add(Triple(route,(angle*1000).roundToInt(),force))) continue
             if (++count>if (indirect) 12 else 6) break
             val trace=predict(route,angle,force) ?: continue
             if (trace.potted.size!=1) continue
+            val approachRails=trace.events.takeWhile { it.kind!=Impact.POCKET || it.id!=route.finisher }
+                .count { it.kind==Impact.CUSHION }
+            // A seed that only pots after extra, unplanned rebounds must not
+            // short-circuit the normal search for a simpler line.
+            if (approachRails>plannedRails(route)) continue
             // Bound the work even on a full table. Check the two sides
             // of the optical tolerance and both sides of the force setting.
             var held=0
@@ -119,9 +134,10 @@ internal class AtlasSearch(private val hints:List<AtlasHint>,private val radiusS
             test(angle,force+PoolNomination.POWER_NOISE)
             if (cancelled()) return null
             val rank=Ranked(DirectShot.Solution(route,angle,force),100*held/tests,
-                trace.events.count { it.kind==Impact.CUSHION })
+                trace.events.count { it.kind==Impact.CUSHION },approachRails)
             if (best==null || order.compare(rank,best)<0) best=rank
-            // The reference set is already ranked within each neighbourhood.
+            // Short paths were tried first. An exact, robust live replay
+            // can finish immediately; uncertain ones still get alternatives.
             if (held==tests || ++valid>=3) break
         }
         return best?.choice

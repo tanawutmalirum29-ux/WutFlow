@@ -73,8 +73,9 @@ internal class Partitions(private val o:AtlasOptions) {
         .filter { manual(it) && key(it) !in seen }
     fun validation()=fresh(1,reserved)
     fun holdout():List<Scene> {
-        val blocked=reserved+validation().map(::key)
-        return fresh(2,blocked).also { set->check(set.none { key(it) in blocked }) }
+        var blocked=reserved+validation().map(::key)
+        for (n in 2 until o.holdoutSplit) blocked=blocked+fresh(n,blocked).map(::key)
+        return fresh(o.holdoutSplit,blocked).also { set->check(set.none { key(it) in blocked }) }
     }
 }
 
@@ -158,7 +159,7 @@ internal fun benchmark(o:AtlasOptions,validation:Boolean) {
     val (atlas,info)=inspectAtlas(o)
     val lib=AtlasLibrary(o.model,atlas)
     val splits=Partitions(o)
-    val root=o.metadata().put("storage",info).put("threads",o.threads).put("rounds",o.rounds)
+    val root=o.metadata().put("holdout_split",o.holdoutSplit).put("storage",info).put("threads",o.threads).put("rounds",o.rounds)
         .put("jvm",System.getProperty("java.runtime.version")).put("os",System.getProperty("os.arch"))
     val output=if (validation) "validation" else "benchmark"
     val warm=o.subset(splits.validation(),if (o.profile=="quick") 24 else 192)
