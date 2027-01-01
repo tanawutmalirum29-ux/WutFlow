@@ -880,6 +880,10 @@ internal object PoolVision {
         }
         // At the cushion the glove can touch the ghost. Accept this
         // short baseline for turning only, never as a stroke direction.
+        return if (cushionRing(f,b,cue,shaft)!=null) ui.copy(aimAngle=shaft,aimOnly=true) else null
+    }
+
+    private fun cushionRing(f:Pixels,b:Bounds,cue:Reading,shaft:Double):V? {
         val centre=GuideInk.pixel(b,cue.center)
         val ring=ghostRing(f,b,centre.x.roundToInt(),centre.y.roundToInt(),
             (cue.radius*b.h).roundToInt(),shaft,null,true,overlap=true) ?: return null
@@ -888,7 +892,27 @@ internal object PoolVision {
         val edge=minOf(ring.x,2-ring.x,ring.y,1-ring.y)
         if (abs(edge-cue.radius)>cue.radius*.35 || abs(delta dot axis.normal())>cue.radius*.35 ||
             (delta dot axis) !in cue.radius..2.5*cue.radius) return null
-        return ui.copy(aimAngle=shaft,aimOnly=true)
+        return ring
+    }
+
+    /** A ring touching the cushion can cover the entire white line.
+     * Supply evidence for an initial editor rotation only. Never insert
+     * an inferred line or contact into the tracker, forecast or shot. */
+    fun shortRailRing(f:Pixels,d:Detection):Boolean {
+        val u=d.ui
+        if (!d.positionsOnly || u.aimAngle!=null || u.aimOnly || u.placing || u.prohibited!=null ||
+            u.meter==null || u.contact!=null || u.guide!=null) return false
+        val shaft=u.cueAngle ?: return false
+        val cue=d.balls.singleOrNull { it.number==0 && !it.remembered && it.confidence>=.80 } ?: return false
+        val p=cue.center
+        if (minOf(p.x,2-p.x,p.y,1-p.y)>4*cue.radius) return false
+        val ring=cushionRing(f,d.table,cue,shaft) ?: return false
+        if (d.pockets.any { (it-ring).length()<4*cue.radius } ||
+            d.balls.any { it!==cue && (it.center-ring).length()<3*cue.radius }) return false
+        val centre=GuideInk.pixel(d.table,p)
+        val wood=woodHeading(f,centre.x.roundToInt(),centre.y.roundToInt(),
+            (cue.radius*d.table.h).roundToInt()) ?: return false
+        return abs(PoolAutoAim.error(wood,shaft))<=2.0
     }
 
     internal fun handAim(ui:Indicators)=!ui.placing && ui.meter!=null && (ui.contact!=null || ui.prohibited!=null) &&
@@ -1776,7 +1800,7 @@ internal object PoolVision {
                 val j=y+(d*v.y).roundToInt()
                 if (i !in 0 until f.w || j !in 0 until f.h) break
                 val c=f[i,j]
-                if (red(c)>100 && red(c)>green(c)+14 && green(c)>blue(c)+12) {
+                if (woodPixel(c)) {
                     count++
                     gaps=0
                 } else if (++gaps>if (count<r) 11*r else r/2) break
@@ -1984,6 +2008,57 @@ internal object PoolVision {
         return votes>=15
     }
 
+    // The farthest coloured pixel can be on the edge of a short cue.
+    // Fit the centres of narrow wood cross-sections with a free intercept
+    // so that a small error in the cue ball centre cannot tilt the shaft.
+    internal fun cueAxis(f:Pixels,x:Int,y:Int,r:Int,wood:Pair<Double,Int>):Double {
+        val (heading,end)=wood
+        if (r<6) return heading
+        val v=V.direction(heading)
+        val n=v.normal()
+        val width=r*3/4
+        var count=0
+        var sum=0.0
+        var side=0.0
+        var norm=0.0
+        var cross=0.0
+        var scatter=0.0
+        for (d in 2*r..min(end,16*r)) {
+            var lo=width
+            var hi=-width
+            var hits=0
+            for (t in -width..width) {
+                val i=x+(d*v.x+t*n.x).roundToInt()
+                val j=y+(d*v.y+t*n.y).roundToInt()
+                if (i !in 0 until f.w || j !in 0 until f.h) continue
+                if (woodPixel(f[i,j])) {
+                    lo=min(lo,t)
+                    hi=max(hi,t)
+                    hits++
+                }
+            }
+            if (lo==-width || hi==width || hits !in 2..r*2/3 || hi-lo>hits) continue
+            val offset=(lo+hi)*.5
+            count++
+            sum+=d
+            side+=offset
+            norm+=d.toDouble()*d
+            cross+=offset*d
+            scatter+=offset*offset
+        }
+        if (count<2*r) return heading
+        val spread=norm-sum*sum/count
+        if (spread<count*r*r*.50) return heading
+        val slope=(cross-side*sum/count)/spread
+        val shift=(side-slope*sum)/count
+        val residual=(scatter-side*side/count-slope*slope*spread)/count
+        val correction=Math.toDegrees(atan(slope))
+        if (abs(shift)>.35*r || residual>1.0 || abs(correction)>4) return heading
+        return (heading+correction+360)%360
+    }
+
+    private fun woodPixel(c:Int)=red(c)>100 && red(c)>green(c)+14 && green(c)>blue(c)+12
+
     private fun indicators(f: Pixels,b: Bounds,cue: Reading?,lip:Reading?,surface:Cloth): Indicators {
         val controls=controls(f,b)
         if (cue==null) return controls
@@ -2020,7 +2095,7 @@ internal object PoolVision {
                             // but the overlay cannot establish aim on its own.
                             if (white(c) || dim && outlinedGrey(f,xx,yy,v,r)) { whites++; match=true; break }
                             if (cyan(c)) match=true
-                        } else if (red(c)>100 && red(c)>green(c)+14 && green(c)>blue(c)+12) {
+                        } else if (woodPixel(c)) {
                             match=true
                             break
                         }
@@ -2038,7 +2113,7 @@ internal object PoolVision {
         }
         val coarse=if (white(f[(b.l+b.w/3),b.t+b.h/2]) &&
             white(f[b.l+b.w/4,b.t+b.h/3])) null else line(true)?.let { shaft(f,b,x,y,r,it,dim) }
-        val cueAngle=line(false,coarse?.let { (it.first+180)%360 })?.first?.let { (it+180)%360 }?.takeIf {
+        val cueAngle=line(false,coarse?.let { (it.first+180)%360 })?.let { (cueAxis(f,x,y,r,it)+180)%360 }?.takeIf {
             coarse==null || abs((coarse.first-it+540)%360-180)<6
         }
         // Near shots have too few shaft pixels for the long-line detector.

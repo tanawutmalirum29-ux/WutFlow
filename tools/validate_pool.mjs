@@ -32,6 +32,36 @@ function labSettings(s) {
 const stages=['WAIT','WAIT_TURN','RACK','SEARCH','SPIN_OPEN','SPIN_VERIFY','AIM','WAIT_AIM','WAIT_ROUTE','TRACK','STOP'];
 const routePattern=/^(?:direct|cut|contact|(?:kick\+)?(?:relay\+)?(?:carom|combo)(?:\+bank)?|kick(?:\+bank)?|bank)$/;
 function route(name) { return typeof name==='string' && routePattern.test(name); }
+// Only the fixed captions emitted by manual assist may appear in screen reports.
+const assistLabels=new Set([
+  'พร้อมช่วยเล็ง','เลือกลูกบอล','เลือกหลุม','กำลังคำนวณ','กำลังเล็ง','กำลังปรับมุม',
+  'เล็งเสร็จแล้ว','อ่านภาพไม่ชัด','ยกเลิกแล้ว','แตะ W เปิดสิทธิ์','ย้าย W และแถบ WP ให้พ้นโต๊ะ',
+  'รอไม้แรงพร้อม','แนวทำนายยังไม่ลงหลุม','เปลี่ยนแรงแล้ว • เลือกเป้าใหม่','ไม่พบวิถียิงตรง',
+  'รอเทิร์นเรา','รอแถบจัดลูกหรือกรอบเขียวซ้าย','หันไม่ตรง • ลองใหม่','ปรับแนวใหม่',
+  'รอขนาดโต๊ะ','รอเห็นตำแหน่งลูก','รอขอบหลุมชัด','รอเห็นลูกครบ','รอเห็นลูกขาว',
+  'รอตำแหน่งลูกจากภาพใหม่','รออ่านขอบลูก','รอแถบแรงซ้าย','รอแนวเล็งพร้อม',
+  'รออ่านเส้นขาว','รออ่านไม้คิว','รออ่านสปิน','รอภาพโต๊ะใหม่','รอโต๊ะนิ่ง','รอแถบ WP พร้อม',
+  'ขยับแนวคิวให้พ้นชิ่ง','รอเกมอยู่ด้านหน้า','คำนวณแนวไม่ได้','ส่งคำสั่งหันไม่ได้','การหันถูกขัดจังหวะ','หมดเวลาช่วยเล็ง',
+  'ตรวจตำแหน่งลูกและหลุม','หยุดหัน • ตรวจโต๊ะใหม่','ตรวจเป้าและหลุมใหม่','แนวเล็งเปลี่ยน • เลือกใหม่'
+]);
+function assist(a) {
+  fields(a,'at_ms assist_state label moves pending solver','control goal_deg power_pct route_kind actual_deg editor short_rail');
+  int(a.at_ms,0,Number.MAX_SAFE_INTEGER);
+  check(['IDLE','ACQUIRING','SELECT_BALL','SELECT_POCKET','CALCULATING','AIMING','VERIFYING','READY','FAILED','CANCELLED'].includes(a.assist_state));
+  int(a.moves,0,21);
+  check(typeof a.pending==='boolean' && typeof a.solver==='boolean');
+  if ('editor' in a) check(typeof a.editor==='boolean');
+  if ('short_rail' in a) check(a.short_rail===true && a.editor===true && !('actual_deg' in a));
+  if ('control' in a) check(['LEFT_CLOCK','EDITOR'].includes(a.control));
+  optional(a,'actual_deg goal_deg',0,360);
+  check(('goal_deg' in a)===('power_pct' in a) && ('goal_deg' in a)===('route_kind' in a));
+  if ('goal_deg' in a) {
+    int(a.power_pct,1,100);
+    check(route(a.route_kind));
+  }
+  check(assistLabels.has(a.label) || ('power_pct' in a &&
+    ['กำลังเล็ง','กำลังปรับมุม','เล็งเสร็จแล้ว'].some(s=>a.label===s+' '+a.power_pct+'%')));
+}
 function clock(state,green) {
   check(['LEFT','RIGHT','STILL','UNKNOWN'].includes(state));
   if (state==='LEFT' || state==='STILL') int(green,50,244);
@@ -446,7 +476,12 @@ function record(o) {
                             'WAIT_PULL','CALIBRATE','CHECK_POCKETS','CHECK_AIM']);
       array(o.decisions,o.frames.length).forEach((d,i)=>{
         if (d===null) return;
-        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage lab_goal_deg lab_turn_deg lab_turns lab_retries lab_bank lab_route lab_kick_rail lab_target_basis lab_wait lab_spin_basis lab_spin_selected lab_clock lab_green');
+        fields(d,'state scan_us stable tracks','shot_id plan focus power_action roll_paths preview lab_stage lab_goal_deg lab_turn_deg lab_turns lab_retries lab_bank lab_route lab_kick_rail lab_target_basis lab_wait lab_spin_basis lab_spin_selected lab_clock lab_green assist turn_signal practice_control left_rest');
+        if ('assist' in d || 'turn_signal' in d || 'practice_control' in d || 'left_rest' in d) {
+          check(['LEFT','RIGHT','STILL','UNKNOWN'].includes(d.turn_signal));
+          check(typeof d.practice_control==='boolean' && typeof d.left_rest==='boolean');
+          if ('assist' in d) assist(d.assist);
+        }
         if (Object.keys(d).some(k=>k.startsWith('lab_'))) check(o.capture_settings?.lab && stages.includes(d.lab_stage));
         if (d.lab_stage==='RACK') check(o.capture_settings.lab.untimed===true);
         if ('lab_clock' in d || 'lab_green' in d) clock(d.lab_clock,d.lab_green);
@@ -581,8 +616,9 @@ function record(o) {
         if('point' in r) numbers(r.point,2);
       }
       check(typeof o.report_sampling==='string');
-      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role','aim_lesson','training_drill','practice_winner','locked_pct','manual_solo'].includes(k)));
+      check(o.capture_settings && typeof o.capture_settings==='object' && Object.keys(o.capture_settings).every(k=>['target_pct','live_route','lab','learning_role','aim_lesson','training_drill','practice_winner','locked_pct','manual_solo','recording_privacy'].includes(k)));
       const s=o.capture_settings;
+      if ('recording_privacy' in s) check(s.recording_privacy==='WP_TABLE_ONLY_HUD_MASK_V1');
       if ('locked_pct' in s) {
         check(o.training && s.learning_role==='TRAIN' && s.lab?.fixed===true && s.target_pct===s.locked_pct);
         int(s.locked_pct,10,s.lab.cap);

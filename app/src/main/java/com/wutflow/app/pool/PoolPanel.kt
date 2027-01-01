@@ -100,6 +100,7 @@ internal class PoolObserver(
     private val clearAssist=Runnable {
         if (assist?.active==false) {
             assist.reset()
+            assistTrace=null
             assistChanged?.invoke()
         }
     }
@@ -108,7 +109,7 @@ internal class PoolObserver(
             val a=assist ?: return
             if (closed || !a.active) return
             a.checkTime(SystemClock.elapsedRealtime())
-            if (a.active && (latest?.let { PoolPowerAccess.assistAllowed(this@PoolObserver,it.screen) }==false ||
+            if (a.active && !a.acquiring && (latest?.let { PoolPowerAccess.assistAllowed(this@PoolObserver,it.screen) }==false ||
                     latest==null && drill?.continuous!=true))
                 if(!a.recoverInput("รอเกมอยู่ด้านหน้า"))a.reset(PoolAssistAim.State.CANCELLED)
             if (a.active) main.postDelayed(this,180) else refreshAssist()
@@ -129,31 +130,39 @@ internal class PoolObserver(
             main.removeCallbacks(assistWatch)
         }
         main.removeCallbacks(clearAssist)
-        val f=latest
-        val boxes=controls?.invoke()
         when {
             !PoolPowerAccess.connected -> a.fail("แตะ W เปิดสิทธิ์")
-            f==null || boxes==null || !PoolPowerAccess.assistAllowed(this,f.screen,starting=true) -> a.fail()
+            drill==null -> {
+                a.requestManual(SystemClock.elapsedRealtime())
+                turnGuard=PoolTurnGuard()
+                main.postDelayed(assistWatch,180)
+            }
             else -> {
-                a.start(f,practice.target,SystemClock.elapsedRealtime())
+                openPicker(a,latest)
                 if (a.active) {
-                    val t=f.d.table
-                    val wells=f.d.pockets.map { f.screen.project(GuideInk.pixel(t,it)) }
-                    val pad=GuideInk.POCKET_RADIUS*t.h*maxOf(f.screen.sw.toDouble()/f.screen.w,f.screen.sh.toDouble()/f.screen.h)
-                    val area=Rect((wells.minOf { it.x }-pad).toInt(),(wells.minOf { it.y }-pad).toInt(),
-                        (wells.maxOf { it.x }+pad+1).toInt(),(wells.maxOf { it.y }+pad+1).toInt())
-                    if (!area.intersect(0,0,f.screen.sw,f.screen.sh) ||
-                        Rect.intersects(area,boxes.second) || Rect.intersects(area,boxes.first)) {
-                        a.fail(if (drill==null) "ย้าย W และแถบ WP ให้พ้นโต๊ะ" else "ย้ายแถบ WP พ้นโต๊ะ")
-                    } else {
-                        region=area
-                        turnGuard=PoolTurnGuard()
-                        main.postDelayed(assistWatch,180)
-                    }
+                    turnGuard=PoolTurnGuard()
+                    main.postDelayed(assistWatch,180)
                 }
             }
         }
         refreshAssist()
+    }
+
+    private fun openPicker(a:PoolAssistAim,f:AssistFrame?) {
+        if (f==null) return a.fail("รอภาพโต๊ะใหม่")
+        val boxes=controls?.invoke() ?: return a.fail("รอแถบ WP พร้อม")
+        if (!PoolPowerAccess.assistAllowed(this,f.screen,starting=true)) return a.fail("รอเกมอยู่ด้านหน้า")
+        a.start(f,practice.target,SystemClock.elapsedRealtime())
+        if (!a.active) return
+        val t=f.d.table
+        val wells=f.d.pockets.map { f.screen.project(GuideInk.pixel(t,it)) }
+        val pad=GuideInk.POCKET_RADIUS*t.h*maxOf(f.screen.sw.toDouble()/f.screen.w,f.screen.sh.toDouble()/f.screen.h)
+        val area=Rect((wells.minOf { it.x }-pad).toInt(),(wells.minOf { it.y }-pad).toInt(),
+            (wells.maxOf { it.x }+pad+1).toInt(),(wells.maxOf { it.y }+pad+1).toInt())
+        if (!area.intersect(0,0,f.screen.sw,f.screen.sh) ||
+            Rect.intersects(area,boxes.second) || Rect.intersects(area,boxes.first))
+            return a.fail(if (drill==null) "ย้าย W และแถบ WP ให้พ้นโต๊ะ" else "ย้ายแถบ WP พ้นโต๊ะ")
+        region=area
     }
 
     fun cancelAssist() {
@@ -199,6 +208,9 @@ internal class PoolObserver(
         val drawing=sample?.guide?.takeIf { drill==null && preferences.getBoolean("live-route",false) }
         val a=assist
         if (sample==null || a==null || !a.active) return guide.update(drawing)
+        // Keep the game contact ring and target rim clear throughout a
+        // manual rotation. Restore the forecast after final verification.
+        if (a.manualTurning) return guide.update(null)
         val d=sample.detection
         val shown=drawing ?: RouteDrawing(d.table,sample.pixels.w,sample.pixels.h,
             PoolRoute(emptyList(),"PICK"),disks=d.balls)
@@ -214,7 +226,7 @@ internal class PoolObserver(
     private fun refreshAssist():Boolean {
         val a=assist ?: return drawGuide(images.current)
         val ok=drawGuide(images.current)
-        if (!ok && a.active && !a.recoverInput("รอหน้าต่าง WP พร้อม")) a.fail()
+        if (!ok && a.active && !a.recoverInput("รอหน้าต่าง WP พร้อม")) a.fail("รอแถบ WP พร้อม")
         if (!a.active) {
             turnGuard=null
             scheduled=null
@@ -236,7 +248,7 @@ internal class PoolObserver(
             main.post {
                 if (closed || scheduled!==job || a.work!==job) return@post
                 scheduled=null
-                if (angle.isFailure) a.fail()
+                if (angle.isFailure) a.fail("คำนวณแนวไม่ได้")
                 else {
                     a.solved(job,angle.getOrNull(),SystemClock.elapsedRealtime())
                     if(drill==null && !job.verify && job.solution!=null && a.state==PoolAssistAim.State.AIMING &&
@@ -252,6 +264,10 @@ internal class PoolObserver(
         latest=f
         val a=assist
         if (a==null || !a.active) return drawGuide(sample)
+        if (a.acquiring) {
+            if (a.acquire(f,signal,SystemClock.elapsedRealtime())) openPicker(a,f)
+            return refreshAssist()
+        }
         if(drill?.queue!=null && f!=null && !PoolPowerAccess.assistAllowed(this,f.screen)) {
             a.recoverInput("รอเกมอยู่ด้านหน้า")
             return refreshAssist()
@@ -265,7 +281,7 @@ internal class PoolObserver(
         if (turn!=null) {
             val boxes=controls?.invoke()
             if (boxes==null || !PoolPowerAccess.rotate(this,turn,boxes.first,boxes.second))
-                if (drill?.continuous==true) a.rotationRejected(turn,SystemClock.elapsedRealtime()) else a.fail()
+                if (drill?.continuous==true) a.rotationRejected(turn,SystemClock.elapsedRealtime()) else a.fail("ส่งคำสั่งหันไม่ได้")
         }
         return refreshAssist()
     }
@@ -397,7 +413,7 @@ internal class PoolObserver(
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,activeModel,
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
                     leftControlRestOnly=drill!=null || lab?.soloTraining==true || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
-                    soloTraining=lab?.soloTraining==true,aimDrill=drill!=null,centrePractice=drill?.queue!=null,expert={ activeExpert() }) { history }.also { tracker=it }
+                    soloTraining=lab?.soloTraining==true,aimVision=lab==null,centrePractice=drill?.queue!=null,expert={ activeExpert() }) { history }.also { tracker=it }
                 study?.let { t.practiceModel(it.controller) }
                 val stats=history ?: store.pulls().also { history=it }
                 val target=practice.target
@@ -437,6 +453,8 @@ internal class PoolObserver(
                 val editor=guard!=null && signal==PoolTurnGuard.Signal.UNKNOWN && d!=null &&
                     (PoolPracticeToolbar.visible(image,d.table) ||
                         (PoolPracticeToolbar.triangle(image,d.table)!=null || PoolPracticeToolbar.controlVisible(image,d.table)))
+                val shortRail=editor && drill==null && !t.moving && item==null &&
+                    t.gauge?.confirmsRest(d.ui)==true && PoolVision.shortRailRing(image,d)
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null && drill==null) (tracker?.decision(us,item,observed,drawing?.board) ?: JSONObject())
@@ -474,7 +492,7 @@ internal class PoolObserver(
                     if (lab!=null || d==null || drill==null && !editor && (t.moving || item!=null) || evidence.issue==FrameIssue.OVERLAY) null
                     else AssistFrame(LabScreen(w,h,screenW,screenH),capturedTick,d,
                         t.gauge?.confirmsRest(d.ui)==true,if(drill!=null) drillRest else
-                            if(editor) t.gauge?.confirmsRest(d.ui)==true else t.confirmed!=null,editor),signal,patch)
+                            if(editor) t.gauge?.confirmsRest(d.ui)==true else t.confirmed!=null,editor,shortRail),signal,patch)
             }
             frame.recycle()
             main.post {

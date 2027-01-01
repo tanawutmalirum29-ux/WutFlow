@@ -310,6 +310,42 @@ class PoolTrainingTest(unittest.TestCase):
             with self.assertRaises(ValueError):check(capture)
             settings[field]=original
 
+    def test_screen_assist_accepts_only_fixed_status_and_bounded_turn_fields(self):
+        assist=dict(at_ms=500,assist_state='ACQUIRING',label='รอภาพโต๊ะใหม่',moves=0,pending=False,solver=False)
+        decision=dict(state='RETRY',scan_us=100,stable=0,tracks=[],turn_signal='UNKNOWN',
+                      practice_control=False,left_rest=False,assist=assist)
+        settings=dict(recording_privacy='WP_TABLE_ONLY_HUD_MASK_V1')
+        item=dict(id=str(uuid.uuid4()),source='screen',time_ms=1000,app_version='1.2.10',
+                  resolution=[720,400],model_versions=pool.BASELINE,encode_ms=0,frames=[[0,None]],
+                  usable=False,failed_cases='uncertain',session_id=str(uuid.uuid4()),part=0,session_ms=0,
+                  first_frame=0,diagnostics=[['BLANK',0,0,None]],decisions=[decision],frame_indices=[0],
+                  captured_frames=1,sample_stride=1,frame_issues={'BLANK':1},unreadable_frames=1,
+                  shot_records=[],shot_count=0,omitted_shot_details=0,focus_reviews=[],review_count=0,
+                  report_sampling='shared surface recording',capture_settings=settings,video_clock='surface_elapsed')
+        capture=trace(item)
+        capture['events'][0]['type']='pool_screen'
+        self.assertEqual([item],check(capture)['records'])
+        assist.update(assist_state='AIMING',label='กำลังเล็ง 60%',control='EDITOR',goal_deg=270,
+                      actual_deg=255,power_pct=60,route_kind='direct',editor=True,moves=1,pending=True)
+        self.assertEqual([item],check(capture)['records'])
+        angle=assist.pop('actual_deg')
+        assist['short_rail']=True
+        self.assertEqual([item],check(capture)['records'])
+        assist.pop('short_rail')
+        assist['actual_deg']=angle
+        for obj,key,value in [(assist,'short_rail',True),(assist,'label','custom'),(assist,'label','กำลังเล็ง 80%'),
+                              (assist,'photo','extra'),(assist,'assist_state','other'),(assist,'moves',22),
+                              (assist,'goal_deg',361),(assist,'control','other'),(assist,'pending',1),
+                              (assist,'route_kind','other'),(assist,'editor',1),(decision,'practice_control',1),
+                              (decision,'turn_signal','GO'),(decision,'left_rest','yes'),
+                              (settings,'recording_privacy','other')]:
+            before=obj.copy()
+            obj[key]=value
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                check(capture)
+            obj.clear()
+            obj.update(before)
+
     def test_lab_clip_accepts_only_bounded_summary_fields(self):
         settings=dict(mode='HYBRID',cap=75,explore=20,limit=10,depth=2,group='OPEN',spin=False)
         lab=dict(id=str(uuid.uuid4()),mode='HYBRID',model='1.0.0',revision=1,hypothesis='direct-4-centre',

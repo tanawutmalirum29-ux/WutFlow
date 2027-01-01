@@ -29,6 +29,12 @@ fun main(args:Array<String>) {
         val rgb=ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer()
         val frames=clip.getJSONArray("frames")
         val drill=clip.has("aim_drill")
+        // Use the position-only reader for manual assist reports. Recorded
+        // decisions identify the mode, never the location of a disk or cue.
+        val manual=!drill && clip.optJSONObject("capture_settings")?.has("lab")!=true &&
+            clip.optJSONArray("decisions")?.let { rows ->
+                (0 until rows.length()).any { rows.optJSONObject(it)?.has("turn_signal")==true }
+            }==true
         val guard=if (drill) PoolTurnGuard() else null
         var remembered=0
         var usable=0
@@ -48,7 +54,7 @@ fun main(args:Array<String>) {
             history=PullHistory()
             routes=RouteHistory()
             engine=PoolTracker(clip.getString("app_version"),parseModel(clip.getJSONObject("model_versions")),
-                positionsOnly=drill,leftControlRestOnly=drill,aimDrill=drill) { history }
+                positionsOnly=drill || manual,leftControlRestOnly=drill,aimVision=drill || manual) { history }
         }
         val tracker=requireNotNull(engine)
         previous=clip

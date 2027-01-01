@@ -46,6 +46,149 @@ class PoolAssistAimTest {
         return requireNotNull(observe(board))
     }
 
+    @Test fun manualRequestWaitsForMatchingFreshObservationsAfterTheStripTap() {
+        a.requestManual(now)
+        assertTrue(a.blocksShot)
+        assertFalse(a.selecting)
+        fun read(f:AssistFrame?)=a.acquire(f,PoolTurnGuard.Signal.UNKNOWN,now)
+        assertFalse(read(frame()))
+        now+=120
+        assertFalse(read(null))
+        now+=120
+        assertFalse(read(frame().copy(stable=false)))
+        now+=120
+        assertFalse(read(frame(d.copy(balls=listOf(cue,target.copy(remembered=true))))))
+        assertEquals("รอตำแหน่งลูกจากภาพใหม่",a.label)
+        now+=120
+        assertFalse(read(frame()))
+        now+=120
+        val changed=d.copy(balls=listOf(cue,target.copy(center=V(.8,.3))))
+        assertFalse(read(frame(changed)))
+        assertFalse(read(frame(changed)))
+        now+=120
+        assertTrue(read(frame(changed)))
+        assertFalse(read(frame(changed)))
+        assertNull(a.turnFrame)
+        assertNull(a.work)
+        start(changed)
+    }
+
+    @Test fun manualRequestCannotOutliveTimeoutCancellationOrOpponentTurn() {
+        for (stop in 0..2) {
+            a.requestManual(now)
+            now+=120
+            assertFalse(a.acquire(frame(),PoolTurnGuard.Signal.UNKNOWN,now))
+            when (stop) {
+                0 -> a.checkTime(now+2000)
+                1 -> a.reset(State.CANCELLED)
+                else -> assertFalse(a.acquire(frame(),PoolTurnGuard.Signal.RIGHT,now))
+            }
+            now+=120
+            assertFalse(a.acquire(frame(),PoolTurnGuard.Signal.UNKNOWN,now))
+            assertFalse(a.active)
+            assertFalse(a.blocksShot)
+        }
+    }
+
+    private fun editorSample(board:Detection):AssistTurn? {
+        now+=120
+        return a.observe(frame(board).copy(editor=true),PoolTurnGuard.Signal.UNKNOWN,now)
+    }
+
+    private fun editorTurn():AssistTurn {
+        val board=rotated(250.0)
+        choose(board)
+        solve()
+        repeat(2) { assertNull(editorSample(board)) }
+        return requireNotNull(editorSample(board))
+    }
+
+    @Test fun editorWaitsThroughABlinkAndCorrectsTheResidualOnTheOriginalBoard() {
+        val near=rotated(269.0)
+        for (gap in listOf(near.copy(ui=near.ui.copy(aimAngle=null)),
+            near.copy(ui=near.ui.copy(cueAngle=null)), near.copy(pockets=near.pockets.dropLast(1)),
+            near.copy(balls=listOf(cue,target.copy(remembered=true))),
+            near.copy(balls=near.balls+target.copy(center=V(1.1,.2))))) {
+            val turn=editorTurn()
+            assertTrue(a.manualTurning)
+            assertNull(editorSample(gap))
+            assertTrue(a.blocksShot)
+            assertTrue(a.owns(turn))
+            assertNull(a.turnFrame)
+            assertNull(editorSample(near))
+            assertNull(a.turnFrame)
+            assertNull(editorSample(near))
+            assertEquals(now,a.turnFrame?.at)
+            a.delivered(turn,true,now)
+            assertNull(editorSample(near))
+            val next=requireNotNull(editorSample(near))
+            assertTrue(requireNotNull(next.drag.sweep).turn>0)
+            assertEquals(target,a.ball)
+            assertEquals(d.pockets[1],a.hole)
+            assertTrue(a.blocksShot)
+            assertNull(a.work)
+            a.reset()
+        }
+    }
+
+    @Test fun editorRecheckDoesNotExtendDeadlineOrMaskRealChanges() {
+        val blink=d.copy(ui=d.ui.copy(cueAngle=null))
+        for (stop in listOf(d.copy(ui=d.ui.copy(placing=true)),d.copy(ui=d.ui.copy(pull=.2)),
+            d.copy(ui=d.ui.copy(spin=V(.2,.0))),
+            d.copy(balls=listOf(cue,target.copy(center=V(.6,.3)))),
+            d.copy(balls=listOf(cue.copy(center=V(1.3,.7)),target)))) {
+            val turn=editorTurn()
+            assertNull(editorSample(blink))
+            assertNull(editorSample(stop))
+            assertFalse(a.owns(turn))
+            assertFalse(a.active)
+            a.delivered(turn,true,now)
+            assertNull(a.work)
+        }
+        val timed=editorTurn()
+        repeat(7) { assertNull(editorSample(blink)) }
+        assertFalse(a.owns(timed))
+        assertFalse(a.active)
+        for (signal in PoolTurnGuard.Signal.entries) {
+            val turn=editorTurn()
+            assertNull(editorSample(blink))
+            now+=120
+            assertNull(a.observe(frame().copy(editor=signal!=PoolTurnGuard.Signal.UNKNOWN),signal,now))
+            assertFalse(a.owns(turn))
+            assertFalse(a.active)
+        }
+    }
+
+    @Test fun cushionEvidenceIsEditorOnlyAndCannotLockOrTriggerABlindSecondStroke() {
+        val board=d.copy(balls=listOf(cue.copy(center=V(1.0,.94)),target),
+            ui=d.ui.copy(cueAngle=90.0,aimAngle=null,contact=null))
+        fun nearEdge()=frame(board).copy(editor=true,shortRail=true)
+        assertFalse(frame(board).copy(editor=true).usable())
+        assertFalse(nearEdge().copy(editor=false).usable())
+        assertFalse(nearEdge().copy(idle=false).usable())
+        assertFalse(nearEdge().copy(d=board.copy(ui=board.ui.copy(placing=true))).usable())
+        assertTrue(nearEdge().usable())
+        a.start(nearEdge(),75,now)
+        tap(target.center)
+        tap(d.pockets[1])
+        solve()
+        fun read():AssistTurn? {
+            now+=120
+            return a.observe(nearEdge(),PoolTurnGuard.Signal.UNKNOWN,now)
+        }
+        assertNull(read())
+        val command=requireNotNull(read())
+        assertNull(a.turnFrame)
+        assertTrue(a.blocksShot)
+        assertFalse(a.traceState(now).has("actual_deg"))
+        assertTrue(a.traceState(now).getBoolean("short_rail"))
+        assertNull(board.ui.aimAngle)
+        a.delivered(command,true,now)
+        repeat(8) { assertNull(read()) }
+        assertEquals(State.FAILED,a.state)
+        assertNull(a.work)
+    }
+
     @Test fun ignoresWhiteAndEmptyAllowsChangingUnnumberedBallAndAllSixPockets() {
         val other=target.copy(center=V(.4,.6))
         val board=d.copy(balls=d.balls+other)

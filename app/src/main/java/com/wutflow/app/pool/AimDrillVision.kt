@@ -3,7 +3,7 @@ package com.wutflow.app.pool
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Current editor pixels only. These checks cannot authorize a shot. */
+/** Current aiming pixels only. These checks cannot authorize a shot. */
 internal class AimDrillVision(private val image:Pixels,private val felt:(Int)->Boolean) {
     // The white contact ring and the target highlight can enclose a small
     // crescent. Reject just that duplicate before it enters turn memory.

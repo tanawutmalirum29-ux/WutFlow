@@ -227,6 +227,9 @@ class PoolSwipeMemoryTest {
         val aligned=at(192.4)
         assertEquals(HeldAimFeedback.Decision.Wait,lock.observe(reverse,1920,aligned))
         assertEquals(HeldAimFeedback.Decision.Wait,lock.observe(reverse,2080,aligned))
+        assertEquals(HeldAimFeedback.Decision.Wait,lock.gap())
+        assertEquals(HeldAimFeedback.Decision.Wait,lock.observe(reverse,2100,aligned))
+        assertEquals(HeldAimFeedback.Decision.Wait,lock.observe(reverse,2180,aligned))
         assertEquals(HeldAimFeedback.Decision.Aligned,lock.observe(reverse,2240,aligned))
     }
 
