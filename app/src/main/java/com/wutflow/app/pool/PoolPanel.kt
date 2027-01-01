@@ -322,6 +322,7 @@ internal class PoolObserver(
     // a recording changes only the report owner, not the projection or W.
     fun beginManualRecording(stream:Boolean):Boolean {
         if(closed || share || lab!=null || drill!=null)return false
+        recordingEndReason=null
         share=true
         autoShotUpload=stream
         GameSession.poolWorker.execute { clips=newClip() }
@@ -333,7 +334,7 @@ internal class PoolObserver(
         GameSession.poolWorker.execute {
             shotTrace?.finish(SystemClock.elapsedRealtime(),null,"RECORDING_STOPPED")
             shotTrace=null
-            val result=runCatching{clips?.finish()}.getOrNull()
+            val result=runCatching{clips?.finish(recordingEndReason="USER_STOP_RECORDING")}.getOrNull()
             clips=null
             main.post{done(result)}
         }
@@ -498,7 +499,7 @@ internal class PoolObserver(
             main.post {
                 if (closed) return@post
                 result.fold({ (sample,status,moving,issue,action,live,signal,patch) ->
-                    if (epoch!=generation || com.wutflow.app.FloatingOverlayService.poolPaused()) {
+                    if (epoch!=generation || com.wutflow.app.FloatingOverlayService.poolVisionPaused()) {
                         if (epoch==generation && !com.wutflow.app.FloatingOverlayService.poolStripBusy())
                             lab?.stop("พักการอ่านภาพ")
                         if(assist?.recoverInput("รอกลับโต๊ะฝึก")!=true)cancelAssist()
@@ -582,6 +583,10 @@ internal class PoolObserver(
         private set
 
     private var finishedTrace:String?=null
+    @Volatile private var recordingEndReason:String?=null
+    fun recordingEnding(reason:String) {
+        if(recordingEndReason==null)recordingEndReason=reason
+    }
     private var traceReady=false
     private val traceCallbacks=mutableListOf<(String?)->Unit>()
     fun recordingStarted(tick:Long,wall:Long,w:Int,h:Int) {
@@ -629,7 +634,7 @@ internal class PoolObserver(
                 }
                     .onFailure { failure="บันทึกไม่ครบ • ตรวจพื้นที่ว่างและเปิดจุดกู้คืนใหม่" }
             }
-            val finished=runCatching { clips?.finish(lab?.stopCode,lab?.trace ?: drill?.trace) }.getOrNull()
+            val finished=runCatching { clips?.finish(lab?.stopCode,lab?.trace ?: drill?.trace,recordingEndReason ?: "OBSERVER_CLOSED") }.getOrNull()
             clips=null
             tracker=null
             main.post {
@@ -763,12 +768,16 @@ internal class PoolPanel(
     }
 
     private var recordStarting=false
-    private var passiveTried=false
+    private val predictionLifecycle=PoolPredictionLifecycle()
+    val predictionRecoveryPending get()=observer==null && !finishingClip && prefs.getBoolean("live-route",false) && predictionLifecycle.canStart()
+    // A menu does not own the prediction switch. Only full-screen frozen
+    // image review or a training controller may suspend a live route.
+    val expandedPredictionAllowed get()=reviewing==null && prefs.getBoolean("live-route",false) &&
+        observer?.let { it.lab==null && it.drill==null }==true
     val recordButtonVisible get()=observer?.let{it.lab==null && it.drill==null} ?: true
     fun ensurePassive() {
-        if(!passiveTried && !finishingClip && !recordStarting && observer==null &&
+        if(predictionLifecycle.canStart() && !finishingClip && !recordStarting && observer==null &&
             PoolPowerAccess.connected && PoolPowerAccess.researchForeground()==true) {
-            passiveTried=true
             startManual(false)
         }
     }
@@ -799,14 +808,14 @@ internal class PoolPanel(
     private fun startManual(share:Boolean) {
         if(closed || finishingClip || updateBusy || recordStarting || observer!=null) return
         if(ScreenCaptureService.active || ScreenCaptureService.captureInProgress) return
-        passiveTried=true
+        predictionLifecycle.starting()
         observe(manualRecord=share)
     }
     private fun togglePrediction() {
         val on=!prefs.getBoolean("live-route",false)
         prefs.edit { putBoolean("live-route",on) }
         val owner=observer
-        if(on && owner==null) startManual(false)
+        if(on && owner==null) { predictionLifecycle.explicitEnable(); startManual(false) }
         else if(owner!=null) resume()
         else redraw()
     }
@@ -990,8 +999,9 @@ internal class PoolPanel(
     }
 
     init {
+        // Preserve a saved user choice across upgrades; the default remains off
+        // when no preference exists. Only togglePrediction writes live-route.
         if (!prefs.getBoolean("prediction-visibility-v2",false)) prefs.edit {
-            putBoolean("live-route",false)
             putBoolean("prediction-visibility-v2",true)
         }
         PoolUploadJob.suspendLegacy(context)
@@ -1131,10 +1141,7 @@ internal class PoolPanel(
             main.post(next);return
         }
         if (observer!=null) {
-            if(observer?.lab==null && observer?.drill==null) {
-                prefs.edit { putBoolean("live-route",false) }
-                passiveTried=true
-            }
+            // Stopping a session must not turn off the user's route switch.
             endObservation(observer?.lab?.label ?: if(observer?.drill!=null)"จบการฝึก" else "หยุดบันทึกแล้ว")
             ScreenCaptureService.stopSession(context)
             return
@@ -1160,7 +1167,7 @@ internal class PoolPanel(
         if(stream && !WpShotInbox.ready(context)) {
             message("เชื่อมสิทธิ์ส่ง WP ก่อน");redraw();return
         }
-        passiveTried=true
+        predictionLifecycle.starting()
         observer=PoolObserver(context.applicationContext,store,practice,requested,lab,drill,stream) { d,text ->
             if (d!=null) {
                 detection=d
@@ -1219,7 +1226,8 @@ internal class PoolPanel(
         reviewing=null
         val owner=observer ?: return
         observer=null
-        if(owner.lab!=null || owner.drill!=null)passiveTried=false
+        if(owner.lab!=null || owner.drill!=null) predictionLifecycle.trainingEnded()
+        else if(fromCapture) predictionLifecycle.captureEnded(reason,prefs.getBoolean("live-route",false))
         owner.lab?.stop(reason.removePrefix("หยุด • "))
         val willFinish=owner.share && (fromCapture || ScreenCaptureService.active)
         pendingMovie=owner.takeIf { willFinish }
@@ -1228,6 +1236,7 @@ internal class PoolPanel(
             owner.drill!=null -> Page.AIM_DRILL
             else -> Page.HOME
         }
+        owner.recordingEnding(reason)
         owner.close()
         val detail=listOf(reason,owner.aimReportStatus,if(willFinish)"กำลังบันทึกวิดีโอ…" else "").filter{it.isNotBlank()}.joinToString("\n")
         message(detail)
@@ -1281,7 +1290,7 @@ internal class PoolPanel(
     }
 
     fun body(): LinearLayout {
-        observer?.flush()
+        if(!expandedPredictionAllowed)observer?.flush()
         val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
         fun add(view: View,height: Int=-2) {
             body.addView(view,LinearLayout.LayoutParams(-1,height).apply {

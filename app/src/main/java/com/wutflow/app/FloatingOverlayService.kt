@@ -176,7 +176,11 @@ class FloatingOverlayService : Service() {
     private fun sendVideo(clip:RecordedClip) {
         if(videoCancel!=null || clip!==videoOffer)return
         val cancel=java.util.concurrent.atomic.AtomicBoolean(false)
-        videoCancel=cancel;videoPercent=0;videoError=false;videoQuotaFull=false;showOverlay()
+        videoCancel=cancel;videoPercent=0;videoError=false;videoQuotaFull=false
+        // WP upload is a background transfer: give the table its live view
+        // immediately. The user can reopen the existing offer to see progress.
+        if(pool)expanded=false
+        showOverlay()
         videoWorker.execute {
             val transfer=runCatching{VideoInbox(applicationContext).submit(clip,cancel){percent->
                 handler.post{if(videoCancel===cancel){videoPercent=percent;videoProgress?.text=videoStatus()}}
@@ -192,6 +196,7 @@ class FloatingOverlayService : Service() {
                 else if(cancel.get()){result=tr("หยุดส่ง • คลิปยังอยู่ใน WutFlow","Upload stopped • clip retained")}
                 else {videoError=true;videoQuotaFull=(transfer.exceptionOrNull() as? VideoInbox.Rejected)?.code==429}
                 if(videoOffer==null) result?.let { if(pool)wp?.uploadStatus(it) else if(gardens)wg?.uploadStatus(it) else if(blocks)wb?.uploadStatus(it) }
+                if(pool && videoOffer==null)expanded=false
                 showOverlay()
             }
         }
@@ -216,7 +221,11 @@ class FloatingOverlayService : Service() {
             content.line(button(tr("หยุดส่ง","Cancel upload"),muted){videoCancel?.set(true)})
         }else{
             content.line(button(tr("ส่งคลิปนี้","Send this clip"),OverlayPanelViews.ACCENT){videoChoice.choose(clip,true,::sendVideo)})
-            content.line(button(tr("ไม่ส่ง","Don't send"),muted){videoChoice.choose(clip,false,::sendVideo);showOverlay()})
+            content.line(button(tr("ไม่ส่ง","Don't send"),muted){
+                videoChoice.choose(clip,false,::sendVideo)
+                if(pool)expanded=false
+                showOverlay()
+            })
         }
     }
     private var params: WindowManager.LayoutParams? = null
@@ -1580,6 +1589,10 @@ class FloatingOverlayService : Service() {
             if (!service.stopping && service.wp?.observer===owner) {
                 service.expanded=true
                 service.wp?.endObservation(reason ?: "หยุดสังเกตแล้ว",fromCapture=true)
+                if(service.wp?.predictionRecoveryPending==true && service.videoOffer==null){
+                    service.expanded=false
+                    service.showOverlay()
+                }
             }
         }
         internal fun poolMovieFinished(owner:PoolObserver,clip:RecordedClip?) {
@@ -1588,7 +1601,7 @@ class FloatingOverlayService : Service() {
                 service.wp?.endObservation("หยุดบันทึกแล้ว",fromCapture=true)
             if(service.wp?.movieFinished(owner,clip)!=true)return
             service.offerVideo(clip)
-            service.expanded=true
+            service.expanded=clip!=null || service.wp?.predictionRecoveryPending!=true
             service.showOverlay()
         }
         internal fun poolManualMovieFinished(owner:PoolObserver,clip:RecordedClip?,stream:Boolean) {
@@ -1603,6 +1616,14 @@ class FloatingOverlayService : Service() {
             !it.expanded && it.wp?.observer?.lab!=null && it.controlWindow?.busy==true
         }==true
         internal fun poolPaused() = active?.let { it.expanded || it.controlWindow?.busy!=false } ?: true
+        // Read-only vision is separate from gesture permission. Even when
+        // reviewing upload progress or settings, WP may compute on a fresh
+        // visible table. Never grant touch authority behind an expanded panel.
+        internal fun poolVisionPaused() = active?.let {
+            com.wutflow.app.pool.PoolPredictionLifecycle.visionPaused(
+                it.captureHidden,it.controlWindow?.busy!=false,it.expanded,
+                it.wp?.expandedPredictionAllowed==true)
+        } ?: true
         internal fun liveTeacher(): LiveTeacher? = active?.takeUnless { it.stopping }?.teacher
         internal fun teachingEnded(owner: LiveTeacher) {
             val service = active ?: return
