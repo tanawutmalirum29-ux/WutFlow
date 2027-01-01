@@ -317,6 +317,7 @@ class PoolPowerAccess : AccessibilityService() {
         fun finish(ok:Boolean) {
             inFlight=null
             session.released(p,SystemClock.elapsedRealtime(),ok && !cancelled)
+            owner.notice("SHOT",if (ok && !cancelled) "ส่งแรงเสร็จ" else "ส่งแรงไม่สำเร็จ",p.target)
             owner.lab?.delivered(ok && !cancelled,SystemClock.elapsedRealtime())
         }
         fun send(s:GestureDescription.StrokeDescription,done:()->Unit) {

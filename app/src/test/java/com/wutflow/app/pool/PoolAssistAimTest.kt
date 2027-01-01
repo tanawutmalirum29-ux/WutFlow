@@ -103,6 +103,70 @@ class PoolAssistAimTest {
         return requireNotNull(editorSample(board))
     }
 
+    @Test fun editorRecoversFromOneMissingFrameButNeverAuthorisesAStaleSwipe() {
+        val turn=editorTurn()
+        now+=90
+        assertNull(a.observe(null,PoolTurnGuard.Signal.UNKNOWN,now))
+        assertTrue(a.waitingForEditor)
+        assertEquals("NO_FRAME",a.traceState(now).getString("reason"))
+        assertNull(a.turnFrame)
+        assertNull(editorSample(rotated(250.0)))
+        assertNull(a.turnFrame)
+        assertNull(editorSample(rotated(250.0)))
+        assertEquals(now,a.turnFrame?.at)
+        assertTrue(a.owns(turn))
+        observe(signal=PoolTurnGuard.Signal.RIGHT)
+        assertFalse(a.owns(turn))
+        assertEquals(State.FAILED,a.state)
+        val failure=a.traceState(now)
+        assertEquals("AIMING",failure.getString("from_state"))
+        assertTrue(failure.has("goal_deg"))
+        assertNull(a.turnFrame)
+    }
+
+    @Test fun editorRefitsOnlyOneSmallOpticalShiftAndOnlyAfterTwoStableReads() {
+        val board=d.copy(pockets=d.pockets.map { V(it.x+(it.x-1)*.020,it.y+(it.y-.5)*.050) })
+        val corner=board.copy(pockets=board.pockets.mapIndexed { i,p -> if(i==5)p-V(.014,.0) else p })
+        val ring=board.copy(balls=listOf(cue,target.copy(center=target.center+V(.011,.0))))
+        for (adjusted in listOf(corner,ring)) {
+            a.start(frame(board).copy(editor=true),75,now)
+            assertNull(editorSample(adjusted))
+            assertEquals("ตรวจตำแหน่งลูกและหลุม",a.label)
+            tap(target.center)
+            assertNull(a.ball)
+            assertNull(editorSample(adjusted))
+            assertTrue(a.selecting)
+            assertEquals("เลือกลูกบอล",a.label)
+            assertEquals("REFIT",a.traceState(now).getString("reason"))
+            assertNull(editorSample(adjusted.copy(balls=listOf(cue,target.copy(center=V(.75,.25))))))
+            assertEquals(State.FAILED,a.state)
+            a.reset()
+        }
+        val origin=frame(board).copy(editor=true)
+        val next=frame(corner).copy(editor=true)
+        assertFalse(origin.editorRefit(next,board.pockets[5]))
+        assertFalse(origin.editorRefit(next.copy(editor=false),null))
+        assertFalse(origin.editorRefit(next.copy(stable=false),null))
+    }
+
+    @Test fun verificationDriftDropsOnlyTheOldSolveAndRequiresANewOpticalLock() {
+        choose()
+        solve()
+        repeat(6) { if (a.work==null) assertNull(editorSample(d)) }
+        val old=requireNotNull(a.work)
+        assertTrue(old.verify)
+        assertNull(editorSample(rotated(269.4)))
+        assertNull(a.work)
+        assertEquals("ANGLE_DRIFT",a.traceState(now).getString("reason"))
+        a.solved(old,270.0,now)
+        assertEquals(State.AIMING,a.state)
+        assertTrue(a.blocksShot)
+        repeat(6) { if (a.work==null) assertNull(editorSample(d)) }
+        assertTrue(requireNotNull(a.work).verify)
+        solve()
+        assertEquals(State.READY,a.state)
+    }
+
     @Test fun editorWaitsThroughABlinkAndCorrectsTheResidualOnTheOriginalBoard() {
         val near=rotated(269.0)
         for (gap in listOf(near.copy(ui=near.ui.copy(aimAngle=null)),

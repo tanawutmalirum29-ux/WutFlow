@@ -3,6 +3,95 @@ package com.wutflow.app.pool
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Opted-in WP sessions only. Transitions use the recording's elapsed
+ * clock, independently of frame sampling. Never collect game/chat text. */
+internal class WpEventLog(private val start:Long) {
+    private data class Entry(val row:JSONObject,val bytes:Int,val order:Int)
+    private val rows=ArrayDeque<Entry>()
+    private val alerts=ArrayDeque<Entry>()
+    private val last=mutableMapOf<String,String>()
+    private var total=0
+    private var bytes=0
+    private var alertBytes=0
+    private var finished=false
+
+    @Synchronized fun notice(at:Long,kind:String,label:String,code:String?=null,power:Int?=null) {
+        if (finished || at<start) return
+        val key="$label|$code|$power"
+        if (kind!="SHOT" && kind!="SYSTEM" && last.put(kind,key)==key) return
+        add(JSONObject().put("t_ms",at-start).put("kind",kind).put("label",label)
+            .put("code",code).put("power_pct",power))
+    }
+
+    @Synchronized fun assist(state:JSONObject) {
+        val tick=state.getLong("at_ms")
+        if (finished || tick<start) return
+        // Continuous angle jitter belongs in frame diagnostics. Keep every
+        // state, message, gesture, solver and verification transition.
+        val key=listOf("assist_state","label","control","moves","pending","solver","route_kind",
+            "power_pct","goal_deg","replans","prepared","solve_ms","solve_phase","reason").joinToString("|") {
+            state.opt(it)?.toString().orEmpty()
+        }
+        if (last.put("ASSIST",key)==key) return
+        last.remove("STRIP")
+        val row=JSONObject().put("t_ms",tick-start).put("kind","ASSIST")
+        for (field in state.keys()) if (field!="at_ms") row.put(field,state.get(field))
+        add(row)
+    }
+
+    private var shots=0
+    @Synchronized fun result(ms:Long,record:JSONObject) {
+        if (finished || ms<0) return
+        // The result is timestamped when observed, like shot_records. Only
+        // compare endpoints when the same white was continuously visible.
+        val forecast=record.optJSONObject("forecast")
+        val endpoint=PoolForecast.cueError(record)
+        val (code,label)=when {
+            !record.has("actual_results") -> "NO_STOP" to "ยังยืนยันจุดหยุดไม่ได้"
+            forecast==null -> "NO_FORECAST" to "ไม่มีคำทายก่อนแทง"
+            endpoint==null -> "UNSCORED" to "หลักฐานจุดหยุดลูกขาวไม่พอ"
+            endpoint.first>2*endpoint.second -> "CUE_MISS" to "จุดหยุดลูกขาวคลาดเกินหนึ่งลูก"
+            else -> "CUE_STOP" to "วัดจุดหยุดลูกขาวได้"
+        }
+        add(JSONObject().put("t_ms",ms).put("kind","RESULT").put("shot_index",++shots)
+            .put("code",code).put("label",label).put("cue_error_h",endpoint?.first?.rounded()))
+    }
+
+    private fun add(row:JSONObject) {
+        val size=row.toString().toByteArray().size+2
+        val entry=Entry(row,size,total++)
+        val important=when (row.getString("kind")) {
+            "SHOT","SYSTEM","RESULT" -> true
+            "ASSIST" -> row.has("reason") || row.getString("assist_state") in setOf("FAILED","CANCELLED","READY")
+            else -> false
+        }
+        if (important) {
+            alerts.addLast(entry)
+            alertBytes+=size
+        } else rows.addLast(entry)
+        bytes+=size
+        // A flashing gauge should not displace the reason aiming failed.
+        // During overflow allow up to 45 kB for priority transitions.
+        while (bytes>60_000) {
+            if (rows.isEmpty() || alertBytes>45_000) {
+                val removed=alerts.removeFirst().bytes
+                bytes-=removed
+                alertBytes-=removed
+            } else bytes-=rows.removeFirst().bytes
+        }
+    }
+
+    @Synchronized fun finish(item:JSONObject):Int {
+        finished=true
+        if (total>0) {
+            val kept=(rows+alerts).sortedWith(compareBy<Entry> { it.row.getLong("t_ms") }.thenBy { it.order })
+            item.put("wp_events",JSONObject().put("count",total).put("omitted",total-kept.size)
+                .put("entries",JSONArray(kept.map { it.row })))
+        }
+        return bytes
+    }
+}
+
 /** Keep full time coverage, independent of recording duration.
  * Detailed shot records are retained locally; share the action/result
  * summary and original record ID in the single screen report. */
@@ -62,7 +151,10 @@ internal class PoolClipTrace(training:Boolean=false) {
         }
         samples.add(sample)
         sampleBytes+=sample.bytes
-        while(sampleBytes>frameLimit && samples.size>2) {
+        trimFrames(frameLimit)
+    }
+    private fun trimFrames(limit:Int) {
+        while(sampleBytes>limit && samples.size>2) {
             stride*=2
             val newest=samples.last()
             samples.removeAll { it.index%stride!=0L && it!==newest }
@@ -96,7 +188,10 @@ internal class PoolClipTrace(training:Boolean=false) {
         reviewCount++
         if (reviews.size<100) reviews.add(mark)
     }
-    fun finish(item:JSONObject,stop:LabStop?=null):JSONObject {
+    fun finish(item:JSONObject,stop:LabStop?=null,events:WpEventLog?=null):JSONObject {
+        // Share the existing diagnostic byte budget. Shots, the first/last
+        // frame and video are independent of the event volume.
+        if (events!=null) trimFrames(frameLimit-events.finish(item))
         return item.put("lab_stop",stop?.name).put("frames",JSONArray(samples.map { it.frame }))
             .put("diagnostics",JSONArray(samples.map { it.diagnostic }))
             .put("decisions",JSONArray(samples.map { it.decision }))

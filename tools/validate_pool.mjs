@@ -42,12 +42,21 @@ const assistLabels=new Set([
   'รอตำแหน่งลูกจากภาพใหม่','รออ่านขอบลูก','รอแถบแรงซ้าย','รอแนวเล็งพร้อม',
   'รออ่านเส้นขาว','รออ่านไม้คิว','รออ่านสปิน','รอภาพโต๊ะใหม่','รอโต๊ะนิ่ง','รอแถบ WP พร้อม',
   'ขยับแนวคิวให้พ้นชิ่ง','รอเกมอยู่ด้านหน้า','คำนวณแนวไม่ได้','ส่งคำสั่งหันไม่ได้','การหันถูกขัดจังหวะ','หมดเวลาช่วยเล็ง',
-  'ตรวจตำแหน่งลูกและหลุม','หยุดหัน • ตรวจโต๊ะใหม่','ตรวจเป้าและหลุมใหม่','แนวเล็งเปลี่ยน • เลือกใหม่'
+  'ตรวจตำแหน่งลูกและหลุม','หยุดหัน • ตรวจโต๊ะใหม่','ตรวจเป้าและหลุมใหม่','แนวเล็งเปลี่ยน • เลือกใหม่',
+  'หันคิวไม่ได้ • ตรวจพื้นที่โต๊ะ','รอเส้นขาวหลังหันคิว','รอภาพใหม่','ลองหันคิวเพื่ออ่านภาพ'
 ]);
+const assistStates=['IDLE','ACQUIRING','SELECT_BALL','SELECT_POCKET','CALCULATING','AIMING','VERIFYING','READY','FAILED','CANCELLED'];
 function assist(a) {
-  fields(a,'at_ms assist_state label moves pending solver','control goal_deg power_pct route_kind actual_deg editor short_rail');
+  fields(a,'at_ms assist_state label moves pending solver','control goal_deg power_pct route_kind actual_deg editor short_rail solve_ms solve_phase prepared replans from_state reason frame_gap_ms frame_age_ms');
+  if ('solve_phase' in a) check('solve_ms' in a && ['SEARCH','VERIFY'].includes(a.solve_phase));
   int(a.at_ms,0,Number.MAX_SAFE_INTEGER);
-  check(['IDLE','ACQUIRING','SELECT_BALL','SELECT_POCKET','CALCULATING','AIMING','VERIFYING','READY','FAILED','CANCELLED'].includes(a.assist_state));
+  for (const k of ['solve_ms','frame_gap_ms','frame_age_ms']) if (k in a) int(a[k],0,Number.MAX_SAFE_INTEGER);
+  if ('prepared' in a) check(a.prepared===true);
+  if ('replans' in a) int(a.replans,1,4);
+  if ('from_state' in a) check(['FAILED','CANCELLED'].includes(a.assist_state) && assistStates.includes(a.from_state));
+  if ('reason' in a) check(['NO_FRAME','OUT_OF_ORDER','TIME_LIMIT','FRAME_GAP','STALE','UNREADABLE',
+    'BALL_COUNT','DISK_FIT','TABLE_FIT','SPIN','POCKET_FIT','REFIT','PREVIEW_MISSED','VERIFY_MISSED','ANGLE_DRIFT'].includes(a.reason));
+  check(assistStates.includes(a.assist_state));
   int(a.moves,0,21);
   check(typeof a.pending==='boolean' && typeof a.solver==='boolean');
   if ('editor' in a) check(typeof a.editor==='boolean');
@@ -61,6 +70,96 @@ function assist(a) {
   }
   check(assistLabels.has(a.label) || ('power_pct' in a &&
     ['กำลังเล็ง','กำลังปรับมุม','เล็งเสร็จแล้ว'].some(s=>a.label===s+' '+a.power_pct+'%')));
+}
+const visionLabels=new Map(Object.entries({
+  OK:'อ่านได้',OVERLAY:'หน้าผลเกม',BLANK:'เฟรมว่าง',SIZE:'ขนาดภาพไม่รองรับ',CLOTH:'แยกสีผ้าไม่ได้',
+  BOUNDS:'หาขอบโต๊ะไม่ได้',SHAPE:'ขนาดหรือสัดส่วนโต๊ะไม่ชัด',POCKETS:'ปากหลุมไม่ครบ',
+  CLUTTER:'พบวัตถุคล้ายลูกมากเกินไป',NO_BALLS:'ยังหาแนวลูกไม่ได้',IDENTITY:'ระบุลูกได้บางส่วน',
+  CUE:'ยังไม่เห็นลูกขาวชัด',COUNT:'จำนวนบนผ้ากับรางยังไม่สอดคล้องกัน',DETECTOR:'ตัวอ่านภาพขัดข้อง'
+}));
+const powerLabels=['พร้อม','ยกเลิก','รอลูกหยุด','ปล่อยแล้ว','ค้าง','ดึง','รอภาพล่าสุด','แชร์เต็มจอแนวนอน',
+  'รอโต๊ะ','รอลูกขาว','วงแดงห้ามแทง • เล็งลูกอื่น','วงเล็งชิดลูกขาว • ปรับแนวไม้','รอแนวเล็ง','เล็งให้นิ่ง',
+  'ปล่อยไม้กลับด้านบน','ไม่เห็นแถบแรงซ้าย','แถบแรงซ้าย • อ่านสีข้างไม้ไม่ชัด','รอแถบแรงซ้ายนิ่ง'];
+const shotLabels=[...powerLabels,'ส่งคำสั่ง W','ส่งแรงเสร็จ','ส่งแรงไม่สำเร็จ','กำลังตรวจว่าลูกหยุดครบ','รอช็อตนี้จบก่อน',
+  'เปิดสิทธิ์ WutFlow • WP ฝึกแรง','ย้าย W และแถบ WP ให้พ้นแถบแรงซ้าย','เปิด 8 Ball Pool เต็มจอแล้วแตะ W อีกครั้ง'];
+const stripLabels=new Set(['กำลังรอโต๊ะ','พร้อมช่วยเล็ง','แตะ W เปิดสิทธิ์','รอช็อตหรือการเล็งนี้จบ',...shotLabels.map(s=>s.split(' • ')[0])]);
+const trackerLabels=new Set(['รอภาพโต๊ะ','หน้าผลเกม • รอโต๊ะ','กำลังวางลูกขาว • รอให้โต๊ะนิ่ง','กำลังยืนยันโต๊ะ',
+  'แถบแรงพร้อม • ตรวจตำแหน่งลูกใหม่','รอแถบแรงซ้าย • ตรวจตำแหน่งใหม่','วงแดงห้ามแทง • เล็งลูกอื่น',
+  'กำลังติดตามตำแหน่ง','รอวัดการกระจายหลังเปิดโต๊ะ','ติดตามจากตำแหน่ง','กำลังติดตาม','โต๊ะนิ่ง','กำลังตรวจซ้ำ']);
+for (const value of visionLabels.values()) {
+  trackerLabels.add(value);
+  trackerLabels.add('กำลังติดตาม • '+value);
+  trackerLabels.add('หลักฐานไม่พอ • '+value+' • กำลังตรวจเพิ่ม');
+}
+for (const value of [...trackerLabels]) for (const detail of ['บันทึกคำทายก่อนแทง','รอสอบเทียบ','รอภาพหลุมเพิ่ม','รอแนวเล็งชัด'])
+  trackerLabels.add(value+' • '+detail);
+const resultLabels=new Map(Object.entries({
+  NO_STOP:'ยังยืนยันจุดหยุดไม่ได้',NO_FORECAST:'ไม่มีคำทายก่อนแทง',UNSCORED:'หลักฐานจุดหยุดลูกขาวไม่พอ',
+  CUE_MISS:'จุดหยุดลูกขาวคลาดเกินหนึ่งลูก',CUE_STOP:'วัดจุดหยุดลูกขาวได้'
+}));
+function wpEvents(log,shotCount) {
+  fields(log,'count omitted entries');
+  int(log.count,1,Number.MAX_SAFE_INTEGER);
+  int(log.omitted,0,log.count-1);
+  let previous=0;
+  array(log.entries,log.count-log.omitted).forEach(e=>{
+    const {kind,t_ms,...data}=e;
+    int(t_ms,previous,Number.MAX_SAFE_INTEGER);
+    previous=t_ms;
+    const base='kind t_ms label';
+    switch (kind) {
+      case 'ASSIST':
+        check(!('at_ms' in data));
+        assist({...data,at_ms:t_ms});
+        break;
+      case 'VISION':
+        fields(e,base+' code');
+        check(visionLabels.has(e.code) && visionLabels.get(e.code)===e.label);
+        break;
+      case 'TRACK':
+        fields(e,base);
+        check(trackerLabels.has(e.label));
+        break;
+      case 'RESULT':
+        fields(e,base+' code shot_index','cue_error_h');
+        check(resultLabels.has(e.code) && resultLabels.get(e.code)===e.label);
+        int(e.shot_index,1,shotCount);
+        check(('cue_error_h' in e)===['CUE_MISS','CUE_STOP'].includes(e.code));
+        if ('cue_error_h' in e) num(e.cue_error_h,0,3);
+        break;
+      case 'SHOT': case 'POWER':
+        fields(e,base+' power_pct');
+        int(e.power_pct,1,100);
+        check((kind==='SHOT'?shotLabels:powerLabels).includes(e.label));
+        break;
+      case 'STRIP':
+        fields(e,base);
+        check(stripLabels.has(e.label) || typeof e.label==='string' && /^เป้า (?:[1-9]\d?|100)%$/.test(e.label));
+        break;
+      case 'GRID': case 'ROUTE':
+        fields(e,base);
+        check(['เปิด','ปิด'].includes(e.label));
+        break;
+      case 'DISPLAY':
+        fields(e,base);
+        check(['หน้าต่างพร้อม','แสดงวิถีบนจอไม่ได้ • ตรวจขนาดภาพและสิทธิ์หน้าต่างลอย'].includes(e.label));
+        break;
+      case 'SYSTEM':
+        fields(e,base);
+        check(['เตรียมวิถีล่วงหน้าไม่สำเร็จ','อ่านหรือบันทึกภาพไม่ได้ • ตรวจพื้นที่ว่างและตัวเข้ารหัส','ทำรายการไม่สำเร็จ • ตรวจพื้นที่ว่างแล้วลองใหม่',
+          'รอปิดการบันทึกเดิม','ไม่มีภาพโต๊ะที่อ่านได้ • ย่อแผงเพื่อรับภาพใหม่','หยุดการอัดหรือฟังก์ชันก่อน'].includes(e.label));
+        break;
+      default: check(false);
+    }
+  });
+}
+function stopBasis(s) {
+  if (!('stop_basis' in s) || s.stop_basis==='LEFT_CONTROL') return;
+  check(['NEXT_AIM','TIMEOUT'].includes(s.stop_basis) &&
+    (s.stop_basis==='NEXT_AIM')===('actual_results' in s) && s.failed_cases==='uncertain' &&
+    s.usable===false && !s.stroke?.cue_continuous && !s.stroke?.speed && s.potted?.length===0 &&
+    !['endpoint_errors','pot_mismatch','physics_examples','grid_result','solo_result','lab'].some(k=>k in s));
+  if ('actual_results' in s) observed(s.actual_results);
 }
 function clock(state,green) {
   check(['LEFT','RIGHT','STILL','UNKNOWN'].includes(state));
@@ -457,7 +556,12 @@ function record(o) {
   const base='id time_ms source app_version model_versions resolution observations trajectories failed_cases usable';
   if (o.source==='screen') {
     fields(o,'id time_ms source app_version model_versions resolution frames encode_ms failed_cases usable',
-           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock lab_stop lab_control training aim_drill recording_end_reason');
+           'diagnostics session_id part session_ms first_frame decisions focus_review frame_indices captured_frames sample_stride frame_issues unreadable_frames shot_records shot_count omitted_shot_details focus_reviews review_count report_sampling capture_settings video_clock lab_stop lab_control training aim_drill recording_end_reason wp_events');
+    if ('wp_events' in o) {
+      check(o.video_clock==='surface_elapsed' && o.capture_settings?.recording_privacy==='WP_TABLE_ONLY_HUD_MASK_V1' &&
+        !o.capture_settings.lab && !o.capture_settings.aim_lesson && !o.capture_settings.board_survey_enabled && !o.training);
+      wpEvents(o.wp_events,o.shot_count);
+    }
     if('recording_end_reason' in o) check(typeof o.recording_end_reason==='string' && /^(?:[A-Z_]{1,48}|[ก-๛][ก-๛0-9 A-Za-z.()%•…/–+×<>°\-]{0,160})$/u.test(o.recording_end_reason));
     check(o.usable===false && o.failed_cases==='uncertain');
     int(o.encode_ms,0,Number.MAX_SAFE_INTEGER);
@@ -643,7 +747,7 @@ function record(o) {
           }
         }
         if ('survey_start_cell' in shot) check(o.capture_settings.board_survey_enabled && /^[A-H][1-4]$/.test(shot.survey_start_cell));
-        if ('stop_basis' in shot) check(shot.stop_basis==='LEFT_CONTROL');
+        stopBasis(shot);
         if ('solo_result' in shot) {
           const r=shot.solo_result;
           fields(r,'basis reason partition target_pct cue_stop generation','measured_pct error_h');
@@ -737,7 +841,7 @@ function record(o) {
   } else if (o.source==='observation') {
     fields(o,base+' potted','actual_results stroke forecast endpoint_errors pot_mismatch observed_contacts power_action impact roll_predictions physics_session physics_examples physics_expert_outputs stop_basis motion_scan');
     if ('motion_scan' in o) motionScan(o.motion_scan);
-    if ('stop_basis' in o) check(o.stop_basis==='LEFT_CONTROL');
+    stopBasis(o);
     if ('power_action' in o) powerAction(o.power_action,o);
     if ('roll_predictions' in o) rollPredictions(o.roll_predictions);
     physicsExamples(o);

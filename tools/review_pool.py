@@ -355,6 +355,8 @@ def main():
         aim = aim_summary(rec)
         if aim is not None:
             result['aim'] = aim
+        if 'wp_events' in rec:
+            result['wp_events'] = rec['wp_events']
         if 'aim_drill' in rec:
             result['aim_drill'] = rec['aim_drill']
         if 'training' in rec:

@@ -140,6 +140,37 @@ internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection
             !positiveBoardChange(other)
     }
 
+    /** One recessed corner fit can shift when the overlay disappears, or
+     * the contact ring can split one anonymous disk. Do not relax the cue,
+     * selected pocket, other disks, or final verification. The caller must
+     * obtain a second, independent strict match before changing reference. */
+    fun editorRefit(other:AssistFrame,selected:V?):Boolean {
+        if (!editor || !other.editor || !d.positionsOnly || !other.d.positionsOnly ||
+            !other.stable || !other.usable() || !canWaitForAim(other) ||
+            d.balls.size!=other.d.balls.size || d.balls.any { it.remembered } ||
+            PoolMouths.read(d.pockets)?.recessed!=true || PoolMouths.read(other.d.pockets)?.recessed!=true)
+            return false
+        val a=pocketSlots(d.pockets) ?: return false
+        val b=pocketSlots(other.d.pockets) ?: return false
+        val shifted=a.keys.filter { (a.getValue(it)-b.getValue(it)).length()>=.012 }
+        if (shifted.size==1) {
+            val slot=shifted.single()
+            val p=a.getValue(slot)
+            if (slot%3==1 || (p-b.getValue(slot)).length()>=.020 ||
+                selected!=null && (p-selected).length()<.012) return false
+            return copy(d=d.copy(pockets=other.d.pockets)).sameBoard(other)
+        }
+        if (shifted.isNotEmpty()) return false
+        val disk=d.balls.singleOrNull { matchingDisk(other.d,it)==null } ?: return false
+        if (disk.number!=null) return false
+        val match=matchingDisk(other.d,disk,d,recheckOnly=true) ?: return false
+        val fresh=other.d.balls[match]
+        if (fresh.number!=null || listOf(d,other.d).none { view ->
+                view.ui.contact?.let { (it-disk.center).length()<3*disk.radius }==true
+            }) return false
+        return copy(d=d.copy(balls=d.balls.map { if(it===disk) fresh else it })).sameBoard(other)
+    }
+
     fun point(raw:V):V {
         val scale=minOf(screen.w.toDouble()/screen.sw,screen.h.toDouble()/screen.sh)
         return d.table.point(raw.x*scale+(screen.w-screen.sw*scale)/2,
@@ -175,6 +206,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         else -> state.text
     }
     val manualTurning get()=drill==null && (state==State.AIMING || state==State.VERIFYING)
+    val waitingForEditor get()=manualTurning && control==Control.EDITOR && !readableTurnFrame
     val exactPrediction get()=state==State.VERIFYING || state==State.READY
     val selecting get()=state==State.SELECT_BALL || state==State.SELECT_POCKET
     val acquiring get()=state==State.ACQUIRING
@@ -190,6 +222,11 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
     private var power=0
     private var goal=0.0
     private val failedHeadings=mutableListOf<Pair<Double,Int>>()
+    private val exhaustedAngles=mutableListOf<Double>()
+    @Volatile var preparation:AimPreparation?=null
+        private set
+    private var prepared=false
+    private var attemptDeadline=0L
     private var chosenRoute:LabRoute?=null
     private var autoPower=true
     val plannedPower get()=power
@@ -223,19 +260,47 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
     private fun sharedAim(f:AssistFrame)=PoolAutoAim(PoolSwipeMemory(trainedProfile(),f.screen,f.d.table.h,fit=false,drillSeed=true))
 
     var lastSolveMs:Long?=null
+    var lastVerify:Boolean?=null
+    // Diagnostic context survives a failed reset, without retaining a
+    // usable frame, target, pending gesture or permission to continue.
+    private var failureContext:JSONObject?=null
+    private var checkReason:String?=null
+    private var cameraGap:Long?=null
+    private var cameraAge:Long?=null
     fun traceState(at:Long)=JSONObject().put("at_ms",at).put("assist_state",state.name)
         .put("label",label).put("control",control?.name).put("goal_deg",goal.takeIf{chosenRoute!=null})
         .put("power_pct",power.takeIf{chosenRoute!=null}).put("route_kind",chosenRoute?.kind)
         .put("actual_deg",live?.d?.ui?.aimAngle).put("moves",aim.moves)
         .put("short_rail",live?.shortRail?.takeIf { it })
         .put("pending",pending!=null).put("solver",work!=null).put("solve_ms",lastSolveMs).put("editor",live?.editor)
+        .put("solve_phase",lastVerify?.let { if(it) "VERIFY" else "SEARCH" })
+        .put("prepared",true.takeIf { prepared }).put("replans",(failedHeadings.size/2).takeIf { it>0 })
+        .put("reason",checkReason).put("frame_gap_ms",cameraGap).put("frame_age_ms",cameraAge)
+        .apply {
+            failureContext?.let { prior ->
+                put("from_state",prior.getString("assist_state"))
+                for (k in listOf("control","goal_deg","actual_deg","power_pct","route_kind","moves","editor",
+                        "prepared","replans","reason","frame_gap_ms","frame_age_ms","solve_ms","solve_phase"))
+                    if (prior.has(k) && (!k.startsWith("solve_") || !has(k))) put(k,prior.get(k))
+            }
+        }
     var work:DirectShot?=null
         private set
 
     fun reset(next:State=State.IDLE) {
+        val stopped=if (next==State.CANCELLED && active && drill==null) traceState(0L) else null
         drill?.miss(next!=State.FAILED,live?.at ?: 0)
         lastSolveMs=null
+        lastVerify=null
+        failureContext=stopped
+        checkReason=null
+        cameraGap=null
+        cameraAge=null
         failedHeadings.clear()
+        exhaustedAngles.clear()
+        preparation=null
+        prepared=false
+        attemptDeadline=0L
         chosenRoute=null
         autoPower=true
         deliveredAt=null
@@ -273,12 +338,17 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
 
     /** The actual post-turn forecast missed. Keep the nominated pair and
      * try another physics-proven angle, not the same rejected heading. */
-    fun replanPrediction(frame:AssistFrame,now:Long) {
+    fun replanPrediction(frame:AssistFrame,now:Long,exhausted:Double?=null) {
+        checkReason=if (exhausted==null) "PREVIEW_MISSED" else "VERIFY_MISSED"
         val index=ball?.let{matchingDisk(frame.d,it)}
         val pocket=hole?.let{p->frame.d.pockets.indices.singleOrNull{(frame.d.pockets[it]-p).length()<.012}}
         val angle=frame.d.ui.aimAngle
         if(drill!=null || index==null || pocket==null || angle==null || !frame.stable || !frame.usable() ||
-            now-frame.at !in 0..500)return fail("แนวทำนายยังไม่ลงหลุม")
+            now-frame.at !in 0..500 || !readableTurnFrame || failedHeadings.size>=8 ||
+            now>=attemptDeadline)return fail("แนวทำนายยังไม่ลงหลุม")
+        // Verification already tried all permitted forces on this measured
+        // heading. Asking for the same motor lock at another power loops.
+        if (exhausted!=null) exhaustedAngles.add(exhausted)
         failedHeadings.add(goal to power)
         failedHeadings.add(angle to power)
         base=frame
@@ -286,9 +356,10 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         deliveredAt=null
         lastPart=null
         after=now
-        until=now+18_000
+        until=attemptDeadline
         state=State.CALCULATING
-        work=DirectShot(frame.d,index,pocket,power,excludedShots=failedHeadings.toList(),autoPower=autoPower,allowIndirect=true)
+        work=DirectShot(frame.d,index,pocket,power,excludedShots=failedHeadings.toList(),
+            autoPower=autoPower,allowIndirect=true,rejectedAngles=exhaustedAngles.toList())
     }
 
     /** The selected queue survives recoverable interruptions. The caller
@@ -309,7 +380,9 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             readableTurnFrame=false
             return
         }
+        val previous=if(drill==null) traceState(0L) else null
         reset(State.FAILED)
+        failureContext=previous
         error=message
     }
 
@@ -337,9 +410,14 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         }
         if (pending!=null) return false
         if (frame==null || frame.at<=after || now-frame.at !in 0..500) {
+            checkReason=if (frame==null) "NO_FRAME" else "STALE"
+            cameraAge=frame?.let { (now-it.at).coerceAtLeast(0) }
             live=null
+            waitLabel="รอภาพโต๊ะใหม่"
             return false
         }
+        checkReason=null
+        cameraAge=null
         if (origin!=null && (!frame.editor || !origin.canWaitForAim(frame))) {
             fail("หยุดหัน • ตรวจโต๊ะใหม่")
             return false
@@ -462,6 +540,9 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         if (!canChangeManualPower || power==percent) return
         power=percent
         failedHeadings.clear()
+        exhaustedAngles.clear()
+        preparation=null
+        prepared=false
         autoPower=false
         if (!active || selecting) return
         val f=live ?: return fail("เปลี่ยนแรงแล้ว • เลือกเป้าใหม่")
@@ -478,13 +559,17 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         lastPart=null
         after=now
         until=now+18_000
+        attemptDeadline=until
         state=State.CALCULATING
         work=DirectShot(f.d,target,pocket,percent,allowIndirect=true)
     }
 
     fun checkTime(now:Long) {
         if (acquiring) {
-            if (now>until) fail(waitLabel)
+            if (now>until) {
+                if(checkReason==null)checkReason="TIME_LIMIT"
+                fail(waitLabel)
+            }
             return
         }
         val f=live ?: return
@@ -499,6 +584,10 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             return
         }
         if (now>until || now-f.at !in 0..800 || pending?.let { now-it.at>gestureLimit }==true) {
+            if (drill==null) {
+                cameraAge=(now-f.at).coerceAtLeast(0)
+                if(checkReason==null)checkReason=if (now-f.at !in 0..800) "STALE" else "TIME_LIMIT"
+            }
             if (state==State.READY) reset() else fail(if (!readableTurnFrame) waitLabel else "หมดเวลาช่วยเล็ง")
         }
     }
@@ -529,7 +618,11 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
                     state=State.AIMING
                     until=now+18_000
                     after=now
-                } else state=State.SELECT_POCKET
+                } else {
+                    state=State.SELECT_POCKET
+                    preparation=if (drill==null && autoPower && f.stable && f.usable())
+                        AimPreparation(f.d,f.d.balls.indexOf(nearest),power) else null
+                }
             }
             return
         }
@@ -542,19 +635,31 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         base=f
         state=State.CALCULATING
         until=now+18_000
+        attemptDeadline=until
         after=now
-        work=DirectShot(f.d,index,f.d.pockets.indexOf(pocket),power,autoPower=autoPower)
+        val slot=f.d.pockets.indexOf(pocket)
+        val hint=preparation?.candidate(f.d,index,slot)
+        preparation=null
+        work=DirectShot(f.d,index,slot,power,autoPower=autoPower,prepared=hint)
     }
 
     fun solved(job:DirectShot,angle:Double?,now:Long) {
         checkTime(now)
         if (job!==work) return
         work=null
+        if (job.verify && drill==null && !readableTurnFrame) {
+            // The camera lost the line during the solve. Resume only on
+            // a fresh lock, even if the old verification found no shot.
+            aim.resetLock()
+            state=State.AIMING
+            return
+        }
         if (angle==null) {
             val f=live
             if (continuous && job.verify && f!=null && f.stable && f.usable() && now-f.at in 0..200)
                 retry(f,now,"แนวไม่ตรง • ลองใหม่")
-            else if(drill==null && job.verify && f!=null) replanPrediction(f,now)
+            else if(drill==null && job.verify && f!=null) replanPrediction(f,now,job.frame.ui.aimAngle)
+            else if(drill==null && failedHeadings.isNotEmpty()) fail("แนวทำนายยังไม่ลงหลุม")
             else fail("ไม่พบวิถียิงตรง")
             return
         }
@@ -575,6 +680,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             ready(requireNotNull(live),now)
         }
         else {
+            prepared=job.usedPreparation
             goal=angle
             job.solution?.let { plan ->
                 power=plan.percent
@@ -823,9 +929,58 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         val problem=if (frame==null || !fresh) "รอภาพโต๊ะใหม่"
             else frame.blockedBy(ballDrill) ?: "ตรวจตำแหน่งลูกและหลุม".takeUnless { ref.sameBoard(frame,ballDrill,turnPocket) }
         if (frame==null || problem!=null) {
-            if (manualTurning && control==Control.EDITOR && signal==PoolTurnGuard.Signal.UNKNOWN &&
-                frame!=null && fresh &&
-                now-last.at in 0..800 && ref.canWaitForAim(frame)) {
+            if (drill==null) {
+                cameraGap=frame?.let { (it.at-last.at).coerceAtLeast(0) }
+                cameraAge=(now-(frame?.at ?: last.at)).coerceAtLeast(0)
+                checkReason=when {
+                    frame==null -> "NO_FRAME"
+                    now>until -> "TIME_LIMIT"
+                    frame.at<=last.at -> "OUT_OF_ORDER"
+                    frame.at-last.at>800 -> "FRAME_GAP"
+                    now-frame.at !in 0..500 -> "STALE"
+                    frame.blockedBy()!=null -> "UNREADABLE"
+                    ref.d.balls.size!=frame.d.balls.size -> "BALL_COUNT"
+                    ref.d.balls.any { matchingDisk(frame.d,it)==null } -> "DISK_FIT"
+                    ref.d.table!=frame.d.table -> "TABLE_FIT"
+                    ((ref.d.ui.spin ?: V.ZERO)-(frame.d.ui.spin ?: V.ZERO)).length()>.05 -> "SPIN"
+                    else -> "POCKET_FIT"
+                }
+            }
+            val editor=drill==null && (ref.editor || control==Control.EDITOR) && last.editor && signal==PoolTurnGuard.Signal.UNKNOWN &&
+                now-last.at in 0..800 && now<=until
+            if (editor && frame!=null && fresh && now-frame.at<=200 && pending==null &&
+                (selecting || manualTurning && control==Control.EDITOR) && ref.editorRefit(frame,hole)) {
+                // A new fit is evidence only after two clear frames. Re-arm
+                // the original pair by measured position, never by list order.
+                val prior=recheck
+                readableTurnFrame=false
+                waitLabel="ตรวจตำแหน่งลูกและหลุม"
+                recheck=frame
+                aim.resetLock()
+                if (prior==null || frame.at-prior.at !in 1..350 || !prior.sameBoard(frame)) return null
+                val index=ball?.let { matchingDisk(frame.d,it,ref.d,recheckOnly=true) }
+                if (ball!=null && index==null) return null
+                val slot=hole?.let { p -> frame.d.pockets.indices.singleOrNull { (frame.d.pockets[it]-p).length()<.012 } }
+                if (!selecting && (index==null || slot==null)) return null
+                base=frame
+                live=frame
+                ball=index?.let { frame.d.balls[it] }
+                preparation=null
+                recheck=null
+                readableTurnFrame=true
+                checkReason="REFIT"
+                if (!selecting) {
+                    work=DirectShot(frame.d,requireNotNull(index),requireNotNull(slot),power,autoPower=autoPower,
+                        allowIndirect=true,excludedShots=failedHeadings.toList(),rejectedAngles=exhaustedAngles.toList())
+                    state=State.CALCULATING
+                    after=now
+                }
+                return null
+            }
+            val rotating=manualTurning && control==Control.EDITOR
+            val briefGap=rotating && (frame==null || frame.at<=last.at && ref.canWaitForAim(frame))
+            val unclear=(rotating || selecting || state==State.CALCULATING) && frame!=null && fresh && ref.canWaitForAim(frame)
+            if (editor && (briefGap || unclear)) {
                 // Keep the original deadline. Repeated bad frames must not
                 // renew ownership of the pointer or seed a new motor gain.
                 readableTurnFrame=false
@@ -848,6 +1003,9 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         }
         live=frame
         readableTurnFrame=true
+        checkReason=null
+        cameraGap=null
+        cameraAge=null
         val d=frame.d
         val actual=requireNotNull(frame.heading)
         val aligned=abs(PoolAutoAim.error(goal,actual))<=PoolAutoAim.TOLERANCE
@@ -891,6 +1049,15 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         }
         if (work?.verify==true && (!aligned || if(chosenRoute?.kick!=null)
                 PoolFocus.direction(d)?.end!="LIMIT" else d.ui.contact==null || PoolFocus.direction(d)?.target!=target)) {
+            if (drill==null && control==Control.EDITOR && !aligned && frame.stable && now-frame.at<=200 &&
+                d.ui.prohibited==null && d.ui.aimAngle!=null && abs(PoolAutoAim.error(goal,actual))<=2.0) {
+                work=null
+                checkReason="ANGLE_DRIFT"
+                aim.resetLock()
+                state=State.AIMING
+                after=now
+                return null
+            }
             if (continuous && frame.stable && pending==null) retry(frame,now,"ผลแนวไม่ตรง • ลองใหม่") else if (!continuous) fail("แนวเล็งเปลี่ยน • เลือกใหม่")
             return null
         }
