@@ -1,6 +1,6 @@
 # WP Live Physics Lab — แผนพัฒนาทีละเฟส
 
-สถานะ: **แผนเท่านั้น ยังไม่มีการแก้ runtime** · 2 มกราคม 2027 (ไทย)  
+สถานะ **Phase 01 เปิด PR [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224)** ดู [ทะเบียน](WP_PHYSICS_PARAMETERS_TH.md) และ [ผลทดสอบ](WP_LIVE_LAB_HANDOFF_TH.md) · 2 มกราคม 2027 (ไทย)
 โครงการหลัก: [WutFlow](https://github.com/tanawutmalirum29-ux/WutFlow)  
 โครงการคู่: [Wut-Browser](https://github.com/thanawutmalirum29-creator/Wut-Browser)
 
@@ -47,11 +47,11 @@ WutFlow เป็นเจ้าของข้อมูลฟิสิกส์
 
 ### Phase 01 — โครงค่าฟิสิกส์แบบแก้ไขได้
 
-- [ ] ตรวจทุกจุดใช้งาน `PoolPhysics.kt`, `PoolCourse.kt`, `PoolStore.kt`, `PoolShotOptimizer.kt`, ตัว preview/roll predictor, pocket geometry, expert model และ pull history จาก main ปัจจุบัน; ทำทะเบียน parameter ระบุ ID, ชนิด, หน่วย, ค่าเริ่มต้น, ช่วงที่ตรวจได้, สูตรที่ใช้ และแหล่งหลักฐาน
-- [ ] เริ่มจาก `Coefficients` 5 ค่า: speed 2.10, drag 0.59, cushion 0.78, restitution 0.91, spin 0.095 (baseline ไม่ใช่ค่าปัจจุบันในทุกเครื่อง). ใน PoolPhysics ที่ตรวจมี named constants อีก 23 ตัว รวมค่าควบคุมการติดตามและ tolerance; ไม่เหมารวมว่าทุกตัวเป็นความเสียดทานที่ควรปรับ. แยก launch/slide/roll, normal/tangent rebound, cue/object, collision, pocket geometry, tracking; ทะเบียนเลขย่อยในสูตรเป็นรายการเพิ่มเติม ไม่อ้างว่า 28 ค่าครบทั้งระบบ
-- [ ] สร้าง immutable profile มี schema, revision, app/model/dynamics compatibility, units, origin, digest; แยก `original`, `active official/local`, `experiment` และ expert correction/ประวัติแรงที่วัดได้. อ่านค่าอย่าง atomic ทุกการคำนวณ; ทำ migration/fallback ที่ไม่เปลี่ยนผลเดิม. ค่าที่ยังไม่รองรับต้องแสดง read-only ไม่ silently ignore
-- [ ] ตรวจค่าตาม schema/range และการปัดเศษ; ปฏิเสธ NaN/Infinity, unknown ID และ profile ไม่เข้ากัน. เก็บ profile ทดลองในพื้นที่ส่วนตัว ไม่แทน signed model. ข้อจำกัดช่วงทดลองมีไว้กันค่าที่สูตรใช้ไม่ได้ ไม่ใช่เพดานจำนวนรอบฝึก
-- [ ] Test: ออกจากโหมดทดลองแล้วผล identical กับ baseline บน fixture เดิม; ปรับทีละ parameter แล้วส่วนที่เกี่ยวข้องตอบสนอง; invalid profile/ข้อผิดพลาด/รีสตาร์ตคืนค่าถูกต้อง; ไม่มีแก้ WF/WB/WG
+- [x] ตรวจทุกจุดใช้งาน `PoolPhysics.kt`, `PoolCourse.kt`, `PoolStore.kt`, `PoolShotOptimizer.kt`, ตัว preview/roll predictor, pocket geometry, expert model และ pull history จาก main ปัจจุบัน; ทำทะเบียน parameter ระบุ ID, ชนิด, หน่วย, ค่าเริ่มต้น, ช่วงที่ตรวจได้, สูตรที่ใช้ และแหล่งหลักฐาน
+- [x] เริ่มจาก `Coefficients` 5 ค่า: speed 2.10, drag 0.59, cushion 0.78, restitution 0.91, spin 0.095 (baseline ไม่ใช่ค่าปัจจุบันในทุกเครื่อง). ใน PoolPhysics ที่ตรวจมี named constants อีก 23 ตัว รวมค่าควบคุมการติดตามและ tolerance; ไม่เหมารวมว่าทุกตัวเป็นความเสียดทานที่ควรปรับ. แยก launch/slide/roll, normal/tangent rebound, cue/object, collision, pocket geometry, tracking; ทะเบียนเลขย่อยในสูตรเป็นรายการเพิ่มเติม ไม่อ้างว่า 28 ค่าครบทั้งระบบ
+- [x] สร้าง immutable profile มี schema, revision, app/model/dynamics compatibility, units, origin, digest; แยก `original`, `active official/local`, `experiment` และ expert correction/ประวัติแรงที่วัดได้. อ่านค่าอย่าง atomic ทุกการคำนวณ; ทำ migration/fallback ที่ไม่เปลี่ยนผลเดิม. ค่าที่ยังไม่รองรับต้องแสดง read-only ไม่ silently ignore
+- [x] ตรวจค่าตาม schema/range และการปัดเศษ; ปฏิเสธ NaN/Infinity, unknown ID และ profile ไม่เข้ากัน. เก็บ profile ทดลองในพื้นที่ส่วนตัว ไม่แทน signed model. ข้อจำกัดช่วงทดลองมีไว้กันค่าที่สูตรใช้ไม่ได้ ไม่ใช่เพดานจำนวนรอบฝึก
+- [x] Test: ออกจากโหมดทดลองแล้วผล identical กับ baseline บน fixture เดิม; ปรับทีละ parameter แล้วส่วนที่เกี่ยวข้องตอบสนอง; invalid profile/ข้อผิดพลาด/รีสตาร์ตคืนค่าถูกต้อง; ไม่มีแก้ WF/WB/WG
 
 ### Phase 02 — Local Live Physics Lab
 

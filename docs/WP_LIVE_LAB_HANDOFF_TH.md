@@ -3,20 +3,28 @@
 แผนหลัก: [WP_LIVE_PHYSICS_LAB_TH.md](WP_LIVE_PHYSICS_LAB_TH.md)
 
 ## สถานะปัจจุบัน
-- แผนพร้อมให้ตรวจ; **Phase 01 ยังไม่เริ่ม**
-- งานนี้เป็นเอกสารเท่านั้น ไม่มีการปรับสูตรจริง ไม่มีการเปลี่ยนเลขแอป ไม่มี APK ใหม่
-- เริ่มต่อ: ตรวจ main และ PR ล่าสุดทั้ง WutFlow/Wut-Browser แล้วทำ Phase 01 เท่านั้น
-- หากยังไม่รวม PR แผน ให้ใช้ branch `docs/wp-live-physics-lab` เป็นแหล่งอ่านแผน; อย่าทำงานซ้ำ
+- **Phase 01 PR OPEN** [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) ต่อจาก [แผน #223](https://github.com/tanawutmalirum29-ux/WutFlow/pull/223) ที่ยังเปิดอยู่ เฟสถัดไปคือ 02 เมื่อเจ้าของมอบหมาย
+- อ่าน [ทะเบียนและสัญญาโปรไฟล์](WP_PHYSICS_PARAMETERS_TH.md) ก่อนรับช่วง ตรวจ main และ PR ล่าสุดทั้งสอง repo อีกครั้ง
 
 | Phase | Status | PR / branch / commit | ข้อจำกัด |
 |---|---|---|---|
-| 01 | TODO | — | inventory + compatibility |
+| 01 | PR OPEN | [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) · feat/wp-live-lab-p01 · a151937 | ยังไม่ทดสอบเครื่องจริง |
 | 02 | TODO | — | ต้องต่อจาก 01 |
 | 03 | TODO | — | ต้องต่อจาก 02 |
 | 04 | TODO | — | ต้องต่อจาก 03 |
 | 05 | TODO | — | ต้องต่อจาก 04; ทำใน WutBrowser |
 | 06 | TODO | — | ต้องต่อจาก 05 |
 | 07 | TODO | — | ตรวจจริงทั้งสอง repo |
+
+## ส่งต่อ Phase 01
+
+- WutFlow main `f0701825cc61e266f7366a0a4f2476f96fe2fddd` รุ่นเผยแพร่ v1.4.7 สาขานี้เริ่มจาก #223 `e0e3dd95b2fda5a53fb8a48cbd25d49c47242072` เป้า PR คือ main โค้ดและชุดทดสอบที่ `a1519376945add776cd23df4ffdae5dc69b392d8` หลังจากนั้นเป็นบันทึกส่งต่อ ดู HEAD ล่าสุดจาก #224
+- Wut-Browser main `afcc8207349ec879164054e5b60f4bda883c68d3` รุ่นเผยแพร่ v0.6.9 มี [#66](https://github.com/thanawutmalirum29-creator/Wut-Browser/pull/66) `7d149a42d1371bc3073a9f80af2d4bd12726e35d` เฟสนี้ไม่มี dependency ด้าน runtime และไม่ได้แก้ repo คู่
+- เพิ่ม PoolPhysicsParameters, PoolPhysicsProfile และทดสอบ PoolPhysicsProfileTest, PoolRemoteStoreTest เชื่อม PoolStore, Model, PoolPhysics และทางคำนวณ WP ตามทะเบียน ปรับเลขเสนอใน app/build.gradle.kts เป็น 1.4.8 (172) และอัปเดต README กับ docs/releases/1.4.8.md
+- schema 1 / wp-play-v1 อ่าน 31 ID ใน 11 กลุ่ม แก้ได้ 10 ค่า รวม 5 ค่านอก signed model ค่าอื่น RO ฐาน v3 เดิมไม่ต้องย้ายตาราง แถว wp-live-experiment แยกส่วนตัว สลับกลับด้วย reset หรือเปิด Lab ใหม่ ข้อมูลไม่เข้ากันจะไม่ถูกเปิดใช้
+- ผลตรวจในเครื่อง Gradle 9.9.4 และ JDK 21 ผ่าน :app:testDebugUnitTest 176/176 (14 คลาส ได้แก่ PoolPhysicsProfile, PoolCore, PoolExpert, PoolPreview, PoolBank, PoolRoll, PoolMouths, PoolStroke, PoolRelease, PoolKickForecast, PoolAutoPlay, PoolCut, GridLab, SoloPractice ลงท้ายด้วย Test) และ :app:compileDebugAndroidTestKotlin ผ่านแยกอีก 1/1 ด้วย -I tools/wp_lab_host.gradle บน Robolectric API 35 กรณี PoolRemoteStoreTest.liveProfileRestartsInactiveAndCannotOverwriteOrFollowAnotherModel ตรวจทะเบียน 31 ID และ git diff --check ผ่าน
+- ไม่ได้รัน lint, ชุดเต็ม, emulator หรือเครื่องจริง เกมจริง/Redfinger **NOT TESTED** ไม่รอ CI ไม่มี merge ไม่มี APK หรือการแก้ signed model/channel
+- รับช่วง Phase 02 จาก main หลังรวม หรือหัว #224 เมื่อเจ้าของสั่งให้ต่อก่อน จัด UI และ cache ตามแผน ใช้ PoolParameter.entries และ lab.snapshot() หนึ่งครั้งต่องาน ส่ง model ทั้งชุด ห้ามลดเหลือเพียง model.k หรือนำค่าทดลองไปเขียน current
 
 ## แบบฟอร์มอัปเดตก่อนจบเซสชัน
 
