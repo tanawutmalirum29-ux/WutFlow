@@ -223,7 +223,8 @@ class HarvestAccess : AccessibilityService() {
             }
             if(!request.valid(android.os.SystemClock.elapsedRealtime(),current()))return reject("lease_or_target_invalid")
             val a=request.source;val b=request.destination
-            val hit=Rect(minOf(a.x,b.x)-7,minOf(a.y,b.y)-7,maxOf(a.x,b.x)+8,maxOf(a.y,b.y)+8)
+            val route=listOfNotNull(a,request.waypoint,b)
+            val hit=Rect(route.minOf{it.x}-7,route.minOf{it.y}-7,route.maxOf{it.x}+8,route.maxOf{it.y}+8)
             val geometry=request.target.geometry
             val v=geometry.viewport
             if(hit.left<v.left*geometry.screenWidth || hit.right>v.right*geometry.screenWidth ||
@@ -242,7 +243,7 @@ class HarvestAccess : AccessibilityService() {
             if(FloatingOverlayService.wbPaused())return reject("overlay_paused_final")
             if(!request.claim(android.os.SystemClock.elapsedRealtime(),current()))return reject("claim_rejected")
             // Dispatch only one authorized continuous drag; never retry/tap.
-            val path=Path().apply{moveTo(a.x.toFloat(),a.y.toFloat());lineTo(b.x.toFloat(),b.y.toFloat())}
+            val path=Path().apply{moveTo(a.x.toFloat(),a.y.toFloat());request.waypoint?.let{lineTo(it.x.toFloat(),it.y.toFloat())};lineTo(b.x.toFloat(),b.y.toFloat())}
             val gesture=GestureDescription.Builder().addStroke(
                 GestureDescription.StrokeDescription(path,0L,request.durationMs)).build()
             val once=java.util.concurrent.atomic.AtomicBoolean(false)
