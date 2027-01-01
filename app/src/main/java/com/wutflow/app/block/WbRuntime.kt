@@ -99,6 +99,8 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     val assistDisplayActive get()=capturePolicy.displayAssist
     // Automatic projection recovery remains read-only and recording-off.
     val continuousAssist get()=capturePolicy.recoverProjection
+    fun canRetryRecordedAnalysis(encoderActive:Boolean,blocked:Boolean,retries:Int)=
+        capturePolicy.recoverRecordingAnalysis(recordingSafe(),encoderActive,blocked,retries)
     @Volatile private var assistPace=WbAssistPace.BALANCED
     fun setAssistPace(pace:WbAssistPace){
         if(pace==assistPace)return
@@ -176,6 +178,9 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private var processing=false
     private var paused=false
     private var movieTarget:WbCaptureTarget?=null
+    var captureFailure:String?=null
+        private set
+    fun noteCaptureFailure(reason:String){captureFailure=reason;trace.event("wb_capture_failure",null,JSONObject().put("reason",reason))}
     private var frames=0L
     private var accepted=0L
     private var boardProbes=0L
@@ -193,6 +198,10 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         private set
     val isPaused get()=paused
     init {
+        // WbPanel prevents a new runtime while the old movie is finalizing.
+        // Do not reset this identity on close: finishMovie still has to
+        // verify the last authorized window before preserving the clip.
+        HarvestAccess.resetWbObservationIdentity()
         updateControlMasks();control.restoreKnowledge();control.reconcilePending();pollCloudKnowledge()
         trace.settings(JSONObject().put("game_id","wb").put("app_version",BuildConfig.VERSION_NAME)
             .put("mode","OBSERVE").put("schema_version",1).put("ai_version",JSONObject.NULL))
@@ -200,7 +209,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private fun report(message:String){
         status=message; update(status)
     }
-    fun target():WbCaptureTarget?=HarvestAccess.wbTarget(packageId)
+    fun target():WbCaptureTarget?=control.captureTarget()
     fun captureReady():Boolean=!closed && !processing && !paused && !FloatingOverlayService.wbPaused() && target()!=null
     fun pause(){FloatingOverlayService.wbHideAssistGhost(this);if(!closed && !paused){epoch++;paused=true;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;control.invalidate("พักการอ่านภาพ");report("พักการอ่านภาพ")}}
     fun resume():Boolean {

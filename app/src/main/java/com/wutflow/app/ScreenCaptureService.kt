@@ -270,17 +270,23 @@ class ScreenCaptureService : Service() {
     private var wbMissingWindow=0
     private var wbCleanAfterMs=0L
     private var wbRetries=0
-    /** Keep only the existing authorized projection. Detach the reader while
-     * outside the game, with bounded backoff. Never capture another app or
-     * bypass lock/thermal checks, and never run this recovery for Auto/video. */
+    /** Keep only the existing authorized projection. Non-recording Assist
+     * can wait outside the game without capturing. A recording may retry
+     * only temporary analyzer failures with its original positively verified
+     * game/window still intact, existing encoder and no privacy/thermal block. */
     private fun retryWbAssist(message:String):Boolean {
         val owner=wbOwner
-        if(captureMode!=CaptureMode.BLOCK||owner==null||!owner.continuousAssist||
+        if(captureMode!=CaptureMode.BLOCK||owner==null||
             owner!==FloatingOverlayService.wbRuntime()||cancelled||destroyed||!active||leaseToken==0L||projection==null)return false
+        val recordingRetry=owner.canRetryRecordedAnalysis(recording!=null,blockedReason()!=null,wbRetries)
+        if(!owner.continuousAssist&&!recordingRetry)return false
         detachReader();main.removeCallbacks(wbTimeout);main.removeCallbacks(wbFrame)
         wbTarget=null;wbBubble=null;wbCleanAfterMs=0L;received=true
         wbRetries=(wbRetries+1).coerceAtMost(8)
         if(wbRetries==1)owner.invalidateFrame(message)
+        // Restore the existing video surface while the analyzer waits; never
+        // restart a lost writer or continue onto a changed game window.
+        if(recordingRetry&&!resumeMovie())return true
         main.postDelayed(wbFrame,(350L*wbRetries).coerceAtMost(2000L))
         return true
     }
@@ -790,7 +796,7 @@ class ScreenCaptureService : Service() {
         fun service()=if(game==Game.POOL)com.wutflow.app.pool.PoolPowerAccess.windowCaptureService()
             else HarvestAccess.windowCaptureService()
         fun generation()=if(game==Game.POOL)com.wutflow.app.pool.PoolPowerAccess.captureGeneration()
-            else HarvestAccess.wgGeneration()
+            else if(game==Game.BLOCK)wbOwner?.target()?.generation?:-1L else HarvestAccess.wgGeneration()
         fun current()=!cancelled && !destroyed && ownsCleanObservation && active &&
             leaseToken!=0L && cleanTicket==ticket && !received && Game.selected(this)==game
         fun reject(message:String){
@@ -1189,7 +1195,10 @@ class ScreenCaptureService : Service() {
     private fun fail(message: String) {
         if(cancelled) return
         endStatus = message
-        if(captureMode==CaptureMode.BLOCK && message!="หยุดเซสชันแคปภาพแล้ว")(recording as? GameRecording)?.discard()
+        if(captureMode==CaptureMode.BLOCK && message!="หยุดเซสชันแคปภาพแล้ว"){
+            wbOwner?.noteCaptureFailure(message)
+            (recording as? GameRecording)?.discard()
+        }
         cancelled = true
         runner?.close()
         sessionReady = false
