@@ -368,8 +368,26 @@ class PoolTrainingTest(unittest.TestCase):
         assist['actual_deg']=angle
         settings['fine_grid_enabled']=False
         decision['fine_grid_enabled']=True
+        assist.update(solve_ms=201,solve_phase='SEARCH',prepared=True,replans=1)
+        row=dict(assist,t_ms=10,kind='ASSIST')
+        del row['at_ms']
+        vision=dict(t_ms=15,kind='VISION',label='ยังไม่เห็นลูกขาวชัด',code='CUE')
+        failure=dict(row,t_ms=20,assist_state='FAILED',from_state='AIMING',label='รอภาพโต๊ะใหม่',
+                     reason='FRAME_GAP',frame_gap_ms=870,frame_age_ms=53)
+        result=dict(t_ms=30,kind='RESULT',code='CUE_MISS',label='จุดหยุดลูกขาวคลาดเกินหนึ่งลูก',shot_index=1,cue_error_h=.11)
+        tracker=dict(t_ms=25,kind='TRACK',label='โต๊ะนิ่ง • รอสอบเทียบ')
+        item['wp_events']=dict(count=6,omitted=1,entries=[row,vision,failure,tracker,result])
+        interrupted=dict(t_ms=0,id=str(uuid.uuid4()),failed_cases='uncertain',usable=False,potted=[],stop_basis='TIMEOUT')
+        item.update(shot_count=1,shot_records=[interrupted])
         self.assertEqual([item],check(capture)['records'])
         for obj,key,value in [(assist,'short_rail',True),(assist,'label','custom'),(assist,'label','กำลังเล็ง 80%'),
+                              (assist,'solve_ms',-1),(assist,'solve_ms',1.5),(assist,'prepared',1),(assist,'replans',5),
+                              (item['wp_events'],'omitted',0),(row,'t_ms',16),(row,'at_ms',0),(row,'kind','UNKNOWN'),
+                              (vision,'label','chat'),(vision,'code','OK'),(vision,'extra','text'),(vision,'t_ms',-1),
+                              (tracker,'label','โต๊ะนิ่ง • chat'),
+                              (failure,'reason','other'),(failure,'from_state','other'),(failure,'frame_gap_ms',-5),
+                              (result,'shot_index',0),(result,'cue_error_h',-1),(result,'label','other'),(row,'solve_phase','other'),
+                              (interrupted,'usable',True),(interrupted,'stop_basis','NEXT_AIM'),(interrupted,'potted',[1]),
                               (assist,'photo','extra'),(assist,'assist_state','other'),(assist,'moves',22),
                               (assist,'goal_deg',361),(assist,'control','other'),(assist,'pending',1),
                               (assist,'route_kind','other'),(assist,'editor',1),(decision,'practice_control',1),

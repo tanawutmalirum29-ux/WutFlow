@@ -33,6 +33,73 @@ class PoolNominatedPredictionTest {
         val verified=DirectShot(view,1,requireNotNull(plan.route.pocket),plan.percent,verify=true,chosen=plan.route)
         assertNotNull(verified.solve(model,history,expert))
     }
+    @Test fun preparationCanOnlySeedAFreshSolveForTheOriginalSelection() {
+        val d=board(V(1.0,.84),V(1.0,.25))
+        val cache=AimPreparation(d,1,75)
+        cache.prepare(model,history,expert) { cache.candidate(d,1,1)!=null }
+        val hint=requireNotNull(cache.candidate(d,1,1))
+        val moved=d.copy(balls=d.balls.map { it.copy(center=it.center+V(.01,.0)) })
+        assertNull(cache.candidate(moved,1,1))
+        assertNull(cache.candidate(d.copy(pockets=d.pockets.reversed()),1,1))
+        assertNull(cache.candidate(d.copy(ui=d.ui.copy(spin=V(.1,.0))),1,1))
+        assertNull(cache.candidate(d.copy(balls=d.balls.reversed()),1,1))
+        assertNull(cache.candidate(d,0,1))
+        val job=DirectShot(d,1,1,75,autoPower=true,prepared=hint)
+        assertNull(job.solution)
+        assertNotNull(job.solve(model,history,expert))
+        assertTrue(job.usedPreparation)
+        verifyPreview(d,requireNotNull(job.solution))
+        val jitter=board(V(1.0,.84),V(1.002,.25))
+        val recheck=DirectShot(jitter,1,1,75,autoPower=true,prepared=requireNotNull(cache.candidate(jitter,1,1)))
+        assertNotNull(recheck.solve(model,history,expert))
+        assertNotEquals(hint.angle,requireNotNull(recheck.solution).angle,1e-6)
+        verifyPreview(jitter,requireNotNull(recheck.solution))
+        val stopped=AimPreparation(d,1,75)
+        stopped.prepare(model,history,expert) { true }
+        assertNull(stopped.candidate(d,1,1))
+    }
+
+    @Test fun exhaustedMeasuredHeadingCannotBeRetriedAtAnotherPowerOrFromCache() {
+        val d=board(V(1.0,.84),V(1.0,.25))
+        val previous=plan(d)
+        val next=DirectShot(d,1,1,75,autoPower=true,allowIndirect=false,
+            rejectedAngles=listOf(previous.angle),prepared=previous)
+        val nextAngle=next.solve(model,history,expert)
+        assertFalse(next.usedPreparation)
+        assertTrue(nextAngle==null || kotlin.math.abs(PoolAutoAim.error(nextAngle,previous.angle))>PoolAutoAim.TOLERANCE)
+    }
+
+    @Test fun rejectsAForceThatPotsBothTheNominatedBallAndWhite() {
+        val holes=listOf(V(-.02,-.02),V(1.0,-.04),V(2.02,-.02),V(-.02,1.02),V(1.0,1.04),V(2.02,1.02))
+        val base=board(V(.483,.902),V(1.032,.249))
+        val d=base.copy(pockets=holes,balls=base.balls.map { it.copy(radius=.0295) })
+        val choice=plan(d,2)
+        fun simulate(force:Int):Trace {
+            val shot=Shot(choice.angle,force/100.0,V.ZERO)
+            val launch=PoolPreviewPhysics.launch(requireNotNull(PoolMouths.read(holes)),shot,model,history,force)
+            return PoolPreviewPhysics.play(d.positionBodies(),shot,model,holes,null,launch,recordPath=false)
+        }
+        val scratch=simulate(40)
+        assertTrue(PoolUncertainty.pot(scratch,choice.route))
+        assertTrue(0 in scratch.potted)
+        val safe=simulate(choice.percent)
+        assertTrue(PoolUncertainty.pot(safe,choice.route))
+        assertFalse(0 in safe.potted)
+    }
+
+    @Test fun rejectedImpactsAreNeverReportedAsFinalPositions() {
+        val d=board(V(1.0,.84),V(1.0,.25))
+        val shot=Shot(270.0,.4,V.ZERO)
+        val cancelled=PoolPhysics.play(d.positionBodies(),shot,model.k,recordPath=false,rejectEvent={ _,_->true })
+        assertFalse(cancelled.stopped)
+        assertTrue(cancelled.end.isEmpty())
+        assertTrue(cancelled.potted.isEmpty())
+        assertTrue(cancelled.events.isNotEmpty())
+        val actual=PoolPhysics.play(d.positionBodies(),shot,model.k,recordPath=false)
+        assertTrue(actual.stopped)
+        assertEquals(actual.events.first(),cancelled.events.first())
+    }
+
     @Test fun shortAndLongShotsChooseDifferentForcesAndVerifyDisplayedPocket() {
         val near=board(V(1.0,.40),V(1.0,.12))
         val far=board(V(1.0,.92),V(1.0,.62))

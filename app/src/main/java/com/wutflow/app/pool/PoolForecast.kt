@@ -99,6 +99,36 @@ internal class PoolForecast private constructor(
                 PoolFocus.fromTrace(balls,path,pockets=holes),selectedSpin.takeIf { d.ui.spin==null })
         }
 
+        private fun clearCue(frame:JSONObject?):JSONArray? {
+            val rows=frame?.optJSONArray("balls") ?: return null
+            return (0 until rows.length()).mapNotNull { rows.optJSONArray(it) }
+                .singleOrNull { it.optInt(0,-1)==0 }?.takeIf { it.optDouble(4)>=.74 }
+        }
+
+        private fun continuousStop(shot:JSONObject):JSONArray? {
+            val stroke=shot.optJSONObject("stroke") ?: return null
+            if ((shot.optJSONObject("forecast")?.optInt("lead_ms") ?: 0) !in 1..350 ||
+                !stroke.optBoolean("cue_continuous") || stroke.optInt("samples")<3 ||
+                clearCue(shot.optJSONObject("observations"))==null) return null
+            val pots=shot.optJSONArray("potted") ?: return null
+            if ((0 until pots.length()).any { pots.optInt(it)==0 }) return null
+            return clearCue(shot.optJSONObject("actual_results"))
+        }
+
+        /** Diagnostic only. Both distance and radius use table heights. */
+        fun cueError(shot:JSONObject):Pair<Double,Double>? {
+            val cue=continuousStop(shot) ?: return null
+            val f=shot.optJSONObject("forecast") ?: return null
+            val down=f.optJSONArray("potted") ?: return null
+            if ((0 until down.length()).any { down.optInt(it)==0 }) return null
+            val ends=f.optJSONArray("end") ?: return null
+            val b=(0 until ends.length()).mapNotNull { ends.optJSONArray(it) }.singleOrNull { it.optInt(0,-1)==0 }
+                ?: return null
+            val distance=kotlin.math.hypot(2*(b.optDouble(1)-cue.optDouble(1)),b.optDouble(2)-cue.optDouble(2))
+            val radius=cue.optDouble(3)
+            return if (distance in .0..3.0 && radius in .01.. .05) distance to radius else null
+        }
+
         /** Only display comparisons in WP, after the stroke. Distances use
          * table heights, while displayed coordinates use width and height. */
         fun describe(shot:JSONObject):String {
@@ -122,15 +152,7 @@ internal class PoolForecast private constructor(
             // continuous path only on an uninterrupted, settled finish.
             // Derive a display-only distance without scoring unknown IDs
             // or treating a missing cue as a pot.
-            fun clearCue(frame:JSONObject?):JSONArray? {
-                val rows=frame?.optJSONArray("balls") ?: return null
-                return (0 until rows.length()).map { rows.getJSONArray(it) }
-                    .singleOrNull { it.getInt(0)==0 }?.takeIf { it.getDouble(4)>=.74 }
-            }
-            val stroke=shot.optJSONObject("stroke")
-            val cueStop=if (errors==null && f.optInt("lead_ms") in 1..350 &&
-                stroke?.optBoolean("cue_continuous")==true && stroke.optInt("samples")>=3 &&
-                clearCue(obs)!=null && 0 !in potted) clearCue(shot.optJSONObject("actual_results")) else null
+            val cueStop=if (errors==null) continuousStop(shot) else null
             val pull=(obs.getDouble("pull")*100).roundToInt()
             val drag=if (f.has("drag")) "ความหน่วงจากจอ" else "ความหน่วงจำลอง"
             val gauge=if (obs.has("power")) " • แถบแรง %.1f%%".format(obs.getDouble("power")*100) else ""

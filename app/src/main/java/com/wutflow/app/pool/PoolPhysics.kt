@@ -618,7 +618,9 @@ internal object PoolPhysics {
     fun play(initial: List<Ball>, shot: Shot, model: Coefficients,
              hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null, white:FirstWhiteContact?=null,
              previewSpeed:Double?=null, firstContactOnly:Boolean=false, expert:PoolExpertModel?=null,
-             recordPath:Boolean=true, practice:PracticeTune?=null,releaseSpeed:Double?=null): Trace {
+             recordPath:Boolean=true, practice:PracticeTune?=null,releaseSpeed:Double?=null,
+             rejectEvent:((Int,Event)->Boolean)?=null): Trace {
+        require(rejectEvent==null || !recordPath)
         require(previewSpeed==null || launch==null && previewSpeed>0 && previewSpeed<=10)
         require(initial.size in 1..16 && initial.map { it.id }.distinct().size == initial.size)
         require(initial.all { it.id in 0..15 && it.p.x in 0.0..2.0 && it.p.y in 0.0..1.0 && it.radius in .014..0.04 })
@@ -758,6 +760,7 @@ internal object PoolPhysics {
             it.start.id==white.target && it!==cue
         } else null
         while (moving && tick < rate*15) {
+            val priorEvents=events.size
             if (tick % 64 == 0 && Thread.currentThread().isInterrupted) throw InterruptedException()
             time = (++tick * 1000.0/rate).roundToInt()
             val cueStart=cue.p
@@ -1425,6 +1428,12 @@ internal object PoolPhysics {
                     if (firstContactOnly) return Trace(path,events,bodies.map { it.start.copy(p=it.p) },
                         bodies.filter { it.down }.mapTo(mutableSetOf()) { it.start.id },time,false)
                 }
+            }
+            // Search only. A wrong first contact or a scratch cannot be
+            // repaired later in this trajectory. Never return it as a stop.
+            if (rejectEvent!=null && events.size!=priorEvents) {
+                for (i in priorEvents until events.size) if (rejectEvent(i,events[i]))
+                    return Trace(emptyList(),events,emptyList(),emptySet(),time,false)
             }
             moving = bodies.any { it.v != V.ZERO } || vertical && !cue.down && cue.rolling.length()>1e-8
             if (recordPath && time >= nextSample) {
