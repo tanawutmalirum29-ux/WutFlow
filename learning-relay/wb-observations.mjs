@@ -1,7 +1,7 @@
 // Score-free candidate observations from real WB capture. The field replay
 // demonstrates consistency with the hypothesis, not verified game rules.
 const HASH=/^[a-f0-9]{64}$/, BOARD=/^[a-f0-9]{16}$/, SESSION=/^[A-Za-z0-9_-]{1,120}$/;
-const MAX_BODY=4096, CAP=4096;
+const MAX_BODY=4096, CAP=8192;
 const common=['schema','game_id','source','review_status','provenance','session_id','profile_id','game_package','geometry_sha256'];
 const transitionFields=[...common,'before','after','before_tray','after_tray','before_capture_sha256','after_capture_sha256','before_stamp_ms','after_stamp_ms','slot','mask','x','y','candidate_cleared_rows_mask','candidate_cleared_cols_mask','row_count','col_count','refill_observed','candidate_after_placement'];
 const discrepancyFields=[...common,'before','after','before_tray','after_tray','before_capture_sha256','after_capture_sha256','before_stamp_ms','after_stamp_ms','slot','mask','refill_observed','reason'];

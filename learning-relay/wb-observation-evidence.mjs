@@ -1,6 +1,6 @@
 // Event-only visible crop backup. Structural PNG validation is not a
 // determination that the capture depicts the claimed game or rule.
-const HASH=/^[a-f0-9]{64}$/, MAX=65536, CAP=256;
+const HASH=/^[a-f0-9]{64}$/, MAX=65536, CAP=1024;
 const tags=new Set(['IHDR','PLTE','IDAT','IEND','sRGB','gAMA','cHRM','pHYs','sBIT','tRNS']);
 const table=Uint32Array.from({length:256},(_,i)=>{let c=i;for(let k=0;k<8;k++)c=(c>>>1)^((c&1)?0xedb88320:0);return c>>>0});
 function crc(data,start,end){let c=0xffffffff;for(let i=start;i<end;i++)c=(c>>>8)^table[(c^data[i])&255];return (c^0xffffffff)>>>0}

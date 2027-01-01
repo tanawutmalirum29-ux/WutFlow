@@ -27,3 +27,7 @@ No actual WB production training dataset or trained model yet exists. User-confi
 - Tested (private screenshot replay): three themes, 7 screenshots, 448 manually labelled board cells and 16 tray masks; two observed placement pairs. Private raw screenshots not committed.
 - Tested (CPU exploratory): 2,800 simulation runs; rejected tuned candidate on held-out comparison, kept baseline. Not production training or verified game distribution.
 - Blocked for live verification: signed release and owner Redfinger test; Auto gate unchanged.
+
+## 1.3.3 candidate
+- Continuous read-only Assist recovery, persisted 3-speed selection, exact-frame geometry cache; keyboard/lock/thermal/permission protections unchanged.
+- Candidate-only automatic research capture from validated adjacent board and tray observations, RGB montage for Assist, targeted near-full/refill/empty evidence. Cloud review remains required before training; local acknowledged archive can roll under pressure. Relay caps expanded subject to deployment.

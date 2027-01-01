@@ -45,7 +45,7 @@ internal object WbAssistVision {
         val hash=digest.digest().joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
         return WbLiveFrame(target,target.geometry.packageId,stamp,WbSurface.PLAYABLE,true,occupancy,
             viewport.within(board),viewport.within(tray),slots,0,hash,WbFrameOrigin.REAL_SCREEN,null,
-            WbEvidenceImage.capture(w,h,gray,board,tray,0),null)
+            WbEvidenceImage.colorCapture(w,h,rgb,board,tray)?:WbEvidenceImage.capture(w,h,gray,board,tray,0),null)
     }
     private fun proveEmpty(w:Int,rgb:IntArray,l:Int,r:Int,t:Int,b:Int):Boolean{
         val n=(r-l)*(b-t);if(n<=0)return false

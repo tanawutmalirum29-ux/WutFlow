@@ -15,9 +15,11 @@ import kotlin.math.max
  * capture. PNG hash binds the exact bounded encoded bytes, independently of
  * the raw grayscale ROI capture digest.
  */
-internal class WbEvidenceImage private constructor(private val width:Int,private val height:Int,private val pixels:ByteArray){
+internal class WbEvidenceImage private constructor(private val width:Int,private val height:Int,private val pixels:ByteArray?,private val rgb:IntArray?=null){
     fun png():ByteArray?{
-        var w=width;var h=height;var p=pixels
+        val colors=rgb
+        if(colors!=null)return WbTrayPng.encode(width,height,colors)
+        var w=width;var h=height;var p=pixels?:return null
         repeat(6){
             val encoded=encode(w,h,p)
             if(encoded.size<=65_536)return encoded
@@ -35,6 +37,20 @@ internal class WbEvidenceImage private constructor(private val width:Int,private
             val y0=ceil(region.top*h).toInt();val y1=floor(region.bottom*h).toInt()
             val cw=x1-x0;val ch=y1-y0;require(cw>=8 && ch>=8 && cw*ch<=65_536)
             WbEvidenceImage(cw,ch,ByteArray(cw*ch){i->p[(y0+i/cw)*w+x0+i%cw].toByte()})
+        }.getOrNull()
+        /** Color review montage of only the measured board and tray. Retain
+         * real RGB because flat themes may have similar grayscale levels. */
+        fun colorCapture(w:Int,h:Int,p:IntArray,board:WbRect,tray:WbRect):WbEvidenceImage?=runCatching{
+            require(w in 160..768 && h in 160..768 && p.size==w*h && board.valid&&tray.valid&&!board.overlaps(tray))
+            fun region(r:WbRect)=intArrayOf(ceil(r.left*w).toInt(),ceil(r.top*h).toInt(),floor(r.right*w).toInt(),floor(r.bottom*h).toInt())
+            val b=region(board);val t=region(tray);val bw=b[2]-b[0];val bh=b[3]-b[1];val tw=t[2]-t[0];val th=t[3]-t[1]
+            require(minOf(bw,bh,tw,th)>=8)
+            val mw=max(bw,tw);val mh=bh+8+th;require(mw in 8..768&&mh in 8..768)
+            val pixels=IntArray(mw*mh){0x0c0c0c}
+            fun place(r:IntArray,cw:Int,ch:Int,top:Int){for(y in 0 until ch)
+                System.arraycopy(p,(r[1]+y)*w+r[0],pixels,(top+y)*mw+(mw-cw)/2,cw)}
+            place(b,bw,bh,0);place(t,tw,th,bh+8)
+            WbEvidenceImage(mw,mh,null,pixels)
         }.getOrNull()
         fun capture(w:Int,h:Int,p:IntArray,board:WbRect,tray:WbRect,rotation:Int):WbEvidenceImage?{
             if(w !in 160..768 || h !in 160..768 || p.size!=w*h || rotation !in 0..3 ||

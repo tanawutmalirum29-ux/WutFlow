@@ -43,4 +43,12 @@ class WbGridProposalTest {
         assertNull(WbGridProposal.find(200,200,IntArray(200*200){-1}))
         assertNull(WbGridProposal.find(200,200,IntArray(10)))
     }
+    @Test fun exactFrameCacheNeverReusesChangedPixels(){
+        var calls=0
+        val c=WbAssistGridCache{_,_,_->calls++;WbBoardProposal.Candidate(WbRect(.1,.1,.9,.9),20.0)}
+        val p=IntArray(200*200){42}
+        c.find(200,200,p);c.find(200,200,p.copyOf());assertEquals(1,calls)
+        p[777]=43;c.find(200,200,p);assertEquals(2,calls)
+        c.reset();c.find(200,200,p);assertEquals(3,calls)
+    }
 }

@@ -46,18 +46,20 @@ internal data class WbTransition(
 internal fun interface WbTransitionSink { fun append(transition:WbTransition):Boolean }
 
 /**
- * Observe only adjacent, complete known slot states. One removed piece and
+ * Observe only adjacent, complete readable candidate slot states. One removed piece and
  * unchanged remaining slots (or last piece -> observed new full tray), and
  * exactly one legal placement that matches the actual subsequent board.
  * Frames crossing an unauthorized window/capture gap or ambiguous missing
  * piece are not labelled. Duplicate/equivalent frames do not append.
  */
 internal class WbObserveTransitions(private val session:String,
-    private val isConfirmedMask:(String)->Boolean,private val sink:WbTransitionSink,
+    private val isValidMask:(String)->Boolean,private val sink:WbTransitionSink,
     private val discrepancySink:((JSONObject,Map<String,ByteArray>)->Boolean)?=null){
     private var before:WbLiveFrame?=null
     private var hadGap=false
     private val samples=mutableMapOf<String,Int>()
+    private var transitions=0
+    private var tightTransitions=0
     fun invalidate(){before=null;hadGap=false}
     /** For short animations retain previous stable frame. A loss of capture,
      * window or unreliable vision discards continuity, not just time.
@@ -66,7 +68,7 @@ internal class WbObserveTransitions(private val session:String,
     fun observe(frame:WbLiveFrame,nowMs:Long):WbTransition?{
         if(!frame.usable(nowMs)){gap();return null}
         val masks=frame.masks()
-        if(masks==null || masks.filterNotNull().any{!isConfirmedMask(it)}){gap();return null}
+        if(masks==null || masks.filterNotNull().any{!isValidMask(it)}){gap();return null}
         val old=before
         if(old==null || hadGap || old.target!=frame.target || old.profileId!=frame.profileId ||
             old.rotationToUpright!=frame.rotationToUpright || frame.capturedAtMs<=old.capturedAtMs ||
@@ -95,9 +97,13 @@ internal class WbObserveTransitions(private val session:String,
         }
         val (x,y,result)=found?:run{discrepancy(old,frame,slot,mask,refill,"no_rule_match");return null}
         val category=when{result.rows!=0 && result.columns!=0->"cross";result.rows!=0->"row";result.columns!=0->"column";else->"normal"}
-        val select=(samples[category]?:0)<3 || refill && (samples["refill"]?:0)<3
+        val tight=java.lang.Long.bitCount(old.board!!)>=28 || java.lang.Long.bitCount(frame.board!!)>=28
+        val empty=frame.board==0L
+        val select=(samples[category]?:0)<5 || refill && (samples["refill"]?:0)<5 ||
+            empty || (tight && tightTransitions%6==0) || transitions%24==0
         val transition=WbTransition(session,old,frame,slot,mask,x,y,result,refill,includeEvidence=select)
         if(!sink.append(transition))return null
+        transitions++;if(tight)tightTransitions++
         if(select && old.evidenceImage!=null && frame.evidenceImage!=null){
             samples[category]=(samples[category]?:0)+1;if(refill)samples["refill"]=(samples["refill"]?:0)+1
         }
@@ -144,9 +150,12 @@ internal class WbTransitionStore(private val directory:File,private val maxRecor
         val name=File(directory,"$id.json")
         if(name.exists())return name.isFile && name.length()==bytes.size.toLong() && name.readBytes().contentEquals(bytes) &&
             images.all{(part,p)->val f=imageFile(directory,id,part);f.isFile && f.length()==p.size.toLong() && f.readBytes().contentEquals(p)}
+        // Only exact acknowledged local copies may roll out of the bounded
+        // cache. Pending events and Cloud evidence are never deleted here.
+        trimAcknowledged(maxRecords-1,512-images.size)
         val existing=directory.listFiles()?.count{it.name.matches(Regex("[a-f0-9]{64}[.]json"))}?:0
         val archive=File(directory,"acknowledged").listFiles()?.count{it.name.matches(Regex("[a-f0-9]{64}[.]json"))}?:0
-        if(existing+archive>=maxRecords)return false
+        if(existing+archive>=maxRecords){onEvidenceBudget();return false}
         val archiveDir=File(directory,"acknowledged")
         val countImages=listOf(directory,archiveDir).sumOf{d->d.listFiles()?.count{it.name.matches(Regex("[a-f0-9]{64}[.](before|after|capture|ui)[.]png"))}?:0}
         if(images.isNotEmpty() && countImages+images.size>512){
@@ -165,6 +174,28 @@ internal class WbTransitionStore(private val directory:File,private val maxRecor
         }catch(e:Exception){created.forEach{it.delete()};throw e}
         true
     }.getOrDefault(false)
+    private fun trimAcknowledged(recordLimit:Int,imageLimit:Int){
+        val archive=File(directory,"acknowledged")
+        val metadata=Regex("[a-f0-9]{64}[.]json")
+        val photo=Regex("[a-f0-9]{64}[.](before|after|capture|ui)[.]png")
+        val local=directory.listFiles().orEmpty();val sent=archive.listFiles().orEmpty()
+        var events=local.count{metadata.matches(it.name)}+sent.count{metadata.matches(it.name)}
+        var images=local.count{photo.matches(it.name)}+sent.count{photo.matches(it.name)}
+        if(events<=recordLimit&&images<=imageLimit)return
+        for(f in sent.filter{it.isFile&&metadata.matches(it.name)}.sortedBy{it.lastModified()}){
+            if(events<=recordLimit&&images<=imageLimit)break
+            val id=f.name.removeSuffix(".json")
+            val payload=runCatching{f.readBytes()}.getOrNull()?:continue
+            if(WbModelFormat.sha256(payload)!=id)continue
+            val record=runCatching{JSONObject(payload.toString(Charsets.UTF_8))}.getOrNull()?:continue
+            val parts=listOf("before","after","capture","ui").filter{record.has("${it}_evidence_sha256")}
+            val files=parts.map{imageFile(archive,id,it)}
+            if(files.zip(parts).any{(image,part)->!image.isFile||runCatching{WbModelFormat.sha256(image.readBytes())}.getOrNull()!=record.optString("${part}_evidence_sha256")})continue
+            // Acknowledged metadata is immutable and proves the local receipt
+            // escrow already checked the parent and every evidence-part ack.
+            if(f.delete()){events--;files.forEach{if(it.delete())images--}}
+        }
+    }
     private fun imageFile(dir:File,id:String,part:String)=File(dir,"$id.$part.png")
     private fun writeAtomic(file:File,bytes:ByteArray){
         val tmp=File.createTempFile("wb-event-",".tmp",directory)
@@ -216,7 +247,7 @@ internal class WbTransitionStore(private val directory:File,private val maxRecor
  * complete game was recorded. Only a visible full tray after confirmed
  * partial/empty state or a fresh session can be a distinct batch.
  */
-internal class WbObservedBatches(private val session:String,private val confirmedMask:(String)->Boolean,
+internal class WbObservedBatches(private val session:String,private val validMask:(String)->Boolean,
     private val append:(JSONObject,Map<String,ByteArray>)->Boolean) {
     private var target:WbLiveTarget?=null
     private var hadPriorBatch=false
@@ -228,7 +259,7 @@ internal class WbObservedBatches(private val session:String,private val confirme
     fun observe(frame:WbLiveFrame,nowMs:Long):Boolean{
         if(!frame.usable(nowMs))return false
         val masks=frame.masks()?:return false
-        if(masks.filterNotNull().any{!confirmedMask(it)})return false
+        if(masks.filterNotNull().any{!validMask(it)})return false
         if(target!=frame.target){
             // A window change is a new continuity segment, not a refill.
             gap=hadPriorBatch;target=frame.target;sawPartial=false
@@ -244,7 +275,9 @@ internal class WbObservedBatches(private val session:String,private val confirme
             .put("continuity",!gap && (sequence==0 || sawPartial))
             .put("board",WbControlRule.hex(frame.board!!)).put("masks",JSONArray(masks))
             .put("capture_sha256",frame.captureSha256).put("stamp_ms",frame.capturedAtMs)
-        val images=if(sequence<3)frame.evidenceImage?.png()?.let{mapOf("capture" to it)}.orEmpty() else emptyMap()
+        val occupied=java.lang.Long.bitCount(frame.board!!)
+        val selected=sequence<5 || occupied==0 || (occupied>=28 && sequence%4==0) || sequence%12==0
+        val images=if(selected)frame.evidenceImage?.png()?.let{mapOf("capture" to it)}.orEmpty() else emptyMap()
         images.forEach{(k,v)->batch.put("${k}_evidence_sha256",WbModelFormat.sha256(v))}
         if(!append(batch,images))return false
         sequence++;sawPartial=false;gap=false;hadPriorBatch=true
