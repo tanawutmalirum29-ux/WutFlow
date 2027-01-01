@@ -25,7 +25,7 @@ import kotlin.math.roundToInt
 internal data class WbPreview(val capture:WbFrameCapture,val bitmap:Bitmap,val proposal:WbRect?,val bubble:WbRect?,
     val regions:Map<WbRegion,WbRect> = emptyMap())
 private data class WbAnalysis(val capture:WbFrameCapture,val assessment:WbFrameAssessment,val attempted:Boolean,
-    val regions:Map<WbRegion,WbRect>,val shapes:WbFullTray?,val boardBits:Long?,val liveFrame:WbLiveFrame?,val freshBoard:Boolean)
+    val regions:Map<WbRegion,WbRect>,val shapes:WbFullTray?,val boardBits:Long?,val liveFrame:WbLiveFrame?,val freshBoard:Boolean,val pieceCandidates:List<WbPieceDiscovery.Candidate>)
 internal data class WbCaptureTarget(val geometry:WbGeometry,val generation:Long)
 
  /** Read-only WB owner. Exactly one frame in flight; no gesture or solver API.
@@ -38,6 +38,10 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private val stability=WbStability()
     private val proof=WbAutoCalibration()
     private val shapeProof=WbShapeProof()
+    private val pieceProof=WbPieceProof()
+    private var measuredBoard:WbRect?=null
+    private var measuredGeometry:WbGeometry?=null
+    private var pieceProofGeometry:WbGeometry?=null
     private val shapeStore=WbShapeRegistryStore(context,packageId)
     private var shapeState=shapeStore.snapshot()
     private val control=WbRuntimeControl(context,packageId,packageId,evidenceWarning={message->main.post{if(!closed)report(message)}})
@@ -145,6 +149,8 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private var fullTrayProbes=0L
     private var maskProbes=0L
     private var shapeProofs=0L
+    private var independentCandidates=0L
+    private var independentProofs=0L
     private var shapeSaveFailures=0L
     private val trace=RecordingTrace(record)
     var preview:WbPreview?=null
@@ -162,19 +168,19 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     }
     fun target():WbCaptureTarget?=HarvestAccess.wbTarget(packageId)
     fun captureReady():Boolean=!closed && !processing && !paused && !FloatingOverlayService.wbPaused() && target()!=null
-    fun pause(){if(!closed && !paused){epoch++;paused=true;proof.reset();shapeProof.reset();latestObservation=null;control.invalidate("พักการอ่านภาพ");report("พักการอ่านภาพ")}}
+    fun pause(){if(!closed && !paused){epoch++;paused=true;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;control.invalidate("พักการอ่านภาพ");report("พักการอ่านภาพ")}}
     fun resume():Boolean {
         if(closed || target()==null)return false
-        epoch++;paused=false;latestComplete=false;proof.reset();shapeProof.reset();latestObservation=null;control.invalidate("กลับมาอ่านภาพ");report("กำลังอ่านภาพ… เล่นได้ตามปกติ");return true
+        epoch++;paused=false;latestComplete=false;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;control.invalidate("กลับมาอ่านภาพ");report("กำลังอ่านภาพ… เล่นได้ตามปกติ");return true
     }
     fun close(){
         if(closed)return
-        closed=true;epoch++;proof.reset();shapeProof.reset();latestObservation=null;control.close();clearPreview();worker.shutdown()
+        closed=true;epoch++;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;control.close();clearPreview();worker.shutdown()
     }
     private fun clearPreview(){preview?.bitmap?.recycle();preview=null}
     fun invalidateFrame(message:String){
         if(closed)return
-        epoch++;proof.reset();shapeProof.reset();latestObservation=null;latestComplete=false;control.invalidate(message);clearPreview();report(message)
+        epoch++;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;latestComplete=false;control.invalidate(message);clearPreview();report(message)
         trace.event("frame_rejected",null,JSONObject().put("reason",message),sample=true)
     }
     private fun age(stamp:Long):Long=if(stamp<=0)Long.MAX_VALUE else
@@ -193,6 +199,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         trace.event("wb_collection_summary",null,JSONObject()
             .put("frames",frames).put("stable_frames",accepted).put("board_probes",boardProbes)
             .put("full_tray_probes",fullTrayProbes).put("mask_probes",maskProbes).put("shape_proofs",shapeProofs)
+            .put("independent_candidates",independentCandidates).put("independent_proofs",independentProofs)
             .put("shape_save_failures",shapeSaveFailures).put("confirmed",stored?.confirmedCount?:JSONObject.NULL)
             .put("pending",stored?.pendingCount?:JSONObject.NULL)
             .put("distinct_batches",stored?.batchObservations?:JSONObject.NULL).put("status",status).put("review_deferred_recording",record))
@@ -245,11 +252,23 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 var boardBits:Long?=null
                 var liveFrame:WbLiveFrame?=null
                 var freshBoard=false
+                var pieceCandidates=emptyList<WbPieceDiscovery.Candidate>()
+                if(measuredGeometry!=geometry){
+                    measuredGeometry=geometry
+                    measuredBoard=store.load(geometry)?.regions?.get(WbRegion.BOARD)?.let{r->
+                        WbRect((r.left-viewport.left)/viewport.width,(r.top-viewport.top)/viewport.height,
+                            (r.right-viewport.left)/viewport.width,(r.bottom-viewport.top)/viewport.height)
+                    }?.takeIf{it.valid}
+                }
+                val canSearch=assessment.state!=WbFrameState.BLACK_OR_FLAT && assessment.state!=WbFrameState.STALE
+                val source=if(canSearch && (attempt || measuredBoard!=null))scaledPixels(crop,720)else null
                 val regions=if(attempt){
                     lastProposalAttempt=stamp
-                    val (pw,ph,pdata)=grayscale(crop,720)
+                    val (pw,ph,rgba)=requireNotNull(source)
+                    val pdata=toGray(rgba)
                     val fresh=WbGridProposal.find(pw,ph,pdata)?.relative
                     freshBoard=fresh!=null && !viewport.within(fresh).overlaps(bubble)
+                    if(freshBoard)measuredBoard=fresh
                     // Existing measured calibration can locate a visible tray even
                     // when a full board is obscured or grid fitting fails. It is
                     // never proof of current board occupancy or legal gestures.
@@ -258,6 +277,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                             (r.right-viewport.left)/viewport.width,(r.bottom-viewport.top)/viewport.height)
                     }?.takeIf{it.valid}
                     val board=fresh?.takeIf{freshBoard}?:known
+                    if(measuredBoard==null)measuredBoard=known
                     val screenBoard=board?.let(viewport::within)
                     if(board==null || screenBoard==null)emptyMap()
                     else {
@@ -272,8 +292,16 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         detected
                     }
                 }else emptyMap()
+                // Shape evidence is independent of global game animation, but
+                // comes only from the previously measured geometry, foreground
+                // still checked on main. Never use these candidates for input.
+                if(source!=null && measuredBoard!=null){
+                    val (pw,ph,rgba)=source
+                    pieceCandidates=WbPieceDiscovery.find(pw,ph,rgba,requireNotNull(measuredBoard))
+                        .filter{!viewport.within(it.piece.relative).overlaps(bubble)}
+                }
                 wasStable=stable;proposalGeometry=geometry
-                WbAnalysis(record,assessment,attempt,regions,shapes,boardBits,liveFrame,freshBoard)
+                WbAnalysis(record,assessment,attempt,regions,shapes,boardBits,liveFrame,freshBoard,pieceCandidates)
             }
             if(owned!==bitmap)bitmap.recycle()
             main.post {
@@ -292,11 +320,16 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 if(frame==null || analysis==null){
                     frame?.recycle();invalidateFrame("อ่านภาพไม่สำเร็จ");next(600L);return@post
                 }
-                val (metadata,assessment,attempted,regions,shapes,boardBits,liveFrame,freshBoard)=analysis
+                val (metadata,assessment,attempted,regions,shapes,boardBits,liveFrame,freshBoard,pieceCandidates)=analysis
                 val proposal=regions[WbRegion.BOARD]
                 if(attempted && freshBoard)boardProbes++
                 if(attempted && regions.size>=5)fullTrayProbes++
                 if(shapes!=null)maskProbes++
+                if(pieceProofGeometry!=metadata.geometry){pieceProof.reset();pieceProofGeometry=metadata.geometry}
+                independentCandidates+=pieceCandidates.size
+                val provenPieces=pieceProof.offer(pieceCandidates,stamp)
+                independentProofs+=provenPieces.size
+                if(provenPieces.isNotEmpty())rememberCandidates(frame,provenPieces)
                 val regionJson=JSONObject()
                 regions.forEach{(kind,r)->regionJson.put(kind.name,r.toJson())}
                 trace.event("wb_frame",null,JSONObject().put("schema_version",1).put("stamp_ms",stamp)
@@ -305,6 +338,9 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     .put("source_width",sw).put("source_height",sh).put("rotation",metadata.geometry.rotation)
                     .put("viewport",metadata.geometry.viewport.toJson()).put("regions",regionJson)
                     .put("probe_attempted",attempted).put("fresh_board",freshBoard).put("mask_detected",shapes!=null)
+                    .put("piece_candidates",pieceCandidates.size).put("piece_proofs",provenPieces.size)
+                    .put("piece_masks",org.json.JSONArray(pieceCandidates.map{it.piece.shape.serial}))
+                    .put("piece_collection_reason",when{provenPieces.isNotEmpty()->"repeated_piece_proof";pieceCandidates.isNotEmpty()->"candidate";else->"no_piece_proof"})
                     .put("collection_reason",when{!attempted->"wait_stable";proposal==null->"board_missing";regions.size<5->"tray_geometry_missing";shapes==null->"mask_uncertain";else->"candidate"}),sample=true)
                 if(assessment.state==WbFrameState.STABLE){
                     accepted++
@@ -346,7 +382,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         latestComplete && calibration!=null -> "กรอบพร้อม ✓ เล่นต่อได้ตามปกติ"
                         latestComplete -> "พบกระดานและบล็อกครบ 3 ชิ้น • กำลังยืนยัน"
                         preview?.proposal!=null && calibration!=null -> "บันทึกกรอบแล้ว • กำลังอ่านภาพ"
-                        preview?.proposal!=null -> "พบกระดาน • เล่นต่อให้บล็อกชุดใหม่ครบ 3 ชิ้น"
+                        preview?.proposal!=null -> "พบกระดาน • อ่านบล็อกแต่ละชิ้น"
                         else -> "ยังไม่พบกระดาน • เปิดเกมให้เห็นทั้งกระดาน"
                     })
                 }else{
@@ -360,7 +396,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         WbFrameState.BLACK_OR_FLAT -> "ภาพดำ • กลับเข้าเกมที่เปิดไว้"
                         WbFrameState.STALE -> "กำลังรอภาพใหม่"
                         WbFrameState.UNCHANGED_TOO_LONG -> if(preview?.proposal!=null && calibration==null)
-                            "พบกระดาน • เล่นต่อให้บล็อกชุดใหม่ครบ 3 ชิ้น"
+                            "พบกระดาน • อ่านรูปร่างที่เหลือได้"
                             else "ภาพนิ่งนาน • เล่นเกมต่อได้ตามปกติ"
                         else -> "กำลังอ่านภาพ… เล่นต่อได้ตามปกติ"
                     })
@@ -369,10 +405,13 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
             }
         }
     }
-    private fun rememberShapes(frame:Bitmap,tray:WbFullTray){
+    private fun rememberShapes(frame:Bitmap,tray:WbFullTray)=remember(frame,tray.pieces,tray)
+    private fun rememberCandidates(frame:Bitmap,pieces:List<WbPieceCandidate>)=remember(frame,pieces,null)
+    private fun remember(frame:Bitmap,pieces:List<WbPieceCandidate>,tray:WbFullTray?){
         val state=shapeState?:return
-        if(savingShapes || state.lastBatchKey==tray.key || closed)return
-        val fresh=tray.pieces.distinctBy{it.shape.id}.filter{it.shape.id !in state.records}
+        if(savingShapes || closed || (tray!=null&&state.lastBatchKey==tray.key))return
+        val fresh=pieces.distinctBy{it.shape.id}.filter{it.shape.id !in state.records}
+        if(tray==null && fresh.isEmpty())return
         if(state.records.size+fresh.size>WbShapeLedger.MAX_SHAPES){shapeSaveFailures++;report("คลังรูปร่างเต็ม • เก็บแบบใหม่ไม่ได้");return}
         val crops=linkedMapOf<String,Bitmap>()
         for(piece in fresh){
@@ -386,7 +425,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         savingShapes=true
         val at=System.currentTimeMillis()
         worker.execute{
-            val saved=try{shapeStore.observe(tray,at,crops)}finally{crops.values.forEach{it.recycle()}}
+            val saved=try{if(tray!=null)shapeStore.observe(tray,at,crops) else shapeStore.observeCandidates(fresh,at,crops)}finally{crops.values.forEach{it.recycle()}}
             main.post{
                 savingShapes=false
                 if(closed)return@post
@@ -394,15 +433,22 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     // A user review can have committed between worker completion
                     // and this main callback. Reload under the store lock.
                     shapeState=shapeStore.snapshot();updateControlMasks()
-                    trace.event("wb_shape_batch",null,JSONObject().put("pending",pendingShapes)
+                    trace.event(if(tray==null)"wb_piece_discovery" else "wb_shape_batch",null,JSONObject().put("new_shapes",fresh.size).put("pending",pendingShapes)
                         .put("distinct_full_tray_observations",observedShapeBatches))
                     // Existing overlay may offer newly pending masks on game screen.
                     report(status)
-                }else report("เก็บรูปร่างไม่สำเร็จ • ไม่ส่งข้อมูล")
+                }else {shapeSaveFailures++;report("เก็บรูปร่างไม่สำเร็จ • ไม่ส่งข้อมูล")}
             }
         }
     }
     private fun grayscale(bitmap:Bitmap,limit:Int):Triple<Int,Int,IntArray>{
+        val (w,h,rgb)=scaledPixels(bitmap,limit)
+        return Triple(w,h,toGray(rgb))
+    }
+    private fun toGray(rgb:IntArray)=IntArray(rgb.size){i->
+        val p=rgb[i];((p shr 16 and 255)*77+(p shr 8 and 255)*150+(p and 255)*29) shr 8
+    }
+    private fun scaledPixels(bitmap:Bitmap,limit:Int):Triple<Int,Int,IntArray>{
         val factor=minOf(1.0,limit.toDouble()/max(bitmap.width,bitmap.height))
         val w=(bitmap.width*factor).roundToInt().coerceAtLeast(2)
         val h=(bitmap.height*factor).roundToInt().coerceAtLeast(2)
@@ -410,10 +456,6 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         return try {
             val data=IntArray(w*h)
             image.getPixels(data,0,w,0,0,w,h)
-            for(i in data.indices){
-                val p=data[i]
-                data[i]=((p shr 16 and 255)*77+(p shr 8 and 255)*150+(p and 255)*29) shr 8
-            }
             Triple(w,h,data)
         }finally{if(image!==bitmap)image.recycle()}
     }

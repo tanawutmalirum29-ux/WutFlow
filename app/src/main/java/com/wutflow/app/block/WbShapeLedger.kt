@@ -6,8 +6,8 @@ import org.json.JSONObject
 internal enum class WbShapeStatus { PENDING, CONFIRMED, REJECTED, SKIPPED }
 internal data class WbShapeRecord(val shape:WbShapeMask,val status:WbShapeStatus,
     val firstSeenMs:Long,val lastSeenMs:Long,val observedBatches:Long,val reviewedAtMs:Long?=null,
-    val promptedAtMs:Long?=null) {
-    val valid get()=firstSeenMs>0L && lastSeenMs>=firstSeenMs && observedBatches>0L &&
+    val promptedAtMs:Long?=null,val candidateObservations:Long=0L) {
+    val valid get()=firstSeenMs>0L && lastSeenMs>=firstSeenMs && observedBatches>=0L && candidateObservations>=0L && (observedBatches>0L||candidateObservations>0L) &&
         (promptedAtMs==null||promptedAtMs>=firstSeenMs) &&
         (if(status==WbShapeStatus.PENDING)reviewedAtMs==null
          else reviewedAtMs!=null&&promptedAtMs!=null&&reviewedAtMs>=promptedAtMs)
@@ -35,6 +35,19 @@ internal class WbShapeLedger private constructor(val packageId:String,val lastBa
         }
         return WbShapeLedger(packageId,tray.key,batchObservations+1L,next.toMap())
     }
+    /** Independent two-frame piece discoveries do not create fictitious
+     * whole-tray observations. A new shape has one candidate observation.
+     * Repeated images of a known mask do not inflate counters. */
+    fun observeCandidates(pieces:List<WbPieceCandidate>,atMs:Long):WbShapeLedger {
+        require(atMs>0)
+        val distinct=pieces.map{it.shape}.distinctBy{it.id}.filter{it.id !in records}
+        if(distinct.isEmpty())return this
+        require(records.size+distinct.size<=MAX_SHAPES){"registry_full"}
+        val next=records.toMutableMap()
+        for(shape in distinct)next[shape.id]=WbShapeRecord(shape,WbShapeStatus.PENDING,atMs,atMs,0L,candidateObservations=1L)
+        return WbShapeLedger(packageId,lastBatchKey,batchObservations,next.toMap())
+    }
+
     /** Persist the fact that a review was presented before opening a card.
      * Dismissing the card or restarting the app never triggers another automatic
      * prompt for this same signature; the user can revisit pending items via details. */
@@ -58,7 +71,7 @@ internal class WbShapeLedger private constructor(val packageId:String,val lastBa
             shapes.put(JSONObject().put("shape_id",r.shape.id).put("mask",r.shape.serial)
                 .put("width",r.shape.width).put("height",r.shape.height).put("cell_count",r.shape.cells)
                 .put("status",r.status.name).put("first_seen_ms",r.firstSeenMs).put("last_seen_ms",r.lastSeenMs)
-                .put("distinct_full_tray_observations",r.observedBatches)
+                .put("distinct_full_tray_observations",r.observedBatches).put("candidate_observations",r.candidateObservations)
                 .put("reviewed_at_ms",r.reviewedAtMs?:JSONObject.NULL)
                 .put("presented_at_ms",r.promptedAtMs?:JSONObject.NULL)
                 .put("review_provenance",when(r.status){
@@ -103,10 +116,10 @@ internal class WbShapeLedger private constructor(val packageId:String,val lastBa
                 val r=WbShapeRecord(shape,status,item.getLong("first_seen_ms"),
                     item.getLong("last_seen_ms"),item.getLong("distinct_full_tray_observations"),
                     if(item.isNull("reviewed_at_ms"))null else item.getLong("reviewed_at_ms"),
-                    if(item.isNull("presented_at_ms"))null else item.getLong("presented_at_ms"))
+                    if(item.isNull("presented_at_ms"))null else item.getLong("presented_at_ms"),item.optLong("candidate_observations",0L))
                 require(r.valid&&r.observedBatches<=total&&map.put(shape.id,r)==null)
             }
-            require((total==0L)==map.isEmpty())
+            require(if(total==0L)map.values.all{it.observedBatches==0L} else map.values.any{it.observedBatches>0L})
             return WbShapeLedger(packageId,last,total,map.toMap())
         }
     }
