@@ -103,6 +103,150 @@ class PoolAssistAimTest {
         return requireNotNull(editorSample(board))
     }
 
+    @Test fun onlyAnUnselectedRecessedCornerBehindTheStickMayCrossTheSeam() {
+        val holes=listOf(V(-.020,-.014),V(1.0,-.04),V(2.02,-.014),
+            V(-.020,1.02),V(1.0,1.04),V(2.02,1.016))
+        val board=rotated(75.4).copy(pockets=holes,balls=listOf(cue.copy(center=V(.113,.524)),target))
+        val hidden=listOf(V(.0046,-.022))+holes.drop(1)
+        val before=frame(board).copy(editor=true)
+        val after=frame(board.copy(pockets=hidden.reversed())).copy(editor=true)
+        assertTrue(before.sameBoard(after,turnPocket=holes[1]))
+        assertFalse(before.sameBoard(after,turnPocket=holes[0]))
+        assertFalse(before.sameBoard(after))
+        assertFalse(before.sameBoard(after.copy(editor=false),turnPocket=holes[1]))
+        val other=rotated(45.0).ui
+        assertFalse(before.copy(d=board.copy(ui=other)).sameBoard(
+            after.copy(d=after.d.copy(ui=other)),turnPocket=holes[1]))
+        val moved=after.d.copy(balls=after.d.balls.map { it.copy(center=it.center+V(.04,.0)) })
+        assertFalse(before.sameBoard(after.copy(d=moved),turnPocket=holes[1]))
+    }
+
+    @Test fun theSelectedCornerCanOnlySupplyHeadingFeedbackDuringTheExistingDrag() {
+        val holes=listOf(V(-.020,-.014),V(1.0,-.04),V(2.02,-.014),
+            V(-.020,1.02),V(1.0,1.04),V(2.02,1.016))
+        val board=rotated(146.0).copy(pockets=holes,
+            balls=listOf(cue.copy(center=V(.113,.524)),target.copy(center=V(.994,.506))))
+        val start=frame(board).copy(editor=true)
+        a.start(start,75,now)
+        tap(board.balls.last().center)
+        tap(holes.first())
+        solve()
+        val turn=(1..4).firstNotNullOf { editorSample(board) }
+        assertNotNull(turn.drag.sweep)
+        val mask=board.copy(ui=rotated(75.4).ui,pockets=listOf(V(.0046,-.022))+holes.drop(1))
+        val covered=frame(mask).copy(editor=true)
+        assertTrue(start.shaftMasksSelection(covered,holes[0]))
+        assertFalse(start.shaftMasksSelection(covered,holes[1]))
+        assertFalse(start.shaftMasksSelection(covered.copy(stable=false),holes[0]))
+        assertFalse(start.shaftMasksSelection(covered.copy(d=mask.copy(ui=board.ui)),holes[0]))
+        repeat(8) {
+            assertNull(editorSample(mask))
+            assertTrue(a.owns(turn))
+            assertEquals(now,a.turnFrame?.at)
+            assertEquals(holes[0],a.hole)
+            assertTrue(a.blocksShot)
+            assertNull(a.work)
+        }
+        a.delivered(turn,true,now)
+        assertNull(editorSample(mask))
+        assertNull(a.turnFrame)
+        assertTrue(a.blocksShot)
+        assertNull(a.work)
+        assertTrue(a.waitingForEditor)
+    }
+
+    @Test fun anUnconfirmableCutIsReadTwiceThenExcludedWithoutAuthorisingW() {
+        choose()
+        solve()
+        val ambiguous=d.copy(ui=d.ui.copy(contact=V(1.08,.31)))
+        repeat(3) { assertNull(editorSample(ambiguous)) }
+        assertTrue(a.blocksShot)
+        assertNull(a.work)
+        repeat(3) { if (a.work==null) assertNull(editorSample(ambiguous)) }
+        assertEquals(State.CALCULATING,a.state)
+        assertFalse(requireNotNull(a.work).verify)
+        assertEquals("LOCK_MISSED",a.traceState(now).getString("reason"))
+        assertTrue(a.blocksShot)
+    }
+
+    @Test fun aNearKickNeedsSuccessfulUpFreshLockAndAProvenPower() {
+        val holes=listOf(V(-.02,-.02),V(1.0,-.038),V(2.02,-.02),
+            V(-.02,1.02),V(1.0,1.038),V(2.02,1.02))
+        val board=rotated(270.0).copy(pockets=holes,
+            balls=listOf(cue.copy(center=V(.241,.478)),target.copy(center=V(1.03,.396))))
+        for ((delta,ok) in listOf(-.30 to false,.30 to true,-.30 to true)) {
+            a.reset()
+            a.start(frame(board).copy(editor=true),75,now)
+            tap(board.balls[1].center)
+            tap(holes[4])
+            solve()
+            assertEquals("kick",a.routeKind)
+            val goal=a.traceState(now).getDouble("goal_deg")
+            val turn=(1..4).firstNotNullOf { editorSample(board) }
+            assertTrue(a.canCheckKick(turn))
+            val angle=goal+delta
+            val view=board.copy(ui=rotated(angle).ui)
+            val measured=view.copy(ui=view.ui.copy(contact=requireNotNull(PoolFocus.direction(view)).path.last()))
+            assertNull(editorSample(measured))
+            a.checkKick(turn,angle)
+            assertFalse(a.canCheckKick(turn))
+            a.delivered(turn,ok,now)
+            if (!ok) {
+                assertEquals(State.FAILED,a.state)
+                assertEquals("GESTURE_CANCELLED",a.traceState(now).getString("reason"))
+                assertNull(a.work)
+                continue
+            }
+            repeat(3) {
+                assertNull(editorSample(measured))
+                assertTrue(a.blocksShot)
+                assertNull(a.work)
+            }
+            assertNull(editorSample(measured))
+            val job=requireNotNull(a.work)
+            assertTrue(job.verify)
+            assertEquals(4,job.pocket)
+            solve()
+            if (delta>0) {
+                assertNull(job.solution)
+                assertEquals(State.AIMING,a.state)
+                assertEquals(goal,a.traceState(now).getDouble("goal_deg"),1e-8)
+                assertTrue(a.blocksShot)
+            } else {
+                assertNotNull(job.solution)
+                assertEquals(State.READY,a.state)
+                assertEquals(angle,a.traceState(now).getDouble("goal_deg"),1e-8)
+                assertFalse(a.blocksShot)
+            }
+        }
+    }
+
+    @Test fun exactPreviewScratchBlocksWAndRechecksOnceBeforeSearchingAnotherHeading() {
+        choose()
+        solve()
+        fun lock() {
+            repeat(6) { if (a.work==null) assertNull(editorSample(d)) }
+            assertTrue(requireNotNull(a.work).verify)
+            solve()
+            assertEquals(State.READY,a.state)
+        }
+        lock()
+        val focus=requireNotNull(PoolPreview(PoolCourse.baseline).update(d,a.plannedPower,null,PullHistory(),null,exact=true))
+        val plan=requireNotNull(focus.board)
+        val scratch=focus.copy(board=plan.copy(lines=plan.lines.map { if (it.cue) it.copy(potted=true) else it }))
+        assertEquals(true,a.previewAgrees(d,focus))
+        assertEquals(false,a.previewAgrees(d,scratch))
+        a.replanPrediction(frame().copy(editor=true),now)
+        assertTrue(a.blocksShot)
+        assertEquals(State.VERIFYING,a.state)
+        assertNull(a.work)
+        lock()
+        a.replanPrediction(frame().copy(editor=true),now)
+        assertTrue(a.blocksShot)
+        assertEquals(State.CALCULATING,a.state)
+        assertFalse(requireNotNull(a.work).verify)
+    }
+
     @Test fun editorRecoversFromOneMissingFrameButNeverAuthorisesAStaleSwipe() {
         val turn=editorTurn()
         now+=90
@@ -296,7 +440,7 @@ class PoolAssistAimTest {
             val blocked=d.copy(balls=d.balls+target.copy(center=V(1.0,y)))
             choose(blocked)
             solve()
-            assertEquals("ไม่พบวิถียิงตรง",a.label)
+            assertEquals("ไม่พบวิถีที่ลงหลุมนี้อย่างปลอดภัย",a.label)
             assertFalse(a.active)
             assertNull(a.hole)
         }

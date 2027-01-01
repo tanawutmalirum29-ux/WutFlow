@@ -80,13 +80,17 @@ internal class PoolForecast private constructor(
             // travel for history lookup and the recorded observation.
             val power=(pull/GaugeSample.ACTIVE_FRACTION).coerceAtMost(1.0)
             val spin=d.ui.spin ?: selectedSpin ?: V.ZERO
-            // A soft stroke can already be rolling by the first clear
-            // interval. Its fitted roll deceleration is not a constant
-            // launch-to-stop drag. Use the preview's slide + roll model
-            // for this band and report only the override actually used.
+            // The short history fit can capture either late roll on a
+            // soft stroke or the initial slide on a stronger one. Applying
+            // slide loss all the way to rest also disables the measured
+            // rail model. Keep the interval speed and use the preview's
+            // two phases when this is clearly a launch-only fit.
             val drag=launch.drag
-            val effective=if (mouths.recessed && spin==V.ZERO && power in .09.. .26 &&
-                launch.speed<=.8 && drag!=null && drag/PoolPhysics.ROLL_DRAG in .75..1.30)
+            val lateRoll=power in .09.. .26 && launch.speed<=.8 &&
+                drag!=null && drag/PoolPhysics.ROLL_DRAG in .75..1.30
+            val earlySlide=power>=.30 && launch.speed>=1.0 &&
+                drag!=null && drag>=3*PoolPhysics.ROLL_DRAG
+            val effective=if (mouths.recessed && spin==V.ZERO && (lateRoll || earlySlide))
                 launch.copy(drag=null) else launch
             val path=PoolPhysics.play(balls,Shot(angle,power,spin),model.k,
                 holes=holes,launch=effective,white=white)

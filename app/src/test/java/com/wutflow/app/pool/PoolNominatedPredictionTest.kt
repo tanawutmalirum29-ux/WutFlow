@@ -100,6 +100,36 @@ class PoolNominatedPredictionTest {
         assertEquals(actual.events.first(),cancelled.events.first())
     }
 
+    @Test fun clearTableBatchesPreserveFixedStepContactsStopsAndPockets() {
+        val holes=listOf(V(-.02,-.02),V(1.0,-.038),V(2.02,-.02),
+            V(-.02,1.02),V(1.0,1.038),V(2.02,1.02))
+        val balls=board(V(.56,.35),V(.24,.59),V(.9,.62),V(1.24,.45),V(1.4,.4)).positionBodies()
+        val outcomes=mutableSetOf<Impact>()
+        for (angle in listOf(0.0,8.0,38.0,103.6,144.0,147.0,249.0,321.0)) {
+            for (power in listOf(.15,.30,.60,.75,1.0)) {
+                val shot=Shot(angle,power)
+                val speed=SoloPractice.nominal(power)
+                val fixed=PoolPhysics.play(balls,shot,model.k,holes=holes,releaseSpeed=speed)
+                val search=PoolPhysics.play(balls,shot,model.k,holes=holes,releaseSpeed=speed,
+                    recordPath=false,rejectEvent={ _,_->false })
+                assertEquals(fixed.stopped,search.stopped)
+                assertEquals(fixed.duration,search.duration)
+                assertEquals(fixed.potted,search.potted)
+                assertEquals(fixed.events.size,search.events.size)
+                for ((a,b) in fixed.events.zip(search.events)) {
+                    outcomes+=a.kind
+                    assertEquals(a.kind,b.kind)
+                    assertEquals(a.ms,b.ms)
+                    assertEquals(a.id,b.id)
+                    assertEquals(a.other,b.other)
+                    assertTrue((a.contact-b.contact).length()<1e-7)
+                }
+                for ((a,b) in fixed.end.zip(search.end)) assertTrue((a.p-b.p).length()<1e-7)
+            }
+        }
+        assertEquals(Impact.entries.toSet(),outcomes)
+    }
+
     @Test fun shortAndLongShotsChooseDifferentForcesAndVerifyDisplayedPocket() {
         val near=board(V(1.0,.40),V(1.0,.12))
         val far=board(V(1.0,.92),V(1.0,.62))

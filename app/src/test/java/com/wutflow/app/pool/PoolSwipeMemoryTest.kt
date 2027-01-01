@@ -205,6 +205,24 @@ class PoolSwipeMemoryTest {
         assertNull(first.follow(at(300.0).copy(balls=listOf(d.balls.first().copy(center=V(.9,.84)),d.balls.last()))))
     }
 
+    @Test fun aNearKickCanOnlyRequestARecheckAfterThreeDistinctSupportingFrames() {
+        val d=at(200.0)
+        val part=requireNotNull(PracticeSweep.make(d,d.balls.first().center,192.0,200.0,-8.0,0.0,.31))
+        val feedback=HeldAimFeedback(1000,checkKick=true)
+        val near=at(192.3)
+        val wait=HeldAimFeedback.Decision.Wait
+        assertEquals(wait,feedback.observe(part,1120,near))
+        assertEquals(wait,feedback.observe(part,1240,near))
+        assertEquals(wait,feedback.observe(part,1240,near))
+        assertEquals(wait,feedback.gap())
+        assertEquals(wait,feedback.observe(part,1360,near))
+        assertEquals(wait,feedback.observe(part,1480,near))
+        assertEquals(HeldAimFeedback.Decision.Recheck(192.3),feedback.observe(part,1600,near))
+        val far=HeldAimFeedback(1000,checkKick=true)
+        assertEquals(wait,far.observe(part,1120,at(192.6)))
+        assertTrue(far.observe(part,1240,at(192.6)) is HeldAimFeedback.Decision.Move)
+    }
+
     @Test fun heldControlWaitsForFreshSettledFramesAndCorrectsWithoutNewDown() {
         val d=at(200.47865)
         val part=requireNotNull(PracticeSweep.make(d,d.balls.first().center,192.37623,

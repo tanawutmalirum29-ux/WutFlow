@@ -131,6 +131,10 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         // Most nominated pockets are direct. Do not enumerate banks/kicks
         // across other pockets before testing the nominated direct path.
         val direct=PoolShotPlanner.direct(balls,frame.pockets,target,pocket)
+        // A kick has no painted object contact on the first leg. Match
+        // the motor's half-pixel requirement before testing its powers.
+        fun readable(route:LabRoute)=if (route.kick!=null) PoolAutoAim.resolved(route.approach,frame.table.h)
+            else PoolAutoAim.shortRange(route.approach,frame.table.h)
         fun indirectRoutes()=(PoolShotPlanner.routes(balls,frame.pockets,LabGroup.OPEN,
                 balls.filter{it.id!=0 && it.id!=selected.id}.mapTo(mutableSetOf()){it.id},bankRatio=ratio)
                 .filter{it.ball==selected.id && it.pocket==pocket && it.bank}+
@@ -144,7 +148,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
                 if(direct!=null)yield(direct)
                 if(allowIndirect && !cancelled())yieldAll(indirectRoutes())
             }
-        }.filter{PoolAutoAim.shortRange(it.approach,frame.table.h)}
+        }.filter(::readable)
         // These are invariant for a force on this snapshot (spin, measured
         // history and model fixed). Do not rescan the same history per angle.
         val launches=HashMap<Int,PoolPreviewPhysics.Launch>()
@@ -159,7 +163,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             val shot=Shot(angle,force/100.0,spin)
             val launch=launches.getOrPut(force){PoolPreviewPhysics.launch(mouths,shot,model,history,force)}
             val first=if(route.kick==null)0 else 1
-            val trace=PoolPreviewPhysics.play(balls,shot,model,frame.pockets,white,launch,recordPath=false) { i,e ->
+            val reject:(Int,Event)->Boolean={ i,e ->
                 when {
                     i<first -> e.kind!=Impact.CUSHION || e.id!=0 || e.other!=route.kick
                     i==first -> e.kind!=Impact.BALL || !((e.id==0 && e.other==selected.id) ||
@@ -169,6 +173,11 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
                     else -> false
                 }
             }
+            // Only the search may batch empty ticks. Final verification
+            // runs at the same fixed step as the displayed prediction.
+            val trace=PoolPreviewPhysics.play(balls,shot,model,frame.pockets,white,launch,
+                recordPath=false,rejectEvent=if (verify) null else reject)
+            if (verify && trace.events.indices.any { reject(it,trace.events[it]) }) return false
             return trace.stopped && 0 !in trace.potted && PoolUncertainty.pot(trace,route)
         }
         fun accept(route:LabRoute,angle:Double,force:Int):Double {
@@ -192,7 +201,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         if(prepared!=null && autoPower && excludedShots.isEmpty() && rejectedAngles.isEmpty() &&
             prepared.route.ball==selected.id && prepared.route.pocket==pocket) {
             val route=if (prepared.route.indirect) prepared.route.takeIf { allowIndirect } else direct
-            if (route!=null && PoolAutoAim.shortRange(route.approach,frame.table.h)) {
+            if (route!=null && readable(route)) {
                 val angle=(route.angle+PoolAutoAim.error(prepared.angle,prepared.route.angle)+360)%360
                 if (makes(route,angle,prepared.percent)) {
                     usedPreparation=true

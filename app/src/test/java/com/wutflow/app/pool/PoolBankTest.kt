@@ -12,6 +12,36 @@ class PoolBankTest {
     private val launch=MeasuredLaunch(1.45,6)
     private val radius=.03
 
+    @Test fun anEarlySlideFitCannotStopACentreBankShortOfTheFirstRail() {
+        val read=MeasuredLaunch(1.6546,4,1.18981)
+        val model=Model("wp",k)
+        val d=Detection(Bounds(0,0,780,390),holes,listOf(
+            Reading(0,V(1.209,.864),.0295,.98),Reading(null,V(.116,.103),.0295,.35),
+            Reading(null,V(.693,.486),.0295,.35)),Indicators(aimAngle=225.34,pull=.56631))
+        fun predict(frame:Detection,launch:MeasuredLaunch=read,spin:V?=null)=
+            requireNotNull(PoolForecast.make(frame,model,launch,selectedSpin=spin)).json(120)
+        val prediction=predict(d)
+        assertFalse(prediction.has("drag"))
+        assertEquals(read.speed,prediction.getDouble("speed"),1e-6)
+        assertEquals(2,prediction.getJSONArray("first_rail").getJSONArray(0).getInt(1))
+        assertTrue(predict(d,spin=V(.1,.0)).has("drag"))
+        assertTrue(predict(d.copy(pockets=PoolPhysics.pockets)).has("drag"))
+        assertTrue(predict(d,read.copy(drag=.095)).has("drag"))
+        assertEquals(1.18981,requireNotNull(read.drag),1e-8)
+        for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            val start=listOf(Ball(0,point(1.209,.864),.0295),Ball(1,point(.116,.103),.0295),
+                Ball(2,point(.693,.486),.0295))
+            val shot=Shot(if (mirror) 314.66 else 225.34,.60)
+            val run=PoolPhysics.play(start,shot,k,hz,holes,previewSpeed=read.speed)
+            assertTrue(run.stopped)
+            assertTrue(run.events.all { it.kind==Impact.CUSHION && it.id==0 })
+            assertEquals(listOf(2,if (mirror) 1 else 0,3),run.events.map { it.other })
+            assertEquals(start.drop(1),run.end.drop(1))
+            assertTrue((run.end.first().p-point(1.08,.676)).length()<.15)
+        }
+    }
+
     @Test fun lateSoftIntervalsDoNotApplyRollingDragFromTheTip() {
         val d=Detection(Bounds(0,0,780,390),holes,listOf(Reading(0,V(.12,.48),radius,.98)),
             Indicators(aimAngle=0.0,pull=.23656))

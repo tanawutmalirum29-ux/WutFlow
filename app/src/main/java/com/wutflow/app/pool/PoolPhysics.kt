@@ -427,7 +427,7 @@ internal object PoolPhysics {
             // tangent here, fading back to the isolated response. At
             // three-quarter power only the closest pair still shows it.
             val gap=ms-first.ms
-            val quick=medium*ramp((900.0-gap)/350)+fast*ramp((550.0-gap)/550)
+            val quick=max(medium*ramp((900.0-gap)/350),fast*ramp((550.0-gap)/550))
             val weight=(1-quick)*ramp((normal-SLOW_CUE_LIMIT)/(.82-SLOW_CUE_LIMIT))
             return Bank(n*(normal*CUE_ROLL_RAIL_NORMAL)+tangent*(along*CUE_ROLL_RAIL_TANGENT),weight)
         }
@@ -595,6 +595,48 @@ internal object PoolPhysics {
         var down = false
     }
 
+    /** Path-free centre-strike search only. Until an impact, friction
+     * moves v towards (5*v + 2*rolling)/7 and then towards zero. Neither
+     * phase can exceed the larger initial speed. Bound travel against
+     * every rail and relative travel against every live disk, including
+     * the wider optical contact window. Leave the last tick to the usual
+     * collision solver, even at the end of a roll. */
+    private fun clearTicks(bodies:List<Body>,speeds:DoubleArray,rate:Int,loss:Double,guide:Boolean):Int {
+        var seconds=65.0/rate
+        for (i in bodies.indices) {
+            val b=bodies[i]
+            if (b.down || b.v==V.ZERO) { speeds[i]=.0;continue }
+            val speed=b.v.length()
+            val rolling=b.v===b.rolling
+            val bound=if (rolling) speed else max(speed,b.rolling.length())
+            if (speed<1e-9 || b.spin!=V.ZERO) return 1
+            speeds[i]=bound
+            val edge=min(min(b.p.x,2-b.p.x),min(b.p.y,1-b.p.y))-b.start.radius
+            // All centre-strike slide coefficients are at most SLIDE_DRAG.
+            val maxLoss=if (rolling) loss else max(loss,SLIDE_DRAG)
+            seconds=min(seconds,min(edge/bound,speed/maxLoss))
+            if (seconds*rate<3) return 1
+        }
+        for (i in bodies.indices) {
+            val a=bodies[i]
+            if (speeds[i]==.0) continue
+            for (j in bodies.indices) {
+                if (j==i || j<i && speeds[j]>.0) continue
+                val b=bodies[j]
+                if (b.down) continue
+                val approach=speeds[i]+speeds[j]
+                val margin=if (guide && (a.start.id==0 || b.start.id==0)) 1+CONTACT_TOLERANCE else 1.0
+                val reach=(a.start.radius+b.start.radius)*margin
+                val dx=a.p.x-b.p.x
+                val dy=a.p.y-b.p.y
+                if (max(abs(dx),abs(dy))>reach+approach*seconds) continue
+                seconds=min(seconds,(sqrt(dx*dx+dy*dy)-reach)/approach)
+                if (seconds*rate<3) return 1
+            }
+        }
+        return max(1,(seconds*rate).toInt()-1)
+    }
+
     // The usual bank fit includes the following slide. A nearby disk
     // interrupts that slide before the cue loses its initial tangent.
     // Fade the correction across both the gap and a grazing clearance.
@@ -705,13 +747,31 @@ internal object PoolPhysics {
         val softBand=ramp((.30-shot.power)/.05)
         val ratio=2.70+.56*shot.power
         val soft=shot.power*(2.83+softBand*(ratio-2.83))
-        val speedAtRelease=releaseSpeed ?: (speed+RELEASE_OFFSET*fit+drive*(FULL_RELEASE-speed).coerceIn(.0,FULL_CORRECTION)+
+        val estimate=releaseSpeed ?: (speed+RELEASE_OFFSET*fit+drive*(FULL_RELEASE-speed).coerceIn(.0,FULL_CORRECTION)+
             light*(.96+.04*softBand)*(soft-speed).coerceIn(-.20,.35))
+        // The measured interval starts after the tip leaves the ball.
+        // Between the half and three-quarter anchors, recover at most
+        // 120 ms of missed slide towards the existing centre-hit curve.
+        // Never apply this to a release prior or to a close first rail.
+        val middle=if (calibrated && practice==null)
+            ramp((shot.power-.50)/.075)*ramp((.75-shot.power)/.075)*ramp((estimate-1.35)/.25) else .0
+        val speedAtRelease=if (middle>0 && measured!=null && room>0)
+            estimate+middle*room*((SoloPractice.nominal(shot.power)-estimate)*.8).coerceIn(.0,.12*SLIDE_DRAG)
+            else estimate
         val fitBanks=calibrated &&
             expert?.has(ExpertKind.NORMAL,0)!=true && expert?.has(ExpertKind.TANGENT,0)!=true
         val bankFit=if (fitBanks)
             ramp((speedAtRelease-1.1)/.3)*ramp((1.8-speedAtRelease)/.3)*
                 (if (releaseSpeed!=null) 1-light else 1.0) else .0
+        // On a diagonal centre strike between half and three-quarter
+        // power, the ball can be rolling well before the first rail.
+        // Keep the observed short, steep departure and adjacent-rail
+        // response through this gap between the two launch fits.
+        val rollBankFit=if (fitBanks && white==null) {
+            val incidence=min(abs(axis.x),abs(axis.y))
+            val diagonal=ramp((incidence-.50)/.15)
+            max(bankFit,diagonal*middle*ramp((speedAtRelease-1.4)/.2)*ramp((2.5-speedAtRelease)/.3))
+        } else bankFit
         val launchDrag=SLIDE_DRAG+(CENTRE_SLIDE_DRAG-SLIDE_DRAG)*fit+(FULL_SLIDE_DRAG-SLIDE_DRAG)*drive
         // Separate high-speed centre strikes from the lower-speed launch
         // fit. The reviewed 75% interval measured 2.59 table heights/s.
@@ -730,8 +790,10 @@ internal object PoolPhysics {
         if (vertical) cue.rolling=axis*(2.5*shot.spin.y*speedAtRelease*(practice?.follow ?: 1.0))
         cue.spin = shot.spin
         val rate = max(hz, ceil(max(model.speed,speedAtRelease) * 2 / initial.minOf { it.radius }).toInt())
-        val dt = 1.0 / rate
-        val spinDecay = exp(-1.25*dt)
+        val stepTime = 1.0 / rate
+        val spinDecay = exp(-1.25*stepTime)
+        val bounds=if (rejectEvent!=null && screenRoll && shot.spin==V.ZERO && expert==null)
+            DoubleArray(bodies.size) else null
         val all = (1 shl bodies.size)-1
         val path = mutableListOf<Sample>()
         val events = mutableListOf<Event>()
@@ -761,8 +823,12 @@ internal object PoolPhysics {
         } else null
         while (moving && tick < rate*15) {
             val priorEvents=events.size
-            if (tick % 64 == 0 && Thread.currentThread().isInterrupted) throw InterruptedException()
-            time = (++tick * 1000.0/rate).roundToInt()
+            if ((bounds!=null || tick % 64 == 0) && Thread.currentThread().isInterrupted) throw InterruptedException()
+            val steps=if (bounds==null) 1 else min(rate*15-tick,
+                clearTicks(bodies,bounds,rate,rollingLoss,firstWhite!=null))
+            val dt=steps*stepTime
+            tick+=steps
+            time = (tick * 1000.0/rate).roundToInt()
             val cueStart=cue.p
             var active=0
             for ((index,b) in bodies.withIndex()) {
@@ -1025,12 +1091,12 @@ internal object PoolPhysics {
                         tangent*(-b.spin.x*model.spin*abs(vn)) else V.ZERO
                     val bank=if (jaw==null && screenRoll && b===cue && shot.spin==V.ZERO && !slowCue && events.size<=1)
                         cueBank(before,n,edge,events,speedAtRelease,(b.p-b.start.p).length(),r,rollingRail,
-                            bankFit,light,if (fitBanks) fast else .0,time) else null
+                            if (rollingRail) rollBankFit else bankFit,light,if (fitBanks) fast else .0,time) else null
                     var rebound=if (bank==null) base+side else base+(bank.velocity-base)*bank.weight
                     var bankSlide=bank?.slide ?: .0
                     if (b===cue && fitBanks && fast>0 && events.size<3) {
                         val direct=if (jaw==null && (events.isEmpty() || rollingRail && diagonal>0))
-                            diagonalBank(before,n,edge,events,time,tick*dt*7*launchDrag/(2*speedAtRelease),
+                            diagonalBank(before,n,edge,events,time,tick*stepTime*7*launchDrag/(2*speedAtRelease),
                                 fast,diagonal) else null
                         diagonal=direct?.weight ?: .0
                         if (direct!=null) {

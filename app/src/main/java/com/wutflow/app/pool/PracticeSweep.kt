@@ -141,21 +141,26 @@ internal class PracticeSweep private constructor(
 
 /** A completed Android stroke segment can precede the rendered game response.
  * Only distinct, settled observations from after the callback may advance
- * the held pointer. Three agreeing frames at the target authorize UP. */
-internal class HeldAimFeedback(private val ended:Long) {
+ * the held pointer. A near kick may end the hold for a separate optical
+ * and physics check. It never counts as an aligned reading. */
+internal class HeldAimFeedback(private val ended:Long,private val checkKick:Boolean=false) {
+    companion object { const val KICK_RECHECK=.45 }
     sealed interface Decision {
         data object Wait:Decision
         data object Aligned:Decision
+        data class Recheck(val angle:Double):Decision
         data class Move(val next:PracticeSweep):Decision
     }
     private var at=Long.MIN_VALUE
     private var angle:Double?=null
     private var stable=0
     private var aligned=0
+    private var near=0
     fun gap():Decision {
         angle=null
         stable=0
         aligned=0
+        near=0
         return Decision.Wait
     }
 
@@ -169,6 +174,13 @@ internal class HeldAimFeedback(private val ended:Long) {
         angle=current
         val error=abs(PoolAutoAim.error(part.goal,current))
         val stick=d.ui.cueAngle
+        if (checkKick && error>PoolAutoAim.TOLERANCE && error<=KICK_RECHECK &&
+            stick!=null && d.ui.guide==null && abs(PoolAutoAim.error(current,part.before))>=.12) {
+            near=if (agrees) near+1 else 1
+            aligned=0
+            return if (near>=3) Decision.Recheck(current) else Decision.Wait
+        }
+        near=0
         if (error<=PoolAutoAim.TOLERANCE && stick!=null && abs(PoolAutoAim.error(stick,current))<=2.0) {
             aligned=if (agrees) aligned+1 else 1
             if (aligned>=3) return Decision.Aligned

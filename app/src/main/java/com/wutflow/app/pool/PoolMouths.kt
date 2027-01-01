@@ -24,8 +24,9 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
 
     // Only the measured WP layout with recessed centres uses screen
     // dynamics. Practice tables and older flush pockets keep their model.
+    var obscuredCorner:Int?=null
+        private set
     val recessed = run {
-        var obscured=0
         slots.indices.all { i ->
             val delta=holes[slots[i]]-PoolPhysics.pockets[i]
             val depth=if (i<3) -delta.y else delta.y
@@ -34,10 +35,15 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
                 i%3==1 -> depth in .018.. .065 && abs(delta.x)<.03
                 depth !in .003.. .055 -> false
                 side in .003.. .055 -> true
-                // A disk in a corner masks the outside arc. The fitted
-                // centre can land on the seam. Accept at most one such
-                // corner, only with measured depth and five clear wells.
-                side in -.003.. .003 -> ++obscured==1
+                // A disk or shaft can mask the outside arc. The fit can
+                // move ~2 pixels onto the cloth at 390 px table height.
+                // Require substantial depth for a fit past the seam and
+                // five other unambiguous openings.
+                obscuredCorner==null && (side>=-.003 && side<.003 ||
+                    side in -.006..-.003 && depth>=.012) -> {
+                    obscuredCorner=i
+                    true
+                }
                 else -> false
             }
         }
