@@ -28,14 +28,16 @@ internal data class WbControlStatus(val mode:WbLiveMode,val state:WbControlState
 internal class WbDragRequest private constructor(
     val target:WbLiveTarget,val frameStampMs:Long,val expiresMs:Long,
     val source:WbDragPoint,val destination:WbDragPoint,val durationMs:Long,
-    val sourceBounds:WbRect,val destinationBounds:WbRect,val attemptId:Long,private val activeLease:()->Boolean
+    val sourceBounds:WbRect,val destinationBounds:WbRect,val attemptId:Long,private val activeLease:()->Boolean,
+    val waypoint:WbDragPoint?=null,val measuredLift:Boolean=false
 ){
     private val claimed=AtomicBoolean(false)
     val wasClaimed get()=claimed.get()
     private fun geometricValid(nowMs:Long,current:WbLiveTarget?)=
         nowMs>=frameStampMs && nowMs<=expiresMs && nowMs-frameStampMs<=1600 &&
             target==current && durationMs in 200..1200 &&
-            inBounds(source,sourceBounds) && inBounds(destination,destinationBounds) && source!=destination
+            inBounds(source,sourceBounds) && inBounds(destination,destinationBounds) &&
+            (waypoint?.let{inBounds(it,destinationBounds)&&it!=source&&it!=destination} ?: (source!=destination))
     fun valid(nowMs:Long,current:WbLiveTarget?)=geometricValid(nowMs,current) && activeLease()
     fun claim(nowMs:Long,current:WbLiveTarget?):Boolean=
         valid(nowMs,current) && claimed.compareAndSet(false,true)
@@ -66,6 +68,54 @@ internal class WbDragRequest private constructor(
                 ((r.top+y*r.height)*g.screenHeight).roundToInt())
             return WbDragRequest(frame.target,frame.capturedAtMs,minOf(frame.capturedAtMs+1600,nowMs+250),
                 point(piece.bounds,sx,sy),point(board,dx,dy),durationMs,piece.bounds,board,attemptId,activeLease)
+                .takeIf{it.geometricValid(nowMs,frame.target)}
+        }
+        /** Research-only calibration fitted to the owner's observed lifted
+         * piece in Block Blast 1.4.5. The base lift is in board-cell units,
+         * not absolute pixels; tray anchor displacement is remeasured for
+         * every shape. Other shapes/device layouts remain hypotheses.
+         * Signed field-test credentials retain their existing strict route. */
+        internal fun forResearch(frame:WbLiveFrame,action:WbControlAction,trimY:Double,nowMs:Long,
+            activeLease:()->Boolean,attemptId:Long=0L):WbDragRequest? {
+            if(frame.target.geometry.packageId!="com.block.juggle")
+                return forPosition(frame,action,450,0.0,trimY,nowMs,activeLease,attemptId)
+            val g=frame.target.geometry
+            val board=frame.boardBounds?:return null
+            val tray=frame.trayBounds?:return null
+            val piece=frame.slots.getOrNull(action.slot) as? WbObservedSlot.Piece?:return null
+            val shape=WbControlShape.parse(piece.mask)?:return null
+            if(frame.rotationToUpright!=0||!trimY.isFinite()||trimY !in -2.0..2.0||
+                board.bottom>=tray.top||!g.viewport.contains(board)||!g.viewport.contains(tray)||
+                !tray.contains(piece.bounds))return null
+            val px=board.width/8;val py=board.height/8
+            // Never extend into the top HUD or below the recognized
+            // play/tray surface. Lower-row releases usually fall in the
+            // tray itself; if a changed layout cannot support that, abstain.
+            val corridor=WbRect(maxOf(g.viewport.left,minOf(board.left,tray.left)),
+                board.top,minOf(g.viewport.right,maxOf(board.right,tray.right)),
+                minOf(g.viewport.bottom-py*.5,tray.bottom))
+            if(!corridor.valid||!g.viewport.contains(corridor))return null
+            val cell=shape.cells.first()
+            val cx=(piece.bounds.left+piece.bounds.right)/2
+            val cy=(piece.bounds.top+piece.bounds.bottom)/2
+            val sx=piece.bounds.left+(cell.first+.5)*piece.bounds.width/shape.width
+            val sy=piece.bounds.top+(cell.second+.5)*piece.bounds.height/shape.height
+            // Measured source-to-held-center relationship from one real
+            // mirrored-L drag: replayed vision bbox pickup (+16.33,-31.11)
+            // px relative to its center at 576x1024; held center
+            // (-16.5,-218) px relative to finger, board pitch ~64px.
+            // Fit the constant against the vision bbox, including shadows,
+            // rather than mixing it with the manual visible-face bounds.
+            val dx=board.left+(action.x+shape.width/2.0)*px+(sx-cx)+.003*px
+            val dy=board.top+(action.y+shape.height/2.0)*py+(sy-cy)+(3.892+trimY)*py
+            fun point(x:Double,y:Double)=WbDragPoint((x*g.screenWidth).roundToInt(),(y*g.screenHeight).roundToInt())
+            val source=point(sx,sy);val destination=point(dx,dy)
+            // A corrected release may be almost exactly at pickup. Force
+            // real motion with one upward waypoint, never a tap or retry.
+            val distance=kotlin.math.hypot((dx-sx)/px,(dy-sy)/py)
+            val waypoint=if(distance<.75)point(sx,sy-py) else null
+            return WbDragRequest(frame.target,frame.capturedAtMs,minOf(frame.capturedAtMs+1600,nowMs+250),
+                source,destination,650,piece.bounds,corridor,attemptId,activeLease,waypoint,true)
                 .takeIf{it.geometricValid(nowMs,frame.target)}
         }
         /** Invert clockwise UI-uprighting transform. */
@@ -108,7 +158,7 @@ internal class WbLiveController(
     @Synchronized fun beginResearch(liftY:Double,expectedTarget:WbLiveTarget?=null):Boolean{
         clearAuthority();stopped=false;autoStopSticky=false
         val t=port.currentTarget()
-        if(t==null||(expectedTarget!=null&&t!=expectedTarget)||!liftY.isFinite()||liftY !in 0.0..2.0){
+        if(t==null||(expectedTarget!=null&&t!=expectedTarget)||!liftY.isFinite()||liftY !in -2.0..2.0){
             autoStopSticky=true
             diag("start_rejected","target_or_lift")
             report(WbLiveMode.OBSERVE,WbControlState.SAFE_PAUSE,"ยังไม่พร้อมทดลองลาก • กดเริ่ม Auto ใหม่");return false
@@ -366,9 +416,9 @@ internal class WbLiveController(
         val p=permit
         val seq=++token;val issued=clock.elapsedMs()
         val lease={pending?.token==seq && authorityValid()}
-        val request=if(r!=null)WbDragRequest.forPosition(f,action,450,0.0,r.liftY,issued,lease,seq)
+        val request=if(r!=null)WbDragRequest.forResearch(f,action,r.liftY,issued,lease,seq)
             else p?.let{WbDragRequest.forAction(f,action,it.gate,issued,lease,seq)}
-        diag("gesture_attempt","complete_plan_verified",f,action,seq,request)
+        diag("gesture_attempt",when{request?.waypoint!=null->"measured_lift_waypoint";request?.measuredLift==true->"measured_lift";else->"complete_plan_verified"},f,action,seq,request)
         // Lease becomes active only after pending is installed. Constructing
         // the coordinates cannot itself authorize dispatch.
         val validated=request ?: run {

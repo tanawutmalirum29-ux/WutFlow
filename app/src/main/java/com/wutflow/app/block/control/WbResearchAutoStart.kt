@@ -28,6 +28,6 @@ internal class WbResearchAutoStart private constructor(
     }
     companion object {
         fun fromExplicitTap(geometry:WbGeometry,liftY:Double,now:Long):WbResearchAutoStart?=
-            if(geometry.valid&&now>0&&liftY.isFinite()&&liftY in 0.0..2.0)WbResearchAutoStart(geometry,liftY,now)else null
+            if(geometry.valid&&now>0&&liftY.isFinite()&&liftY in -2.0..2.0)WbResearchAutoStart(geometry,liftY,now)else null
     }
 }
