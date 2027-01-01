@@ -33,7 +33,8 @@ internal object PracticeTable {
 }
 
 internal data class Scenario(val balls: List<Ball>,val shot: Shot,val followUp: Shot? = null)
-internal data class Model(val version: String, val k: Coefficients, val practice:PracticeTune?=null)
+internal data class Model(val version: String, override val k: Coefficients, val practice:PracticeTune?=null,
+                         override val dynamics:PoolDynamics=PoolDynamics.DEFAULT):PhysicsInput
 internal data class Run(val start: List<Ball>,val action: Shot,val forecast: Trace,val observed: Trace)
 internal data class Errors(val angle: Double?,val force: Double?,val rail: Double?,val final: Double,
                            val speed: Double,val distance: Double,val collisions: Int,val pockets: Int)
@@ -86,9 +87,9 @@ internal object PoolCourse {
         val detection=if (inspectImage) PoolVision.detect(PracticeTable.render(s.balls)) else null
         val hits=s.balls.count { b -> detection?.known?.singleOrNull { it.id==b.id }?.let {
             (it.p-b.p).length()<b.radius*.65 }==true }
-        val predicted=PoolPhysics.play(s.balls,s.shot,model.k)
+        val predicted=PoolPhysics.play(s.balls,s.shot,model)
         val prediction2=s.followUp?.takeIf { 0 !in predicted.potted }?.let {
-            PoolPhysics.play(predicted.end.filterNot { it.id in predicted.potted },it,model.k)
+            PoolPhysics.play(predicted.end.filterNot { it.id in predicted.potted },it,model)
         }
         val actual=PracticeTable.run(s.balls,s.shot)
         val runs=mutableListOf(Run(s.balls,s.shot,predicted,actual))

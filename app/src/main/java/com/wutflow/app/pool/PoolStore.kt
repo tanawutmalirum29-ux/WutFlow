@@ -80,6 +80,19 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             parseModel(JSONObject(data)).takeIf { it.version==version } ?: PoolCourse.baseline
         else PoolCourse.baseline
     }
+    // Read the installed pair and both measured inputs at one SQLite boundary.
+    // Old databases have no experiment row. No migration writes to "current".
+    fun livePhysics()=transaction {
+        val saved=try { read("wp-live-experiment") } catch (_:org.json.JSONException) { JSONObject() }
+        PoolLiveLab(BuildConfig.VERSION_CODE,original(),model(),physicsExpert(),pulls(),saved)
+    }
+
+    fun saveLiveExperiment(profile:PoolPhysicsProfile)=transaction {
+        // Reject even a same-version replacement while a lab session was open.
+        val active=PoolPhysicsProfile.active(BuildConfig.VERSION_CODE,original(),model())
+        write("wp-live-experiment",profile.saveAgainst(active))
+    }
+
     fun practiceWinner()=PracticeArchive(writableDatabase,original()).latest()?.approved()
     fun progress()=Progress(read("progress") ?: JSONObject())
     fun comparison()=read("comparison")

@@ -312,7 +312,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
             moving=true
             // Measured post-impact motion does not depend on a visible
             // power slider or a pre-shot aim forecast.
-            rolling=PoolRoll(model.k.cushion,expert())
+            rolling=PoolRoll(model,expert())
             firstMs=oldMs
             val draw=handRelease ?: meter.release(ms,before[0]?.p,current[0]?.p)
             val start=draw ?: requireNotNull(previousStable)

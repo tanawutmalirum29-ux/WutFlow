@@ -21,7 +21,7 @@ internal object PoolPreviewPhysics {
     fun play(balls:List<Ball>,shot:Shot,model:Model,holes:List<V>,white:FirstWhiteContact?,
              launch:Launch,packed:Boolean=false,recordPath:Boolean=true,fixedStep:Boolean=false,
              rejectEvent:((Int,Event)->Boolean)?=null)=
-        PoolPhysics.play(balls,shot,model.k,holes=holes,white=white,previewSpeed=launch.speed,
+        PoolPhysics.play(balls,shot,model,holes=holes,white=white,previewSpeed=launch.speed,
             firstContactOnly=packed,practice=model.practice,releaseSpeed=launch.release,recordPath=recordPath,
             fixedStep=fixedStep,rejectEvent=rejectEvent)
 }
@@ -95,7 +95,7 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
             val force=d.ui.verifiedPower ?: pull
             val shot=Shot(angle,force,d.ui.spin ?: V.ZERO)
             val release=if (d.ui.verifiedPower!=null) mouths.previewRelease(shot,model) else null
-            val trace=PoolPhysics.play(balls,shot,model.k,holes=holes,white=white,releaseSpeed=release)
+            val trace=PoolPhysics.play(balls,shot,model,holes=holes,white=white,releaseSpeed=release)
             return if (trace.stopped) fromTrace(balls,trace,false,pockets=holes) else null
         }
     }

@@ -1246,7 +1246,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             val spread=if (learning!=null) {
                 val disks=d.positionBodies()
                 val projected=PoolPhysics.play(disks,Shot(requireNotNull(plan.angle),settings.target*.01,spin),
-                    active.k,holes=d.pockets,expert=expert,practice=active.practice)
+                    active,holes=d.pockets,expert=expert,practice=active.practice)
                 if (!projected.stopped || 0 in projected.potted || disks.indices.any { i ->
                         val b=d.balls[i]
                         disks[i].id in projected.potted && (b.blackCandidate || b.tint==null)

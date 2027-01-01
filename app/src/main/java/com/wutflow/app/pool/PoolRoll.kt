@@ -8,7 +8,9 @@ internal data class RollGuide(val ball:Int,val radius:Double,val path:List<V>,va
 /** First clean prediction per ball, compared only with independently observed
  * stationary positions. Keep interrupted/uncertain predictions in the report
  * but never use them as measured stops or training labels. */
-internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolExpertModel=PoolExpertModel()) {
+internal class PoolRoll(private val cushion:Double=PoolParameter.CUSHION.baseline,private val expert:PoolExpertModel=PoolExpertModel(),
+                        private val rollDrag:Double=PoolPhysics.ROLL_DRAG) {
+    constructor(model:Model,expert:PoolExpertModel):this(model.k.cushion,expert,model.dynamics[PoolParameter.ROLL_DRAG])
     private class Track(var label:Int) {
         // Disagreement removes the optional label permanently. It must
         // never splice two paths together or stop a visible disk.
@@ -147,7 +149,8 @@ internal class PoolRoll(private val cushion:Double=.78,private val expert:PoolEx
             val span=(samples.last().ms-samples.first().ms)/1000.0
             if(span<=0)continue
             val roughSpeed=(samples.last().p-samples.first().p).length()/span
-            val drag=expert.predict(ExpertKind.DRAG,id,roughSpeed,0.0,cushion)
+            val drag=if (expert.has(ExpertKind.DRAG,id))
+                expert.predict(ExpertKind.DRAG,id,roughSpeed,0.0,cushion) else rollDrag
             val roll=PoolPhysics.freeRoll(samples,b.radius,height,drag) ?: continue
             // The first rail's incidence controls the compact regressor.
             val axis=roll.velocity.unit()

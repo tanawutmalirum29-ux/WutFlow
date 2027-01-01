@@ -22,7 +22,9 @@ internal data class ExpertExample(val kind:ExpertKind,val ball:Int,val speed:Dou
 }
 internal data class ExpertWeights(val weights:DoubleArray,val train:Int,val holdout:Int,
                                   val oldRmse:Double,val newRmse:Double)
-internal class PoolExpertModel(private val learned:Map<String,ExpertWeights> = emptyMap()) {
+internal class PoolExpertModel(learned:Map<String,ExpertWeights> = emptyMap()) {
+    // Keep a trainer or caller from mutating a published prediction snapshot.
+    private val learned=learned.mapValues { (_,output) -> output.copy(weights=output.weights.copyOf()) }
     private fun base(kind:ExpertKind,ball:Int,signedCushion:Double)=when(kind) {
         ExpertKind.DRAG -> PoolPhysics.ROLL_DRAG
         ExpertKind.NORMAL -> if(ball==0) PoolPhysics.CUE_ROLL_RAIL_NORMAL else signedCushion

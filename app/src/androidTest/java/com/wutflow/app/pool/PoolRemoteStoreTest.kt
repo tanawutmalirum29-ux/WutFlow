@@ -127,6 +127,44 @@ class PoolRemoteStoreTest {
         val signature=Signature.getInstance("SHA256withECDSA").apply{initSign(key.private);update(manifest)}.sign()
         return PoolRelease.verify(model.version,manifest,signature,key.public.encoded,data,52)
     }
+    @Test fun liveProfileRestartsInactiveAndCannotOverwriteOrFollowAnotherModel() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val name="wp-live-${java.util.UUID.randomUUID()}.db"
+        try {
+            val base=PoolCourse.baseline
+            val official=verified(Model("1.0.1",Coefficients(2.24,.64,.82,.95,.12)))
+            val saved=PoolStore(context,name).use { store ->
+                val lab=store.livePhysics()
+                assertNull(lab.saved)
+                val profile=lab.edit(mapOf("drag" to .62,"roll_drag" to .12))
+                store.saveLiveExperiment(profile)
+                assertEquals(base,store.model())
+                assertEquals(base,store.original())
+                assertNull(store.nextBatch())
+                profile
+            }
+            PoolStore(context,name).use { store ->
+                val lab=store.livePhysics()
+                assertEquals(base,lab.snapshot().model)
+                lab.resume()
+                assertEquals(saved.digest,lab.snapshot().profile.digest)
+                assertTrue(store.installOfficial(official))
+                val updated=store.livePhysics()
+                assertTrue(updated.rejectedSave)
+                assertEquals(official.model,updated.snapshot().model)
+                assertEquals(official.model,updated.original.model)
+                assertTrue(runCatching { store.saveLiveExperiment(saved) }.isFailure)
+                assertTrue(store.rollback())
+                assertEquals(saved.digest,store.livePhysics().saved?.digest)
+                store.writableDatabase.execSQL("UPDATE state SET value='broken' WHERE name='wp-live-experiment'")
+                val broken=store.livePhysics()
+                assertTrue(broken.rejectedSave)
+                assertEquals(base,broken.snapshot().model)
+                assertEquals(0,store.history().size)
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test fun sharedSessionTraceHasNoEncoderOrQueue() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val name="wp-shared-report-test.db"

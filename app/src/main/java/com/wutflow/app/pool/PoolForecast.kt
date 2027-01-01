@@ -56,7 +56,7 @@ internal class PoolForecast private constructor(
             val contact=if (aligned) d.ui.guide?.let { g ->
                 balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) }
             } else null
-            return PoolPhysics.play(balls,shot,model.k,holes=d.pockets,white=contact,
+            return PoolPhysics.play(balls,shot,model,holes=d.pockets,white=contact,
                 previewSpeed=speed,expert=expert,recordPath=aligned,practice=model.practice)
         }
 
@@ -86,13 +86,14 @@ internal class PoolForecast private constructor(
             // rail model. Keep the interval speed and use the preview's
             // two phases when this is clearly a launch-only fit.
             val drag=launch.drag
+            val rollDrag=model.dynamics[PoolParameter.ROLL_DRAG]
             val lateRoll=power in .09.. .26 && launch.speed<=.8 &&
-                drag!=null && drag/PoolPhysics.ROLL_DRAG in .75..1.30
+                drag!=null && drag/rollDrag in .75..1.30
             val earlySlide=power>=.30 && launch.speed>=1.0 &&
-                drag!=null && drag>=3*PoolPhysics.ROLL_DRAG
+                drag!=null && drag>=3*rollDrag
             val effective=if (mouths.recessed && spin==V.ZERO && (lateRoll || earlySlide))
                 launch.copy(drag=null) else launch
-            val path=PoolPhysics.play(balls,Shot(angle,power,spin),model.k,
+            val path=PoolPhysics.play(balls,Shot(angle,power,spin),model,
                 holes=holes,launch=effective,white=white)
             if (!path.stopped) return null
             val rails=mutableMapOf<Int,Int>()
