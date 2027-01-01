@@ -49,3 +49,6 @@ WB 1.4.1 candidate: real 1.3.10 clip 6m19s successfully captured; observed perio
 
 ### 1.4.2 candidate — remembered solutions and board-conditioned research
 Implemented exact private advisory plan cache and opt-in stable full board+tray photo collection via the existing durable Cloud queue. Research dataset 74 reviewed real board/tray pairs in four recording groups; grouped held-out tests show unconditional observed shape frequencies still outperform the explored board-conditioned estimates. Conditional CLI is research-only, not a deployed predictor or production weight change. Device latency and live upload still require validation. See [release notes](../releases/1.4.2.md).
+
+### 1.4.3 candidate — direct Auto start
+Explicit Auto start enables image-only full-tray collection, deferred strict gesture permission after fresh capture, per-move verification, bounded read-only rescan and clear pause reason. Exact actual screenshot derived board/remaining 3×3 and refill planning passed production vision/solver replay; physical drag and unattended device run remain unverified.

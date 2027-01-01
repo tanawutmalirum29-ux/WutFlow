@@ -74,9 +74,11 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     val assistActive get()=advisoryMode
     @Volatile private var autoActive=false
     @Volatile private var researchAutoMode=false
+    @Volatile private var researchStart:WbResearchAutoStart?=null
+    val researchAutoPending get()=researchStart!=null
     val researchAutoActive get()=researchAutoMode
     val readOnlyResearchActive get()=!autoActive||researchAutoMode
-    val freshVisionActive get()=advisoryMode||researchAutoMode
+    val freshVisionActive get()=advisoryMode||researchAutoMode||researchAutoPending
     @Volatile private var assistPace=WbAssistPace.BALANCED
     fun setAssistPace(value:WbAssistPace){
         if(value==assistPace)return
@@ -128,7 +130,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     private val livePort=WbAndroidGesturePort(gamePackage,observation={observationTargetMode})
     private val controller=WbLiveController(WbAndroidControlClock,livePort,planner,{it in confirmed || ((advisoryMode||researchAutoMode) && it in advisoryObserved)},onStatus={status->
         autoActive=status.mode==WbLiveMode.AUTO_PLAY
-        observationTargetMode=!autoActive
+        observationTargetMode=!autoActive&&!researchAutoPending
         if(status.mode!=WbLiveMode.AUTO_PLAY)researchAutoMode=false
         if(status.mode!=WbLiveMode.ASSIST){advisoryMode=false;if(!researchAutoMode)advisoryObserved=emptySet()}
         if(Looper.myLooper()==Looper.getMainLooper())onStatus(status)else main.post{onStatus(status)}})
@@ -159,13 +161,21 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         val compat=value.compatibility
         if(!value.result.report.ready || verified==null || verified.profileId!=profileId ||
             compat.profileId!=profileId || !localConfirmed.all{it in value.masks})return false
+        val nextModel=models.active(compat)
+        val planContextChanged=compatibility!=compat ||
+            corpus?.shapes?.map{it.mask}?.sorted()!=verified.shapes.map{it.mask}.sorted() ||
+            model!=nextModel
         signedConfirmed=value.masks
-        corpus=verified;compatibility=compat;model=models.active(compat)
+        corpus=verified;compatibility=compat;model=nextModel
         installedGate=fieldScope(compat)?.let{gates.open(it,System.currentTimeMillis())}
         knowledgeStatus="กติกาและคลังผ่านการยืนยัน • พร้อมแนะนำ"
         // Refresh never auto-starts. An explicit read-only assist may continue
         // after invalidating any cached plan with the updated corpus.
-        if(advisoryMode)controller.clearAssistAdvice("ปรับคลังข้อมูล • คิดแผนใหม่")else controller.beginObserve(false)
+        when {
+            advisoryMode -> if(planContextChanged)controller.clearAssistAdvice("ปรับคลังข้อมูล • คิดแผนใหม่")
+            autoActive -> if(planContextChanged)controller.invalidate("คลังข้อมูลเปลี่ยน • เริ่ม Auto ใหม่เมื่อพร้อม")
+            !researchAutoPending&&controller.status.state!=WbControlState.SAFE_PAUSE -> controller.beginObserve(false)
+        }
         return true
     }
     /** Restore exact cached signed proof while offline. Recheck after local
@@ -218,13 +228,22 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     fun installModel(p:WbModelPackage):WbModelRegistry.InstallResult{
         val compat=compatibility ?:return WbModelRegistry.InstallResult.Rejected("ยังไม่ยืนยันกติกา/คลัง")
         val result=models.install(p,compat)
-        if(result is WbModelRegistry.InstallResult.Installed){planner.cancel();model=result.model}
+        if(result is WbModelRegistry.InstallResult.Installed&&model!=result.model){
+            planner.cancel();model=result.model
+            if(autoActive)controller.invalidate("สมองเปลี่ยน • เริ่ม Auto ใหม่เมื่อพร้อม")
+            else if(advisoryMode)controller.clearAssistAdvice("ปรับสมอง • คิดแผนใหม่")
+        }
         return result
     }
     fun rollbackModel():Boolean{
         val compat=compatibility?:return false
         val rolled=models.rollback(compat)?:return false
-        planner.cancel();model=rolled;return true
+        if(model!=rolled){
+            planner.cancel();model=rolled
+            if(autoActive)controller.invalidate("สมองย้อนรุ่น • เริ่ม Auto ใหม่เมื่อพร้อม")
+            else if(advisoryMode)controller.clearAssistAdvice("ปรับสมอง • คิดแผนใหม่")
+        }
+        return true
     }
     /** Call on a background thread only after opt-in with authorized existing
      * cloud token. Exact signed artifact still required. */
@@ -262,28 +281,57 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     }
     /** Always explicit fresh local tap; rejected if field gate absent. */
     fun beginAuto():Boolean{
-        researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet();observationTargetMode=false
+        researchStart=null;researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet();observationTargetMode=false
         com.wutflow.app.HarvestAccess.resetWbObservationIdentity()
         val gate=installedGate?.certificate
         return controller.beginAuto(gate,gate?.scope)
     }
-    fun beginResearchAuto(liftY:Double):Boolean{
-        if(closed)return false
-        advisoryMode=false;researchAutoMode=true;advisoryObserved=emptySet();observationTargetMode=false
+    /** Explicit local tap only. Switch capture to the strict observation
+     * target before requesting projection, but do not bind the actual
+     * gesture permit until after consent and first valid game frame. */
+    fun armResearchAuto(geometry:com.wutflow.app.block.WbGeometry,liftY:Double):Boolean{
+        if(closed||geometry.packageId!=gamePackage||
+            com.wutflow.app.HarvestAccess.wbTarget(gamePackage,false)?.geometry!=geometry)return false
+        val request=WbResearchAutoStart.fromExplicitTap(geometry,liftY,WbAndroidControlClock.elapsedMs())?:return false
+        researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet()
+        researchStart=request
+        controller.beginObserve(false)
+        observationTargetMode=false
         com.wutflow.app.HarvestAccess.resetWbObservationIdentity()
-        return controller.beginResearch(liftY).also{if(!it)researchAutoMode=false}
+        return true
+    }
+    private fun completeResearchStart(frame:WbLiveFrame,now:Long){
+        val request=researchStart?:return
+        when(request.review(frame,livePort.currentTarget(),now)){
+            WbResearchAutoStart.Result.WAIT -> return
+            WbResearchAutoStart.Result.REJECT -> {
+                researchStart=null
+                controller.rejectResearchStart("ไม่ยืนยันหน้าจอหลังขอสิทธิ์ Auto • กดเริ่มใหม่")
+            }
+            WbResearchAutoStart.Result.READY -> {
+                researchStart=null
+                advisoryMode=false;researchAutoMode=true;advisoryObserved=emptySet();observationTargetMode=false
+                if(!controller.beginResearch(request.liftY,frame.target))researchAutoMode=false
+            }
+        }
     }
     fun beginAssist():Boolean{
         if(closed)return false
-        researchAutoMode=false;advisoryMode=true;advisoryObserved=emptySet();observationTargetMode=true
+        researchStart=null;researchAutoMode=false;advisoryMode=true;advisoryObserved=emptySet();observationTargetMode=true
         controller.beginObserve(true);return true
     }
-    fun observeOnly(){researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet();observationTargetMode=true;controller.beginObserve(false)}
+    fun observeOnly(){researchStart=null;researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet();observationTargetMode=true;controller.beginObserve(false)}
     fun clearAssistAdvice(reason:String,keepPlan:Boolean=false)=controller.clearAssistAdvice(reason,keepPlan)
-    fun researchMotion(){enqueue{researchGate.reset()}}
-    fun researchGap(){enqueue{researchGate.reset();transitionRecorder.gap();batches.gap()}}
-    fun stopInput(){controller.stop()}
-    fun tick(){controller.tick()}
+    fun researchMotion(){controller.researchUnsettled();enqueue{researchGate.reset()}}
+    fun researchGap(){controller.researchUnsettled();enqueue{researchGate.reset();transitionRecorder.gap();batches.gap()}}
+    fun stopInput(){researchStart=null;controller.stop()}
+    fun tick(){
+        if(researchStart?.expired(WbAndroidControlClock.elapsedMs())==true){
+            researchStart=null
+            controller.rejectResearchStart("หมดเวลารอเริ่ม Auto • กดเริ่มใหม่")
+        }
+        controller.tick()
+    }
 
     /** Worker-side call, current crop only. Do not call on stale/flat frames. */
     fun analyzeStable(target:WbLiveTarget,viewport:WbRect,originalStampMs:Long,w:Int,h:Int,gray:IntArray,
@@ -309,6 +357,10 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         if(closed || frame.target!=livePort.currentTarget())return
         val acceptedAt=WbAndroidControlClock.elapsedMs()
         if(!frame.validCapture(acceptedAt))return
+        completeResearchStart(frame,acceptedAt)
+        // A rejected/expired request may switch back to observation identity;
+        // the unreconciled strict frame is no longer eligible.
+        if(frame.target!=livePort.currentTarget())return
         if(advisoryMode||researchAutoMode)advisoryObserved=frame.masks()?.filterNotNull()?.toSet().orEmpty()
         val assisting=advisoryMode
         val research=researchAutoMode
@@ -356,7 +408,10 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     }
     /** Foreground/rotation/permissions/overlay interruption, not animation. */
     fun invalidate(reason:String){
-        controller.invalidate(reason)
+        val pendingStart=researchStart!=null
+        researchStart=null
+        if(pendingStart)controller.rejectResearchStart("Auto • "+reason+" • กดเริ่มใหม่")
+        else controller.invalidate(reason)
         enqueue{researchGate.reset();transitionRecorder.invalidate();batches.invalidate()}
     }
     fun reconcilePending(){enqueue{repeat(17){reconcile()}}}
@@ -388,7 +443,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     }
     fun close(){
         if(closed)return
-        closed=true;controller.stop();planner.close()
+        closed=true;researchStart=null;controller.stop();planner.close()
         // Drain accepted evidence to the persistent queue even after the last
         // capture. The periodic cloud worker handles offline/restart delivery.
         runCatching{worker.execute{transitionRecorder.invalidate();repeat(17){reconcile()}}}
