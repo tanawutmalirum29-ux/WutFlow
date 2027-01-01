@@ -20,8 +20,18 @@ import java.lang.ref.WeakReference
 /** Dedicated WP permission. No imported actions, arbitrary paths, timers,
  * remote instructions or WF services can initiate a gesture here. */
 class PoolPowerAccess : AccessibilityService() {
-    override fun onServiceConnected() { service=WeakReference(this) }
-    override fun onAccessibilityEvent(event:AccessibilityEvent?) = Unit
+    override fun onServiceConnected() {
+        service=WeakReference(this); windowGeneration++
+        if(android.os.Build.VERSION.SDK_INT>=34)runCatching {
+            serviceInfo=serviceInfo.apply {
+                flags=flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                eventTypes=eventTypes or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+            }
+        }
+    }
+    override fun onAccessibilityEvent(event:AccessibilityEvent?) {
+        if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event?.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED)windowGeneration++
+    }
     override fun onInterrupt() {
         FloatingOverlayService.poolObserver()?.cancelAssist()
         FloatingOverlayService.poolObserver()?.lab?.stop("สิทธิ์ควบคุมหยุดทำงาน",LabStop.CONTROL)
@@ -37,7 +47,7 @@ class PoolPowerAccess : AccessibilityService() {
 
     @Suppress("DEPRECATION")
     private fun foreground(owner:PoolObserver,w:Int,h:Int):Rect? {
-        if (GameSession.switching || Game.selected(this)!=Game.POOL || !ScreenCaptureService.active ||
+        if (GameSession.switching || Game.selected(this)!=Game.POOL || !ScreenCaptureService.active || ScreenCaptureService.cleanObservation ||
             FloatingOverlayService.poolObserver()!==owner || FloatingOverlayService.poolPaused() ||
             getSystemService(PowerManager::class.java)?.isInteractive!=true ||
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked!=false) return null
@@ -350,7 +360,10 @@ class PoolPowerAccess : AccessibilityService() {
 
     companion object {
         private var service=WeakReference<PoolPowerAccess>(null)
+        private var windowGeneration=0L
+        internal fun captureGeneration()=windowGeneration
         internal val connected get()=service.get()!=null
+        internal fun windowCaptureService():AccessibilityService?=service.get()
         // Optional foreground confirmation only when WP already has consent.
         // Never retain a node, window text or the name of a different app.
         internal fun researchForeground():Boolean? {
@@ -376,6 +389,7 @@ class PoolPowerAccess : AccessibilityService() {
         }
         /** Null means the one authorised attempt was dispatched. */
         internal fun trigger(owner:PoolObserver,button:Rect,strip:Rect):String? {
+            if (ScreenCaptureService.cleanObservation) return "โหมดอ่านภาพเกมล้วน • เล็งและยิงด้วยตัวเอง"
             if (owner.drill!=null) return "ฝึกหันคิวเท่านั้น"
             if (owner.lab!=null) return "กำลังเล่นอัตโนมัติ"
             if (owner.assist?.blocksShot==true) return owner.assist.label

@@ -464,7 +464,7 @@ internal class PoolObserver(
     private var partial=0L
     private var frameFailures=0
 
-    fun receive(frame: Bitmap,stamp: Long,blank:Boolean=false,screenW:Int=frame.width,screenH:Int=frame.height,next: (Long)->Unit) {
+    fun receive(frame: Bitmap,stamp: Long,blank:Boolean=false,screenW:Int=frame.width,screenH:Int=frame.height,cleanWindow:Boolean=false,next: (Long)->Unit) {
         // Already handed-off samples must drain before the close task.
         if (closed) { frame.recycle(); return }
         val capturedAt=System.currentTimeMillis()
@@ -479,7 +479,7 @@ internal class PoolObserver(
             checkStudy()
         }
         val epoch=generation
-        val visible=guide.recent
+        val visible=if(cleanWindow)emptyList() else guide.recent
         val guard=turnGuard
         GameSession.poolWorker.execute {
             val result=runCatching {
@@ -501,8 +501,8 @@ internal class PoolObserver(
                 val begin=System.nanoTime()
                 // GameRecording owns the original surface. Keep the cleaned
                 // pixels through aim checks, frozen review and the next scan.
-                val retainInk=visible.none { it.fineGrid!=null }
-                ink.clean(image,visible,retain=retainInk)
+                val retainInk=!cleanWindow && visible.none { it.fineGrid!=null }
+                if(!cleanWindow)ink.clean(image,visible,retain=retainInk)
                 val audit=try {
                     t.selectedSpin=lab?.selectedSpin
                     t.automaticStrokeExpected=practice.shotInProgress()
@@ -625,8 +625,9 @@ internal class PoolObserver(
                     images.update(sample,moving)
                     val drawn=assistFrame(live,signal,sample,patch)
                     val d=sample?.detection
-                    observationStatus=if (drawn) status else "แสดงวิถีบนจอไม่ได้ • ตรวจขนาดภาพและสิทธิ์หน้าต่างลอย"
+                    observationStatus=if (drawn) (if(cleanWindow) "ภาพเกมล้วน • "+status else status) else "แสดงวิถีบนจอไม่ได้ • ตรวจขนาดภาพและสิทธิ์หน้าต่างลอย"
                     if (clips?.events!=null) {
+                        if(cleanWindow)notice("CAPTURE_SOURCE","ANDROID_WINDOW_SCREENSHOT")
                         notice("DISPLAY",if (drawn) "หน้าต่างพร้อม" else observationStatus)
                         notice("POWER",practice.label().substringBefore(" • เป้า "),practice.target)
                     }

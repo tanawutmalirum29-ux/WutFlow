@@ -63,6 +63,7 @@ class HarvestAccess : AccessibilityService() {
         internal var onWindowChange: (() -> Unit)? = null
         internal var onLost: (() -> Unit)? = null
         internal fun foreground() = instance.get()?.inGame() == true
+        internal fun windowCaptureService():AccessibilityService? = instance.get()
 
         // Used only to keep an already paused map session while W owns keyboard focus.
         // This never grants permission to capture, analyze a frame or send a gesture.
@@ -171,7 +172,7 @@ class HarvestAccess : AccessibilityService() {
          * again immediately before dispatch on the main looper. */
         internal fun wbPerform(request:com.wutflow.app.block.control.WbDragRequest,finished:(Boolean)->Unit):Boolean {
             val service=instance.get()?:return false
-            if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper() || FloatingOverlayService.wbPaused())return false
+            if(ScreenCaptureService.cleanObservation || android.os.Looper.myLooper()!=android.os.Looper.getMainLooper() || FloatingOverlayService.wbPaused())return false
             fun current()=wbTarget(request.target.geometry.packageId)?.let{
                 com.wutflow.app.block.control.WbLiveTarget(it.geometry,it.generation)
             }

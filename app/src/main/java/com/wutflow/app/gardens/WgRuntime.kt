@@ -40,6 +40,7 @@ internal class WgRuntime(private val context:Context,private val journal:WgActio
     private var observation:WgObservation?=null
     private val startedAt=SystemClock.elapsedRealtime()
     init { journal.configureRecording(observeOnly) }
+    fun captureSource(clean:Boolean)=journal.recordRuntime("capture_source",if(clean)"ANDROID_WINDOW_SCREENSHOT" else "MEDIA_PROJECTION")
     fun recordingStarted()=journal.recordingStarted()
     fun recordingFinished():String { close();return journal.recordingFinished() }
     var status="รอสิทธิ์อ่านภาพ"

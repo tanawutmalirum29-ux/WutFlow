@@ -290,7 +290,15 @@ class PrototypeDeviceTest {
                 if(android.os.Build.VERSION.SDK_INT>=34)instrumentation.uiAutomation.clearCache()
                 val item=device.findObject(selector)
                 if(item!=null && !item.visibleBounds.isEmpty) return
-                val scroll=device.findObject(By.pkg(context.packageName).clazz("android.widget.ScrollView").scrollable(true))
+                // The launcher and expanded WP panel can both be visible
+                // and belong to this same package. Scroll the panel below its
+                // header, not the full-screen launcher behind it.
+                val header=device.findObject(By.descEndsWith("ลากย้าย / แตะย่อ"))?.visibleBounds
+                val candidates=device.findObjects(By.pkg(context.packageName).clazz("android.widget.ScrollView").scrollable(true))
+                val scroll=if(header==null)candidates.firstOrNull() else candidates.filter {
+                    val r=it.visibleBounds
+                    !r.isEmpty && r.top>=header.bottom-8 && r.left<=header.left+8 && r.right>=header.right-8
+                }.minByOrNull { it.visibleBounds.width().toLong()*it.visibleBounds.height() }
                 scroll?.scroll(direction,.65f)
                 device.waitForIdle(1_000)
             }

@@ -203,6 +203,9 @@ class ScreenCaptureService : Service() {
         const val EXTRA_LEASE = "projection-lease"
         private val lease = CaptureLease()
         @Volatile private var sessionReady = false
+        @Volatile internal var cleanObservation=false
+            private set
+        private val cleanExecutor=Executors.newSingleThreadExecutor()
         private var currentPoolService:java.lang.ref.WeakReference<ScreenCaptureService>?=null
         internal fun toggleManualPoolRecording(owner:com.wutflow.app.pool.PoolObserver,record:Boolean,stream:Boolean):Boolean {
             check(Looper.myLooper()==Looper.getMainLooper())
@@ -310,7 +313,7 @@ class ScreenCaptureService : Service() {
             if(!owner.captureReady()){main.postDelayed(this,350);return}
             blockedReason()?.let{if(!retryWbAssist(it))fail(it);return}
             // A ghost is a display-only suggestion, never an input to vision.
-            val clean=FloatingOverlayService.wbPrepareCleanCapture(owner)
+            val clean=if(ownsCleanObservation)0L else FloatingOverlayService.wbPrepareCleanCapture(owner)
             if(clean==null){if(!retryWbAssist("WB • ปิดเงาก่อนอ่านภาพไม่ได้ • รออ่านใหม่"))fail("WB • ปิดเงาก่อนอ่านภาพไม่ได้");return}
             if(clean>0L){wbCleanAfterMs=clean;main.postDelayed(this,110);return}
             if(android.os.SystemClock.elapsedRealtime()<wbCleanAfterMs){main.postDelayed(this,20);return}
@@ -442,6 +445,10 @@ class ScreenCaptureService : Service() {
     private var dpi = 0
     private var sourceWidth = 0
     private var sourceHeight = 0
+    private var cleanTicket=0L
+    private var cleanNextAt=0L
+    private var cleanFailures=0
+    private var ownsCleanObservation=false
     private val screenOff = object: BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             fail("หยุดแคปภาพ: หน้าจอล็อก")
@@ -509,6 +516,25 @@ class ScreenCaptureService : Service() {
         received = false
         blankFrames = 0
         writing = false
+        if(intent?.action != ACTION_SHOT) {
+            val readOnly=when(mode) {
+                CaptureMode.POOL -> poolObserver?.let{it.lab==null && it.drill==null && !it.autoShotUpload}==true
+                CaptureMode.GARDENS -> wgOwner?.observeOnly==true
+                CaptureMode.BLOCK -> wbOwner?.cleanObservationEligible==true
+                CaptureMode.HARVEST -> liveRequest?.mode==HarvestMode.SCAN
+                else -> false
+            }
+            ownsCleanObservation=CleanWindowPolicy.eligible(Build.VERSION.SDK_INT,
+                getSharedPreferences("MainActivity",Context.MODE_PRIVATE).getBoolean(CleanWindowPolicy.PREFERENCE,false),
+                mode,readOnly)
+            cleanObservation=ownsCleanObservation
+            wbOwner?.captureSource(ownsCleanObservation)
+            wgOwner?.captureSource(ownsCleanObservation)
+            if(ownsCleanObservation){
+                CaptureStore.setStatus(this,"อ่านภาพจากหน้าต่างเกม • เล็งและควบคุมด้วยตนเอง")
+                liveRequest?.trace?.event("capture_source",null,org.json.JSONObject().put("source","ANDROID_WINDOW_SCREENSHOT"))
+            }
+        }
         try {
             if (intent?.action == ACTION_SHOT) {
                 if (!sessionReady || display == null || cancelled) {
@@ -674,7 +700,14 @@ class ScreenCaptureService : Service() {
             return
         }
         try {
+            if(ownsCleanObservation && realMetrics().let{it.widthPixels!=sourceWidth || it.heightPixels!=sourceHeight}){
+                fail("ภาพเกมล้วน • ขนาดจอเปลี่ยน กรุณาเริ่มใหม่");return
+            }
             metrics()
+            if(ownsCleanObservation && Build.VERSION.SDK_INT>=34){
+                beginCleanWindowFrame()
+                return
+            }
             val r = ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2)
             reader = r
             r.setOnImageAvailableListener({ captureFrame(it) },main)
@@ -744,9 +777,92 @@ class ScreenCaptureService : Service() {
         finally { runCatching { image.close() } }
         if (readFailed) { bitmap?.recycle(); shotFailed("อ่านภาพไม่สำเร็จหรือหน่วยความจำไม่พอ"); return }
         val frame = bitmap ?: return
+        dispatchFrame(frame,blank)
+    }
+
+    /** A single bounded request with no fallback to the composited frame.
+     * Existing MediaProjection still owns optional video; clean snapshots do
+     * not switch or create a second VirtualDisplay. */
+    @androidx.annotation.RequiresApi(34)
+    private fun beginCleanWindowFrame() {
+        val ticket=++cleanTicket
+        val game=Game.selected(this)
+        fun service()=if(game==Game.POOL)com.wutflow.app.pool.PoolPowerAccess.windowCaptureService()
+            else HarvestAccess.windowCaptureService()
+        fun generation()=if(game==Game.POOL)com.wutflow.app.pool.PoolPowerAccess.captureGeneration()
+            else HarvestAccess.wgGeneration()
+        fun current()=!cancelled && !destroyed && ownsCleanObservation && active &&
+            leaseToken!=0L && cleanTicket==ticket && !received && Game.selected(this)==game
+        fun reject(message:String){
+            if(!current())return
+            if(++cleanFailures>=5){fail("ภาพเกมล้วน • $message • ตรวจสิทธิ์หรือปิดโหมดนี้แล้วเริ่มใหม่");return}
+            when(captureMode){
+                CaptureMode.BLOCK -> {
+                    main.removeCallbacks(wbTimeout)
+                    received=true
+                    main.postDelayed(wbFrame,400L)
+                }
+                CaptureMode.GARDENS -> {
+                    main.removeCallbacks(wgTimeout)
+                    received=true
+                    main.postDelayed(wgFrame,400L)
+                }
+                CaptureMode.POOL -> {
+                    main.removeCallbacks(poolTimeout)
+                    received=true
+                    main.postDelayed(poolFrame,400L)
+                }
+                else -> beginCleanWindowFrame()
+            }
+        }
+        val delay=(cleanNextAt-android.os.SystemClock.uptimeMillis()).coerceAtLeast(0L)
+        main.postDelayed({
+            if(!current())return@postDelayed
+            blockedReason()?.let{fail(it);return@postDelayed}
+            if(captureMode==CaptureMode.POOL && FloatingOverlayService.poolVisionPaused() ||
+                captureMode==CaptureMode.GARDENS && wgOwner?.captureReady()!=true ||
+                captureMode==CaptureMode.BLOCK && wbOwner?.captureReady()!=true ||
+                captureMode==CaptureMode.HARVEST && !HarvestAccess.foreground()){
+                // Do not keep stale observations or capture while controls are open.
+                reject("กลับเข้าเกมและเริ่มใหม่");return@postDelayed
+            }
+            cleanNextAt=android.os.SystemClock.uptimeMillis()+CleanWindowPolicy.INTERVAL_MS
+            val access=service()
+            val target=access?.let{CleanWindowCapture.target(it,game,generation())}
+            if(access==null || target==null || target.geometry.screenW!=sourceWidth ||
+                target.geometry.screenH!=sourceHeight){
+                reject("ไม่พบหน้าต่างเกมที่ยืนยัน");return@postDelayed
+            }
+            try {
+                CleanWindowCapture.request(access,target,width,height,cleanExecutor){sample,error->
+                    Handler(Looper.getMainLooper()).post {
+                        if(!current()){sample?.bitmap?.recycle();return@post}
+                        blockedReason()?.let{sample?.bitmap?.recycle();fail(it);return@post}
+                        if(sample==null){reject(error?:"ไม่ได้ภาพใหม่");return@post}
+                        val valid=service()===access && CleanWindowCapture.target(access,game,generation())==target &&
+                            android.os.SystemClock.uptimeMillis()-sample.capturedUptime in 0..CleanWindowPolicy.MAX_AGE_MS &&
+                            realMetrics().let{it.widthPixels==sourceWidth && it.heightPixels==sourceHeight} &&
+                            (captureMode!=CaptureMode.POOL || !FloatingOverlayService.poolVisionPaused()) &&
+                            (captureMode!=CaptureMode.GARDENS || wgOwner?.captureReady()==true) &&
+                            (captureMode!=CaptureMode.BLOCK || wbOwner?.target()==wbTarget && wbBubble==FloatingOverlayService.bubbleBounds() && wbOwner?.captureReady()==true)
+                        val stamp=android.os.SystemClock.elapsedRealtime()-
+                            (android.os.SystemClock.uptimeMillis()-sample.capturedUptime)
+                        if(!valid || stamp*1_000_000L<=lastLiveStamp){
+                            sample.bitmap.recycle();reject("หน้าต่างหรือเวลาภาพเปลี่ยน");return@post
+                        }
+                        cleanFailures=0
+                        lastLiveStamp=stamp*1_000_000L
+                        dispatchFrame(sample.bitmap,false)
+                    }
+                }
+            }catch(_:RuntimeException){reject("สิทธิ์ภาพหน้าต่างไม่พร้อม")}
+        },delay)
+    }
+
+    private fun dispatchFrame(frame:Bitmap,blank:Boolean) {
         if(cancelled) { frame.recycle(); return }
         received = true
-        if (captureMode!=CaptureMode.POOL || poolObserver?.share==true) detachReader()
+        if (!ownsCleanObservation && (captureMode!=CaptureMode.POOL || poolObserver?.share==true)) detachReader()
         if(captureMode==CaptureMode.BLOCK) {
             main.removeCallbacks(wbTimeout)
             val owner=wbOwner
@@ -814,7 +930,7 @@ class ScreenCaptureService : Service() {
                     poolDue=android.os.SystemClock.uptimeMillis()+observer.cadence.recordDelay(warm,poolPending)
                     if (!waitForResult) main.postAtTime(poolFrame,poolDue)
                 }
-                observer.receive(frame,stamp,blank,sourceWidth,sourceHeight) { delay ->
+                observer.receive(frame,stamp,blank,sourceWidth,sourceHeight,cleanWindow=ownsCleanObservation) { delay ->
                     if (!cancelled && !destroyed && observer===poolObserver) {
                         if (delay<0) fail(observer.failure ?: "บันทึกภาพ WP ไม่สำเร็จ")
                         else if (recordingFrame) {
@@ -842,7 +958,7 @@ class ScreenCaptureService : Service() {
             }
             // Reference crops stay in the private farm store. Full frames never enter the gallery pipeline.
             val live = runner
-            if (live != null) live.receive(frame, sourceWidth, sourceHeight) else frame.recycle()
+            if (live != null) live.receive(frame, sourceWidth, sourceHeight,cleanWindow=ownsCleanObservation) else frame.recycle()
             return
         }
         writing = true
@@ -934,6 +1050,7 @@ class ScreenCaptureService : Service() {
             owner!==poolObserver || owner!==FloatingOverlayService.poolObserver() ||
             owner.lab!=null || owner.drill!=null || manualMovieFinalizing)return false
         if(start) {
+            if(ownsCleanObservation && stream)return false
             if(owner.share || recording!=null)return false
             // The first new frame will attach the encoder and start the
             // report on the serial pool worker, as for ordinary recording.
@@ -1033,7 +1150,7 @@ class ScreenCaptureService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this,CHANNEL)
             .setContentTitle("WutFlow • Screen Capture")
-            .setContentText(when (captureMode) {
+            .setContentText(if(ownsCleanObservation) "อ่านหน้าต่างเกมล้วน • โหมดสังเกต" else when (captureMode) {
                 CaptureMode.RESEARCH -> "WP • Physics Research • แตะเพื่อดูสถานะ"
                 CaptureMode.GARDENS -> if(wgOwner?.record==true) "WG • อัดหน้าจอจริง • แตะหยุดเพื่อบันทึก" else "WG • อ่านภาพในเครื่อง • แตะหยุดเพื่อปิด"
                 CaptureMode.BLOCK -> "WB • อ่านภาพเกมที่ยืนยัน • แตะหยุดเพื่อปิด"
@@ -1082,6 +1199,7 @@ class ScreenCaptureService : Service() {
         if(!writing) stopSelf()
     }
     private fun detachReader() {
+        cleanTicket++
         val r = reader; reader = null
         runCatching { r?.setOnImageAvailableListener(null,null) }
         runCatching { display?.surface = null }
@@ -1101,6 +1219,8 @@ class ScreenCaptureService : Service() {
     override fun onDestroy() {
         destroyed = true
         cancelled = true
+        sessionReady = false
+        if(ownsCleanObservation)cleanObservation=false
         if(currentPoolService?.get()===this)currentPoolService=null
         runner?.close()
         sessionReady = false
