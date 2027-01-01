@@ -1,0 +1,125 @@
+package com.wutflow.app.block
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.random.Random
+
+class WbShapeCollectorTest {
+    private val w=420;private val h=700
+    private val board=WbRect(30.0/w,90.0/h,390.0/w,450.0/h)
+    private val profile="example.wb.test"
+    private val geometry=WbGeometry(profile,w,h,0,WbRect(0.0,0.0,1.0,1.0))
+    private val masks=listOf("1/1/1/1","111/001/001","11/10")
+    private fun scene(palette:List<Int>,count:Int=3,flat:Boolean=false):IntArray {
+        val p=IntArray(w*h){80}
+        for(y in 90 until 450)for(x in 30 until 390)p[y*w+x]=if((x-30)%45==0 || (y-90)%45==0)48 else 56
+        val pitch=22
+        for((i,mask) in masks.take(count).withIndex()){
+            val rows=mask.split("/");val ox=90+i*120-rows[0].length*pitch/2
+            val oy=550-rows.size*pitch/2
+            for((y,row) in rows.withIndex())for((x,c) in row.withIndex())if(c=='1'){
+                val color=palette[(i+x+y)%palette.size]
+                for(yy in 0 until pitch)for(xx in 0 until pitch){
+                    val value=when{
+                        flat->color
+                        xx>=pitch-4 || yy>=pitch-4->color-35
+                        xx<4 || yy<4->color+28
+                        else->color
+                    }.coerceIn(0,255)
+                    p[(oy+y*pitch+yy)*w+ox+x*pitch+xx]=value
+                }
+            }
+        }
+        return p
+    }
+    private fun detect(p:IntArray):WbFullTray? {
+        val t=WbTrayProposal.find(w,h,p,board)?:return null
+        return WbShapeVision.find(w,h,p,board,t)
+    }
+    @Test fun syntheticBeveledMasksIndependentOfBrightnessPalette(){
+        val a=requireNotNull(detect(scene(listOf(130,160,190))))
+        val b=requireNotNull(detect(scene(listOf(150,130,180))))
+        assertEquals(masks,a.pieces.map{it.shape.serial})
+        assertEquals(a.pieces.map{it.shape.id},b.pieces.map{it.shape.id})
+    }
+    @Test fun syntheticPartialFlatAndNoiseAbstain(){
+        assertNull(detect(scene(listOf(120,150,180),2)))
+        // A low-contrast palette which obscures the actual component boundary
+        // must abstain rather than fabricate a shape.
+        assertNull(detect(scene(listOf(150,110,180))))
+        assertNull(detect(scene(listOf(120,150,180),3,true)))
+        val rnd=Random(171)
+        assertNull(detect(IntArray(w*h){rnd.nextInt(256)}))
+    }
+    @Test fun normalizedMaskIdentityPreservesOrientation(){
+        val mask=requireNotNull(WbShapeMask.parse(listOf("0000","0110","0100","0000")))
+        assertEquals("11/10",mask.serial)
+        assertEquals(mask.id,WbShapeMask.parse(listOf("11","10"))!!.id)
+        assertNotEquals(mask.id,WbShapeMask.parse(listOf("01","11"))!!.id)
+        assertNull(WbShapeMask.parse(listOf("10","01")))
+        assertNull(WbShapeMask.parse(listOf("0")))
+        assertNull(WbShapeMask.parse(listOf("1","11")))
+    }
+    @Test fun fullTrayProofRequiresDistinctStableCompatibleCaptures(){
+        val p=scene(listOf(130,160,190))
+        val candidate=requireNotNull(WbTrayProposal.find(w,h,p,board))
+        val tray=requireNotNull(WbShapeVision.find(w,h,p,board,candidate))
+        val calibration=WbCalibration(geometry,1,candidate.regions(board))
+        val proof=WbShapeProof()
+        assertFalse(proof.offer(calibration,tray,100L,null))
+        assertFalse(proof.offer(calibration,tray,100L,null))
+        assertTrue(proof.offer(calibration,tray,900L,null))
+        assertFalse(proof.offer(calibration,null,1000L,null))
+        assertFalse(proof.offer(calibration,tray,1200L,null))
+        assertFalse(proof.offer(calibration,tray,6500L,null))
+        assertFalse(proof.offer(calibration,tray,7000L,board))
+        assertFalse(proof.offer(calibration,tray,7200L,null))
+        assertTrue(proof.offer(calibration,tray,7900L,null))
+    }
+    private fun tray(mask:List<String>):WbFullTray {
+        require(mask.size==3)
+        return WbFullTray(mask.map{WbPieceCandidate(requireNotNull(WbShapeMask.parse(it.split("/"))),WbRect(.1,.2,.3,.4),0)})
+    }
+    @Test fun persistentLedgerDedupReviewAndDistinctObservationCounts(){
+        val a=tray(masks)
+        val duplicateOrder=tray(masks.reversed())
+        val shapeId=a.pieces[0].shape.id
+        val first=WbShapeLedger.empty(profile).observe(a,1000)
+        assertEquals(3,first.pendingCount);assertEquals(1L,first.batchObservations)
+        assertSame(first,first.observe(a,1100))
+        assertSame(first,first.observe(duplicateOrder,1200))
+        val loaded=WbShapeLedger.parse(JSONObject(first.json().toString()),profile)
+        assertSame(loaded,loaded.observe(a,1300))
+        assertThrows(IllegalArgumentException::class.java){loaded.review(shapeId,WbShapeStatus.CONFIRMED,1350L)}
+        val shown=loaded.markPrompted(shapeId,1350L)
+        val restarted=WbShapeLedger.parse(JSONObject(shown.json().toString()),profile)
+        assertEquals(1350L,restarted.records.getValue(shapeId).promptedAtMs)
+        assertSame(restarted,restarted.markPrompted(shapeId,1380L))
+        val approved=restarted.review(shapeId,WbShapeStatus.CONFIRMED,1400L)
+            .markPrompted(a.pieces[1].shape.id,1450L).review(a.pieces[1].shape.id,WbShapeStatus.REJECTED,1500L)
+            .markPrompted(a.pieces[2].shape.id,1550L).review(a.pieces[2].shape.id,WbShapeStatus.SKIPPED,1600L)
+        assertEquals(0,approved.pendingCount);assertEquals(1,approved.confirmedCount)
+        val repeat=approved.observe(tray(listOf(masks[0],masks[0],"1/1")),1700L)
+        assertEquals(2L,repeat.records.getValue(shapeId).observedBatches)
+        assertEquals(1,repeat.pendingCount);assertEquals(2L,repeat.batchObservations)
+        val next=repeat.observe(a,1800L)
+        assertEquals(3L,next.records.getValue(shapeId).observedBatches)
+        assertEquals(WbShapeStatus.REJECTED,next.records.getValue(a.pieces[1].shape.id).status)
+        assertEquals(WbShapeStatus.SKIPPED,next.records.getValue(a.pieces[2].shape.id).status)
+        assertEquals(3L,next.batchObservations)
+        val roundTrip=WbShapeLedger.parse(JSONObject(next.json().toString()),profile)
+        assertEquals(next.records,roundTrip.records)
+        assertThrows(IllegalArgumentException::class.java){roundTrip.review(shapeId,WbShapeStatus.CONFIRMED,1900L)}
+        val corrupt=JSONObject(next.json().toString())
+        corrupt.getJSONArray("shapes").getJSONObject(0).put("mask","10/01")
+        assertThrows(IllegalArgumentException::class.java){WbShapeLedger.parse(corrupt,profile)}
+    }
+    @Test fun syntheticBoardUnknownDoesNotBecomeEmpty(){
+        val p=scene(listOf(120,150,180))
+        assertEquals(0L,WbBoardOccupancy.find(w,h,p,board))
+        // Flat contrasting square with no raised edges is ambiguous, not empty.
+        for(y in 93 until 132)for(x in 33 until 72)p[y*w+x]=72
+        assertNull(WbBoardOccupancy.find(w,h,p,board))
+    }
+}

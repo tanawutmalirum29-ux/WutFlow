@@ -9,6 +9,11 @@ import com.wutflow.app.FloatingOverlayService
 import com.wutflow.app.HarvestAccess
 import com.wutflow.app.RecordingTrace
 import com.wutflow.app.BuildConfig
+import com.wutflow.app.block.control.WbRuntimeControl
+import com.wutflow.app.block.control.WbLiveFrame
+import com.wutflow.app.block.control.WbLiveTarget
+import com.wutflow.app.block.control.WbLiveMode
+import com.wutflow.app.block.control.WbKnowledgeImportActivity
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -17,17 +22,114 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-internal data class WbPreview(val capture:WbFrameCapture,val bitmap:Bitmap,val proposal:WbRect?,val bubble:WbRect?)
+internal data class WbPreview(val capture:WbFrameCapture,val bitmap:Bitmap,val proposal:WbRect?,val bubble:WbRect?,
+    val regions:Map<WbRegion,WbRect> = emptyMap())
+private data class WbAnalysis(val capture:WbFrameCapture,val assessment:WbFrameAssessment,val attempted:Boolean,
+    val regions:Map<WbRegion,WbRect>,val shapes:WbFullTray?,val boardBits:Long?,val liveFrame:WbLiveFrame?)
 internal data class WbCaptureTarget(val geometry:WbGeometry,val generation:Long)
 
  /** Read-only WB owner. Exactly one frame in flight; no gesture or solver API.
-  * Keep at most one cropped accepted stable preview, never save frame pixels.
+  * Keep one volatile cropped viewport preview; persist only bounded observed shape crops.
   * All UI state and owner checks run on the main looper. */
 internal class WbRuntime(private val context:Context,val packageId:String,val record:Boolean,
                          private val update:(String)->Unit) {
     private val main=Handler(Looper.getMainLooper())
     private val worker=Executors.newSingleThreadExecutor()
     private val stability=WbStability()
+    private val proof=WbAutoCalibration()
+    private val shapeProof=WbShapeProof()
+    private val shapeStore=WbShapeRegistryStore(context,packageId)
+    private var shapeState=shapeStore.snapshot()
+    private val control=WbRuntimeControl(context,packageId,packageId,evidenceWarning={message->main.post{if(!closed)report(message)}})
+    private var cloudConfirmed=emptySet<String>()
+    private var cloudPollAt=0L
+    private var knowledgePollAt=0L
+    private fun updateControlMasks(){
+        control.updateConfirmedMasks(shapeState?.records?.values?.filter{it.status==WbShapeStatus.CONFIRMED}
+            ?.map{it.shape.serial}?.toSet().orEmpty()+cloudConfirmed)
+    }
+    private fun remoteKnown(mask:String)=mask in cloudConfirmed || control.confirmedFromSignedCorpus(mask)
+    private fun pollCloudKnowledge(){
+        val now=SystemClock.elapsedRealtime()
+        if(cloudPollAt!=0L&&now-cloudPollAt<30_000L)return
+        cloudPollAt=now
+        worker.execute{
+            val masks=WbCloudQueue.knownConfirmedMasks(context,packageId)
+            main.post{
+                if(!closed&&masks!=cloudConfirmed){
+                    cloudConfirmed=masks;updateControlMasks();report(status)
+                }
+            }
+        }
+    }
+    val cloudShapeCount get()=cloudConfirmed.size
+    val corpusReady get()=control.corpusReady
+    val knowledgeStatus get()=control.knowledgeStatus
+    fun refreshKnowledge()=control.refreshKnowledge{if(!closed)report(it)}
+    private fun maybeRefreshKnowledge(){
+        val now=SystemClock.elapsedRealtime()
+        if(!WbCloudQueue.canRefreshKnowledge(context)||control.controlStatus.mode!=WbLiveMode.OBSERVE ||
+            (knowledgePollAt!=0L&&now-knowledgePollAt<6*60*60*1000L))return
+        knowledgePollAt=now
+        control.refreshKnowledge{if(!closed)report(it)}
+    }
+    fun importKnowledge(gate:Boolean)=WbKnowledgeImportActivity.open(context,control,gate)
+    fun latestSearchTrace()=control.latestSearchTrace()
+
+    val controlStatus get()=control.controlStatus
+    val fieldGateReady get()=control.fieldGateReady
+    val activeModelVersion get()=control.activeModelVersion
+    fun startAssist():Boolean=control.beginAssist()
+    fun startAuto():Boolean=control.beginAuto()
+    fun stopInput()=control.observeOnly()
+
+    private var savingShapes=false
+    val pendingShapes get()=shapeState?.records?.values?.count{it.status==WbShapeStatus.PENDING&&!remoteKnown(it.shape.serial)}?:0
+    val confirmedShapes get()=shapeState?.confirmedCount?:0
+    val observedShapeBatches get()=shapeState?.batchObservations?:0
+    val shapeStoreAvailable get()=shapeState!=null
+    var latestObservation:WbReadOnlyObservation?=null
+        private set
+    fun pendingReview(excluded:Set<String>,automatic:Boolean=true):WbShapeReview? {
+        val skip=excluded+shapeState?.records?.values.orEmpty().filter{remoteKnown(it.shape.serial)}.map{it.shape.id}
+        return if(shapeState?.records?.values?.any{it.status==WbShapeStatus.PENDING&&it.shape.id !in skip&&
+                (!automatic||it.promptedAtMs==null)}==true)
+            shapeStore.pendingReview(skip,automatic) else null
+    }
+    fun markShapePrompted(id:String):Boolean {
+        if(closed || record || target()==null)return false
+        shapeState=shapeStore.markPrompted(id,System.currentTimeMillis())?:return false
+        return true
+    }
+    fun reviewShape(id:String,choice:WbShapeStatus):Boolean {
+        if(closed || !paused || target()==null)return false
+        val updated=shapeStore.review(id,choice,System.currentTimeMillis())?:return false
+        shapeState=updated
+        updateControlMasks()
+        if(choice==WbShapeStatus.CONFIRMED)WbCloudQueue.reconcileConfirmed(context)
+        trace.event("wb_shape_review",null,JSONObject().put("shape_id",id).put("status",choice.name))
+        return true
+    }
+    fun confirmedShapeExports()=shapeStore.confirmedExports()
+    fun trustedFullObservation():WbReadOnlyObservation? {
+        val value=latestObservation?:return null
+        val owner=target()?:return null
+        return value.takeIf{!closed&&!paused&&currentCalibration&&age(it.capture.stampMs)<=1600L &&
+            owner.generation==it.capture.windowGeneration &&
+            owner.geometry.packageId==it.capture.geometry.packageId &&
+            owner.geometry.screenWidth==it.capture.geometry.screenWidth &&
+            owner.geometry.screenHeight==it.capture.geometry.screenHeight &&
+            owner.geometry.rotation==it.capture.geometry.rotation &&
+            owner.geometry.viewport.contains(it.capture.geometry.viewport)}
+    }
+
+    private val store=WbCalibrationStore(context)
+    private var calibration:WbCalibration?=null
+    private var latestComplete=false
+    val hasCalibration get()=calibration!=null
+    val currentCalibration get()=!paused && latestComplete && calibration!=null && target()!=null
+    val frameCount get()=frames
+    val acceptedCount get()=accepted
     private var stabilityToken=Long.MIN_VALUE
     private var wasStable=false
     private var lastProposalAttempt=0L
@@ -46,27 +148,28 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         private set
     val isPaused get()=paused
     init {
+        updateControlMasks();control.restoreKnowledge();control.reconcilePending();pollCloudKnowledge()
         trace.settings(JSONObject().put("game_id","wb").put("app_version",BuildConfig.VERSION_NAME)
             .put("mode","OBSERVE").put("schema_version",1).put("ai_version",JSONObject.NULL))
     }
     private fun report(message:String){
-        status="$message • ภาพที่อ่าน $frames • คงที่ $accepted"; update(status)
+        status=message; update(status)
     }
     fun target():WbCaptureTarget?=HarvestAccess.wbTarget(packageId)
     fun captureReady():Boolean=!closed && !processing && !paused && !FloatingOverlayService.wbPaused() && target()!=null
-    fun pause(){if(!closed && !paused){epoch++;paused=true;report("พัก • แก้กรอบจากภาพก่อนหน้า")}}
+    fun pause(){if(!closed && !paused){epoch++;paused=true;proof.reset();shapeProof.reset();latestObservation=null;control.invalidate("พักการอ่านภาพ");report("พักการอ่านภาพ")}}
     fun resume():Boolean {
-        if(closed || processing || target()==null)return false
-        epoch++;paused=false;report("รอภาพใหม่");return true
+        if(closed || target()==null)return false
+        epoch++;paused=false;latestComplete=false;proof.reset();shapeProof.reset();latestObservation=null;control.invalidate("กลับมาอ่านภาพ");report("กำลังอ่านภาพ… เล่นได้ตามปกติ");return true
     }
     fun close(){
         if(closed)return
-        closed=true;epoch++;clearPreview();worker.shutdown()
+        closed=true;epoch++;proof.reset();shapeProof.reset();latestObservation=null;control.close();clearPreview();worker.shutdown()
     }
     private fun clearPreview(){preview?.bitmap?.recycle();preview=null}
     fun invalidateFrame(message:String){
         if(closed)return
-        epoch++;clearPreview();report(message)
+        epoch++;proof.reset();shapeProof.reset();latestObservation=null;latestComplete=false;control.invalidate(message);clearPreview();report(message)
         trace.event("frame_rejected",null,JSONObject().put("reason",message),sample=true)
     }
     private fun age(stamp:Long):Long=if(stamp<=0)Long.MAX_VALUE else
@@ -89,6 +192,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         if(!captureReady() || !matches(captured,stamp,sw,sh)){
             bitmap.recycle();invalidateFrame("ภาพหมดอายุหรือเจ้าของหน้าต่างเปลี่ยน");next(500L);return
         }
+        control.tick();pollCloudKnowledge();maybeRefreshKnowledge()
         val token=epoch
         val bubble=FloatingOverlayService.bubbleBounds()?.let{
             WbRect(it.left.toDouble()/sw,it.top.toDouble()/sh,it.right.toDouble()/sw,it.bottom.toDouble()/sh)
@@ -100,7 +204,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         worker.execute {
             var owned:Bitmap?=null
             val result=runCatching {
-                if(stabilityToken!=token){stability.reset();stabilityToken=token;wasStable=false;lastProposalAttempt=0L;proposalGeometry=null}
+                if(stabilityToken!=token){stability.reset();control.resetVision();stabilityToken=token;wasStable=false;lastProposalAttempt=0L;proposalGeometry=null}
                 val v=captured.geometry.viewport
                 // Crop inward: never retain pixels outside the confirmed game's window.
                 val x0=ceil(v.left*bitmap.width).toInt().coerceIn(0,bitmap.width)
@@ -117,17 +221,36 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 val assessment=stability.assess(record,WbGray(gw,gh,gdata),age(stamp))
                 val stable=assessment.state==WbFrameState.STABLE
                 if(!stable || proposalGeometry!=geometry){wasStable=false;lastProposalAttempt=0L}
-                // The 128px stability buffer cannot preserve faint real grid seams.
-                // Run a high-resolution geometry probe only on transitions to stable
-                // or at most every 5 seconds; never on every capture frame.
-                val attempt=stable && (!wasStable || stamp-lastProposalAttempt>=5000L)
-                val proposal=if(attempt){
+                // Geometry probes use real grayscale edges and observed tray
+                // groups; partial trays abstain. Two distinct stable probes
+                // confirm calibration, then reduce probe cadence.
+                // Shape collector needs fresh tray observations even after calibration.
+                // Still capped at one geometry probe per 1.4 seconds while stable.
+                val delay=1400L
+                val attempt=stable && (!wasStable || stamp-lastProposalAttempt>=delay)
+                var shapes:WbFullTray?=null
+                var boardBits:Long?=null
+                var liveFrame:WbLiveFrame?=null
+                val regions=if(attempt){
                     lastProposalAttempt=stamp
                     val (pw,ph,pdata)=grayscale(crop,720)
-                    WbGridProposal.find(pw,ph,pdata)?.relative?.let(viewport::within)?.takeUnless{it.overlaps(bubble)}
-                }else null
+                    val board=WbGridProposal.find(pw,ph,pdata)?.relative
+                    val screenBoard=board?.let(viewport::within)?.takeUnless{it.overlaps(bubble)}
+                    if(board==null || screenBoard==null)emptyMap()
+                    else {
+                        val tray=WbTrayProposal.find(pw,ph,pdata,board)
+                        val core=tray?.regions(board)?.mapValues{(_,r)->viewport.within(r)}
+                        val detected=if(core!=null && WbCalibration(geometry,1,core).issue(bubble)==null && tray!=null){
+                            shapes=WbShapeVision.find(pw,ph,pdata,board,tray)
+                            boardBits=WbBoardOccupancy.upright(pw,ph,pdata,board,tray.rotationToUpright)
+                            core
+                        }else mapOf(WbRegion.BOARD to screenBoard)
+                        liveFrame=control.analyzeStable(WbLiveTarget(captured.geometry,captured.generation),viewport,stamp,pw,ph,pdata,board,tray,shapes,bubble)
+                        detected
+                    }
+                }else emptyMap()
                 wasStable=stable;proposalGeometry=geometry
-                Triple(record,assessment,proposal)
+                WbAnalysis(record,assessment,attempt,regions,shapes,boardBits,liveFrame)
             }
             if(owned!==bitmap)bitmap.recycle()
             main.post {
@@ -146,33 +269,104 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 if(frame==null || analysis==null){
                     frame?.recycle();invalidateFrame("อ่านภาพไม่สำเร็จ");next(600L);return@post
                 }
-                val (metadata,assessment,proposal)=analysis
+                val (metadata,assessment,attempted,regions,shapes,boardBits,liveFrame)=analysis
+                val proposal=regions[WbRegion.BOARD]
+                val regionJson=JSONObject()
+                regions.forEach{(kind,r)->regionJson.put(kind.name,r.toJson())}
                 trace.event("wb_frame",null,JSONObject().put("schema_version",1).put("stamp_ms",stamp)
                     .put("state",assessment.state.name).put("difference",assessment.difference)
                     .put("captured_width",metadata.capturedWidth).put("captured_height",metadata.capturedHeight)
                     .put("source_width",sw).put("source_height",sh).put("rotation",metadata.geometry.rotation)
-                    .put("viewport",metadata.geometry.viewport.toJson()).put("proposal",proposal?.toJson()?:JSONObject.NULL),sample=true)
+                    .put("viewport",metadata.geometry.viewport.toJson()).put("regions",regionJson),sample=true)
                 if(assessment.state==WbFrameState.STABLE){
                     accepted++
-                    // Keep a proposed rectangle paired with the exact frame it
-                    // came from, rather than repainting it over a later frame.
-                    if(proposal!=null || preview?.proposal==null || preview?.capture?.geometry!=metadata.geometry ||
-                        preview?.bubble!=bubble){
-                        clearPreview();preview=WbPreview(metadata,frame,proposal,bubble)
+                    liveFrame?.let{control.accept(it)}
+                    val geometry=metadata.geometry
+                    if(calibration!=null && calibration?.geometry!=geometry){calibration=null;shapeProof.reset();latestObservation=null}
+                    if(attempted){
+                        val current=WbCalibration(geometry,1,regions)
+                        latestComplete=current.issue(bubble)==null
+                        if(latestComplete && calibration?.let{!WbAutoCalibration.compatible(it,current)}==true)calibration=null
+                        val confirmed=if(latestComplete)proof.offer(geometry,regions,bubble,stamp)else{proof.reset();null}
+                        if(confirmed!=null){
+                            val saved=store.load(geometry)
+                            if(saved!=null && WbAutoCalibration.compatible(saved,confirmed))calibration=saved
+                            else {
+                                val updated=store.save(geometry,confirmed.regions)
+                                if(updated!=null){calibration=updated;logCalibration(updated)}
+                            }
+                        }
+                        // Only after two compatible stable full-tray detections,
+                        // current capture and bubble foreground proof. Partial or
+                        // ambiguous geometry never enters the persistent catalog.
+                        val confirmedShapes=shapeProof.offer(current.takeIf{latestComplete},shapes,stamp,bubble)
+                        if(confirmedShapes && calibration!=null && shapes!=null){
+                            if(boardBits!=null)latestObservation=WbReadOnlyObservation(metadata,boardBits,shapes)
+                            else latestObservation=null
+                            rememberShapes(frame,shapes)
+                        }else latestObservation=null
+                    }
+                    // Don't repaint a prior proposal over a later frame. A failed
+                    // probe also replaces the old proposal; a non-probe may keep it.
+                    if(attempted || preview==null || preview?.capture?.geometry!=geometry || preview?.bubble!=bubble){
+                        clearPreview();preview=WbPreview(metadata,frame,proposal,bubble,regions)
                     }else frame.recycle()
-                    report(if(preview?.proposal!=null)"ภาพคงที่ • พบกรอบกระดานเสนอแนะ (ยังไม่ยืนยัน)"
-                        else "ภาพคงที่ • เปิด WB เพื่อกำหนดกรอบเอง")
+                    report(when {
+                        latestComplete && calibration!=null -> "กรอบพร้อม ✓ เล่นต่อได้ตามปกติ"
+                        latestComplete -> "พบกระดานและบล็อกครบ 3 ชิ้น • กำลังยืนยัน"
+                        preview?.proposal!=null && calibration!=null -> "บันทึกกรอบแล้ว • กำลังอ่านภาพ"
+                        preview?.proposal!=null -> "พบกระดาน • เล่นต่อให้บล็อกชุดใหม่ครบ 3 ชิ้น"
+                        else -> "ยังไม่พบกระดาน • เปิดเกมให้เห็นทั้งกระดาน"
+                    })
                 }else{
                     frame.recycle()
-                    if(assessment.state!=WbFrameState.UNCHANGED_TOO_LONG)clearPreview()
+                    shapeProof.reset();latestObservation=null
+                    latestComplete=false
+                    if(assessment.state!=WbFrameState.UNCHANGED_TOO_LONG){
+                        proof.reset();latestComplete=false;clearPreview()
+                    }
                     report(when(assessment.state){
-                        WbFrameState.BLACK_OR_FLAT -> "ภาพดำหรือไม่มีรายละเอียด"
-                        WbFrameState.STALE -> "ภาพไม่ใหม่"
-                        WbFrameState.UNCHANGED_TOO_LONG -> "ภาพไม่เปลี่ยนนาน • แยกเกมนิ่งกับภาพค้างไม่ได้"
-                        else -> "รอภาพคงที่"
+                        WbFrameState.BLACK_OR_FLAT -> "ภาพดำ • กลับเข้าเกมที่เปิดไว้"
+                        WbFrameState.STALE -> "กำลังรอภาพใหม่"
+                        WbFrameState.UNCHANGED_TOO_LONG -> if(preview?.proposal!=null && calibration==null)
+                            "พบกระดาน • เล่นต่อให้บล็อกชุดใหม่ครบ 3 ชิ้น"
+                            else "ภาพนิ่งนาน • เล่นเกมต่อได้ตามปกติ"
+                        else -> "กำลังอ่านภาพ… เล่นต่อได้ตามปกติ"
                     })
                 }
                 next(if(assessment.state==WbFrameState.STABLE)650L else 300L)
+            }
+        }
+    }
+    private fun rememberShapes(frame:Bitmap,tray:WbFullTray){
+        val state=shapeState?:return
+        if(savingShapes || state.lastBatchKey==tray.key || closed)return
+        val fresh=tray.pieces.distinctBy{it.shape.id}.filter{it.shape.id !in state.records}
+        if(state.records.size+fresh.size>WbShapeLedger.MAX_SHAPES){report("คลังรูปร่างเต็ม • เก็บแบบใหม่ไม่ได้");return}
+        val crops=linkedMapOf<String,Bitmap>()
+        for(piece in fresh){
+            val crop=WbShapeRegistryStore.cropPiece(frame,piece)
+            if(crop==null){
+                crops.values.forEach{it.recycle()};return
+            }
+            crops[piece.shape.id]=crop
+        }
+        savingShapes=true
+        val at=System.currentTimeMillis()
+        worker.execute{
+            val saved=try{shapeStore.observe(tray,at,crops)}finally{crops.values.forEach{it.recycle()}}
+            main.post{
+                savingShapes=false
+                if(closed)return@post
+                if(saved!=null){
+                    // A user review can have committed between worker completion
+                    // and this main callback. Reload under the store lock.
+                    shapeState=shapeStore.snapshot();updateControlMasks()
+                    trace.event("wb_shape_batch",null,JSONObject().put("pending",pendingShapes)
+                        .put("distinct_full_tray_observations",observedShapeBatches))
+                    // Existing overlay may offer newly pending masks on game screen.
+                    report(status)
+                }else report("เก็บรูปร่างไม่สำเร็จ • ไม่ส่งข้อมูล")
             }
         }
     }
@@ -192,6 +386,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         }finally{if(image!==bitmap)image.recycle()}
     }
     fun logCalibration(profile:WbCalibration){
+        calibration=profile
         val j=JSONObject()
         profile.regions.forEach{(region,r)->j.put(region.name,r.toJson())}
         trace.event("calibration_saved",null,JSONObject().put("schema_version",1).put("layout_revision",profile.layoutRevision).put("regions",j))
