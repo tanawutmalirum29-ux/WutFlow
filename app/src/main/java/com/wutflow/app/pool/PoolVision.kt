@@ -895,14 +895,18 @@ internal object PoolVision {
         return ring
     }
 
+    private fun railCandidate(d:Detection):Boolean {
+        val u=d.ui
+        return d.positionsOnly && u.aimAngle==null && !u.aimOnly && !u.placing && u.prohibited==null &&
+            u.meter!=null && u.contact==null && u.guide==null && (u.pull ?: .0) in .0.. .015
+    }
+
     /** A ring touching the cushion can cover the entire white line.
      * Supply evidence for an initial editor rotation only. Never insert
      * an inferred line or contact into the tracker, forecast or shot. */
     fun shortRailRing(f:Pixels,d:Detection):Boolean {
-        val u=d.ui
-        if (!d.positionsOnly || u.aimAngle!=null || u.aimOnly || u.placing || u.prohibited!=null ||
-            u.meter==null || u.contact!=null || u.guide!=null) return false
-        val shaft=u.cueAngle ?: return false
+        if (!railCandidate(d)) return false
+        val shaft=d.ui.cueAngle ?: return false
         val cue=d.balls.singleOrNull { it.number==0 && !it.remembered && it.confidence>=.80 } ?: return false
         val p=cue.center
         if (minOf(p.x,2-p.x,p.y,1-p.y)>4*cue.radius) return false
@@ -913,6 +917,59 @@ internal object PoolVision {
         val wood=woodHeading(f,centre.x.roundToInt(),centre.y.roundToInt(),
             (cue.radius*d.table.h).roundToInt()) ?: return false
         return abs(PoolAutoAim.error(wood,shaft))<=2.0
+    }
+
+    /** At the rail the outlined ring can lie directly over the ivory
+     * instead of in front of it. This copy belongs only to AssistFrame.
+     * Keep the original measured pivot, without creating a white ray. */
+    fun editorRail(f:Pixels,d:Detection):Detection? {
+        if (!railCandidate(d) || d.balls.any { it.remembered }) return null
+        if (d.balls.any { it.number==0 }) return d.takeIf { shortRailRing(f,it) }
+        if (d.ui.cueAngle!=null || d.balls.size !in 2..16) return null
+        var result:Detection?=null
+        for (disk in d.balls) {
+            val p=disk.center
+            val a=disk.radius
+            if (disk.number!=null || disk.darkDisk || disk.tint!=null || a !in .025.. .033 ||
+                minOf(p.x,2-p.x,p.y,1-p.y) !in .65*a..1.5*a ||
+                d.pockets.any { (it-p).length()<4*a } ||
+                d.balls.any { it!==disk && (it.center-p).length()<3*a }) continue
+            val pixel=GuideInk.pixel(d.table,p)
+            val x=pixel.x.roundToInt()
+            val y=pixel.y.roundToInt()
+            val r=(a*d.table.h).roundToInt()
+            if (r<7 || minOf(x,y,f.w-1-x,f.h-1-y)<2*r) continue
+            val ring=refineRing(f,d.table,p,r)
+            if (!ivoryRing(f,GuideInk.pixel(d.table,ring),r)) continue
+            val coarse=woodHeading(f,x,y,r) ?: continue
+            val wood=fitCueAxis(f,x,y,r,(coarse+180)%360 to 16*r) ?: continue
+            val heading=(wood+180)%360
+            val axis=V.direction(heading)
+            val delta=ring-p
+            if ((delta dot axis) !in -.2*a.. .55*a || abs(delta dot axis.normal())>.30*a ||
+                !(ring.x<1.3*a && axis.x<-.2 || 2-ring.x<1.3*a && axis.x>.2 ||
+                  ring.y<1.3*a && axis.y<-.2 || 1-ring.y<1.3*a && axis.y>.2)) continue
+            if (result!=null) return null
+            val balls=d.balls.map { if (it===disk) it.copy(number=0,confidence=.80) else it }
+            result=d.copy(balls=balls,ui=d.ui.copy(cueAngle=heading))
+        }
+        return result
+    }
+
+    private fun ivoryRing(f:Pixels,p:V,r:Int):Boolean {
+        var face=0
+        var core=0
+        var rim=0
+        for (v in rimDirections) {
+            fun sample(scale:Double)=f[(p.x+v.x*r*scale).roundToInt(),(p.y+v.y*r*scale).roundToInt()]
+            val inside=sample(.55)
+            if (high(inside)-low(inside)>65) return false
+            if (ivory(inside)) face++
+            if (high(sample(.27))<115) core++
+            if (high(sample(.80))<132 && high(sample(1.26))<132 &&
+                (white(sample(1.0)) || white(sample(1.08)))) rim++
+        }
+        return face>=16 && core>=8 && rim>=20
     }
 
     internal fun handAim(ui:Indicators)=!ui.placing && ui.meter!=null && (ui.contact!=null || ui.prohibited!=null) &&
@@ -2011,9 +2068,12 @@ internal object PoolVision {
     // The farthest coloured pixel can be on the edge of a short cue.
     // Fit the centres of narrow wood cross-sections with a free intercept
     // so that a small error in the cue ball centre cannot tilt the shaft.
-    internal fun cueAxis(f:Pixels,x:Int,y:Int,r:Int,wood:Pair<Double,Int>):Double {
+    internal fun cueAxis(f:Pixels,x:Int,y:Int,r:Int,wood:Pair<Double,Int>)=
+        fitCueAxis(f,x,y,r,wood) ?: wood.first
+
+    private fun fitCueAxis(f:Pixels,x:Int,y:Int,r:Int,wood:Pair<Double,Int>):Double? {
         val (heading,end)=wood
-        if (r<6) return heading
+        if (r<6) return null
         val v=V.direction(heading)
         val n=v.normal()
         val width=r*3/4
@@ -2046,14 +2106,14 @@ internal object PoolVision {
             cross+=offset*d
             scatter+=offset*offset
         }
-        if (count<2*r) return heading
+        if (count<2*r) return null
         val spread=norm-sum*sum/count
-        if (spread<count*r*r*.50) return heading
+        if (spread<count*r*r*.50) return null
         val slope=(cross-side*sum/count)/spread
         val shift=(side-slope*sum)/count
         val residual=(scatter-side*side/count-slope*slope*spread)/count
         val correction=Math.toDegrees(atan(slope))
-        if (abs(shift)>.35*r || residual>1.0 || abs(correction)>4) return heading
+        if (abs(shift)>.35*r || residual>1.0 || abs(correction)>4) return null
         return (heading+correction+360)%360
     }
 

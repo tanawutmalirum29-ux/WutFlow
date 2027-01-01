@@ -11,9 +11,9 @@ internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection
     }
     fun usable(ballDrill:Boolean=false)=blockedBy(ballDrill)==null
 
-    fun blockedBy(ballDrill:Boolean=false):String? {
+    fun blockedBy(ballDrill:Boolean=false,probe:Boolean=false):String? {
         val u=d.ui
-        val angle=heading
+        val angle=heading ?: u.cueAngle?.takeIf { probe && editor && d.positionsOnly }
         return when {
             !screen.valid || d.table.h<260 -> "รอขนาดโต๊ะ"
             d.packed || d.missingBlockers -> "รอเห็นตำแหน่งลูก"
@@ -59,7 +59,19 @@ internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection
         return slots.takeIf { -1 !in it && it.size==holes.size }
     }
 
-    fun sameBoard(other:AssistFrame,ballDrill:Boolean=false):Boolean {
+    private fun shaftAcross(well:V):Boolean {
+        val shaft=d.ui.cueAngle ?: return false
+        val line=d.ui.aimAngle ?: return false
+        if (abs(PoolAutoAim.error(shaft,line))>2.0) return false
+        val cue=d.balls.singleOrNull { it.number==0 && !it.remembered } ?: return false
+        val offset=cue.center-well
+        val axis=V.direction(shaft)
+        val radius=if (abs(well.x-1)<.085) .044 else .051
+        return (offset dot axis) in 2*cue.radius..12*cue.radius &&
+            abs(offset dot axis.normal())<radius
+    }
+
+    fun sameBoard(other:AssistFrame,ballDrill:Boolean=false,turnPocket:V?=null):Boolean {
         val current=other.d
         val a=d.table
         val b=current.table
@@ -76,7 +88,19 @@ internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection
             if(aSlots.size !in 4..6 || bSlots.size !in 4..6)return false
         } else {
             if(aSlots.size!=6 || bSlots.size!=6 || aSlots.keys!=bSlots.keys)return false
-            if(aSlots.any { (slot,p)->(p-requireNotNull(bSlots[slot])).length()>=.012 })return false
+            // A shaft can split the dark well behind the cue. During a
+            // manual editor turn only one unselected rim may shift, and
+            // only when the shaft actually crosses it in either image.
+            var crossed=false
+            for ((slot,p) in aSlots) {
+                val q=bSlots.getValue(slot)
+                val shift=(p-q).length()
+                if (shift<.012) continue
+                if (turnPocket==null || !editor || !other.editor || !d.positionsOnly || !current.positionsOnly ||
+                    crossed || shift>=.020 || (p-turnPocket).length()<.012 || (q-turnPocket).length()<.012 ||
+                    !shaftAcross(p) && !other.shaftAcross(q)) return false
+                crossed=true
+            }
         }
         val seen=BooleanArray(d.balls.size)
         for (ball in d.balls) {
@@ -171,6 +195,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
     private enum class Control { LEFT_CLOCK, EDITOR }
     private var control:Control?=null
     private var pending:AssistTurn?=null
+    private var probeFrom:AssistFrame?=null
     private var lastPart:PracticeSweep?=null
     private var deliveredAt:Long?=null
     private var readableTurnFrame=true
@@ -214,6 +239,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         ball=null
         hole=null
         pending=null
+        probeFrom=null
         readableTurnFrame=true
         recheck=null
         changedCandidate=null
@@ -281,8 +307,8 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         error=message
     }
 
-    // Touching the strip pauses capture. A request may wait for the next
-    // stable board, but cannot select a ball, rotate or launch a solver.
+    // A manual request can clear an obstructed view in the editor once.
+    // Only the user can subsequently select a ball and pocket.
     fun requestManual(now:Long) {
         check(drill==null && !active)
         reset(State.ACQUIRING)
@@ -293,27 +319,59 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
 
     /** Consume a request once, only on two matching post-tap observations.
      * The caller checks foreground, controls and the picker bounds again. */
-    fun acquire(frame:AssistFrame?,signal:PoolTurnGuard.Signal,now:Long):Boolean {
+    fun acquire(frame:AssistFrame?,signal:PoolTurnGuard.Signal,now:Long,
+                patch:AimPatch?=null,rotate:((AssistTurn)->Boolean)?=null):Boolean {
         if (!acquiring) return false
         checkTime(now)
         if (!acquiring) return false
-        if (signal==PoolTurnGuard.Signal.RIGHT) {
+        val origin=probeFrom
+        if (signal==PoolTurnGuard.Signal.RIGHT || origin!=null && signal!=PoolTurnGuard.Signal.UNKNOWN) {
             fail("รอเทิร์นเรา")
             return false
         }
-        val problem=when {
-            frame==null || frame.at<=after || now-frame.at !in 0..500 -> State.ACQUIRING.text
-            else -> frame.blockedBy()
-        }
-        if (frame==null || problem!=null) {
+        if (pending!=null) return false
+        if (frame==null || frame.at<=after || now-frame.at !in 0..500) {
             live=null
-            waitLabel=problem ?: State.ACQUIRING.text
+            return false
+        }
+        if (origin!=null && (!frame.editor || !origin.canWaitForAim(frame))) {
+            fail("หยุดหัน • ตรวจโต๊ะใหม่")
+            return false
+        }
+        val problem=frame.blockedBy()
+        val shaft=frame.d.ui.cueAngle
+        val probe=origin==null && signal==PoolTurnGuard.Signal.UNKNOWN && frame.editor &&
+            shaft!=null && shaft in .0..360.0 && frame.d.ui.aimAngle==null &&
+            frame.d.ui.contact==null && frame.d.ui.guide==null && frame.d.ui.prohibited==null &&
+            frame.d.positionsOnly && (frame.d.ui.spin ?: V.ZERO).length()<=1 &&
+            frame.blockedBy(probe=true)==null
+        if (problem!=null && !probe || origin!=null && (frame.d.ui.aimAngle==null ||
+                !origin.sameBoard(frame) || shaft==null ||
+                abs(PoolAutoAim.error(shaft,requireNotNull(origin.d.ui.cueAngle)))<1.0)) {
+            live=null
+            waitLabel=problem ?: "รอเส้นขาวหลังหันคิว"
             return false
         }
         val last=live
         live=frame
         waitLabel="รอโต๊ะนิ่ง"
         if (!frame.stable || last==null || frame.at-last.at !in 1..500 || !last.sameBoard(frame)) return false
+        if (probe) {
+            val previous=last.d.ui.cueAngle ?: return false
+            if (!last.editor || !last.stable || last.d.ui.aimAngle!=null || now-frame.at>200 ||
+                frame.at-last.at>350 || abs(PoolAutoAim.error(requireNotNull(shaft),previous))>1.0 ||
+                patch==null || rotate==null || until-now<550) return false
+            val drag=PoolAutoAim.reveal(frame.d,patch) ?: return false
+            val turn=AssistTurn(frame.screen,frame.at,drag)
+            pending=turn
+            probeFrom=frame
+            live=null
+            waitLabel="ลองหันคิวเพื่ออ่านภาพ"
+            if (!rotate(turn)) fail("หันคิวไม่ได้ • ตรวจพื้นที่โต๊ะ")
+            return false
+        }
+        if (!last.usable() || origin!=null && (!last.stable || last.d.ui.aimAngle==null ||
+            abs(PoolAutoAim.error(requireNotNull(last.d.ui.aimAngle),requireNotNull(frame.d.ui.aimAngle)))>1.0)) return false
         reset()
         return true
     }
@@ -592,6 +650,13 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         if (!owns(turn)) return
         pending=null
         lastPart=null
+        if (acquiring) {
+            if (!ok || now>until || now-turn.at !in 0..800) return fail("การหันถูกขัดจังหวะ")
+            after=now
+            live=null
+            waitLabel="รอเส้นขาวหลังหันคิว"
+            return
+        }
         val confirmed=ok && now-turn.at in 0..gestureLimit
         drill?.trace?.delivered(now,confirmed)
         if (!confirmed) {
@@ -732,8 +797,10 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             return null
         }
         val fresh=frame!=null && frame.at-last.at in 1..800 && now-frame.at in 0..500 && now<=until
+        val turnPocket=hole?.takeIf { drill==null && control==Control.EDITOR && aim.moves>0 &&
+            signal==PoolTurnGuard.Signal.UNKNOWN }
         val problem=if (frame==null || !fresh) "รอภาพโต๊ะใหม่"
-            else frame.blockedBy(ballDrill) ?: "ตรวจตำแหน่งลูกและหลุม".takeUnless { ref.sameBoard(frame,ballDrill) }
+            else frame.blockedBy(ballDrill) ?: "ตรวจตำแหน่งลูกและหลุม".takeUnless { ref.sameBoard(frame,ballDrill,turnPocket) }
         if (frame==null || problem!=null) {
             if (manualTurning && control==Control.EDITOR && signal==PoolTurnGuard.Signal.UNKNOWN &&
                 work==null && aim.moves>0 && frame!=null && fresh &&

@@ -210,7 +210,7 @@ internal class PoolObserver(
         if (sample==null || a==null || !a.active) return guide.update(drawing)
         // Keep the game contact ring and target rim clear throughout a
         // manual rotation. Restore the forecast after final verification.
-        if (a.manualTurning) return guide.update(null)
+        if (a.manualTurning || a.acquiring) return guide.update(null)
         val d=sample.detection
         val shown=drawing ?: RouteDrawing(d.table,sample.pixels.w,sample.pixels.h,
             PoolRoute(emptyList(),"PICK"),disks=d.balls)
@@ -265,7 +265,12 @@ internal class PoolObserver(
         val a=assist
         if (a==null || !a.active) return drawGuide(sample)
         if (a.acquiring) {
-            if (a.acquire(f,signal,SystemClock.elapsedRealtime())) openPicker(a,f)
+            val ready=a.acquire(f,signal,SystemClock.elapsedRealtime(),patch) { probe ->
+                val boxes=controls?.invoke()
+                boxes!=null && PoolPowerAccess.assistAllowed(this,probe.screen,starting=true) &&
+                    PoolPowerAccess.rotate(this,probe,boxes.first,boxes.second)
+            }
+            if (ready) openPicker(a,f)
             return refreshAssist()
         }
         if(drill?.queue!=null && f!=null && !PoolPowerAccess.assistAllowed(this,f.screen)) {
@@ -454,8 +459,8 @@ internal class PoolObserver(
                 val editor=guard!=null && signal==PoolTurnGuard.Signal.UNKNOWN && d!=null &&
                     (PoolPracticeToolbar.visible(image,d.table) ||
                         (PoolPracticeToolbar.triangle(image,d.table)!=null || PoolPracticeToolbar.controlVisible(image,d.table)))
-                val shortRail=editor && drill==null && !t.moving && item==null &&
-                    t.gauge?.confirmsRest(d.ui)==true && PoolVision.shortRailRing(image,d)
+                val rail=if (editor && drill==null && !t.moving && item==null &&
+                    t.gauge?.confirmsRest(d.ui)==true) PoolVision.editorRail(image,d) else null
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null && drill==null) (tracker?.decision(us,item,observed,drawing?.board) ?: JSONObject())
@@ -491,9 +496,9 @@ internal class PoolObserver(
                 ObservedFrame(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),
                     t.moving,evidence.issue,action,
                     if (lab!=null || d==null || drill==null && !editor && (t.moving || item!=null) || evidence.issue==FrameIssue.OVERLAY) null
-                    else AssistFrame(LabScreen(w,h,screenW,screenH),capturedTick,d,
+                    else AssistFrame(LabScreen(w,h,screenW,screenH),capturedTick,rail ?: d,
                         t.gauge?.confirmsRest(d.ui)==true,if(drill!=null) drillRest else
-                            if(editor) t.gauge?.confirmsRest(d.ui)==true else t.confirmed!=null,editor,shortRail),signal,patch)
+                            if(editor) !t.moving && item==null && t.gauge?.confirmsRest(d.ui)==true else t.confirmed!=null,editor,rail!=null),signal,patch)
             }
             frame.recycle()
             main.post {
