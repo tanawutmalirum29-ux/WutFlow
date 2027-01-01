@@ -273,6 +273,99 @@ class WbControlTest {
         assertFalse(gate.accept(frame(2100,1,listOf(WbObservedSlot.Empty,two,three)),2100))
         assertFalse(gate.accept(frame(2200,1,listOf(WbObservedSlot.Empty,two,three)),5000))
     }
+    /** This exercises the actual gate -> batch serialization -> durable
+     * observation store path (no synthetic hardware or Cloud receipt claim). */
+    @Test fun fullBoardPhotosCaptureEveryWitnessedRefillWithoutDuplicates(){
+        val image=WbEvidenceImage.colorCapture(240,320,IntArray(240*320){0xff102030.toInt()},
+            WbRect(.1,.1,.9,.6),WbRect(.1,.7,.9,.9))!!
+        val dir=java.nio.file.Files.createTempDirectory("wb-full-photo-fixture").toFile()
+        try{
+            val store=WbTransitionStore(dir)
+            var saved=0
+            val batches=WbObservedBatches("fixture",{WbControlShape.parse(it)!=null},
+                {r,images->store.appendRecord(r,images,requireEvidence=true)},captureEveryBatch=true,onPhotoSaved={saved++})
+            val gate=WbResearchFrameGate()
+            fun feed(at:Long,bits:Long=0,slots:List<WbObservedSlot> = listOf(one,two,three),
+                     source:WbFrameOrigin=WbFrameOrigin.REAL_SCREEN):Boolean{
+                val f=frame(at,bits,slots).copy(evidenceImage=image,origin=source)
+                return gate.accept(f,at)&&batches.observe(f,at)
+            }
+            assertFalse(feed(1000));assertTrue(feed(1200));assertFalse(feed(1400))
+            // Return from an overlay/read interruption with the same image,
+            // no repeated upload of the unchanged full state.
+            batches.invalidate();gate.reset()
+            assertFalse(feed(1600));assertFalse(feed(1800))
+            // Identical three masks and board can legitimately be seen again
+            // after a separately witnessed partial tray.
+            val partial=listOf(WbObservedSlot.Empty,two,three)
+            assertFalse(feed(2000,1,partial));assertFalse(feed(2200,1,partial))
+            batches.gap();gate.reset()
+            assertFalse(feed(2400));assertTrue(feed(2600));assertFalse(feed(2800))
+            // Unknown slot is not a real partial tray.
+            val unknown=listOf(WbObservedSlot.Unknown,two,three)
+            assertFalse(feed(3000,1,unknown));assertFalse(feed(3200,1,unknown))
+            assertFalse(feed(3400));assertFalse(feed(3600))
+            // A fully cleared row still showing is unsettled, not a snapshot.
+            assertFalse(feed(3800,255));assertFalse(feed(4000,255))
+            // Same mask tuple can recur even without an intervening gap if
+            // a fresh partial was independently observed this time.
+            assertFalse(feed(4200,1,partial));assertFalse(feed(4400,1,partial))
+            assertFalse(feed(4600));assertTrue(feed(4800));assertFalse(feed(5000))
+            assertEquals(3,saved)
+            val pending=store.pending().map{r->JSONObject(String(r.payload,Charsets.UTF_8)) to r}.sortedBy{it.first.getInt("sequence")}
+            assertEquals(3,pending.size)
+            for((index,record) in pending.withIndex()){
+                val (r,event)=record
+                assertEquals(index,r.getInt("sequence"))
+                assertEquals("observed_full_tray",r.getString("provenance"))
+                assertEquals("needs_validation",r.getString("review_status"))
+                assertEquals("0000000000000000",r.getString("board"))
+                assertEquals(listOf("1","11","1/1"),(0..2).map{r.getJSONArray("masks").getString(it)})
+                assertEquals(setOf("capture"),event.images.keys)
+                val photo=event.images.getValue("capture")
+                assertEquals(WbModelFormat.sha256(photo),r.getString("capture_evidence_sha256"))
+                assertEquals(WbModelFormat.sha256(event.payload),event.evidenceSha256)
+                assertNotNull(javax.imageio.ImageIO.read(photo.inputStream()))
+                assertEquals(index!=1,r.getBoolean("continuity"))
+            }
+            // The exact unchanged record remains independently retryable
+            // after a new store instance (process restart / offline).
+            assertEquals(pending.map{it.second.evidenceSha256}.toSet(),
+                WbTransitionStore(dir).pending().map{it.evidenceSha256}.toSet())
+        }finally{dir.deleteRecursively()}
+    }
+    @Test fun fullBoardPhotosDoNotPretendMissingPicturesOrUnwitnessedRefillAreConfirmed(){
+        val image=WbEvidenceImage.colorCapture(240,320,IntArray(240*320){0xff102030.toInt()},
+            WbRect(.1,.1,.9,.6),WbRect(.1,.7,.9,.9))!!
+        val records=mutableListOf<JSONObject>();var failures=0;var saveAllowed=false
+        val batches=WbObservedBatches("fixture",{true},{r,_->if(saveAllowed){records+=r;true}else false},
+            captureEveryBatch=true,onPhotoFailed={failures++})
+        assertFalse(batches.observe(frame(1000),1000));assertEquals(1,failures)
+        assertFalse(batches.observe(frame(1200).copy(evidenceImage=image),1200));assertEquals(2,failures)
+        saveAllowed=true
+        assertTrue(batches.observe(frame(1400).copy(evidenceImage=image),1400))
+        // Distinct full tuple and board, partial interval was not seen.
+        val changed=listOf(two.copy(bounds=one.bounds),two,three)
+        assertTrue(batches.observe(frame(1600,1,changed).copy(evidenceImage=image),1600))
+        assertFalse(records.last().getBoolean("continuity"))
+        assertFalse(batches.observe(frame(1800,1,changed).copy(evidenceImage=image),1800))
+        assertEquals(listOf(0,1),records.map{it.getInt("sequence")})
+    }
+    @Test fun explicitSnapshotCannotDegradeToMetadataWhenEvidenceQuotaIsExceeded(){
+        val dir=java.nio.file.Files.createTempDirectory("wb-photo-quota-fixture").toFile()
+        try{
+            repeat(512){i->java.io.File(dir,i.toString(16).padStart(64,'0')+".capture.png").writeBytes(byteArrayOf(0))}
+            val store=WbTransitionStore(dir)
+            val png=WbEvidenceImage.colorCapture(240,320,IntArray(240*320){0xff102030.toInt()},
+                WbRect(.1,.1,.9,.6),WbRect(.1,.7,.9,.9))!!.png()!!
+            val r=JSONObject().put("provenance","observed_full_tray").put("capture_evidence_sha256",WbModelFormat.sha256(png))
+            assertFalse(store.appendRecord(r,mapOf("capture" to png),requireEvidence=true))
+            assertTrue(store.pending().isEmpty())
+            // Legacy sampled metadata behavior remains unchanged.
+            assertTrue(store.appendRecord(r,mapOf("capture" to png)))
+            assertTrue(store.pending().single().images.isEmpty())
+        }finally{dir.deleteRecursively()}
+    }
     @Test fun acknowledgedArchiveRollsButPendingNeverDeleted(){
         val dir=java.nio.file.Files.createTempDirectory("wb-roll-fixture").toFile()
         try{

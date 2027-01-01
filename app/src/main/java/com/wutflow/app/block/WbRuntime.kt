@@ -38,7 +38,7 @@ internal data class WbCaptureTarget(val geometry:WbGeometry,val generation:Long)
   * Keep one volatile cropped viewport preview; persist only bounded observed shape crops.
   * All UI state and owner checks run on the main looper. */
 internal class WbRuntime(private val context:Context,val packageId:String,val record:Boolean,
-                         private val update:(String)->Unit) {
+                         private val update:(String)->Unit,val fullBoardPhotos:Boolean=false) {
     private val main=Handler(Looper.getMainLooper())
     private val worker=Executors.newSingleThreadExecutor()
     private val stability=WbStability()
@@ -93,7 +93,8 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private var pieceProofGeometry:WbGeometry?=null
     private val shapeStore=WbShapeRegistryStore(context,packageId)
     private var shapeState=shapeStore.snapshot()
-    private val control=WbRuntimeControl(context,packageId,packageId,evidenceWarning={message->main.post{if(!closed)report(message)}})
+    private val control=WbRuntimeControl(context,packageId,packageId,evidenceWarning={message->main.post{if(!closed)report(message)}},fullBoardPhotos=fullBoardPhotos)
+    val fullBoardPhotoCount get()=control.fullBoardPhotoCount
     private var cloudConfirmed=emptySet<String>()
     private var cloudPollAt=0L
     private var knowledgePollAt=0L
@@ -286,7 +287,8 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
             .put("shape_save_failures",shapeSaveFailures).put("confirmed",stored?.confirmedCount?:JSONObject.NULL)
             .put("pending",stored?.pendingCount?:JSONObject.NULL)
             .put("clean_window_vision",nativeVision).put("control_mode_at_finish",control.controlStatus.mode.name)
-            .put("distinct_batches",stored?.batchObservations?:JSONObject.NULL).put("status",status).put("review_deferred_recording",record))
+            .put("distinct_batches",stored?.batchObservations?:JSONObject.NULL).put("full_board_photos_enabled",fullBoardPhotos)
+            .put("full_board_photos_saved",fullBoardPhotoCount).put("status",status).put("review_deferred_recording",record))
         trace.event("recording_finished",null)
         return trace.snapshot()
     }
@@ -610,7 +612,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
      * source, and only a successful durable candidate advances dedup. */
     private fun snapshotTray(frame:Bitmap,viewport:WbRect,bubble:WbRect,target:WbLiveTarget,stamp:Long,
         pieces:List<WbRect>,masks:List<String?>,key:String){
-        if(record||closed||pieces.size!=3||masks.size!=3||pieces.any{!it.valid}||stamp<=0)return
+        if(fullBoardPhotos||record||closed||pieces.size!=3||masks.size!=3||pieces.any{!it.valid}||stamp<=0)return
         val rect=WbRect((pieces.minOf{it.left}-.004).coerceAtLeast(0.0),(pieces.minOf{it.top}-.004).coerceAtLeast(0.0),
             (pieces.maxOf{it.right}+.004).coerceAtMost(1.0),(pieces.maxOf{it.bottom}+.004).coerceAtMost(1.0))
         if(!rect.valid||rect.width*rect.height>.25||viewport.within(rect).overlaps(bubble)||!snapshots.reserve(key))return

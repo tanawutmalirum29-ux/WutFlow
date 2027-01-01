@@ -201,7 +201,8 @@ internal class WbTransitionStore(private val directory:File,private val maxRecor
         val images=transition.evidenceParts()
         return appendRecord(transition.record(images),images)
     }.getOrDefault(false)
-    @Synchronized fun appendRecord(record:JSONObject,images:Map<String,ByteArray> = emptyMap()):Boolean=runCatching{
+    @Synchronized fun appendRecord(record:JSONObject,images:Map<String,ByteArray> = emptyMap(),requireEvidence:Boolean=false):Boolean=runCatching{
+        require(!requireEvidence||images.isNotEmpty())
         val validParts=setOf("before","after","capture","ui")
         require(images.keys.all{it in validParts} && images.all{(k,v)->v.size in 1..65_536 && record.optString("${k}_evidence_sha256")==WbModelFormat.sha256(v)})
         require(validParts.all{k->record.has("${k}_evidence_sha256")==images.containsKey(k)})
@@ -223,7 +224,7 @@ internal class WbTransitionStore(private val directory:File,private val maxRecor
             // Keep candidate metadata if image budget is exhausted, with no
             // false evidence references. Owner may export/expand local budget.
             onEvidenceBudget()
-            if(record.optString("provenance")=="observed_tray_snapshot")return false
+            if(requireEvidence||record.optString("provenance")=="observed_tray_snapshot")return false
             val noImages=JSONObject(record.toString())
             images.keys.forEach{noImages.remove("${it}_evidence_sha256")}
             noImages.optJSONObject("research")?.put("score_layout","none")?.put("feedback_in_after",false)?.put("before_score_pixels_stable",false)?.put("after_score_pixels_stable",false)
@@ -305,19 +306,30 @@ internal class WbTransitionStore(private val directory:File,private val maxRecor
     }
 }
 
-/** Real three-piece observation. A screen capture alone is not proof that a
- * complete game was recorded. Only a visible full tray after confirmed
- * partial/empty state or a fresh session can be a distinct batch.
+/** A complete observed tray, using the existing observed_full_tray wire
+ * contract. Full-board photo mode is an explicit per-session choice and
+ * requires the actual cropped PNG; metadata alone never counts as a photo.
+ * Two stable accepted frames are required by WbResearchFrameGate upstream.
+ * A changed full tuple without an observed partial state can be captured as
+ * a candidate, but must not assert continuity or a witnessed refill.
  */
 internal class WbObservedBatches(private val session:String,private val validMask:(String)->Boolean,
-    private val append:(JSONObject,Map<String,ByteArray>)->Boolean) {
+    private val append:(JSONObject,Map<String,ByteArray>)->Boolean,
+    private val captureEveryBatch:Boolean=false,private val onPhotoSaved:()->Unit={},private val onPhotoFailed:()->Unit={}) {
+    private data class Full(val profile:String,val board:Long,val masks:List<String?>)
+    private var lastFull:Full?=null
     private var target:WbLiveTarget?=null
     private var hadPriorBatch=false
     private var sawPartial=false
     private var sequence=0
     private var newest=0L
     private var gap=false
+    // Window/permission interruption discards partial continuity. Remember the
+    // last exact full state so a returning unchanged screen cannot duplicate.
     fun invalidate(){target=null;sawPartial=false;gap=true}
+    // A missed read during this same authorized screen may follow an already
+    // witnessed partial tray. Retain it but do not claim uninterrupted play.
+    fun gap(){if(captureEveryBatch)gap=true else invalidate()}
     fun observe(frame:WbLiveFrame,nowMs:Long):Boolean{
         if(!frame.usable(nowMs))return false
         val masks=frame.masks()?:return false
@@ -329,20 +341,36 @@ internal class WbObservedBatches(private val session:String,private val validMas
         if(frame.capturedAtMs<=newest)return false
         newest=frame.capturedAtMs
         if(masks.any{it==null}){if(hadPriorBatch)sawPartial=true;return false}
-        if(hadPriorBatch && !sawPartial && !gap)return false
+        val board=frame.board!!
+        val full=Full(frame.profileId,board,masks)
+        if(captureEveryBatch){
+            // A full line is an unsettled board under this game's known
+            // line-clear hypothesis: do not save a clearing animation.
+            if(WbControlRule.alreadyFullLine(board))return false
+            if(hadPriorBatch&&!sawPartial){
+                val previous=lastFull
+                if(previous==full)return false
+                // Even if a short partial interval was missed, a distinctly
+                // changed board AND full mask tuple is a new usable candidate.
+                // Isolated shape/board disagreement without a gap is not.
+                if(!gap&&(previous==null||previous.board==board||previous.masks==masks))return false
+            }
+        }else if(hadPriorBatch && !sawPartial && !gap)return false
         val batch=JSONObject().put("schema",1).put("game_id","wb").put("source","real")
             .put("review_status","needs_validation").put("provenance","observed_full_tray")
             .put("session_id",session).put("profile_id",frame.profileId).put("game_package",frame.target.geometry.packageId)
             .put("geometry_sha256",frame.target.geometrySha256).put("sequence",sequence)
             .put("continuity",!gap && (sequence==0 || sawPartial))
-            .put("board",WbControlRule.hex(frame.board!!)).put("masks",JSONArray(masks))
+            .put("board",WbControlRule.hex(board)).put("masks",JSONArray(masks))
             .put("capture_sha256",frame.captureSha256).put("stamp_ms",frame.capturedAtMs)
-        val occupied=java.lang.Long.bitCount(frame.board!!)
-        val selected=sequence<5 || occupied==0 || (occupied>=28 && sequence%4==0) || sequence%12==0
+        val occupied=java.lang.Long.bitCount(board)
+        val selected=captureEveryBatch || sequence<5 || occupied==0 || (occupied>=28 && sequence%4==0) || sequence%12==0
         val images=if(selected)frame.evidenceImage?.png()?.let{mapOf("capture" to it)}.orEmpty() else emptyMap()
+        if(captureEveryBatch&&images.isEmpty()){onPhotoFailed();return false}
         images.forEach{(k,v)->batch.put("${k}_evidence_sha256",WbModelFormat.sha256(v))}
-        if(!append(batch,images))return false
-        sequence++;sawPartial=false;gap=false;hadPriorBatch=true
+        if(!append(batch,images)){if(captureEveryBatch)onPhotoFailed();return false}
+        sequence++;sawPartial=false;gap=false;hadPriorBatch=true;lastFull=full
+        if(captureEveryBatch)onPhotoSaved()
         return true
     }
 }

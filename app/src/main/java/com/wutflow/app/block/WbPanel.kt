@@ -132,7 +132,8 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
         if(record && target.geometry.viewport!=WbRect(0.0,0.0,1.0,1.0)){
             summary="ปิดติ๊กอัดคลิปก่อน • เกมไม่เต็มจอ";refresh();return
         }
-        runtime=WbRuntime(context.applicationContext,target.geometry.packageId,record,::update)
+        runtime=WbRuntime(context.applicationContext,target.geometry.packageId,record,::update,
+            fullBoardPhotos=prefs.getBoolean("full_board_photos",false))
         runtime?.setAssistPace(pace())
         if(assist)runtime?.startAssist()
         WbCloudQueue.reconcileConfirmed(context)
@@ -191,6 +192,14 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             addView(ui.note(if(candidate==null)"เปิดเกม Block Puzzle และเปิดสิทธิ์ Accessibility"
                 else "เกมด้านหน้า: ${candidate.geometry.packageId}\nอ่านภาพอย่างเดียว • ไม่แตะเกม"))
             if(!finishing&&candidate!=null){
+                addView(android.widget.CheckBox(context).apply{
+                    text="แคปกระดาน + ถาดครบ 3 ชิ้น อัตโนมัติ"
+                    setTextColor(android.graphics.Color.WHITE);textSize=14f
+                    buttonTintList=android.content.res.ColorStateList.valueOf(OverlayPanelViews.ACCENT)
+                    isChecked=prefs.getBoolean("full_board_photos",false)
+                    setOnCheckedChangeListener{_,value->prefs.edit().putBoolean("full_board_photos",value).apply();refresh()}
+                })
+                addView(ui.note("ถ้าเลือก จะเก็บภาพเฉพาะถาดเต็มที่อ่านได้พร้อมกระดาน และส่ง Cloud อัตโนมัติเมื่อเปิดซิงก์ • ไม่ต้องอัดคลิป"))
                 addView(ui.recordingCheckbox(prefs,refresh))
                 addView(ui.note("ติ๊กอัดคลิปก่อนเริ่มได้ทั้งช่วยวางและเก็บข้อมูล"))
             }
@@ -202,6 +211,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                 addView(ui.note("เก็บบล็อก กระดานและผลการวางที่ยืนยันได้อัตโนมัติ • ส่ง Cloud เมื่อเปิดซิงก์ • ไม่ต้องอัดคลิป"))
             }
         }else{
+            if(owner.fullBoardPhotos)addView(ui.note("แคปกระดาน + ถาดครบ 3 ชิ้น • เปิดใช้งาน"))
             addView(ui.button("กลับไปเล่น",OverlayPanelViews.ACCENT){resume(owner)})
             if(!owner.record){
                 addView(ui.button("เล่นเอง • เก็บคะแนน (ทดลอง)",OverlayPanelViews.ACCENT){
@@ -223,7 +233,8 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                 detailsOpen=!detailsOpen;if(!detailsOpen)manualOpen=false;refresh()
             })
             if(detailsOpen){
-                addView(ui.note("อ่านภาพ ${owner.frameCount} ภาพ • ภาพถาดที่บันทึก ${owner.traySnapshotCount}"))
+                addView(ui.note("อ่านภาพ ${owner.frameCount} ภาพ • "+if(owner.fullBoardPhotos)
+                    "ภาพกระดาน+ถาด ${owner.fullBoardPhotoCount} ภาพ (บันทึกในเครื่อง)" else "ภาพถาดที่บันทึก ${owner.traySnapshotCount}"))
                 addView(ui.note(if(owner.shapeStoreAvailable)
                     "ยืนยัน ${owner.confirmedShapes} แบบ • รอตรวจ ${owner.pendingShapes} แบบ • พบชุดต่างกัน ${owner.observedShapeBatches} ครั้ง"
                     else "เปิดคลังรูปร่างไม่ได้ • ไม่บันทึกทับข้อมูลเดิม"))
