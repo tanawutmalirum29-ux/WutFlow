@@ -10,6 +10,7 @@ internal object GuideInk {
     const val PREDICTED=0xfffe20df.toInt()
     const val CUE=0xff13eeff.toInt()
     const val SECONDARY=0xffffb724.toInt()
+    const val SURVEY=0xffe0a625.toInt()
     const val OBSERVED=0xff28ff54.toInt()
     // Display only. Avoid pure white (game guide) and neon green (observations).
     private val palette=intArrayOf(CUE,0xffffdc35.toInt(),0xff3652ff.toInt(),0xffff3347.toInt(),
@@ -35,6 +36,7 @@ internal object GuideInk {
     }
     fun width(table:Bounds)=max(1.5,table.h*.006)
     fun strokeWidth(t:Bounds,ink:Int)=width(t)*when (ink) {
+        SURVEY -> .48
         SELECTED,SELECTED_POCKET -> 1.5
         PREDICTED -> 1.0
         else -> .72
@@ -120,6 +122,12 @@ internal object GuideInk {
 
     inline fun lines(d:RouteDrawing,draw:(V,V,Int)->Unit) {
         val t=d.table
+        d.survey?.let { grid ->
+            for(x in grid.columns.drop(1).dropLast(1))
+                draw(pixel(t,V(x,0.0)),pixel(t,V(x,1.0)),SURVEY)
+            for(y in grid.rows.drop(1).dropLast(1))
+                draw(pixel(t,V(0.0,y)),pixel(t,V(2.0,y)),SURVEY)
+        }
         val plan=d.board
         if (d.rolls.isNotEmpty()) {
             // A live measured continuation supersedes the earlier aim model.

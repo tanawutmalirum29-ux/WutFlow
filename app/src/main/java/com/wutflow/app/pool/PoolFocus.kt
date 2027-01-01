@@ -126,7 +126,7 @@ internal data class PoolFocus(
 /** Immutable samples retained only within the active session. The UI never
  * draws into the capture. A short-lived candidate bridges meter release. */
 internal data class FocusFrame(val pixels:Pixels,val detection:Detection,val focus:PoolFocus?,
-                               val index:Long,val ms:Long,val guide:RouteDrawing?=null,val exactPrediction:Boolean=false)
+                               val index:Long,val ms:Long,val guide:RouteDrawing?=null,val exactPrediction:Boolean=false,val survey:BoardSurvey?=null)
 
 internal class FocusHistory {
     var current:FocusFrame?=null
