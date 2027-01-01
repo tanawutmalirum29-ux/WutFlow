@@ -114,7 +114,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
                           val verify:Boolean=false,val excludedShots:List<Pair<Double,Int>> = emptyList(),
                           val autoPower:Boolean=false,val chosen:LabRoute?=null,val allowIndirect:Boolean=autoPower,
                           private val rejectedAngles:List<Double> = emptyList(),private val prepared:Solution?=null) {
-    data class Solution(val route:LabRoute,val angle:Double,val percent:Int)
+    data class Solution(val route:LabRoute,val angle:Double,val percent:Int,val atlasSeed:Boolean=false)
     @Volatile var solution:Solution?=null
         private set
     var simulations=0
@@ -224,7 +224,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         }
         fun makes(route:LabRoute,angle:Double,force:Int)=prediction(route,angle,force)!=null
         fun accept(route:LabRoute,angle:Double,force:Int):Double {
-            solution=Solution(route,angle,force)
+            solution=Solution(route,angle,force,usedAtlas)
             return angle
         }
         fun rejected(angle:Double,force:Int)=excludedShots.any {
@@ -262,6 +262,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
                 val angle=(route.angle+PoolAutoAim.error(prepared.angle,prepared.route.angle)+360)%360
                 if (makes(route,angle,prepared.percent)) {
                     usedPreparation=true
+                    usedAtlas=prepared.atlasSeed
                     return accept(route,angle,prepared.percent)
                 }
             }

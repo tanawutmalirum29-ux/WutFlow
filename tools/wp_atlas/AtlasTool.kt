@@ -9,7 +9,8 @@ import org.json.JSONObject
 internal class AtlasOptions(args:Array<String>) {
     val command=args[0]
     val modelName=args[2]
-    val folder=File(args[1],modelName).apply { mkdirs() }
+    val root=File(args[1],modelName)
+    val folder=(if (command=="extend") File(root,"extension") else root).apply { mkdirs() }
     val threads=args[3].toInt()
     val limit=args[4].toInt()
     val revision=args[5].toInt()
@@ -20,12 +21,22 @@ internal class AtlasOptions(args:Array<String>) {
         else PoolCourse.baseline
     val file=File(folder,ShotAtlas.asset(model.version))
     val archive=File(folder,"solutions.jsonl.gz")
+    val prior=args.getOrNull(8)?.takeIf { it.isNotBlank() }?.let(::File)
+    val packed=File(root,"packed/"+file.name)
+    val selectedFile get()=when {
+        packed.isFile->packed
+        file.isFile->file
+        else->File("app/src/main/assets",file.name)
+    }
     val deep get()=profile=="deep"
     fun subset(scenes:List<Scene>,maximum:Int=limit):List<Scene> =
         if (maximum<=0 || maximum>=scenes.size) scenes else scenes.shuffled(Random(214215)).take(maximum)
 }
 
-internal fun <A,B> ordered(input:List<A>,threads:Int,work:(A)->B,consume:(B)->Unit) {
+internal fun <A,B> ordered(input:List<A>,threads:Int,work:(A)->B,consume:(B)->Unit) =
+    orderedStream(input.asSequence(),threads,work,consume)
+
+internal fun <A,B> orderedStream(input:Sequence<A>,threads:Int,work:(A)->B,consume:(B)->Unit) {
     val pool=Executors.newFixedThreadPool(threads)
     try {
         for (batch in input.chunked(threads*16)) {
@@ -40,6 +51,11 @@ fun main(args:Array<String>) {
     println("WP ${options.model.json()} physics=${ShotAtlas.DYNAMICS} mode=${options.command}")
     when (options.command) {
         "train" -> trainAtlas(options)
+        "extend" -> trainAtlas(options,Challenges.extra(options))
+        "pack", "verify", "replay" -> compileAtlas(options)
+        "proposers" -> compareProposers(options)
+        "tune", "bench" -> benchmark(options,options.command=="tune")
+        "inspect" -> println(inspectAtlas(options).second.toString(2))
         "smoke" -> {
             val all=Scenes.split(0,options.deep)
             check(all.count { it.family=="grid" }==6144)

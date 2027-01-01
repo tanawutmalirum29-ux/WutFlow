@@ -11,12 +11,14 @@ CACHE = ROOT / "app/build/wp-atlas"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("smoke", "train", "bench", "inspect", "verify", "replay"))
+    parser.add_argument("command", choices=("smoke", "train", "extend", "pack", "tune", "bench",
+                                            "inspect", "verify", "replay", "proposers"))
     parser.add_argument("--out", type=Path, default=CACHE)
     parser.add_argument("--model", choices=("grid", "baseline"), default="grid")
     parser.add_argument("--threads", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--limit", type=int, default=0, help="smaller smoke or debug run per split")
     parser.add_argument("--revision", type=int, default=1, help="monotonic data version")
+    parser.add_argument("--from-archive", type=Path, help="prior simulation-only solutions.jsonl.gz to recheck")
     parser.add_argument("--rounds", type=int, default=1, help="timed rounds after warmup")
     parser.add_argument("--profile", choices=("quick", "standard", "deep"), default="standard")
     parser.add_argument("--skip-build", action="store_true", help="only when classpath and sources are unchanged")
@@ -29,10 +31,15 @@ def main():
     java_home = os.environ.get("JAVA_HOME")
     java = str(Path(java_home) / "bin/java") if java_home else "java"
     cp = (CACHE / "classpath.txt").read_text().strip()
-    subprocess.run([java, "-Xms128m", "-Xmx3000m", "-XX:ActiveProcessorCount=" + str(max(2, args.threads)),
+    # PoolPhysics.play exceeds HotSpot's default huge-method limit. Allow
+    # compilation on a host JVM, without changing any integration steps.
+    subprocess.run([java, "-Xms128m", "-Xmx3000m", "-XX:-DontCompileHugeMethods",
+                    "-XX:MaxNodeLimit=260000", "-XX:NodeLimitFudgeFactor=8000",
+                    "-XX:ActiveProcessorCount=" + str(max(2, args.threads)),
                     "-cp", cp, "com.wutflow.app.pool.AtlasToolKt", args.command, str(args.out.resolve()),
                     args.model, str(args.threads), str(args.limit), str(args.revision),
-                    str(args.rounds), args.profile], cwd=ROOT, check=True)
+                    str(args.rounds), args.profile, str(args.from_archive.resolve()) if args.from_archive else ""],
+                   cwd=ROOT, check=True)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ private fun Evaluation.json()=JSONObject()
     .put("cue_stop_uv",trace.end.single { it.id==0 }.p.xy()).put("made",true)
     .put("kept",kept).put("tested",tested).put("trace",trace.json())
 
-private fun Lesson.json(options:AtlasOptions)=JSONObject()
+internal fun Lesson.json(options:AtlasOptions)=JSONObject()
     .put("id",scene.name).put("geometry",scene.geometry()).put("family",scene.family)
     .put("source","simulation").put("model",options.model.version).put("dynamics",ShotAtlas.DYNAMICS)
     .put("balls_uv",JSONArray(scene.balls.map { it.json() })).put("pocket",scene.pocket)
@@ -33,10 +33,10 @@ internal fun AtlasOptions.metadata()=JSONObject().put("schema",ShotAtlas.SCHEMA)
     .put("pockets_uv",JSONArray(Scenes.holes.map { it.xy() })).put("radius_h",Scenes.R)
     .put("angle_noise_deg",PoolNomination.ANGLE_NOISE).put("force_noise_pp",PoolNomination.POWER_NOISE)
 
-internal fun trainAtlas(o:AtlasOptions) {
+internal fun trainAtlas(o:AtlasOptions,dataset:List<Scene>?=null) {
     val started=System.nanoTime()
     fun seconds()=((System.nanoTime()-started)*1e-9).rounded()
-    val source=o.subset(Scenes.split(0,o.deep))
+    val source=dataset ?: o.subset(Scenes.split(0,o.deep))
     val refine=mutableListOf<Scene>()
     val rows=mutableListOf<AtlasHint>()
     val byKind=sortedMapOf<String,Int>()

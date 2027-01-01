@@ -286,6 +286,11 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
     @Volatile var preparation:AimPreparation?=null
         private set
     private var prepared=false
+    // Unlike aim.moves, these span a replan. Count a completed, owned
+    // drag once, even when the held gesture had multiple corrections.
+    private var turnsCompleted=0
+    private var searches=0
+    private var atlasSeed=false
     private var attemptDeadline=0L
     private var bestTurnError=Double.POSITIVE_INFINITY
     private var chosenRoute:LabRoute?=null
@@ -347,6 +352,9 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         .put("pocket_slot",hole?.let { PoolMouths.slot(it) }?.takeIf { it>=0 })
         .put("power_pct",power.takeIf{chosenRoute!=null}).put("route_kind",chosenRoute?.kind)
         .put("actual_deg",live?.d?.ui?.aimAngle).put("moves",aim.moves)
+        .put("turns_completed",turnsCompleted.takeIf { drill==null })
+        .put("search_simulations",searches.takeIf { drill==null && it>0 })
+        .put("atlas_seed",true.takeIf { drill==null && atlasSeed })
         .put("short_rail",live?.shortRail?.takeIf { it })
         .put("pending",pending!=null).put("solver",work!=null).put("solve_ms",lastSolveMs).put("editor",live?.editor)
         .put("solve_phase",lastVerify?.let { if(it) "VERIFY" else "SEARCH" })
@@ -356,7 +364,8 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             failureContext?.let { prior ->
                 put("from_state",prior.getString("assist_state"))
                 for (k in listOf("control","pocket_slot","goal_deg","actual_deg","power_pct","route_kind","moves","editor",
-                        "prepared","replans","reason","frame_gap_ms","frame_age_ms","solve_ms","solve_phase"))
+                        "prepared","replans","reason","frame_gap_ms","frame_age_ms","solve_ms","solve_phase",
+                        "turns_completed","search_simulations","atlas_seed"))
                     if (prior.has(k) && (!k.startsWith("solve_") || !has(k))) put(k,prior.get(k))
             }
         }
@@ -376,6 +385,9 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         exhaustedAngles.clear()
         preparation=null
         prepared=false
+        turnsCompleted=0
+        searches=0
+        atlasSeed=false
         attemptDeadline=0L
         bestTurnError=Double.POSITIVE_INFINITY
         chosenRoute=null
@@ -791,6 +803,10 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         checkTime(now)
         if (job!==work) return
         work=null
+        if (!job.verify && drill==null) {
+            searches+=job.simulations
+            atlasSeed=job.usedAtlas
+        }
         if (job.verify && drill==null && !readableTurnFrame) {
             // The camera lost the line during the solve. Resume only on
             // a fresh lock, even if the old verification found no shot.
@@ -971,6 +987,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             state=State.VERIFYING
             return
         }
+        if (drill==null) turnsCompleted++
         if (nearCheck!=null) checkReason="KICK_RECHECK"
         deliveredAt=now
         after=now

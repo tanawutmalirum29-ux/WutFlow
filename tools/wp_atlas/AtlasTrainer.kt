@@ -64,7 +64,10 @@ internal class AtlasTrial(private val s:Scene,private val model:Model) {
 
     fun audit(a:Attempt):Evaluation? {
         val trace=play(a,true,true) ?: return null
-        val variants=PoolNomination.neighbourhood(a.angle,a.power)
+        // An unchanged legacy fallback can propose 5%. Never train it,
+        // but measure the exact same +/-2 pp around that control result.
+        val variants=if (a.power>=PoolNomination.MIN_POWER) PoolNomination.neighbourhood(a.angle,a.power)
+            else PoolNomination.neighbourhood(a.angle,50).map { it.first to it.second-50+a.power }
         val kept=variants.count { (deg,power)->play(a.copy(angle=deg,power=power),true)!=null }
         return Evaluation(a,trace,travel(s.balls,trace),kept,variants.size)
     }

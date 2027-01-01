@@ -369,6 +369,7 @@ class PoolTrainingTest(unittest.TestCase):
         settings['fine_grid_enabled']=False
         decision['fine_grid_enabled']=True
         assist.update(solve_ms=201,solve_phase='SEARCH',prepared=True,replans=1,pocket_slot=5)
+        assist.update(turns_completed=2,search_simulations=128,atlas_seed=True)
         row=dict(assist,t_ms=10,kind='ASSIST')
         del row['at_ms']
         vision=dict(t_ms=15,kind='VISION',label='ยังไม่เห็นลูกขาวชัด',code='CUE')
@@ -396,6 +397,7 @@ class PoolTrainingTest(unittest.TestCase):
         item['wp_events']['entries'][2]=failure
         for obj,key,value in [(assist,'short_rail',True),(assist,'label','custom'),(assist,'label','กำลังเล็ง 80%'),
                               (assist,'solve_ms',-1),(assist,'solve_ms',1.5),(assist,'prepared',1),(assist,'replans',5),
+                              (assist,'turns_completed',-1),(assist,'search_simulations',1.2),(assist,'atlas_seed',1),
                               (assist,'pocket_slot',-1),(assist,'pocket_slot',6),(row,'pocket_slot',2.5),
                               (item['wp_events'],'omitted',0),(row,'t_ms',16),(row,'at_ms',0),(row,'kind','UNKNOWN'),
                               (vision,'label','chat'),(vision,'code','OK'),(vision,'extra','text'),(vision,'t_ms',-1),

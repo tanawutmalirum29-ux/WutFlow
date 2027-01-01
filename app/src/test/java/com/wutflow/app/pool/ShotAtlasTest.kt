@@ -123,6 +123,7 @@ class ShotAtlasTest {
         val live=DirectShot(d,1,1,75,autoPower=true,prepared=prep.candidate(d,1,1))
         assertNotNull(live.solve(model,history,expert,library(hint)))
         assertTrue(live.usedPreparation)
+        assertTrue(live.usedAtlas)
         assertTrue(live.simulations>=1)
     }
 
