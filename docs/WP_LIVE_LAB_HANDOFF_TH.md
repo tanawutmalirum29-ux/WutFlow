@@ -11,7 +11,7 @@
 | 01 | PR OPEN | [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) · feat/wp-live-lab-p01 · a151937 | ยังไม่ทดสอบเครื่องจริง |
 | 02 | TODO | — | ต้องต่อจาก 01 |
 | 03 | TODO | — | ต้องต่อจาก 02 |
-| 04 | PR OPEN | feat/wp-live-lab-p04 · [สัญญา IPC](WP_COMMAND_BRIDGE_TH.md) | ฐานหัว #224; รอเชื่อมตัวจริง 02/03/05 |
+| 04 | PR OPEN | [#227](https://github.com/tanawutmalirum29-ux/WutFlow/pull/227) · feat/wp-live-lab-p04 · [สัญญา IPC](WP_COMMAND_BRIDGE_TH.md) | ฐานหัว #224; รอเชื่อมตัวจริง 02/03/05 |
 | 05 | TODO | — | ต้องต่อจาก 04; ทำใน WutBrowser |
 | 06 | TODO | — | ต้องต่อจาก 05 |
 | 07 | TODO | — | ตรวจจริงทั้งสอง repo |
@@ -28,7 +28,7 @@
 
 ## ส่งต่อ Phase 04
 
-- ฐาน: #224 `0d535f325fb2def8559e527c438949247c29f9d1`, main `f0701825fcc61e266f7366a0a4f2476f96fe2fddd`; branch `feat/wp-live-lab-p04`, PR เทียบ main (dependency #224 ต้องรวมก่อนหรือ resolve ตามลำดับ). Phase 02/03 พัฒนาขนานกัน ไม่แก้ UI / replay ของสองเฟส.
+- ฐาน: #224 `0d535f325fb2def8559e527c438949247c29f9d1`, main `f0701825fcc61e266f7366a0a4f2476f96fe2fddd`; branch `feat/wp-live-lab-p04`, [PR #227](https://github.com/tanawutmalirum29-ux/WutFlow/pull/227) เทียบ main; implementation commit `c99d9f01c5790551b433a61ee2c0bbed30d64bc8` (dependency #224 ต้องรวมก่อนหรือ resolve ตามลำดับ). Phase 02/03 พัฒนาขนานกัน ไม่แก้ UI / replay ของสองเฟส.
 - ทำ: explicit Android Binder IPC, owner consent READ/EXPERIMENT + notification stop, UID/package/cert pin และ live peer lease; JSON strict version/game/session/device/request/revision/expiry, atomic registry validation, real ACK, cancellation, anti-replay/reconnect. เพิ่ม monotonic command revision แยก profile revision; ไม่เปลี่ยน format signed model/ค่าปกติ.
 - ไฟล์: `pool/bridge/*`, AndroidManifest, PoolPhysicsProfile, WpCommandBridgeTest, WpCommandServiceTest และ [สัญญา Phase 04](WP_COMMAND_BRIDGE_TH.md) รวมรายละเอียด Parcel/lease/scope/errors/ขั้นตอนผู้รวมงาน.
 - ผลทดสอบ: Kotlin 2.2.21 CLI (Android API35 android-all, org.json, JUnit 4.13.2) คอมไพล์ source WP ที่เกี่ยวข้องรวม Binder/Activity; รัน WpCommandBridgeTest 8 + PoolPhysicsProfileTest 7 = 15/15. ใช้ฟังก์ชัน sha256 ที่คัดจาก Embedding.kt โดยตรงใน harness แยก (ไม่แก้ source). Gradle wrapper ผ่านเครือข่ายไม่สำเร็จ จึงยังไม่ได้รัน full Android build, lint, instrumentation WpCommandServiceTest หรือ CI. ไม่ใช่หลักฐานทดสอบ Binder ข้าม process จริง.
