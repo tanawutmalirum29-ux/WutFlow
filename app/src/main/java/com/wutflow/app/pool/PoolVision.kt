@@ -89,6 +89,7 @@ internal object PoolVision {
 
     internal class Cloth(private val tone:Int=-1) {
         val blue get()=tone<0
+        val blueFamily get()=blue || tone in 195..225
         fun matches(c:Int):Boolean {
             if (blue) return blueCloth(c)
             val h=hue(c)
@@ -644,13 +645,27 @@ internal object PoolVision {
             if (reading.number==0 && radius/h<.0215) balls+=reading.copy(number=null,confidence=.35)
             else balls+=reading
         }
-        if (glossy && (expanded || balls.size<16) && blueSeeds.isNotEmpty())
-            recoverBlueDisks(f,box,balls,holes,blueSeeds.sortedByDescending { dist[it] },expanded)
+        val matchCloth=positionsOnly && recessedWells && surface.blueFamily && !soloStroke && !centrePractice && !opticalOnly
+        if (glossy && (expanded || balls.size<16)) {
+            val seeds=blueSeeds.sortedByDescending { dist[it] }.toMutableList()
+            if (matchCloth) solidBlueSeeds(f,box,region,seeds)
+            if (seeds.isNotEmpty()) recoverBlueDisks(f,box,balls,holes,seeds,expanded,matchCloth)
+        }
         // Ball diameters should agree on a top-down table. Reject small
         // round rail marks using the rack's measured scale, never by index.
         if (glossy && balls.size>=5) {
             val typical=balls.map { it.radius }.sorted()[balls.size/2]
             balls.removeAll { it.radius<typical*.76 }
+            // A compressed outline can lose one chamfer step (1/3 px).
+            // Use an independently repeated radius, never the size cap,
+            // to stabilise anonymous blockers in a close exchange.
+            if (matchCloth && typical<.0295 && balls.count { it.radius==typical }>=3) {
+                for (i in balls.indices) {
+                    val ball=balls[i]
+                    if (ball.number==null && ball.radius<typical && (typical-ball.radius)*h<=.5)
+                        balls[i]=ball.copy(radius=typical)
+                }
+            }
         }
         if (balls.size>16) {
             val typical=balls.map { it.radius }.sorted()[balls.size/2]
@@ -1403,10 +1418,47 @@ internal object PoolVision {
         return disks
     }
 
+    /** On blue cloth even the number patch can be too small to produce a
+     * distance peak. Look for three sides of a dark rim around blue paint.
+     * These are search hints only, on the same grid for local and full scans. */
+    private fun solidBlueSeeds(f:Pixels,b:Bounds,region:MotionRegion?,seeds:MutableList<Int>) {
+        val r=b.h*.0295
+        if (r<6) return
+        val step=(r*.42).roundToInt()
+        val inner=(r*.5).roundToInt()
+        val near=(r*.90).roundToInt()
+        val edge=(r*1.10).roundToInt()
+        val far=(r*1.30).roundToInt()
+        val outer=(r*1.65).roundToInt()
+        val margin=minOf(b.l,b.t,f.w-b.r,f.h-b.b)
+        val pad=max(step*2,outer-margin)
+        fun shadow(k:Int,d:Int):Boolean {
+            val low=minOf(high(f.rgb[k+d*near]),high(f.rgb[k+d*edge]),high(f.rgb[k+d*far]))
+            return high(f.rgb[k+d*inner])-low>35 && high(f.rgb[k+d*outer])-low>20
+        }
+        val limit=seeds.size+32
+        val directions=intArrayOf(1,-1,f.w,-f.w)
+        for (y in pad until b.h-pad step step) {
+            val row=(b.t+y)*f.w+b.l
+            val from=region?.left?.get(y) ?: 0
+            val to=region?.right?.get(y) ?: b.w
+            for (x in pad until min(to,b.w-pad) step step) {
+                if (x<from) continue
+                val k=row+x
+                val c=f.rgb[k]
+                if (blue(c)-red(c)<96 || blue(c)-green(c)<54) continue
+                if (directions.count { shadow(k,it) }<3) continue
+                seeds+=y*b.w+x
+                if (seeds.size>=limit) return
+            }
+        }
+    }
+
     /** Recover an otherwise fragmented blue disk only with independent
-     * circular edge, blue/white face and blue exterior evidence. Do not
+     * circular edge, painted face and blue exterior evidence. Do not
      * change the cloth predicate (it also measures table/pockets). */
-    private fun recoverBlueDisks(f:Pixels,b:Bounds,balls:MutableList<Reading>,holes:List<V>,seeds:List<Int>,expanded:Boolean=false) {
+    private fun recoverBlueDisks(f:Pixels,b:Bounds,balls:MutableList<Reading>,holes:List<V>,
+                                 seeds:List<Int>,expanded:Boolean,solids:Boolean) {
         val r=b.h*.0295
         if (r<6) return
         val pad=ceil(r*1.65).toInt()
@@ -1435,12 +1487,14 @@ internal object PoolVision {
                     val k=y*f.w+x
                     var blueVotes=0;var light=0;var coreLight=0;var rimLight=0;var edgeLight=0
                     var blueOutside=0;var boundary=0;var shadow=0;var score=0
+                    var saturated=0
                     for (i in face.indices) {
                         val a=f.rgb[k+face[i]] and 0xffffff
                         val c=f.rgb[k+core[i]] and 0xffffff
                         val e=f.rgb[k+edge[i]] and 0xffffff
                         val z=f.rgb[k+outside[i]] and 0xffffff
                         if (bluePaint(a)) blueVotes++
+                        if (solids && blue(c)-red(c)>115 && blue(c)-green(c)>65) saturated++
                         if (white(a) || white(c)) light++
                         if (white(c)) coreLight++
                         if (white(f.rgb[k+rim[i]] and 0xffffff)) rimLight++
@@ -1455,7 +1509,10 @@ internal object PoolVision {
                     }
                     // A white ghost ring on blue cloth has a hollow/dark
                     // centre and white outer rim. It is never another ball.
-                    if (blueVotes<12 || light<4 || coreLight<8 || rimLight>4 || edgeLight>2 ||
+                    // Without a number patch require a filled, saturated
+                    // core and a surrounding shadow on most of the rim.
+                    val solid=saturated>=18 && blueVotes>=18 && boundary>=23 && shadow>=20
+                    if (blueVotes<12 || (!solid && (light<4 || coreLight<8)) || rimLight>4 || edgeLight>2 ||
                         blueOutside<23 || boundary<22 || shadow<10) continue
                     score+=boundary*80+shadow*35+coreLight*12-12*(abs(x-sx)+abs(y-sy))
                     if (score>best) { best=score;centre=p }

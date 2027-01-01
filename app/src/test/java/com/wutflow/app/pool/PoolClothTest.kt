@@ -3,6 +3,7 @@ package com.wutflow.app.pool
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.GradientPaint
+import java.awt.Graphics2D
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import javax.imageio.ImageIO
@@ -14,7 +15,8 @@ import org.junit.Test
  * size independently. No control bar is required for a read-only preview. */
 class PoolClothTest {
     private val green=listOf(0x005736,0x00b557,0x009a4d)
-    private fun scene(colors:List<Int>,scale:Double,jpeg:Boolean,wells:Int=6,dim:Boolean=false):Pixels {
+    private fun scene(colors:List<Int>,scale:Double,jpeg:Boolean,wells:Int=6,dim:Boolean=false,
+                      paint:((Graphics2D)->Unit)?=null):Pixels {
         val w=(1024*scale).toInt()
         val h=(576*scale).toInt()
         val canvas=BufferedImage(w,h,BufferedImage.TYPE_INT_RGB)
@@ -24,7 +26,7 @@ class PoolClothTest {
             g.color=Color(c)
             g.fillOval(x-r,y-r,2*r+1,2*r+1)
         }
-        g.color=Color(0x16243a)
+        g.color=Color(if (paint==null) 0x16243a else 0x121c20)
         g.fillRect(0,0,1024,576)
         g.color=Color(0xe6a125)
         g.fillRect(80,94,864,474)
@@ -48,12 +50,41 @@ class PoolClothTest {
             g.drawLine(195,210,550,210)
             g.drawOval(550,199,22,22)
         }
+        paint?.invoke(g)
         g.dispose()
         val frame=if (jpeg) {
             val bytes=ByteArrayOutputStream().also { ImageIO.write(canvas,"jpg",it) }
             ImageIO.read(bytes.toByteArray().inputStream())
         } else canvas
         return Pixels(w,h,frame.getRGB(0,0,w,h,null,0,w))
+    }
+
+    @Test fun aSolidBlueBlockerNeedsBothThePaintedFaceAndItsShadow() {
+        val cloth=listOf(0x608ab5,0x638db8,0x121c20)
+        for (scale in listOf(1.0,1.25)) for (jpeg in listOf(false,true)) {
+            val image=scene(cloth,scale,jpeg) { g ->
+                fun disk(x:Int,r:Int,colour:Int) {
+                    g.color=Color(colour)
+                    g.fillOval(x-r,272-r,2*r+1,2*r+1)
+                }
+                // All three blue centres have nearly the same hue as the cloth.
+                disk(330,14,0x244060)
+                disk(330,11,0x3065be)
+                disk(430,11,0x3065be) // no shadow
+                disk(530,14,0x244060)
+                disk(530,11,0x608ab5) // hollow
+            }
+            val d=requireNotNull(PoolVision.detect(image,FrameAudit(),positionsOnly=true))
+            fun near(x:Int)=d.balls.filter { (it.center-d.table.point(x*scale,272*scale)).length()<.04 }
+            val msg="scale=$scale jpeg=$jpeg ${d.balls}"
+            assertEquals(msg,1,near(330).size)
+            val ball=near(330).single()
+            assertNull(ball.number)
+            assertEquals(2,ball.tint)
+            assertEquals(.0295,ball.radius,1e-5)
+            assertTrue(msg,(ball.center-d.table.point(330*scale,272*scale)).length()<.006)
+            assertTrue(msg,near(430).isEmpty() && near(530).isEmpty())
+        }
     }
 
     @Test fun skinChangesKeepTheSameMeasuredGeometryAndPreview() {

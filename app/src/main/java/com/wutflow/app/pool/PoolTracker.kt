@@ -13,6 +13,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
                            private val aimVision:Boolean=false,
                            private val centrePractice:Boolean=false,
                            private val gridTraining:Boolean=false,
+                           private val manualMatch:Boolean=false,
                            private val calibration:()->PullHistory?={ null }) {
     private var preview=PoolPreview(model)
     fun practiceModel(next:Model) {
@@ -66,6 +67,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
     private var previousStable: Detection?=null
     private var previousIdle=false
     private var soloStillSince:Long?=null
+    private var nextAimSince:Long?=null
     private var trace=JSONArray()
     private var potted=mutableSetOf<Int>()
     private var misses=mutableMapOf<Int,Int>()
@@ -113,7 +115,9 @@ internal class PoolTracker(private val app: String, private var model: Model,
                 cached
             }
             else -> {
-                val anchor=last?.takeIf { scanMotion && prev?.w==f.w && prev.h==f.h && retries==0 }
+                // A local motion scan skips aim detection. Verify a possible
+                // change of player with fresh full frames.
+                val anchor=last?.takeIf { scanMotion && nextAimSince==null && prev?.w==f.w && prev.h==f.h && retries==0 }
                 scanner.read(f,ms,anchor,tracks,positionsOnly,armedSolo,centrePractice).also {
                     audit=scanner.audit
                     regionScan=scanner.local
@@ -180,6 +184,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
         latest=measured
         if (measured!=null) audit.observed(measured)
         if (!same || measured==null || measured.balls.isEmpty()) {
+            nextAimSince=null
             meter.reset()
             pockets.reset()
             previousPocket=null
@@ -383,11 +388,25 @@ internal class PoolTracker(private val app: String, private var model: Model,
         // these endpoints or arm W from the recovery frame.
         val recovered=!solo && !settled && if (leftControlRestOnly) stayedIdle
             else !gap && !tracks.incomplete && rest.stopped(d,trackKeys,gauge,ms)
-        if (settled || recovered || ms-firstMs>25000) {
-            record?.put("actual_results",PoolData.detection(d,width,height))
-            if (leftControlRestOnly && stayedIdle) record?.put("stop_basis","LEFT_CONTROL")
+        // In a manual match the other player can aim and shoot before our
+        // left stick returns. Close this observation only. Never treat their
+        // aim as an idle control or a continuous trajectory for calibration.
+        val aiming=manualMatch && leftControlRestOnly && measuredSettled && cue!=null &&
+            d.pockets.size==6 && d.balls.none { it.remembered } && reading==null &&
+            d.ui.meter==null && d.ui.power==null && d.ui.pull==null &&
+            d.ui.cueAngle==null && d.ui.aimAngle?.isFinite()==true
+        if (!aiming) nextAimSince=null
+        else if (nextAimSince==null || dt>250) nextAimSince=ms
+        // Our own aim line can appear a few frames before the left stick.
+        val nextAim=nextAimSince?.let { ms-it>=500 }==true
+        if (settled || recovered || nextAim || ms-firstMs>25000) {
+            if (settled || recovered || nextAim || !manualMatch)
+                record?.put("actual_results",PoolData.detection(d,width,height))
+            if (nextAim) record?.put("stop_basis","NEXT_AIM")
+            else if (leftControlRestOnly && stayedIdle) record?.put("stop_basis","LEFT_CONTROL")
+            else if (manualMatch) record?.put("stop_basis","TIMEOUT")
             previousStable=if (settled) d else null
-            if (recovered) {
+            if (!settled) {
                 stable=0
                 confirmed=null
             }
@@ -494,6 +513,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
         trace=JSONArray()
         moving=false
         soloStillSince=null
+        nextAimSince=null
         rest.reset()
         lost=false
         potted.clear()

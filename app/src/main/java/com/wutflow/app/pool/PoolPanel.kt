@@ -458,7 +458,7 @@ internal class PoolObserver(
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,activeModel,
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
                     leftControlRestOnly=lab==null || drill!=null || lab.soloTraining || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
-                    soloTraining=lab?.soloTraining==true,gridTraining=lab?.grid!=null,
+                    soloTraining=lab?.soloTraining==true,gridTraining=lab?.grid!=null,manualMatch=lab==null && drill==null,
                     aimVision=lab==null || lab.grid!=null,centrePractice=drill?.queue!=null,expert={ activeExpert() }) { history }.also { tracker=it }
                 study?.let { t.practiceModel(it.controller) }
                 val stats=history ?: store.pulls().also { history=it }

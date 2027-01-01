@@ -16,6 +16,72 @@ class PoolReplayBankTest {
     private fun Trace.stop()=end.single { it.id==0 }.p
     private fun Trace.rails()=events.filter { it.kind==Impact.CUSHION && it.id==0 }.map { it.other }
 
+    @Test fun anAnonymousBlueBlockerDeflectsTheWhiteAfterTheFirstCut() {
+        val balls=listOf(Reading(0,V(.15168,.89203),.0295,.98),
+            Reading(null,V(.77378,.41131),.02913,.35),
+            Reading(null,V(.86778,.49871),.0295,.35,tint=2))
+        val guide=WhiteContact(1,V(.7452,.46566),V.direction(29.848),V.direction(-59.817))
+        val frame=Detection(Bounds(122,136,900,525),holes,balls,
+            Indicators(aimAngle=324.30818,pull=.45878,guide=guide),positionsOnly=true)
+        val forecast=requireNotNull(PoolForecast.make(frame,Model("match",model),MeasuredLaunch(1.272,24)))
+        val prediction=forecast.json(130)
+        val end=prediction.getJSONArray("end")
+        assertEquals(1,end.length())
+        val cue=end.getJSONArray(0)
+        assertEquals(0,cue.getInt(0))
+        assertTrue((V(cue.getDouble(1)*2,cue.getDouble(2))-V(1.0617,.31362)).length()<.08)
+        assertFalse(prediction.has("first_hit"))
+        assertTrue(forecast.focus.board!!.lines.any { it.index==2 && !it.potted })
+    }
+
+    @Test fun aQuickCutAfterTheFirstBankCarriesSlipToTheAdjacentCushion() {
+        for (hz in listOf(360,720,1200)) for (mirror in listOf(false,true)) {
+            fun at(id:Int,x:Double,y:Double)=ball(id,if (mirror) 2-x else x,y)
+            val cue=at(0,.96402,.26221)
+            val target=at(1,1.51156,.80977)
+            val input=if (mirror) listOf(target,cue) else listOf(cue,target)
+            val shot=Shot(if (mirror) 180-55.324605 else 55.324605,1.0)
+            val run=PoolPhysics.play(input,shot,model,hz,holes,MeasuredLaunch(4.814,24))
+            assertEquals(listOf(Impact.CUSHION,Impact.BALL,Impact.CUSHION,Impact.CUSHION),
+                run.events.filter { it.id==0 || it.kind==Impact.BALL && it.other==0 }.take(4).map { it.kind })
+            assertEquals(listOf(3,if (mirror) 0 else 1,2),run.rails().take(3))
+            val banks=run.events.filter { it.id==0 && it.kind==Impact.CUSHION }
+            assertEquals(.73,banks[1].contact.y,.04)
+            assertEquals(if (mirror) 1.10 else .90,banks[2].contact.x,.10)
+            assertTrue(banks.all { it.outgoing.length()<=it.incoming.length()+1e-8 })
+        }
+    }
+
+    @Test fun aLateObjectClusterDoesNotSendTheWhiteBackAcrossTheTable() {
+        val balls=listOf(ball(1,1.49422,.75321),ball(2,1.92554,.85604),ball(3,1.85110,.93830),
+            Ball(4,V(1.31964,.94087),.02913),Ball(5,V(.85238,.09512),.02742),
+            Ball(0,V(1.66368,.82776),.02742),ball(7,1.84338,.24422))
+        val mouths=listOf(V(-.01390,-.01499),V(1.00002,-.03802),V(2.02310,-.03085),
+            V(-.01896,1.01820),V(1.00004,1.03952),V(2.01234,1.02060))
+        val guide=FirstWhiteContact(1,V(1.54544,.78514),null,V.direction(-152.89910))
+        val run=PoolPhysics.play(balls,Shot(199.82462,1.0),model,360,mouths,MeasuredLaunch(4.81416,21),guide)
+        assertEquals(listOf(3),run.rails())
+        assertTrue((run.stop()-V(1.2545,.7455)).length()<.08)
+    }
+
+    @Test fun theWhiteMeetsTheSecondDiskBeforeTheOppositeCushion() {
+        for (hz in listOf(360,720,1200)) for (mirror in listOf(false,true)) {
+            fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)
+            fun degrees(a:Double)=if (mirror) 180-a else a
+            val balls=listOf(Ball(0,point(1.25192,.74293),.02913),Ball(1,point(1.30848,.94344),.0295),
+                Ball(2,point(.85090,.09512),.0295))
+            val guide=FirstWhiteContact(1,point(1.26040,.92121),V.direction(degrees(111.66924)),null)
+            val input=if (mirror) balls.reversed() else balls
+            val shot=Shot(degrees(87.28171),1.0)
+            val run=PoolPhysics.play(input,shot,model,hz,holes,MeasuredLaunch(4.814,24),guide)
+            assertEquals(run,PoolPhysics.play(input,shot,model,hz,holes,white=guide,previewSpeed=4.814))
+            val route=run.events.filter { it.id==0 || it.kind==Impact.BALL && it.other==0 }
+            assertEquals(listOf(Impact.BALL,Impact.CUSHION,Impact.BALL,Impact.CUSHION),route.take(4).map { it.kind })
+            assertEquals(listOf(1,3,2,2),route.take(4).map { if (it.id==0) it.other else it.id })
+            assertTrue(run.stopped && 0 !in run.potted)
+        }
+    }
+
     @Test fun distantObjectPreservesUninterruptedLongRailCrossings() {
         val launch=MeasuredLaunch(4.8,10)
         for (hz in listOf(240,360,720,1200)) for (right in listOf(true,false)) {
