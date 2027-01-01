@@ -960,9 +960,7 @@ internal object PoolVision {
         }
     }
 
-    /** Bright outer selection rings can mask the cloth at 6–9 of the
-     * usual votes. An independent warm face, dark shell and exterior are
-     * required even when the guide or red spot splits the centre peak. */
+    /** Test the whole disk, including independent votes from all four quadrants. */
     internal fun motionIvory(f:Pixels,box:Bounds,b:Reading):Boolean {
         val p=box.onScreen(b.center)
         val x=p.x.roundToInt()
@@ -992,7 +990,8 @@ internal object PoolVision {
      * a forecast nor the projected search point can label the cue. */
     internal fun recoverMovingCue(f:Pixels,d:Detection,prior:Detection):Detection {
         val b=d.table
-        if (!d.positionsOnly || d.balls.size>16 || d.balls.any { it.remembered } ||
+        if (!d.positionsOnly || d.ui.meter!=null || d.ui.placing || d.balls.size>16 ||
+            d.balls.any { it.remembered || it.number==0 && it.confidence>=.74 } ||
             d.balls.count { it.number==0 }>1) return d
         val r=b.h*.0295
         val pad=ceil(1.96*r).toInt()
@@ -1004,7 +1003,7 @@ internal object PoolVision {
             val p=b.point(x.toDouble(),y.toDouble())
             if (d.pockets.any { (it-p).length()<.074 }) return null
             val ball=Reading(0,p,.0295,.78)
-            if (!soloFace(f,b,x,y,surface) && !crossedIvory(f,x,y,r)) return null
+            if (!soloFace(f,b,x,y,surface,allowCrossing=true)) return null
             return ball
         }
         var found:Reading?=null
@@ -1018,12 +1017,20 @@ internal object PoolVision {
             val candidate=fit(x,y) ?: run {
                 val (u,v)=edge.refine(f,b,x,y)
                 fit(u,v)
+            } ?: run {
+                // A codec block can displace the distance peak and edge fit
+                // together. Accept the nearest independently supported face.
+                for (radius in 1..2) for (dy in -radius..radius) for (dx in -radius..radius) {
+                    if (abs(dx)+abs(dy)!=radius) continue
+                    fit(x+dx,y+dy)?.let { return@run it }
+                }
+                null
             } ?: continue
             if (found!=null) return d
             found=candidate
             index=i
         }
-        if (found==null && d.balls.size<prior.balls.size && prior.balls.count { it.number==0 }==1) {
+        if (found==null && d.balls.size<16 && d.balls.size<prior.balls.size && prior.balls.count { it.number==0 }==1) {
             // A missing peak (e.g. a crossing immediately after contact).
             // Bound the extra pass and require strong four-quadrant ivory,
             // shadow, exterior cloth and a unique, unoccupied physical disk.
@@ -1045,7 +1052,7 @@ internal object PoolVision {
         return d.copy(balls=d.balls.toMutableList().apply { if (index<0) add(cue) else set(index,cue) })
     }
 
-    internal fun soloFace(f:Pixels,b:Bounds,x:Int,y:Int,surface:Cloth=Cloth()):Boolean {
+    internal fun soloFace(f:Pixels,b:Bounds,x:Int,y:Int,surface:Cloth=Cloth(),allowCrossing:Boolean=false):Boolean {
         val r=b.h*.0295
         val pad=ceil(1.96*r).toInt()
         if (r<7 || x !in pad until f.w-pad || y !in pad until f.h-pad) return false
@@ -1069,8 +1076,9 @@ internal object PoolVision {
                 if (shadow) sectors=sectors or (1 shl (i/8))
             }
         }
-        return sectors==15 && face>=19 && edge>=19 && cloth>=12 &&
-            (ring>=10 || face>=23 && edge>=22 && cloth>=21)
+        if (sectors!=15 || face<19 || edge<19 || cloth<12) return false
+        return ring>=10 || edge>=22 && cloth>=21 &&
+            (face>=23 || allowCrossing && crossedIvory(f,x,y,r))
     }
 
     internal fun selectionRim(f:Pixels,b:Bounds,x:Int,y:Int,surface:Cloth=Cloth()):Int {

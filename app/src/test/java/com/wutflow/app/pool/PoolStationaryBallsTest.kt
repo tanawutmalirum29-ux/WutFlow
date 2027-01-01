@@ -68,4 +68,39 @@ class PoolStationaryBallsTest {
         feed(moved.copy(balls=listOf(cue.copy(center=box.point(722.0,175.0)),moved.balls.last()),ui=Indicators()))
         assertTrue(tracker.moving)
     }
+
+    @Test fun onlyAMeasuredManualPullAndDepartureCanStartPassiveTracking() {
+        for (case in listOf("manual","rotate","expired","lab","visible","noCue","gap")) {
+            val tracker=PoolTracker("test",PoolCourse.baseline,positionsOnly=true,
+                leftControlRestOnly=true,manualMatch=case!="lab")
+            var at=0L
+            fun tick(d:Detection?,step:Long=60) {
+                at+=step
+                assertNull(tracker.observe(d,at,at,1024,576))
+            }
+            repeat(5) { tick(board) }
+            val pull=board.copy(ui=ui.copy(meter=Bounds(39,357,43,474)))
+            repeat(3) { tick(if (case=="rotate") board else pull) }
+            if (case=="gap") tick(null)
+            val shot=board.copy(balls=listOf(cue.copy(center=box.point(706.0,190.0)),disk),ui=Indicators())
+            tick(when (case) {
+                "visible" -> shot.copy(ui=ui)
+                "noCue" -> shot.copy(balls=listOf(disk))
+                else -> shot
+            },if (case=="expired") 360 else 60)
+            assertEquals(case,case=="manual",tracker.moving)
+            if (tracker.moving) {
+                // Three consecutive drops are not a stop at 60 Hz.
+                repeat(4) { tick(null,17) }
+                assertTrue(tracker.moving)
+                assertNull(tracker.latest)
+                tick(shot.copy(balls=listOf(cue.copy(center=box.point(669.0,196.0)),disk)))
+                assertTrue(tracker.moving)
+                at+=360
+                val end=requireNotNull(tracker.observe(null,at,at,1024,576))
+                assertEquals("uncertain",end.getString("failed_cases"))
+                assertFalse(end.has("actual_results") || tracker.moving)
+            }
+        }
+    }
 }

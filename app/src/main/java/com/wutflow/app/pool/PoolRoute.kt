@@ -106,6 +106,7 @@ internal class RouteHistory(private val followAll:Boolean=false) {
         var ended=false
         var velocity=V.ZERO
         var missing=false
+        var detached=false
         fun canJoin(ball:Reading,ms:Long):Boolean {
             val elapsed=ms-seen
             if (ended || elapsed !in 1..240 || ball.remembered || (ball.number==0)!=cue ||
@@ -126,10 +127,14 @@ internal class RouteHistory(private val followAll:Boolean=false) {
     private var trails=emptyList<Trail>()
     private fun addVisible(frame:Detection,keys:List<Int>,indices:List<Int>,ms:Long) {
         val used=trails.mapTo(mutableSetOf()) { it.slot }
+        // Reserve measured colours first so an earlier anonymous contour
+        // cannot take one from a later, identifiable disk.
+        val reserved=indices.mapNotNullTo(mutableSetOf()) { frame.balls[it].displayNumber }
         val added=indices.mapNotNull { i ->
             val b=frame.balls[i]
             if (b.remembered) return@mapNotNull null
             val slot=b.displayNumber?.takeIf { (it in 1..15 || it==0 && b.number==0) && it !in used }
+                ?: (1..15).firstOrNull { it !in used && it !in reserved }
                 ?: (1..48).firstOrNull { it !in used } ?: return@mapNotNull null
             used+=slot
             Trail(keys[i],slot,b,ms)
@@ -141,14 +146,29 @@ internal class RouteHistory(private val followAll:Boolean=false) {
     // or two candidates tie. Reattach only an unambiguous fresh observation
     // in the display. Never rewrite the physical keys or roll evidence.
     private fun recover(d:Detection,keys:List<Int>,ms:Long) {
+        if (keys.size==trails.size && trails.all { it.key in keys && !it.ended }) return
         val lost=trails.filter { !it.ended && it.key !in keys }
         val arrivals=d.balls.indices.filter { i -> !d.balls[i].remembered && trails.none { it.key==keys[i] } }
         if (lost.isEmpty() && arrivals.isEmpty()) return
         for (i in arrivals) {
             val b=d.balls[i]
-            val track=lost.singleOrNull { it.canJoin(b,ms) } ?: continue
-            if (d.balls.count { track.canJoin(it,ms) }!=1 ||
-                !track.cue && d.balls.any { it!==b && (it.center-b.center).length()<3*b.radius }) continue
+            val track=lost.singleOrNull { it.canJoin(b,ms) }
+            if (track==null) {
+                // There is only one verified cue. A late reappearance
+                // belongs in its review slot, with no connecting line.
+                if (b.number==0 && b.confidence>=.74 && d.balls.count { it.number==0 }==1) {
+                    val white=trails.singleOrNull { it.cue } ?: continue
+                    if (white.key in keys || white.disk.confidence<.74) continue
+                    white.key=keys[i]
+                    white.ended=false
+                    white.missing=true
+                    white.detached=true
+                }
+                continue
+            }
+            if (d.balls.count { track.canJoin(it,ms) }!=1 || !track.cue &&
+                (lost.count { it.disk.displayNumber==b.displayNumber }>1 ||
+                    d.balls.any { it!==b && (it.center-b.center).length()<3*b.radius })) continue
             track.key=keys[i]
             track.missing=true
         }
@@ -236,7 +256,9 @@ internal class RouteHistory(private val followAll:Boolean=false) {
             }
             val points=trail.actual
             val delta=(match.center-points.last()).length()
-            if(trail.samples>=768) { trail.ended=true;continue }
+            // Cover the full 25 s observation even at the fastest 16 ms
+            // capture cadence. Keep snapshots bounded on malformed clocks.
+            if(trail.samples>=2048) { trail.ended=true;continue }
             val interrupted=gap || trail.missing
             val dt=ms-trail.seen
             trail.velocity=if (!interrupted && dt in 12..125)
@@ -246,7 +268,8 @@ internal class RouteHistory(private val followAll:Boolean=false) {
             trail.missing=false
             if(interrupted) {
                 if(points.size>1)trail.segments+=points.toList()
-                if(delta>.005)trail.gaps+=points.last() to match.center
+                if(!trail.detached && dt in 1..240 && delta>.005)trail.gaps+=points.last() to match.center
+                trail.detached=false
                 trail.actual=mutableListOf(match.center)
                 trail.samples++
             } else if(delta>maxOf(.0025,1.0/d.table.h) || followAll && points.size>1 &&

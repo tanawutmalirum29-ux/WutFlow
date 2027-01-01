@@ -126,8 +126,9 @@ internal class PoolTracker(private val app: String, private var model: Model,
             else -> {
                 // A local motion scan skips aim detection. Verify a possible
                 // change of player with fresh full frames.
-                val anchor=last?.takeIf { scanMotion && nextAimSince==null && prev?.w==f.w && prev.h==f.h && retries==0 }
-                scanner.read(f,ms,anchor,tracks,positionsOnly,armedSolo,centrePractice).also {
+                val anchor=last?.takeIf { scanMotion && nextAimSince==null && prev?.w==f.w && prev.h==f.h &&
+                    (retries==0 || manualMatch && ms-lastMs in 1..350) }
+                scanner.read(f,ms,anchor,tracks,positionsOnly,armedSolo,centrePractice,allowRegion=retries==0).also {
                     audit=scanner.audit
                     regionScan=scanner.local
                     cachedMotion=scanMotion
@@ -264,12 +265,20 @@ internal class PoolTracker(private val app: String, private var model: Model,
         val uncertain=!prior.ready || !measured.ready
         val movementThreshold=maxOf(.006,2.7/measured.table.h)
         val changed=tracks.moved || (!measured.positionsOnly && !uncertain && current.size!=before.size)
+        // A user's pull needs no W action. The bar must actually leave
+        // the image and the same cue must leave its measured draw point.
+        // This opens observation only, never autoplay or a gesture.
+        val handRelease=if (manualMatch && !automaticStrokeExpected && !moving && changed &&
+            previousStable!=null && !gap && !idle && measured.ui.meter==null &&
+            measured.positionsOnly && before[0]!=null && current[0]!=null)
+            meter.release(ms,before[0]?.p,current[0]?.p)?.takeIf { it.ui.meter!=null }
+        else null
         // WP restores the left control only on a stopped table. A changed
         // outline under it invalidates the aim, never starts another stroke.
         // The first returning frame may include the last real displacement.
         // Later jitter must not invent velocity, collisions or a training label.
         if (!solo && !(gridTraining && moving) && changed && (idle && (!moving || stayedIdle) ||
-                !moving && (still || leftControlRestOnly && !automaticStrokeExpected))) {
+                !moving && (still || leftControlRestOnly && !automaticStrokeExpected && handRelease==null))) {
             preview.reset()
             previousStable=null
             draft=null
@@ -301,7 +310,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
             // power slider or a pre-shot aim forecast.
             rolling=PoolRoll(model.k.cushion,expert())
             firstMs=oldMs
-            val draw=meter.release(ms,before[0]?.p,current[0]?.p)
+            val draw=handRelease ?: meter.release(ms,before[0]?.p,current[0]?.p)
             val start=draw ?: requireNotNull(previousStable)
             lost=gap || !start.ready
             if (!gap && prior.ready) contacts.observe(0,before,prior.pockets,prior.table.h)

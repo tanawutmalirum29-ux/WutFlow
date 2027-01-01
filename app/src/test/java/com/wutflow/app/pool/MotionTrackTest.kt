@@ -111,6 +111,42 @@ class MotionTrackTest {
         assertEquals(listOf(listOf(.2,.3),listOf(.9,1.0)),saved.trails.map { it.pieces.single().map(V::x) })
     }
 
+    @Test fun aReturningCueHasOneReviewSlotWithoutABridgeOverAnExtendedLoss() {
+        val h=RouteHistory(followAll=true)
+        val review=FocusHistory()
+        val pixels=Pixels(840,440,IntArray(840*440))
+        fun tick(ms:Long,d:Detection,keys:List<Int>) {
+            val guide=h.update(d,840,440,ms,null,keys,true)
+            review.update(FocusFrame(pixels,d,null,ms,ms,guide),true)
+        }
+        tick(10,frame(ball(.2),ball(.7,5)),listOf(1,2))
+        tick(60,frame(ball(.25),ball(.72,5)),listOf(1,2))
+        tick(160,frame(ball(.74,5)),listOf(2))
+        tick(270,frame(ball(.77,5)),listOf(2))
+        tick(340,frame(ball(.78,5)),listOf(2))
+        tick(390,frame(ball(.79,5),ball(.9)),listOf(2,7))
+        tick(440,frame(ball(.95),ball(.8,5)),listOf(7,2))
+        review.update(null,false)
+        assertNull(review.before)
+        val shot=requireNotNull(review.lastTrails?.guide)
+        val cue=shot.trails.single { it.cue }
+        assertTrue(cue.gaps.isEmpty())
+        assertEquals(listOf(listOf(.2,.25),listOf(.9,.95)),cue.pieces.map { it.map(V::x) })
+        review.reset()
+        assertNull(review.lastTrails)
+    }
+
+    @Test fun identicalPaintCannotReconnectTwoLostBallsFromAPredictionAlone() {
+        val h=RouteHistory(followAll=true)
+        fun painted(x:Double)=ball(x,null).copy(tint=6)
+        h.update(frame(painted(.4),painted(.8)),840,440,10,null,listOf(2,3),true)
+        h.update(frame(painted(.42),painted(.84)),840,440,60,null,listOf(2,3),true)
+        h.update(frame(painted(.44)),840,440,110,null,listOf(4),true)
+        val shot=requireNotNull(h.update(frame(painted(.46)),840,440,160,null,listOf(4),true))
+        assertTrue(shot.gaps.isEmpty())
+        assertEquals(3,shot.trails.size)
+    }
+
     @Test fun pullArmsFastSamplingBeforeTheFirstJumpButHeatAndCapacityStillWin() {
         val c=PoolCadence()
         repeat(8) { c.complete(34,true,armed=true) }

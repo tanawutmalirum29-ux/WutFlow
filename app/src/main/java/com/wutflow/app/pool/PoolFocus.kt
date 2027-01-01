@@ -133,12 +133,15 @@ internal class FocusHistory {
         private set
     var before:FocusFrame?=null
         private set
+    var lastTrails:FocusFrame?=null
+        private set
     private var candidate:FocusFrame?=null
     private var running=false
 
     fun update(frame:FocusFrame?,moving:Boolean) {
         current=frame
         if (moving && !running) {
+            lastTrails=null
             before=candidate?.takeIf { frame!=null && frame.ms-it.ms in 1..350 &&
                 frame.pixels.w==it.pixels.w && frame.pixels.h==it.pixels.h &&
                 sameTable(frame.detection.table,it.detection.table) }
@@ -152,6 +155,11 @@ internal class FocusHistory {
             // from the exact prediction frozen at release.
             before=frozen.copy(guide=original.copy(measured=observed.measured,
                 others=observed.others,gaps=observed.gaps,trails=observed.trails))
+            if (observed.trails.isNotEmpty()) lastTrails=before
+        } else if (moving && frame!=null && observed!=null && observed.trails.isNotEmpty()) {
+            // A missed preview or a session started mid-stroke still has
+            // real paths. Do not label a moving image as the pre-shot frame.
+            lastTrails=frame
         }
         running=moving
         if (frame==null || moving || frame.focus!=null) candidate=frame?.takeIf { !moving && it.focus!=null }
@@ -165,5 +173,5 @@ internal class FocusHistory {
     }
 
     fun pause() { candidate=null; running=false }
-    fun reset() { current=null; before=null; pause() }
+    fun reset() { current=null; before=null; lastTrails=null; pause() }
 }

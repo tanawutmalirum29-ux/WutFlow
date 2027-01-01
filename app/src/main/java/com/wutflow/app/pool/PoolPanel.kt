@@ -848,7 +848,8 @@ internal class PoolPanel(
         val owner=observer ?: return null
         fun leave() { reviewing=null; redraw() }
         fun read() { reviewing=null; resume() }
-        return focusReview(context,ui,frame,owner.share,prefs.getBoolean("live-route",false),
+        return focusReview(context,ui,frame,owner.share,
+            prefs.getBoolean("live-route",false) || !frame.guide?.trails.isNullOrEmpty(),
             owner.fineGridEnabled,::leave,::read) { kind,point ->
             owner.mark(frame.index,kind,point)
             read()
@@ -1621,6 +1622,9 @@ internal class PoolPanel(
                     }
                     action("ตรวจเส้นบนภาพล่าสุด") { inspect(owner.images.current) }
                     action("ตรวจภาพก่อนลูกเคลื่อน") { inspect(owner.images.before) }
+                    owner.images.lastTrails?.let { shot ->
+                        action("แยกเส้นช็อตล่าสุด") { inspect(shot) }
+                    }
                 }
                 if (observer==null) grid("แรงเล็งเอง $targetPct%" to { show(Page.POWER) },
                     "ตั้งค่าทั่วไป" to { show(Page.MODEL) })

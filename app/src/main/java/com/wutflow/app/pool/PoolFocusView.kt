@@ -355,17 +355,19 @@ internal fun focusReview(context:Context,ui:OverlayPanelViews,frame:FocusFrame,s
             board.isolated=null
             normal()
         }
-        if (showPrediction && paths.size>1) {
+        if (showPrediction && paths.isNotEmpty()) {
             val current=board.isolated
             if (!board.showGrid) {
                 if (current!=null) {
                     val kind=if (current.cue) "ลูกขาว" else "ลูกสี"
-                    hint.text="$kind • เส้นที่ ${paths.indexOf(current)+1}/${paths.size} • วงคือจุดเริ่ม"
-                }
+                    hint.text="$kind • เส้นที่ ${paths.indexOf(current)+1}/${paths.size} • แตะวงเพื่อดูทั้งหมด"
+                } else hint.text="$legend • แตะจุดเริ่มเพื่อแยกเส้น"
                 board.pick={ p ->
                     val nearest=paths.minByOrNull { (it.start-p).length() }
-                    board.isolated=nearest?.takeIf { it!=board.isolated && (it.start-p).length()<=.06 }
-                    normal()
+                    if (nearest!=null && (nearest.start-p).length()<=.06) {
+                        board.isolated=nearest.takeUnless { it==board.isolated }
+                        normal()
+                    }
                 }
             }
             button(when (current) {
