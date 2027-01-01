@@ -152,16 +152,18 @@ internal class HeldAimFeedback(private val ended:Long) {
     private var angle:Double?=null
     private var stable=0
     private var aligned=0
+    fun gap():Decision {
+        angle=null
+        stable=0
+        aligned=0
+        return Decision.Wait
+    }
+
     fun observe(part:PracticeSweep,sample:Long,d:Detection?):Decision {
         if (sample<ended+100 || sample<=at) return Decision.Wait
         at=sample
         val current=d?.let(part::angleOnBoard)
-        if (current==null || d==null) {
-            angle=null
-            stable=0
-            aligned=0
-            return Decision.Wait
-        }
+        if (current==null) return gap()
         val agrees=angle?.let { abs(PoolAutoAim.error(current,it))<=.12 }==true
         stable=if (agrees) stable+1 else 1
         angle=current

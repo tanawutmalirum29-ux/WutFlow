@@ -10,7 +10,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
                            private val positionsOnly:Boolean=false,
                            private val leftControlRestOnly:Boolean=false,
                            private val soloTraining:Boolean=false,
-                           private val aimDrill:Boolean=false,
+                           private val aimVision:Boolean=false,
                            private val centrePractice:Boolean=false,
                            private val calibration:()->PullHistory?={ null }) {
     private var preview=PoolPreview(model)
@@ -104,7 +104,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
             raw.copy(ui=raw.ui.copy(meter=slot,power=reading.power,verifiedPower=reading.power,
                 pull=(reading.tip-reading.rest.t).toDouble()/reading.rest.h))
         } else raw
-        val optics=if (aimDrill && enriched!=null) AimDrillVision(f,audit.felt) else null
+        val optics=if (aimVision && enriched!=null) AimDrillVision(f,audit.felt) else null
         val measured=if (optics!=null && enriched!=null) optics.read(enriched) else enriched
         return observe(measured,ms,wall,f.w,f.h,reading,optics)
     }

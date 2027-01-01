@@ -246,7 +246,7 @@ class PoolPowerAccess : AccessibilityService() {
                 return release(stroke,part)
             val sample=if (turn==null) lab?.turnFrame else owner.assist?.turnFrame
             val decision=sample?.takeIf { tick-it.at in 0..200 }
-                ?.let { feedback.observe(part,it.at,it.detection) } ?: HeldAimFeedback.Decision.Wait
+                ?.let { feedback.observe(part,it.at,it.detection) } ?: feedback.gap()
             val next=when(decision) {
                 HeldAimFeedback.Decision.Aligned -> return release(stroke,part)
                 HeldAimFeedback.Decision.Wait -> {
