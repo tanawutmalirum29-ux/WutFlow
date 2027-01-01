@@ -1552,6 +1552,8 @@ class FloatingOverlayService : Service() {
             if(service.wb?.runtime!==owner && service.wbAssistGhostOwner!==owner)return false
             return service.hideWbAssistGhost()
         }
+        internal fun wbAssistGhostVisible(owner:com.wutflow.app.block.WbRuntime):Boolean =
+            active?.let{it.wb?.runtime===owner&&it.wbAssistGhostOwner===owner&&it.wbAssistGhost?.visible==true}==true
         /** 0 when no overlay was visible, otherwise earliest compositor-safe
          * timestamp. Null means invisibility failed, so the caller must not capture. */
         internal fun wbPrepareCleanCapture(owner:com.wutflow.app.block.WbRuntime):Long? {

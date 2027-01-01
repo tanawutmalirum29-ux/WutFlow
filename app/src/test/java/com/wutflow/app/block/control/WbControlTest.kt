@@ -342,7 +342,7 @@ class WbControlTest {
         val controller=WbLiveController(clock,port,WbControlPlanner{calls++;plan},{true})
         controller.beginObserve(true)
         controller.onFrame(frame(1000));clock.time=1300;controller.onFrame(frame(1300))
-        assertEquals(listOf(1,2,3),controller.status.hint!!.placements.map{it.order})
+        assertEquals(listOf(1),controller.status.hint!!.placements.map{it.order})
         assertEquals(1,calls)
         controller.clearAssistAdvice("motion",keepPlan=true)
         assertNull(controller.status.hint)
@@ -350,7 +350,13 @@ class WbControlTest {
         clock.time=1600;controller.onFrame(frame(1600,plan.sequence.first().expectedBoard,slots))
         assertNull(controller.status.hint)
         clock.time=1900;controller.onFrame(frame(1900,plan.sequence.first().expectedBoard,slots))
-        assertEquals(listOf(2,3),controller.status.hint!!.placements.map{it.order})
+        assertEquals(listOf(2),controller.status.hint!!.placements.map{it.order})
+        controller.clearAssistAdvice("motion",keepPlan=true)
+        val lastSlots=listOf(WbObservedSlot.Empty,WbObservedSlot.Empty,three)
+        clock.time=2200;controller.onFrame(frame(2200,plan.sequence[1].expectedBoard,lastSlots))
+        assertNull(controller.status.hint)
+        clock.time=2500;controller.onFrame(frame(2500,plan.sequence[1].expectedBoard,lastSlots))
+        assertEquals(listOf(3),controller.status.hint!!.placements.map{it.order})
         assertEquals(1,calls) // no new search for a proven exact suffix
         assertEquals(0,port.calls) // all advice is read-only
         controller.stop()

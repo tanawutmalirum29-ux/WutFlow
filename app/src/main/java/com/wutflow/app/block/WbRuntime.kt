@@ -15,6 +15,7 @@ import com.wutflow.app.block.control.WbLiveFrame
 import com.wutflow.app.block.control.WbLiveTarget
 import com.wutflow.app.block.control.WbLiveMode
 import com.wutflow.app.block.control.WbAssistPace
+import com.wutflow.app.block.control.WbAssistMotionWatch
 import com.wutflow.app.block.control.WbAssistRegionStability
 import com.wutflow.app.block.control.WbAssistVision
 import com.wutflow.app.block.control.WbEvidenceImage
@@ -43,6 +44,41 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private val stability=WbStability()
     private val assistGridCache=WbAssistGridCache()
     private val assistRegionStability=WbAssistRegionStability()
+    private val assistMotionWatch=WbAssistMotionWatch()
+    private var watchSamples=0L
+    private var watchChanges=0L
+    private fun watchKey()=control.controlStatus.hint?.let{h->
+        "${h.target.generation}:${h.frameStampMs}:${h.placements.firstOrNull()?.order}:${h.slot}"
+    }
+    fun canWatchGhost():Boolean{
+        val key=watchKey()?:return false
+        val hint=control.controlStatus.hint?:return false
+        val actual=target()?:return false
+        return !nativeVision&&assistDisplayActive&&captureReady()&&
+            hint.target==WbLiveTarget(actual.geometry,actual.generation)&&
+            FloatingOverlayService.wbAssistGhostVisible(this)&&assistMotionWatch.canWatch(key,SystemClock.elapsedRealtime())
+    }
+    /** Legacy composited watch frame: NEVER forwarded to perception, solver,
+     * recording report, or training. It only wakes a fresh clean capture. */
+    fun receiveGhostWatch(bitmap:Bitmap,stamp:Long,sw:Int,sh:Int,captured:WbCaptureTarget,next:(Long)->Unit){
+        val key=watchKey()
+        val hint=control.controlStatus.hint
+        if(key==null||hint?.target!=WbLiveTarget(captured.geometry,captured.generation)||!captureReady()||!matches(captured,stamp,sw,sh)){
+            bitmap.recycle();assistMotionWatch.reset();FloatingOverlayService.wbHideAssistGhost(this);next(0L);return
+        }
+        var scaled:Bitmap?=null
+        val steady=runCatching{
+            val ratio=minOf(1.0,160.0/max(bitmap.width,bitmap.height))
+            val w=(bitmap.width*ratio).roundToInt().coerceAtLeast(1)
+            val h=(bitmap.height*ratio).roundToInt().coerceAtLeast(1)
+            val small=Bitmap.createScaledBitmap(bitmap,w,h,false);scaled=small
+            val rgb=IntArray(w*h);small.getPixels(rgb,0,w,0,0,w,h)
+            assistMotionWatch.unchanged(key,SystemClock.elapsedRealtime(),w,h,rgb)
+        }.getOrDefault(false)
+        scaled?.takeIf{it!==bitmap}?.recycle();bitmap.recycle();watchSamples++
+        if(!steady){watchChanges++;assistMotionWatch.reset()}
+        next(if(steady)WbAssistMotionWatch.POLL_MS else 0L)
+    }
     private var lastAssistFrame:WbLiveFrame?=null
     private var lastAssistPieces=emptyList<WbPieceDiscovery.Candidate>()
     private var pendingFeedback:WbEvidenceImage?=null
@@ -105,7 +141,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     fun setAssistPace(pace:WbAssistPace){
         if(pace==assistPace)return
         assistPace=pace;control.setAssistPace(pace)
-        if(assistDisplayActive)FloatingOverlayService.wbHideAssistGhost(this)
+        if(assistDisplayActive){assistMotionWatch.reset();FloatingOverlayService.wbHideAssistGhost(this)}
     }
     val fieldGateReady get()=control.fieldGateReady
     val activeModelVersion get()=control.activeModelVersion
@@ -192,6 +228,8 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private var shapeSaveFailures=0L
     private val trace=RecordingTrace(record)
     private var recordedAssistKey:String?=null
+    private var lastFrameTraceAt=0L
+    private var lastFrameTraceKey:String?=null
     var preview:WbPreview?=null
         private set
     var status="รอสิทธิ์อ่านภาพ WB"
@@ -211,19 +249,19 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     }
     fun target():WbCaptureTarget?=control.captureTarget()
     fun captureReady():Boolean=!closed && !processing && !paused && !FloatingOverlayService.wbPaused() && target()!=null
-    fun pause(){FloatingOverlayService.wbHideAssistGhost(this);if(!closed && !paused){epoch++;paused=true;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;control.invalidate("พักการอ่านภาพ");report("พักการอ่านภาพ")}}
+    fun pause(){assistMotionWatch.reset();FloatingOverlayService.wbHideAssistGhost(this);if(!closed && !paused){epoch++;paused=true;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;control.invalidate("พักการอ่านภาพ");report("พักการอ่านภาพ")}}
     fun resume():Boolean {
         if(closed || target()==null)return false
         epoch++;paused=false;latestComplete=false;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;control.invalidate("กลับมาอ่านภาพ");report("กำลังอ่านภาพ… เล่นได้ตามปกติ");return true
     }
     fun close(){
         if(closed)return
-        FloatingOverlayService.wbHideAssistGhost(this);closed=true;epoch++;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;control.close();clearPreview();worker.shutdown()
+        assistMotionWatch.reset();FloatingOverlayService.wbHideAssistGhost(this);closed=true;epoch++;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;control.close();clearPreview();worker.shutdown()
     }
     private fun clearPreview(){preview?.bitmap?.recycle();preview=null}
     fun invalidateFrame(message:String){
         if(closed)return
-        FloatingOverlayService.wbHideAssistGhost(this);epoch++;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;latestComplete=false;control.invalidate(message);clearPreview();report(message)
+        assistMotionWatch.reset();FloatingOverlayService.wbHideAssistGhost(this);epoch++;proof.reset();shapeProof.reset();pieceProof.reset();latestObservation=null;latestComplete=false;control.invalidate(message);clearPreview();report(message)
         trace.event("frame_rejected",null,JSONObject().put("reason",message),sample=true)
     }
     private fun age(stamp:Long):Long=if(stamp<=0)Long.MAX_VALUE else
@@ -242,12 +280,12 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     fun recordingFinished():String {
         val stored=shapeStore.snapshot()
         trace.event("wb_collection_summary",null,JSONObject()
-            .put("frames",frames).put("stable_frames",accepted).put("board_probes",boardProbes)
+            .put("frames",frames).put("ghost_watch_samples",watchSamples).put("ghost_watch_wakeups",watchChanges).put("stable_frames",accepted).put("board_probes",boardProbes)
             .put("full_tray_probes",fullTrayProbes).put("mask_probes",maskProbes).put("shape_proofs",shapeProofs)
             .put("independent_candidates",independentCandidates).put("independent_proofs",independentProofs)
             .put("shape_save_failures",shapeSaveFailures).put("confirmed",stored?.confirmedCount?:JSONObject.NULL)
             .put("pending",stored?.pendingCount?:JSONObject.NULL)
-            .put("clean_window_vision",nativeVision)
+            .put("clean_window_vision",nativeVision).put("control_mode_at_finish",control.controlStatus.mode.name)
             .put("distinct_batches",stored?.batchObservations?:JSONObject.NULL).put("status",status).put("review_deferred_recording",record))
         trace.event("recording_finished",null)
         return trace.snapshot()
@@ -439,6 +477,12 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 }
                 val regionJson=JSONObject()
                 regions.forEach{(kind,r)->regionJson.put(kind.name,r.toJson())}
+                // Keep distinct logical changes and a periodic heartbeat,
+                // not 500ms duplicate stamp/score animation samples that
+                // evict earlier recommendations from the bounded report.
+                val frameTraceKey="${assessment.state}:${control.controlStatus.mode}:$freshBoard:${pieceCandidates.map{it.piece.shape.serial}}"
+                if(record&&(lastFrameTraceKey!=frameTraceKey&&stamp-lastFrameTraceAt>=700L||stamp-lastFrameTraceAt>=3000L)){
+                lastFrameTraceKey=frameTraceKey;lastFrameTraceAt=stamp
                 trace.event("wb_frame",null,JSONObject().put("schema_version",1).put("stamp_ms",stamp)
                     .put("state",assessment.state.name).put("difference",assessment.difference)
                     .put("control_mode",control.controlStatus.mode.name)
@@ -449,7 +493,8 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     .put("piece_candidates",pieceCandidates.size).put("piece_proofs",provenPieces.size)
                     .put("piece_masks",org.json.JSONArray(pieceCandidates.map{it.piece.shape.serial}))
                     .put("piece_collection_reason",when{provenPieces.isNotEmpty()->"repeated_piece_proof";pieceCandidates.isNotEmpty()->"candidate";else->"no_piece_proof"})
-                    .put("collection_reason",when{!attempted->"wait_stable";proposal==null->"board_missing";regions.size<5->"tray_geometry_missing";shapes==null->"mask_uncertain";else->"candidate"}),sample=true)
+                    .put("collection_reason",when{!attempted->"wait_stable";proposal==null->"board_missing";liveFrame!=null&&control.freshVisionActive->"advisory_frame";regions.size<5->"tray_geometry_missing";shapes==null->"mask_uncertain";else->"candidate"}),sample=true)
+                }
                 if(assessment.state==WbFrameState.STABLE || (control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG)){
                     accepted++
                     if(attempted&&liveFrame==null){control.researchGap();if(control.assistActive)control.clearAssistAdvice("รอกระดานและช่องที่อ่านได้ครบ",keepPlan=true)}
@@ -458,16 +503,23 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     if(control.assistActive&&liveFrame!=null){
                         val hint=control.controlStatus.hint
                         FloatingOverlayService.wbShowAssistGhost(this,hint)
+                        val displayed=FloatingOverlayService.wbAssistGhostVisible(this)
+                        val wk=watchKey()
+                        if(!nativeVision&&displayed&&wk!=null&&liveFrame.boardBounds!=null&&liveFrame.trayBounds!=null){
+                            assistMotionWatch.begin(wk,SystemClock.elapsedRealtime(),liveFrame.boardBounds,liveFrame.trayBounds)
+                        }else assistMotionWatch.reset()
                         // Record exact, current advice in the same MP4/JSON session.
                         // Never report stale plan coordinates as an executed action.
                         val action=control.controlStatus.suggestion
                         val key=if(hint!=null&&action!=null&&hint.target==liveFrame.target&&hint.frameStampMs==liveFrame.capturedAtMs)
-                            "${liveFrame.captureSha256}:${action.slot}:${action.x}:${action.y}" else null
+                            "${liveFrame.target.generation}:${liveFrame.board}:${liveFrame.masks()}:${hint.placements.firstOrNull()?.order}:${control.controlStatus.plan}" else null
                         if(record&&key!=null&&key!=recordedAssistKey&&action!=null){
                             val details=JSONObject().put("mode","ASSIST").put("capture_sha256",liveFrame.captureSha256)
                                 .put("stamp_ms",liveFrame.capturedAtMs).put("slot",action.slot).put("x",action.x).put("y",action.y)
                                 .put("expected_board",java.lang.Long.toUnsignedString(action.expectedBoard,16).padStart(16,'0'))
-                                .put("empty_finish",hint?.emptyFinish==true).put("is_recommendation",true)
+                                .put("empty_finish",hint?.emptyFinish==true).put("is_recommendation",true).put("ghost_displayed",displayed)
+                                .put("board",liveFrame.board?.let{java.lang.Long.toUnsignedString(it,16).padStart(16,'0')})
+                                .put("masks",org.json.JSONArray(liveFrame.masks().orEmpty().map{it?:JSONObject.NULL}))
                                 .put("visible_ghosts",org.json.JSONArray(hint?.placements.orEmpty().map{ghost->
                                     JSONObject().put("order",ghost.order).put("slot",ghost.slot)}))
                                 .put("planned_order",org.json.JSONArray(control.controlStatus.plan.mapIndexed{i,step->
@@ -475,9 +527,9 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                                         .put("slot",step.slot).put("x",step.x).put("y",step.y)}))
                             trace.event("wb_assist_decision",null,details)
                         }
-                        recordedAssistKey=key
+                        if(key!=null)recordedAssistKey=key
                     }
-                    else FloatingOverlayService.wbHideAssistGhost(this)
+                    else {assistMotionWatch.reset();FloatingOverlayService.wbHideAssistGhost(this)}
                     val geometry=metadata.geometry
                     if(calibration!=null && calibration?.geometry!=geometry){calibration=null;shapeProof.reset();latestObservation=null}
                     if(attempted){
@@ -532,7 +584,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     })
                 }else{
                     control.researchMotion();if(control.assistActive)control.clearAssistAdvice("กำลังอ่านหลังเคลื่อนบล็อก",keepPlan=true)
-                    FloatingOverlayService.wbHideAssistGhost(this)
+                    assistMotionWatch.reset();FloatingOverlayService.wbHideAssistGhost(this)
                     frame.recycle()
                     shapeProof.reset();latestObservation=null
                     latestComplete=false
@@ -549,7 +601,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     })
                 }
                 val steady=assessment.state==WbFrameState.STABLE||control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG
-                next(if(assistDisplayActive){if(control.controlStatus.hint!=null&&steady)assistPace.ghostDwellMs else if(steady)assistPace.stableDelayMs else assistPace.changingDelayMs}else if(control.researchAutoActive)if(steady)350L else 180L else if(steady)450L else 250L)
+                next(if(assistDisplayActive){if(control.controlStatus.hint!=null&&steady)if(canWatchGhost())WbAssistMotionWatch.FIRST_POLL_MS else if(nativeVision)WbAssistMotionWatch.POLL_MS else assistPace.ghostDwellMs else if(steady)assistPace.stableDelayMs else assistPace.changingDelayMs}else if(control.researchAutoActive)if(steady)350L else 180L else if(steady)450L else 250L)
             }
         }
     }
