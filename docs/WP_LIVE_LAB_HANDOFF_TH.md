@@ -62,6 +62,9 @@
 - Phase 05 API contract: เปิด Local Lab ก่อน consent หนึ่งครั้ง, จากนั้นย่อได้; WutBrowser ส่ง JSON ผ่าน signed host/lease โดยไม่ต้องกดภาพ. ไม่มี login ใหม่. หลังแก้ค่า ACK จาก profile revision, preview/replay ให้ poll ด้วย requestId ใหม่; ดู contract. ค่าที่แก้ได้ยัง 10/31, ขยาย 21 ค่า read-only ด้วยหลักฐานและการทดสอบภายหลัง (Phase 01B).
 - ไม่รวม main/ออก APK. งานพร้อมส่งต่อเฟส 05.
 
+## Audit โค้ดร่วมหลังรวม
+[รายงานตรวจ Phase 01–04](WP_LIVE_LAB_AUDIT_TH.md): commit รวมก่อนตรวจ CI APK และ device 6/6 ผ่าน; แก้ freshness ของ live snapshot, reset origin, ความทนทานของ private sidecar และ IDs ใน replay ACK. Host 149 tests ผ่าน (41+108 ไม่ซ้ำ); ทวน tracker/bridge อีกครั้งผ่าน. CI หลัง audit ยังรัน; ยังไม่ทดสอบ WutBrowser Host/Redfinger จริง. ทำ Phase 05 จาก HEAD ล่าสุดของ #225.
+
 ## แบบฟอร์มอัปเดตก่อนจบเซสชัน
 
 ```text

@@ -32,6 +32,10 @@ internal class PoolLiveLabPanel(
     private val worker=Executors.newSingleThreadExecutor()
     private val core=PoolLivePreview()
     private val main=Handler(Looper.getMainLooper())
+    private val freshness=PoolLabFreshness(android.os.SystemClock::elapsedRealtime)
+    private val expireLive=Runnable {
+        if(!closed&&!frozen&&!freshness.current(false)){frame=null;lastInput=null;request()}
+    }
     @Volatile private var closed=false
     @Volatile private var remoteEnabled=false
     @Volatile private var lastResult:LivePreviewResult?=null
@@ -102,10 +106,10 @@ internal class PoolLiveLabPanel(
         add(board,dp(132)); add(resultText)
         freeze=button("พักภาพ") {
             synchronized(this) {
-                if(!frozen && frame==null) { resultText.text="ยังไม่มีภาพที่นิ่งให้พัก";return@button }
+                if(!frozen && (frame==null||!freshness.current(false))) { resultText.text="ยังไม่มีภาพที่นิ่งใหม่ให้พัก";return@button }
                 frozen=!frozen
                 freeze.text=if(frozen)"กลับภาพสด" else "พักภาพ"
-                if(!frozen) { frame=null;lastInput=null;request() }
+                if(!frozen) { freshness.invalidate();frame=null;lastInput=null;request() }
                 else if(frame!=null)request()
             }
         }
@@ -166,15 +170,28 @@ internal class PoolLiveLabPanel(
     @Synchronized fun offer(next:FocusFrame?,power:Int) {
         if(closed || frozen)return
         if(next==null) {
+            freshness.invalidate();main.removeCallbacks(expireLive)
             if(frame!=null){frame=null;lastInput=null;request()}
             return
         }
         val d=next.detection
         if(!LivePreviewInput.readable(d)) { offer(null,power);return }
-        if(lastInput==d && percent==power && frame!=null)return
         val now=android.os.SystemClock.elapsedRealtime()
-        if(frame!=null && now-lastLiveAt<300L)return
+        if(lastInput==d && percent==power && frame!=null){
+            freshness.observe();main.removeCallbacks(expireLive);main.postDelayed(expireLive,1501L)
+            if(lastResult==null&&!busy&&!pending)request()
+            return
+        }
+        if(frame!=null && now-lastLiveAt<300L){
+            // A different observed table invalidates the old preview even
+            // during live throttling; don't present the old path as current.
+            freshness.invalidate();lastResult=null;lastResultRevision=-1;serial++
+            if(isAttachedToWindow)board.showInput(null)
+            resultText.text="ภาพเปลี่ยน • รออ่านภาพใหม่"
+            return
+        }
         lastLiveAt=now
+        freshness.observe();main.removeCallbacks(expireLive);main.postDelayed(expireLive,1501L)
         frame=next;lastInput=d;percent=power;request()
     }
     private fun request() {
@@ -187,7 +204,7 @@ internal class PoolLiveLabPanel(
     private fun dispatch() {
         if(closed||busy||!pending||(!isAttachedToWindow&&!remoteEnabled))return
         pending=false
-        val f=frame ?: return
+        val f=frame?.takeIf{freshness.current(frozen)} ?: return
         val input=LivePreviewInput(f,percent)
         val (selected,revision)=synchronized(edits.lab){edits.snapshot() to edits.revision()}
         val ticket=serial
@@ -197,7 +214,7 @@ internal class PoolLiveLabPanel(
             main.post {
                 busy=false
                 if(closed)return@post
-                if(ticket==serial && edits.revision()==revision && (isAttachedToWindow||remoteEnabled)) {
+                if(ticket==serial && edits.revision()==revision && freshness.current(frozen) && (isAttachedToWindow||remoteEnabled)) {
                     val result=response.getOrNull()
                     lastResult=result;lastResultRevision=revision
                     if(isAttachedToWindow)board.set(result)
@@ -216,7 +233,7 @@ internal class PoolLiveLabPanel(
     override fun onDetachedFromWindow() {
         board.set(null)
         if(!remoteEnabled){serial++;pending=false;lastResult=null;lastResultRevision=-1;main.removeCallbacks(delay)
-            if(!frozen){frame=null;lastInput=null}}
+            if(!frozen){freshness.invalidate();frame=null;lastInput=null}}
         super.onDetachedFromWindow()
     }
     fun hasRemoteWork()=remoteEnabled
@@ -230,7 +247,7 @@ internal class PoolLiveLabPanel(
     fun remotePreview(revision:Long):JSONObject? {
         if(closed)return null
         remoteEnabled=true
-        val r=lastResult?.takeIf { lastResultRevision==revision && it.profile.digest==edits.snapshot().profile.digest && it.input.frame===frame }
+        val r=lastResult?.takeIf { freshness.current(frozen) && lastResultRevision==revision && it.profile.digest==edits.snapshot().profile.digest && it.input.frame===frame }
         if(r==null){main.post { if(!closed&&remoteEnabled&&!busy&&!pending)request() };return null}
         fun plan(p:BoardPlan?)=p?.let { JSONObject().put("complete",!it.contactOnly).put("lines",JSONArray(it.lines.map { line ->
             JSONObject().put("index",line.index).put("cue",line.cue).put("potted",line.potted)
@@ -248,9 +265,9 @@ internal class PoolLiveLabPanel(
         if(closed)return null
         remoteEnabled=true
         val f=frame
-        if(value&&f==null)return null
+        if(value&&(f==null||!freshness.current(frozen)))return null
         frozen=value
-        if(!value){frame=null;lastInput=null;lastResult=null;lastResultRevision=-1}
+        if(!value){freshness.invalidate();frame=null;lastInput=null;lastResult=null;lastResultRevision=-1}
         main.post {
             if(!closed&&remoteEnabled){freeze.text=if(frozen)"กลับภาพสด" else "พักภาพ";request()}
         }
@@ -261,7 +278,7 @@ internal class PoolLiveLabPanel(
         remoteEnabled=false
         main.post { if(!closed&&!remoteEnabled&&!isAttachedToWindow) {
             serial++;pending=false;lastResult=null;lastResultRevision=-1;main.removeCallbacks(delay)
-            if(!frozen){frame=null;lastInput=null}
+            if(!frozen){freshness.invalidate();frame=null;lastInput=null}
         } }
     }
     fun close() { closed=true;remoteEnabled=false;lastResult=null;serial++;main.removeCallbacksAndMessages(null);worker.shutdownNow();board.set(null);frame=null;lastInput=null }

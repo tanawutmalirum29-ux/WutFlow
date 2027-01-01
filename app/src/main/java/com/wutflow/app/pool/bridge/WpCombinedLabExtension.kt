@@ -78,10 +78,16 @@ internal class WpCombinedLabExtension(
         return (c.args.get("shotId") as? String)?.also { require(WpWire.id(it)) } ?:throw IllegalArgumentException("shotId")
     }
     private fun bounded(value:JSONObject,revision:Long):WpReply {
-        if(value.toString().toByteArray().size<=192*1024)return WpReply(revision=revision,data=value)
+        // Replay metadata uses the stored schema's snake-case IDs.
+        // Expose the exact same IDs in the wire ACK, never fabricate them.
+        val payload=JSONObject(value.toString()).apply {
+            if(!has("frameId")&&has("frame_id"))put("frameId",get("frame_id"))
+            if(!has("snapshotId")&&has("input_sha256"))put("snapshotId",get("input_sha256"))
+        }
+        if(payload.toString().toByteArray().size<=192*1024)return WpReply(revision=revision,data=payload)
         // Binder transaction budget. Keep precise metrics but explicitly omit
         // large traces instead of clipping a trajectory and labeling it complete.
-        val copy=JSONObject(value.toString())
+        val copy=payload
         copy.remove("original");copy.remove("original_recorded")
         for(k in listOf("a","b"))copy.optJSONObject(k)?.remove("trace")
         copy.optJSONObject("observed")?.apply { remove("path");remove("segments") }

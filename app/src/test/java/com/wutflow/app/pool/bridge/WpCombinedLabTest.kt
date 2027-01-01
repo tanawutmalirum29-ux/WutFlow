@@ -38,7 +38,7 @@ class WpCombinedLabTest {
         var sawProfile:PoolPhysicsProfile?=null
         val extension=WpCombinedLabExtension(edits,{null},{null},{},{JSONArray()},{id,p->
             sawProfile=p;start.countDown();ready.await()
-            JSONObject().put("shot_id",id).put("status","PREDICTION_ONLY")
+            JSONObject().put("shot_id",id).put("status","PREDICTION_ONLY").put("frame_id","elapsed:100").put("input_sha256","fixture-digest")
         })
         try {
             val controller=PoolLabCommandController(edits.lab,{},extension,edits::setAll,edits::reset)
@@ -58,6 +58,8 @@ class WpCombinedLabTest {
             }
             assertEquals("OK",response.code)
             assertEquals("PREDICTION_ONLY",response.data!!.getString("status"))
+            assertEquals("elapsed:100",response.json().getString("frameId"))
+            assertEquals("fixture-digest",response.json().getString("snapshotId"))
             assertEquals(edits.snapshot().profile.digest,sawProfile!!.digest)
             edits.set("drag",.75)
             assertEquals("NOT_READY",controller.execute(command("getComparison",edits.revision(),args)).code)

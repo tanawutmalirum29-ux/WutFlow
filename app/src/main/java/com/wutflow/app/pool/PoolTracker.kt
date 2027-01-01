@@ -549,8 +549,12 @@ internal class PoolTracker(private val app: String, private var model: Model,
             record?.let { shot ->
                 shot.put("forecast",prediction.json(leadMs))
                 // Private sidecar; removed before normal record/outbox persistence.
-                shot.put("wp_replay_private",prediction.replayInput.freeze(
-                    com.wutflow.app.BuildConfig.VERSION_CODE,app,drawnMs,shot.getString("id")).put("observation_gaps",replayGaps))
+                runCatching {
+                    prediction.replayInput.freeze(com.wutflow.app.BuildConfig.VERSION_CODE,app,drawnMs,
+                        shot.getString("id")).put("observation_gaps",replayGaps)
+                }.onSuccess { shot.put("wp_replay_private",it) }
+                // Replay is optional; if unavailable, preserve the original
+                // report and its established upload schema unchanged.
                 if (complete) last?.let { prediction.compare(shot,it,potted) }
             }
         }

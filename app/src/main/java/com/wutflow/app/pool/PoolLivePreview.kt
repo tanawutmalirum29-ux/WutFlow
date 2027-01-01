@@ -68,7 +68,7 @@ internal class PoolLiveEdits(internal val lab:PoolLiveLab) {
         past.addLast(before);future.clear()
         changed
     }
-    fun reset() = synchronized(lab) { val before=changes(); if(before.isEmpty())return@synchronized
+    fun reset() = synchronized(lab) { val before=changes(); if(snapshot().profile.origin!=PhysicsOrigin.EXPERIMENT)return@synchronized
         past.addLast(before);future.clear();lab.reset()
     }
     fun undo() = synchronized(lab) { if(!canUndo)return@synchronized
@@ -82,4 +82,19 @@ internal class PoolLiveEdits(internal val lab:PoolLiveLab) {
         past.addLast(changes());future.clear();restore(values)
     }
     fun saved(profile:PoolPhysicsProfile) = synchronized(lab) { saved=changes(profile) }
+}
+
+
+/** Read-only preview may stay visible on a deliberately frozen picture.
+ * A live result, on the other hand, expires even if the capture source
+ * stops producing callbacks. Receive time uses one monotonic clock. */
+internal class PoolLabFreshness(private val now:()->Long,private val limit:Long=1500) {
+    @Volatile private var seen:Long?=null
+    fun observe(){seen=now()}
+    fun invalidate(){seen=null}
+    fun current(frozen:Boolean):Boolean {
+        if(frozen)return true
+        val at=seen ?: return false
+        return now()-at in 0..limit
+    }
 }

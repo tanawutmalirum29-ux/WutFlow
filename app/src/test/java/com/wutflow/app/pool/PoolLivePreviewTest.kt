@@ -67,4 +67,29 @@ class PoolLivePreviewTest {
         assertNotEquals(first.original,changed.original)
         assertEquals(2L,changed.input.id)
     }
+    @Test fun liveSnapshotExpiresAndFrozenSnapshotRemainsExplicit() {
+        var now=1000L
+        val freshness=PoolLabFreshness({now})
+        assertFalse(freshness.current(false))
+        freshness.observe()
+        now+=1500
+        assertTrue(freshness.current(false))
+        now++
+        assertFalse(freshness.current(false))
+        assertTrue(freshness.current(true))
+        freshness.observe()
+        assertTrue(freshness.current(false))
+        freshness.invalidate()
+        assertFalse(freshness.current(false))
+    }
+    @Test fun resetClearsExperimentOriginEvenWhenAllValuesAlreadyEqualBase() {
+        val edits=PoolLiveEdits(newLab())
+        edits.set("drag",.75)
+        edits.set("drag",.59)
+        assertEquals(PhysicsOrigin.EXPERIMENT,edits.snapshot().profile.origin)
+        edits.reset()
+        assertEquals(PhysicsOrigin.ACTIVE_OFFICIAL,edits.snapshot().profile.origin)
+        assertEquals(model,edits.snapshot().model)
+    }
+
 }
