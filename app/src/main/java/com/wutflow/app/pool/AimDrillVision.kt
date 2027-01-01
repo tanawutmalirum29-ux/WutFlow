@@ -92,19 +92,41 @@ internal class AimDrillVision(private val image:Pixels,private val felt:(Int)->B
         val guide=ui.guide ?: return false
         val stick=ui.cueAngle ?: return false
         val angle=ui.aimAngle ?: return false
-        if (guide.centre!=ring || guide.objectExit==null || abs(PoolAutoAim.error(stick,angle))>2) return false
-        val r=d.balls.singleOrNull { it.number==0 && it.confidence>=.74 }?.radius ?: return false
-        if (disk.radius>=.82*r || (disk.center-ring).length()>=.45*r) return false
+        if (guide.centre!=ring || abs(PoolAutoAim.error(stick,angle))>2) return false
+        val r=d.balls.singleOrNull { it.number==0 && !it.remembered && it.confidence>=.74 }?.radius ?: return false
+        if ((disk.center-ring).length()>=.45*r) return false
         val target=d.balls.getOrNull(guide.target) ?: return false
-        return target.number!=0 && abs((target.center-ring).length()-target.radius-r)<=.45*r &&
-            cloth(d.table,ring,.70*r,.10)
+        val normal=target.center-ring
+        if (target.number==0 || target.remembered || abs(normal.length()-target.radius-r)>.45*r) return false
+        if (disk.radius<.82*r && guide.objectExit!=null) return cloth(d.table,ring,.70*r,.10)
+
+        // The selection halo can close the crescent into a nearly full
+        // disk and obscure the object stub. Require both dark borders of
+        // the white ring, exposed felt inside, and a measured exit that
+        // agrees with the independently observed target.
+        if (disk.radius>r+1.0/d.table.h || ui.meter==null ||
+            abs(normal.length()-target.radius-r)>.28*r) return false
+        val axis=normal.unit()
+        val aligned=guide.objectExit?.let { (it dot axis)>.96 }
+            ?: guide.cueExit?.let { abs(it dot axis)<.20 } ?: false
+        return aligned && cloth(d.table,ring,.70*r,.16) &&
+            PoolVision.outlinedRing(image,GuideInk.pixel(d.table,ring),(r*d.table.h).roundToInt())
     }
 
     // A fragment may already be in memory if the ring was unreadable
-    // during rotation. A full-sized spot still needs clear, exposed cloth.
-    fun vacant(d:Detection,disk:Reading)=d.positionsOnly && !d.ui.placing &&
-        d.ui.aimAngle!=null && d.ui.cueAngle!=null &&
-        (cloth(d.table,disk.center,.85*disk.radius,.95) || ringFragment(d,disk))
+    // during rotation. At the cushion a concentric ring may hide both
+    // angles. An old spot still needs three independent clear rest frames.
+    fun vacant(d:Detection,disk:Reading):Boolean {
+        val u=d.ui
+        if (!d.positionsOnly || u.placing) return false
+        if (u.aimAngle!=null && u.cueAngle!=null)
+            return cloth(d.table,disk.center,.85*disk.radius,.95) || ringFragment(d,disk)
+        if (u.meter==null || u.prohibited!=null || u.aimOnly || (u.pull ?: .0) !in .0.. .015) return false
+        val cue=d.balls.singleOrNull { it.number==0 && !it.remembered && it.confidence>=.80 } ?: return false
+        val p=cue.center
+        return minOf(p.x,2-p.x,p.y,1-p.y)<=1.5*cue.radius &&
+            cloth(d.table,disk.center,.85*disk.radius,.95)
+    }
 
     private fun cloth(table:Bounds,point:V,radius:Double,fraction:Double):Boolean {
         val p=GuideInk.pixel(table,point)

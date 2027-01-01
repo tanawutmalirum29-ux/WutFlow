@@ -173,11 +173,11 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
                     else -> false
                 }
             }
-            // Only the search may batch empty ticks. Final verification
-            // runs at the same fixed step as the displayed prediction.
+            // Fail at the first irreversible mismatch, even in verification.
+            // Only search may batch empty ticks. A viable verification
+            // still runs to rest at the same fixed step as the preview.
             val trace=PoolPreviewPhysics.play(balls,shot,model,frame.pockets,white,launch,
-                recordPath=false,rejectEvent=if (verify) null else reject)
-            if (verify && trace.events.indices.any { reject(it,trace.events[it]) }) return false
+                recordPath=false,fixedStep=verify,rejectEvent=reject)
             return trace.stopped && 0 !in trace.potted && PoolUncertainty.pot(trace,route)
         }
         fun accept(route:LabRoute,angle:Double,force:Int):Double {

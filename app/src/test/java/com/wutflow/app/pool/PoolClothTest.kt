@@ -87,6 +87,22 @@ class PoolClothTest {
         }
     }
 
+    @Test fun longWhiteLineAlongTheCushionCannotMoveTheSeam() {
+        val blue=listOf(0x075681,0x8dd8ed,0x3baddd)
+        for (y in listOf(149,513)) for (jpeg in listOf(false,true)) {
+            val image=scene(blue,1.0,jpeg) { g ->
+                for ((width,color) in listOf(7f to Color.BLACK,3f to Color.WHITE)) {
+                    g.stroke=BasicStroke(width)
+                    g.color=color
+                    g.drawLine(218,y,873,y)
+                }
+            }
+            val d=requireNotNull(PoolVision.detect(image,FrameAudit(),positionsOnly=true))
+            assertTrue(d.table.toString(),abs(d.table.t-136)<=2 && abs(d.table.b-526)<=2)
+            assertEquals(6,d.pockets.size)
+        }
+    }
+
     @Test fun skinChangesKeepTheSameMeasuredGeometryAndPreview() {
         val scratch=PoolVision.Scratch()
         for (scale in listOf(1.0,1.25)) for (jpeg in listOf(false,true)) {

@@ -175,7 +175,8 @@ internal class PoolTracker(private val app: String, private var model: Model,
         // the previous matches privately, never draw them on this frame.
         if (!same || moving) turn.reset()
         val layout=if (raw==null || raw.balls.isEmpty() || moving || !raw.positionsOnly) raw
-            else turn.project(raw,optics.takeIf { idle },centrePractice=centrePractice)
+            else turn.project(raw,optics.takeIf { idle },centrePractice=centrePractice,
+                learnNew=!manualMatch || idle)
         val measured=if (layout==null || layout.balls.isEmpty()) layout else tracks.update(layout,ms,moving)
         if (tracks.moved) turn.reset()
         // Never carry a solved aim across a gap, motion or a new outline.

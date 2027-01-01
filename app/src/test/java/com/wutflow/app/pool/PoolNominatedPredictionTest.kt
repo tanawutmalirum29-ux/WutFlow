@@ -106,10 +106,21 @@ class PoolNominatedPredictionTest {
         val balls=board(V(.56,.35),V(.24,.59),V(.9,.62),V(1.24,.45),V(1.4,.4)).positionBodies()
         val outcomes=mutableSetOf<Impact>()
         for (angle in listOf(0.0,8.0,38.0,103.6,144.0,147.0,249.0,321.0)) {
-            for (power in listOf(.15,.30,.60,.75,1.0)) {
+            for (power in listOf(.15,.30,.60,.75,.95,1.0)) {
                 val shot=Shot(angle,power)
                 val speed=SoloPractice.nominal(power)
                 val fixed=PoolPhysics.play(balls,shot,model.k,holes=holes,releaseSpeed=speed)
+                val verified=PoolPhysics.play(balls,shot,model.k,holes=holes,releaseSpeed=speed,
+                    recordPath=false,fixedStep=true,rejectEvent={ _,_->false })
+                assertEquals(fixed.copy(path=emptyList()),verified)
+                if (fixed.events.size>1) {
+                    val failed=PoolPhysics.play(balls,shot,model.k,holes=holes,releaseSpeed=speed,
+                        recordPath=false,fixedStep=true,rejectEvent={ i,_->i==0 })
+                    assertEquals(fixed.events.first(),failed.events.first())
+                    assertTrue(failed.duration<fixed.duration)
+                    assertFalse(failed.stopped)
+                    assertTrue(failed.end.isEmpty() && failed.potted.isEmpty())
+                }
                 val search=PoolPhysics.play(balls,shot,model.k,holes=holes,releaseSpeed=speed,
                     recordPath=false,rejectEvent={ _,_->false })
                 assertEquals(fixed.stopped,search.stopped)

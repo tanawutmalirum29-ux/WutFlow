@@ -55,7 +55,9 @@ function assist(a) {
   if ('replans' in a) int(a.replans,1,4);
   if ('from_state' in a) check(['FAILED','CANCELLED'].includes(a.assist_state) && assistStates.includes(a.from_state));
   if ('reason' in a) check(['NO_FRAME','OUT_OF_ORDER','TIME_LIMIT','FRAME_GAP','STALE','UNREADABLE',
-    'BALL_COUNT','DISK_FIT','TABLE_FIT','SPIN','POCKET_FIT','REFIT','PREVIEW_MISSED','VERIFY_MISSED','ANGLE_DRIFT'].includes(a.reason));
+    'BALL_COUNT','DISK_FIT','TABLE_FIT','SPIN','POCKET_FIT','REFIT','PREVIEW_MISSED','VERIFY_MISSED','ANGLE_DRIFT',
+    'SHAFT_MASK','LOCK_MISSED','KICK_RECHECK','GESTURE_CANCELLED','GESTURE_TIMEOUT','START_REJECTED',
+    'CONTINUE_REJECTED','UP_REJECTED','OWNERSHIP_LOST','STOPPED'].includes(a.reason));
   check(assistStates.includes(a.assist_state));
   int(a.moves,0,21);
   check(typeof a.pending==='boolean' && typeof a.solver==='boolean');

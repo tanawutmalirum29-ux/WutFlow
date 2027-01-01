@@ -19,10 +19,11 @@ internal object PoolPreviewPhysics {
         return Launch(speed,prior.takeIf{speed==null})
     }
     fun play(balls:List<Ball>,shot:Shot,model:Model,holes:List<V>,white:FirstWhiteContact?,
-             launch:Launch,packed:Boolean=false,recordPath:Boolean=true,rejectEvent:((Int,Event)->Boolean)?=null)=
+             launch:Launch,packed:Boolean=false,recordPath:Boolean=true,fixedStep:Boolean=false,
+             rejectEvent:((Int,Event)->Boolean)?=null)=
         PoolPhysics.play(balls,shot,model.k,holes=holes,white=white,previewSpeed=launch.speed,
             firstContactOnly=packed,practice=model.practice,releaseSpeed=launch.release,recordPath=recordPath,
-            rejectEvent=rejectEvent)
+            fixedStep=fixedStep,rejectEvent=rejectEvent)
 }
 
 /** Display coordinates are attached to this frame's list indices, never

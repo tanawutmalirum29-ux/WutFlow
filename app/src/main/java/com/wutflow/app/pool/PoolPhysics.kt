@@ -78,6 +78,10 @@ internal object PoolPhysics {
     private const val FULL_SLIDE_DRAG=1.67
     private const val FULL_RAIL_NORMAL=.88
     private const val FULL_RAIL_TANGENT=.85
+    // The fast diagonal kick kept an outgoing slope near .70 for
+    // .741 incoming. Preserve this ratio through the transition to the
+    // full drive fit, without increasing normal speed or launch power.
+    private const val DIAGONAL_TANGENT=.932
     private const val QUICK_CUT_TANGENT=.87
     // Even a cut during launch leaves a visible tangent segment before
     // follow resumes. The launch fit would erase most of this segment.
@@ -661,7 +665,7 @@ internal object PoolPhysics {
              hz: Int = 360, holes: List<V> = pockets, launch:MeasuredLaunch?=null, white:FirstWhiteContact?=null,
              previewSpeed:Double?=null, firstContactOnly:Boolean=false, expert:PoolExpertModel?=null,
              recordPath:Boolean=true, practice:PracticeTune?=null,releaseSpeed:Double?=null,
-             rejectEvent:((Int,Event)->Boolean)?=null): Trace {
+             fixedStep:Boolean=false,rejectEvent:((Int,Event)->Boolean)?=null): Trace {
         require(rejectEvent==null || !recordPath)
         require(previewSpeed==null || launch==null && previewSpeed>0 && previewSpeed<=10)
         require(initial.size in 1..16 && initial.map { it.id }.distinct().size == initial.size)
@@ -792,7 +796,7 @@ internal object PoolPhysics {
         val rate = max(hz, ceil(max(model.speed,speedAtRelease) * 2 / initial.minOf { it.radius }).toInt())
         val stepTime = 1.0 / rate
         val spinDecay = exp(-1.25*stepTime)
-        val bounds=if (rejectEvent!=null && screenRoll && shot.spin==V.ZERO && expert==null)
+        val bounds=if (!fixedStep && rejectEvent!=null && screenRoll && shot.spin==V.ZERO && expert==null)
             DoubleArray(bodies.size) else null
         val all = (1 shl bodies.size)-1
         val path = mutableListOf<Sample>()
@@ -960,6 +964,15 @@ internal object PoolPhysics {
                         freeDrive*ramp((180.0-(events.firstOrNull()?.ms ?: time))/50) else .0
                     val pair=if (earlyDrive>0 && events.size==1 && (events[0].other<2)!=(edge<2))
                         earlyDrive*ramp((150.0-(time-events[0].ms))/30) else .0
+                    // On the first sliding bank the direction settles
+                    // sooner than the speed. Keep the calibrated skim,
+                    // square, full-gauge and post-contact fits intact.
+                    val slidingDiagonal=if (b===cue && freeDrive>0 && freeDrive<1 && events.isEmpty() &&
+                        white==null && jaw==null && !rollingRail) {
+                        val incidence=-vn/before.length()
+                        ramp(freeDrive/.50)*ramp((1-freeDrive)/.25)*ramp((before.length()-4.0)/.6)*
+                            ramp((incidence-.40)/.14)*ramp((.78-incidence)/.14)
+                    } else .0
                     // A thin cut can put the still-sliding cue into a
                     // rail almost immediately. Its initial exit keeps
                     // nearly the incident angle.
@@ -1080,7 +1093,8 @@ internal object PoolPhysics {
                                 parallel+(.70-parallel)*earlySquare
                             } else IMPACT_TANGENT+quickCut*(QUICK_CUT_TANGENT-IMPACT_TANGENT)
                             val squareLoss=if (pair>0) .10*pair*ramp((-vn/before.length()-.90)/.07) else .0
-                            val parallel=along+weight*(impactTangent-along)+glancing*(FAST_TANGENT-along)-squareLoss
+                            val fitted=along+weight*(impactTangent-along)+glancing*(FAST_TANGENT-along)-squareLoss
+                            val parallel=fitted+slidingDiagonal*max(.0,normal*DIAGONAL_TANGENT/FULL_RAIL_NORMAL-fitted)
                             n*(-vn*normal) +
                                 tangent*((before dot tangent)*parallel + if (screenRoll) 0.0 else b.spin.x*model.spin*abs(vn))
                         }
@@ -1248,7 +1262,7 @@ internal object PoolPhysics {
                     // Return the unused part of the tick to the outgoing
                     // path, including the change in tangential speed.
                     val resolve=when {
-                        b===cue && white==null && events.size<=2 -> freeDrive
+                        b===cue && white==null && events.size<=2 -> max(freeDrive,slidingDiagonal)
                         quickCut>0 -> drivenCut*quickCut
                         else -> earlyDrive
                     }
@@ -1495,7 +1509,7 @@ internal object PoolPhysics {
                         bodies.filter { it.down }.mapTo(mutableSetOf()) { it.start.id },time,false)
                 }
             }
-            // Search only. A wrong first contact or a scratch cannot be
+            // A wrong first contact or a scratch cannot be
             // repaired later in this trajectory. Never return it as a stop.
             if (rejectEvent!=null && events.size!=priorEvents) {
                 for (i in priorEvents until events.size) if (rejectEvent(i,events[i]))

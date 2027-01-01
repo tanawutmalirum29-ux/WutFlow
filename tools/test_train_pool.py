@@ -380,6 +380,12 @@ class PoolTrainingTest(unittest.TestCase):
         interrupted=dict(t_ms=0,id=str(uuid.uuid4()),failed_cases='uncertain',usable=False,potted=[],stop_basis='TIMEOUT')
         item.update(shot_count=1,shot_records=[interrupted])
         self.assertEqual([item],check(capture)['records'])
+        for reason in ('SHAFT_MASK','LOCK_MISSED','KICK_RECHECK','GESTURE_CANCELLED','GESTURE_TIMEOUT',
+                       'START_REJECTED','CONTINUE_REJECTED','UP_REJECTED','OWNERSHIP_LOST','STOPPED'):
+            failure['reason']=reason
+            with self.subTest(reason=reason):
+                self.assertEqual([item],check(capture)['records'])
+        failure['reason']='FRAME_GAP'
         for obj,key,value in [(assist,'short_rail',True),(assist,'label','custom'),(assist,'label','กำลังเล็ง 80%'),
                               (assist,'solve_ms',-1),(assist,'solve_ms',1.5),(assist,'prepared',1),(assist,'replans',5),
                               (item['wp_events'],'omitted',0),(row,'t_ms',16),(row,'at_ms',0),(row,'kind','UNKNOWN'),
