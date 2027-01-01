@@ -195,28 +195,29 @@ class PoolPowerAccess : AccessibilityService() {
         private val trace=lab?.trace ?: owner.drill?.trace
         private val screen=action.screen
         private val handler=android.os.Handler(mainLooper)
-        private var cancelled=false
+        private var interrupted:String?=null
         private var closed=false
         private fun now()=SystemClock.elapsedRealtime()
         private fun owns():Boolean {
-            if (cancelled || closed) return false
+            if (interrupted!=null || closed) return false
             if (turn==null) {
                 if (lab==null || !lab.running || lab.learning?.expired()==true) return false
             } else if (lab!=null || owner.assist?.owns(turn)!=true || owner.practice.shotInProgress()) return false
             return runCatching { foreground(owner,screen.sw,screen.sh)==window }.getOrDefault(false)
         }
-        private fun finish(ok:Boolean) {
+        private fun finish(ok:Boolean,reason:String?=null) {
             if (closed) return
             val delivered=ok && owns()
             closed=true
             inFlight=null
-            if (turn!=null) owner.assistDelivered(turn,delivered,now())
+            if (turn!=null) owner.assistDelivered(turn,delivered,now(),
+                interrupted ?: reason ?: "OWNERSHIP_LOST".takeUnless { delivered })
             else lab?.delivered(delivered,now())
         }
 
         private fun send(stroke:GestureDescription.StrokeDescription,complete:()->Unit)=runCatching {
             dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(),object:GestureResultCallback() {
-                override fun onCancelled(gestureDescription:GestureDescription?)=finish(false)
+                override fun onCancelled(gestureDescription:GestureDescription?)=finish(false,"GESTURE_CANCELLED")
                 override fun onCompleted(gestureDescription:GestureDescription?) {
                     if (!closed) complete()
                 }
@@ -228,12 +229,12 @@ class PoolPowerAccess : AccessibilityService() {
             val sweep=drag.sweep ?: return false
             val path=rotationPath(drag,screen,window,button,strip) ?: return false
             if (!owns() || now()-action.time !in 0..200 || lab?.learning?.live(action.time)==false) return false
-            inFlight={ cancelled=true }
+            inFlight={ interrupted="STOPPED" }
             val stroke=GestureDescription.StrokeDescription(path,0,drag.duration(screen),true)
             val sent=send(stroke) { advance(stroke,sweep,now()) }
             if (sent) trace?.pressed(now())
             lab?.learning?.dispatched(sent,now())
-            if (!sent) finish(false)
+            if (!sent) finish(false,"START_REJECTED")
             return sent
         }
 
@@ -241,11 +242,12 @@ class PoolPowerAccess : AccessibilityService() {
             val end=screen.project(part.points.last())
             val up=Path().apply { moveTo(end.x.toFloat(),end.y.toFloat()) }
             val last=runCatching { stroke.continueStroke(up,0,1,false) }.getOrNull()
-            if (last==null || !send(last) { finish(true) }) finish(false)
+            if (last==null || !send(last) { finish(true) }) finish(false,"UP_REJECTED")
         }
 
         private fun advance(stroke:GestureDescription.StrokeDescription,part:PracticeSweep,ended:Long,
-                            feedback:HeldAimFeedback=HeldAimFeedback(ended)) {
+                            feedback:HeldAimFeedback=HeldAimFeedback(ended,
+                                turn!=null && owner.assist?.canCheckKick(turn)==true)) {
             if (closed) return
             val tick=now()
             // Exceptional release only: Stop/ownership loss or bounded
@@ -257,6 +259,10 @@ class PoolPowerAccess : AccessibilityService() {
                 ?.let { feedback.observe(part,it.at,it.detection) } ?: feedback.gap()
             val next=when(decision) {
                 HeldAimFeedback.Decision.Aligned -> return release(stroke,part)
+                is HeldAimFeedback.Decision.Recheck -> {
+                    if (turn!=null) owner.assist?.checkKick(turn,decision.angle)
+                    return release(stroke,part)
+                }
                 HeldAimFeedback.Decision.Wait -> {
                     handler.postDelayed({ advance(stroke,part,ended,feedback) },20)
                     return
@@ -267,7 +273,7 @@ class PoolPowerAccess : AccessibilityService() {
             val path=rotationPath(drag,screen,window,button,strip) ?: return release(stroke,part)
             val segment=runCatching { stroke.continueStroke(path,0,drag.duration(screen),true) }.getOrNull()
             if (segment==null || !send(segment) { advance(segment,next,now()) }) {
-                cancelled=true
+                interrupted="CONTINUE_REJECTED"
                 return release(stroke,part)
             }
             val read=requireNotNull(sample).at

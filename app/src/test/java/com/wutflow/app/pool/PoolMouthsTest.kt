@@ -44,6 +44,15 @@ class PoolMouthsTest {
         masked[3]=holes[3]
         masked[2]=V(2.0,0.0)
         assertFalse(recessed(masked))
+        masked[2]=V(1.995,-.022)
+        assertTrue(recessed(masked))
+        masked[3]=V(.005,1.022)
+        assertFalse(recessed(masked))
+        masked[3]=holes[3]
+        masked[2]=V(1.995,-.005)
+        assertFalse(recessed(masked))
+        masked[2]=V(1.993,-.022)
+        assertFalse(recessed(masked))
         assertFalse(recessed(PoolPhysics.pockets))
     }
 

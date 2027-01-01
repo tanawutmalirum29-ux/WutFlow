@@ -203,9 +203,9 @@ internal class PoolObserver(
         refreshAssist()
     }
 
-    fun assistDelivered(turn:AssistTurn,ok:Boolean,now:Long) {
+    fun assistDelivered(turn:AssistTurn,ok:Boolean,now:Long,reason:String?=null) {
         if (closed || assist?.owns(turn)!=true) return
-        assist.delivered(turn,ok,now)
+        assist.delivered(turn,ok,now,reason)
         refreshAssist()
     }
 
@@ -345,7 +345,9 @@ internal class PoolObserver(
         }
         if (turn!=null) {
             val boxes=controls?.invoke()
-            if (boxes==null || !PoolPowerAccess.rotate(this,turn,boxes.first,boxes.second))
+            // A synchronous dispatch rejection may already have delivered
+            // its failure. Preserve that diagnostic and consume the turn once.
+            if ((boxes==null || !PoolPowerAccess.rotate(this,turn,boxes.first,boxes.second)) && a.owns(turn))
                 if (drill?.continuous==true) a.rotationRejected(turn,SystemClock.elapsedRealtime()) else a.fail("ส่งคำสั่งหันไม่ได้")
         }
         return refreshAssist()
@@ -520,7 +522,11 @@ internal class PoolObserver(
                 val routesOn=drill==null && (showRoutes || preferences.getBoolean("live-route",false)) && lab?.selectingSpin!=true
                 val planned=if (routesOn && d!=null && !t.moving && item==null) lab?.preview(d,activeExpert()) else null
                 val exactPrediction=assist?.exactPrediction==true
-                val focus=planned ?: if (!t.moving && (routesOn || drill==null && lab==null)) tracker?.preview(target,item,exact=exactPrediction) else null
+                // The guide is hidden during a manual sweep. Leave the
+                // camera worker free for optical feedback until verification.
+                val rotating=assist?.state==PoolAssistAim.State.AIMING && drill==null
+                val focus=planned ?: if (!rotating && !t.moving && (routesOn || drill==null && lab==null))
+                    tracker?.preview(target,item,exact=exactPrediction) else null
                 val observed=if (clips!=null && drill==null) tracker?.focus(item,estimate=false) else null
                 val drawing=if (!routesOn) {
                     routes.reset()
