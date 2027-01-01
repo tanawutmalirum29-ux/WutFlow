@@ -69,3 +69,16 @@ test('tray snapshot is photo-only candidate, supports uncertain masks and no fab
  const e=await fixture(),r=await call(e,{method:'POST',payload:snap});assert.equal(r.status,200);
  const got=await(await call(e)).json();assert.deepEqual(got.items[0].payload,snap);assert.equal(got.items[0].verified,false);e.d.close();
 });
+
+test('score images and exact recommendation annotation stay candidate-only',()=>{
+ const recommendation={slot:0,x:2,y:3,expected_board:transition.after,matched_observed:true};
+ const r={...transition,before_evidence_sha256:h,after_evidence_sha256:h2,research:{score_layout:'score_board_tray',feedback_in_after:true,before_score_pixels_stable:true,after_score_pixels_stable:false,recommendation}};
+ assert.equal(validateObservation(r,helper),'transition');
+ assert.throws(()=>validateObservation({...r,research:{...r.research,recommendation:{...recommendation,matched_observed:false}}},helper));
+ assert.throws(()=>validateObservation({...r,research:{...r.research,score:999}},helper));
+ const {before_evidence_sha256,after_evidence_sha256,...withoutImages}=r;
+ assert.throws(()=>validateObservation(withoutImages,helper));
+ const unresolved={...common,provenance:'observed_transition_discrepancy',before:transition.before,after:transition.after,before_tray:transition.before_tray,after_tray:transition.after_tray,before_capture_sha256:h,after_capture_sha256:h2,before_stamp_ms:1000,after_stamp_ms:1500,slot:0,mask:'11',refill_observed:false,reason:'unresolved_advice_change',research:{score_layout:'none',feedback_in_after:false,before_score_pixels_stable:false,after_score_pixels_stable:false,recommendation:{...recommendation,matched_observed:null}}};
+ assert.equal(validateObservation(unresolved,helper),'discrepancy');
+ assert.throws(()=>validateObservation({...unresolved,research:{...unresolved.research,recommendation}},helper));
+});

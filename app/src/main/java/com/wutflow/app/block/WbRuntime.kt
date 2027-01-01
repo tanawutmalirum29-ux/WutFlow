@@ -14,6 +14,9 @@ import com.wutflow.app.block.control.WbLiveFrame
 import com.wutflow.app.block.control.WbLiveTarget
 import com.wutflow.app.block.control.WbLiveMode
 import com.wutflow.app.block.control.WbAssistPace
+import com.wutflow.app.block.control.WbAssistRegionStability
+import com.wutflow.app.block.control.WbAssistVision
+import com.wutflow.app.block.control.WbEvidenceImage
 import com.wutflow.app.block.control.WbKnowledgeImportActivity
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -38,6 +41,11 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private val worker=Executors.newSingleThreadExecutor()
     private val stability=WbStability()
     private val assistGridCache=WbAssistGridCache()
+    private val assistRegionStability=WbAssistRegionStability()
+    private var lastAssistFrame:WbLiveFrame?=null
+    private var lastAssistPieces=emptyList<WbPieceDiscovery.Candidate>()
+    private var pendingFeedback:WbEvidenceImage?=null
+    private var pendingFeedbackStamp=0L
     private val proof=WbAutoCalibration()
     private val shapeProof=WbShapeProof()
     private val pieceProof=WbPieceProof()
@@ -230,11 +238,12 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         if(bubble==null){
             bitmap.recycle();invalidateFrame("ยังยืนยันตำแหน่งปุ่มลอยไม่ได้");next(500L);return
         }
+        if(continuousAssist&&control.controlStatus.hint==null&&control.controlStatus.state!=com.wutflow.app.block.control.WbControlState.PLANNING)report("กำลังอ่านกระดานและรูปร่าง…")
         processing=true
         worker.execute {
             var owned:Bitmap?=null
             val result=runCatching {
-                if(stabilityToken!=token){stability.reset();assistGridCache.reset();control.resetVision();stabilityToken=token;wasStable=false;lastProposalAttempt=0L;proposalGeometry=null}
+                if(stabilityToken!=token){stability.reset();assistGridCache.reset();assistRegionStability.reset();lastAssistFrame=null;lastAssistPieces=emptyList();pendingFeedback=null;pendingFeedbackStamp=0L;control.resetVision();stabilityToken=token;wasStable=false;lastProposalAttempt=0L;proposalGeometry=null}
                 val v=captured.geometry.viewport
                 // Crop inward: never retain pixels outside the confirmed game's window.
                 val x0=ceil(v.left*bitmap.width).toInt().coerceIn(0,bitmap.width)
@@ -248,7 +257,38 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 val geometry=captured.geometry.copy(viewport=viewport)
                 val record=WbFrameCapture(geometry,bitmap.width,bitmap.height,stamp,captured.generation)
                 val (gw,gh,gdata)=grayscale(crop,128)
-                val assessment=stability.assess(record,WbGray(gw,gh,gdata),age(stamp))
+                var assessment=stability.assess(record,WbGray(gw,gh,gdata),age(stamp))
+                val canProbe=assessment.state!=WbFrameState.BLACK_OR_FLAT&&assessment.state!=WbFrameState.STALE
+                val assistSource=if(control.assistActive&&canProbe)scaledPixels(crop,720)else null
+                val prior=lastAssistFrame
+                if(assistSource!=null&&prior!=null){
+                    val (pw,ph,rgb)=assistSource
+                    val target=WbLiveTarget(captured.geometry,captured.generation)
+                    // A current clean capture with exactly the same board+tray
+                    // pixels is a fresh confirmation, not a stale screenshot.
+                    val same=control.refreshAdvisory(prior,target,viewport,stamp,pw,ph,rgb,bubble)
+                    if(same!=null){
+                        pendingFeedback=null;pendingFeedbackStamp=0L
+                        lastAssistFrame=same
+                        val r=mapOf(WbRegion.BOARD to requireNotNull(same.boardBounds),WbRegion.TRAY to requireNotNull(same.trayBounds))
+                        return@runCatching WbAnalysis(record,assessment.copy(state=WbFrameState.STABLE),false,r,null,same.board,same,true,lastAssistPieces,emptyList())
+                    }
+                    // Score/particle animations outside the grid must not
+                    // force a stable grid to disappear. The changed region
+                    // is still remeasured, and controller requires fresh
+                    // matching states before showing a new ghost.
+                    if(assessment.state==WbFrameState.CHANGING&&(pendingFeedback==null||stamp-pendingFeedbackStamp>5000L)){
+                        // Retain at most one real animation sample from the same
+                        // authorized game board/tray. No per-frame upload.
+                        val sample=WbAssistVision.feedback(prior,target,viewport,pw,ph,rgb,bubble)
+                        if(sample!=null){pendingFeedback=sample;pendingFeedbackStamp=stamp}
+                    }
+                    val board=prior.boardBounds;val tray=prior.trayBounds
+                    if(prior.target==target&&board!=null&&tray!=null&&
+                        assistRegionStability.offer(target,viewport,board,tray,bubble,pw,ph,rgb,stamp)){
+                        assessment=assessment.copy(state=WbFrameState.STABLE)
+                    }
+                }
                 val stable=assessment.state==WbFrameState.STABLE || (control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG)
                 if(!stable || proposalGeometry!=geometry){wasStable=false;lastProposalAttempt=0L}
                 // Geometry probes use real grayscale edges and observed tray
@@ -273,7 +313,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     }?.takeIf{it.valid}
                 }
                 val canSearch=assessment.state!=WbFrameState.BLACK_OR_FLAT && assessment.state!=WbFrameState.STALE
-                val source=if(canSearch && (attempt || measuredBoard!=null))scaledPixels(crop,720)else null
+                val source=if(canSearch && (attempt || measuredBoard!=null))assistSource?:scaledPixels(crop,720)else null
                 val regions=if(attempt){
                     lastProposalAttempt=stamp
                     val (pw,ph,rgba)=requireNotNull(source)
@@ -293,7 +333,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     val screenBoard=board?.let(viewport::within)
                     if(board==null || screenBoard==null)emptyMap()
                     else {
-                        val tray=WbTrayProposal.find(pw,ph,pdata,board)
+                        val tray=if(control.assistActive)null else WbTrayProposal.find(pw,ph,pdata,board)
                         val core=tray?.regions(board)?.mapValues{(_,r)->viewport.within(r)}
                         val detected=if(core!=null && WbCalibration(geometry,1,core).shapeIssue(bubble)==null && tray!=null){
                             shapes=WbShapeVision.find(pw,ph,pdata,board,tray)
@@ -321,6 +361,14 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     val advisory=control.analyzeAdvisory(WbLiveTarget(captured.geometry,captured.generation),viewport,stamp,pw,ph,rgba,toGray(rgba),requireNotNull(measuredBoard),bubble,pieceCandidates)
                     if(control.assistActive||liveFrame?.surface!=com.wutflow.app.block.control.WbSurface.GAME_OVER){
                         if(advisory!=null||control.assistActive)liveFrame=advisory
+                        if(control.assistActive&&advisory!=null){
+                            val old=lastAssistFrame
+                            val changed=old!=null&&old.target==advisory.target&&(old.board!=advisory.board||old.masks()!=advisory.masks())
+                            val feedback=pendingFeedback?.takeIf{changed&&stamp-pendingFeedbackStamp in 1L..5000L}
+                            val accepted=advisory.copy(feedback=feedback)
+                            liveFrame=accepted;lastAssistFrame=accepted;lastAssistPieces=pieceCandidates
+                            pendingFeedback=null;pendingFeedbackStamp=0L;assistRegionStability.reset()
+                        }
                     }
                 }
                 wasStable=stable;proposalGeometry=geometry
@@ -452,7 +500,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     })
                 }
                 val steady=assessment.state==WbFrameState.STABLE||control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG
-                next(if(continuousAssist){if(steady)assistPace.stableDelayMs else assistPace.changingDelayMs}else if(steady)450L else 250L)
+                next(if(continuousAssist){if(control.controlStatus.hint!=null&&steady)assistPace.ghostDwellMs else if(steady)assistPace.stableDelayMs else assistPace.changingDelayMs}else if(steady)450L else 250L)
             }
         }
     }

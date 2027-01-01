@@ -17,6 +17,7 @@ import com.wutflow.app.RecordedClip
 import com.wutflow.app.RecordingTrace
 import com.wutflow.app.ScreenCaptureService
 import com.wutflow.app.block.control.WbLiveMode
+import com.wutflow.app.block.control.WbControlState
 import com.wutflow.app.block.control.WbAssistPace
 import java.io.File
 import org.json.JSONObject
@@ -97,7 +98,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                 runtime==null -> "WB"
                 runtime?.isPaused==true -> "WB ▶"
                 runtime?.controlStatus?.mode==WbLiveMode.AUTO_PLAY -> "WB A"
-                runtime?.controlStatus?.mode==WbLiveMode.ASSIST -> runtime?.controlStatus?.suggestion?.let{a->"${a.slot+1} ▷\n${a.y+1},${a.x+1}"}?:"WB ?"
+                runtime?.controlStatus?.mode==WbLiveMode.ASSIST -> runtime?.controlStatus?.suggestion?.let{a->"${a.slot+1} ▷\n${a.y+1},${a.x+1}"}?:if(summary.contains("กำลังอ่าน"))"WB\nอ่าน" else when(runtime?.controlStatus?.state){WbControlState.PLANNING->"WB\nคิด";WbControlState.WAIT_REFILL->"WB\nรอชุด";else->"WB\nอ่าน"}
                 (runtime?.pendingShapes?:0)>0 -> "WB +${runtime?.pendingShapes}"
                 runtime?.currentCalibration==true -> "WB ✓"
                 else -> "WB …"

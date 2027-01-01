@@ -20,7 +20,8 @@ internal data class WbTransition(
 ){
     fun evidenceParts():Map<String,ByteArray>{
         if(!includeEvidence)return emptyMap()
-        val a=before.evidenceImage?.png()?:return emptyMap();val b=after.evidenceImage?.png()?:return emptyMap()
+        val a=before.evidenceImage?.png()?:return emptyMap();val afterImage=if(after.feedback!=null)after.evidenceImage?.withFeedback(after.feedback)else after.evidenceImage
+        val b=afterImage?.png()?:return emptyMap()
         return mapOf("before" to a,"after" to b)
     }
     fun record(parts:Map<String,ByteArray> = emptyMap()):JSONObject {
@@ -40,8 +41,30 @@ internal data class WbTransition(
             .put("refill_observed",refillObserved)
             .put("candidate_after_placement",WbControlRule.hex(result.beforeClear)).also{record->
                 parts.forEach{(part,bytes)->record.put("${part}_evidence_sha256",WbModelFormat.sha256(bytes))}
+                researchAnnotation(before,after,parts.isNotEmpty(),slot,x,y)?.let{record.put("research",it)}
             }
     }
+}
+/** Optional immutable score-research annotation. Scores remain image-only.
+ * A recommendation is generated for the current read state, not proof of ghost visibility or touch. */
+private fun researchAnnotation(before:WbLiveFrame,after:WbLiveFrame,hasImages:Boolean,
+    actualSlot:Int?=null,actualX:Int?=null,actualY:Int?=null):JSONObject?{
+    val advice=before.advice
+    if(advice==null&&!before.scoreContext&&!after.scoreContext)return null
+    val r=JSONObject().put("score_layout",if(hasImages&&before.scoreContext&&after.scoreContext)"score_board_tray" else "none")
+        .put("feedback_in_after",hasImages&&after.feedback!=null)
+        .put("before_score_pixels_stable",hasImages&&before.scoreContext&&before.scoreStable)
+        .put("after_score_pixels_stable",hasImages&&after.scoreContext&&after.scoreStable)
+    if(advice!=null){
+        val mask=before.masks()?.getOrNull(advice.slot)
+        val legal=mask?.let{WbControlShape.parse(it)}?.let{shape->before.board?.let{WbControlRule.apply(it,shape,advice.x,advice.y)}}
+        if(legal!=null&&legal.board==advice.expectedBoard){
+            val matched=if(actualSlot==null)JSONObject.NULL else advice.slot==actualSlot&&advice.x==actualX&&advice.y==actualY
+            r.put("recommendation",JSONObject().put("slot",advice.slot).put("x",advice.x).put("y",advice.y)
+                .put("expected_board",WbControlRule.hex(advice.expectedBoard)).put("matched_observed",matched))
+        }
+    }
+    return r
 }
 internal fun interface WbTransitionSink { fun append(transition:WbTransition):Boolean }
 
@@ -60,22 +83,51 @@ internal class WbObserveTransitions(private val session:String,
     private val samples=mutableMapOf<String,Int>()
     private var transitions=0
     private var tightTransitions=0
-    fun invalidate(){before=null;hadGap=false}
+    private data class PendingScore(val transition:WbTransition,val category:String,val tight:Boolean,val initialAfterMs:Long)
+    private var pendingScore:PendingScore?=null
+    private fun commit(t:WbTransition,category:String,tight:Boolean):WbTransition?{
+        if(!sink.append(t))return null
+        transitions++;if(tight)tightTransitions++
+        if(t.includeEvidence&&t.before.evidenceImage!=null&&t.after.evidenceImage!=null){
+            samples[category]=(samples[category]?:0)+1;if(t.refillObserved)samples["refill"]=(samples["refill"]?:0)+1
+        }
+        return t
+    }
+    private fun flushScore():WbTransition?{
+        val p=pendingScore?:return null;pendingScore=null
+        return commit(p.transition,p.category,p.tight)
+    }
+    fun invalidate(){flushScore();before=null;hadGap=false}
     /** For short animations retain previous stable frame. A loss of capture,
      * window or unreliable vision discards continuity, not just time.
      */
-    fun gap(){hadGap=true}
+    fun gap(){flushScore();hadGap=true}
     fun observe(frame:WbLiveFrame,nowMs:Long):WbTransition?{
         if(!frame.usable(nowMs)){gap();return null}
         val masks=frame.masks()
         if(masks==null || masks.filterNotNull().any{!isValidMask(it)}){gap();return null}
+        var flushed:WbTransition?=null
+        pendingScore?.let{p->
+            val after=p.transition.after
+            val same=frame.target==after.target&&frame.profileId==after.profileId&&frame.board==after.board&&frame.masks()==after.masks()
+            if(same&&frame.capturedAtMs>after.capturedAtMs&&frame.capturedAtMs-p.initialAfterMs<=2500L){
+                val newest=frame.copy(feedback=after.feedback?:frame.feedback)
+                pendingScore=p.copy(transition=p.transition.copy(after=newest))
+                if(newest.scoreStable||frame.capturedAtMs-p.initialAfterMs>=2200L)flushed=flushScore()
+            }else flushed=flushScore()
+        }
         val old=before
+        if(old!=null&&hadGap&&old.target==frame.target&&old.profileId==frame.profileId&&old.advice!=null&&frame.capturedAtMs-old.capturedAtMs in 1L..12_000L&&(old.board!=frame.board||old.masks()!=masks)){
+            val advised=old.advice
+            val mask=old.masks()?.getOrNull(advised.slot)
+            if(mask!=null)discrepancy(old,frame,advised.slot,mask,false,"unresolved_advice_change")
+        }
         if(old==null || hadGap || old.target!=frame.target || old.profileId!=frame.profileId ||
             old.rotationToUpright!=frame.rotationToUpright || frame.capturedAtMs<=old.capturedAtMs ||
             frame.capturedAtMs-old.capturedAtMs>12_000){
             before=frame;hadGap=false;return null
         }
-        if(old.masks()==masks && old.board==frame.board){before=frame;return null}
+        if(old.masks()==masks && old.board==frame.board){before=frame.copy(advice=frame.advice?:old.advice);return flushed}
         before=frame
         val prior=old.masks()!!
         val available=prior.count{it!=null}
@@ -84,7 +136,11 @@ internal class WbObserveTransitions(private val session:String,
         val slot=when{
             refill->prior.indexOfFirst{it!=null}
             removed.size==1 && prior.indices.all{it==removed[0] || prior[it]==masks[it]}->removed[0]
-            else->return null
+            else->{
+                val advised=old.advice;val mask=advised?.let{prior.getOrNull(it.slot)}
+                if(advised!=null&&mask!=null)discrepancy(old,frame,advised.slot,mask,false,"unresolved_advice_change")
+                return null
+            }
         }
         val mask=prior[slot]?:return null
         val shape=WbControlShape.parse(mask)?:return null
@@ -99,15 +155,17 @@ internal class WbObserveTransitions(private val session:String,
         val category=when{result.rows!=0 && result.columns!=0->"cross";result.rows!=0->"row";result.columns!=0->"column";else->"normal"}
         val tight=java.lang.Long.bitCount(old.board!!)>=28 || java.lang.Long.bitCount(frame.board!!)>=28
         val empty=frame.board==0L
-        val select=(samples[category]?:0)<5 || refill && (samples["refill"]?:0)<5 ||
+        val select=old.advice!=null || (samples[category]?:0)<5 || refill && (samples["refill"]?:0)<5 ||
             empty || (tight && tightTransitions%6==0) || transitions%24==0
         val transition=WbTransition(session,old,frame,slot,mask,x,y,result,refill,includeEvidence=select)
-        if(!sink.append(transition))return null
-        transitions++;if(tight)tightTransitions++
-        if(select && old.evidenceImage!=null && frame.evidenceImage!=null){
-            samples[category]=(samples[category]?:0)+1;if(refill)samples["refill"]=(samples["refill"]?:0)+1
+        // Allow the visible score to settle on the same already verified
+        // terminal board. On the next move, timeout or gap, save the last raw
+        // image rather than claiming a final score or losing the event.
+        if(select&&old.scoreContext&&frame.scoreContext&&!frame.scoreStable){
+            pendingScore=PendingScore(transition,category,tight,frame.capturedAtMs)
+            return flushed
         }
-        return transition
+        return commit(transition,category,tight)?:flushed
     }
     private fun discrepancy(before:WbLiveFrame,after:WbLiveFrame,slot:Int,mask:String,refill:Boolean,reason:String){
         val append=discrepancySink?:return
@@ -120,10 +178,13 @@ internal class WbObserveTransitions(private val session:String,
             .put("before_capture_sha256",before.captureSha256).put("after_capture_sha256",after.captureSha256)
             .put("before_stamp_ms",before.capturedAtMs).put("after_stamp_ms",after.capturedAtMs)
             .put("slot",slot).put("mask",mask).put("refill_observed",refill).put("reason",reason)
-        val a=if((samples[reason]?:0)<3)before.evidenceImage?.png() else null
-        val b=if((samples[reason]?:0)<3)after.evidenceImage?.png() else null
+        val selected=before.advice!=null||(samples[reason]?:0)<3
+        val a=if(selected)before.evidenceImage?.png()else null
+        val afterImage=if(after.feedback!=null)after.evidenceImage?.withFeedback(after.feedback)else after.evidenceImage
+        val b=if(selected)afterImage?.png()else null
         val images=if(a!=null && b!=null)mapOf("before" to a,"after" to b) else emptyMap()
         images.forEach{(k,v)->r.put("${k}_evidence_sha256",WbModelFormat.sha256(v))}
+        researchAnnotation(before,after,images.isNotEmpty())?.let{r.put("research",it)}
         if(append(r,images) && images.isNotEmpty())samples[reason]=(samples[reason]?:0)+1
     }
 }
@@ -165,6 +226,7 @@ internal class WbTransitionStore(private val directory:File,private val maxRecor
             if(record.optString("provenance")=="observed_tray_snapshot")return false
             val noImages=JSONObject(record.toString())
             images.keys.forEach{noImages.remove("${it}_evidence_sha256")}
+            noImages.optJSONObject("research")?.put("score_layout","none")?.put("feedback_in_after",false)?.put("before_score_pixels_stable",false)?.put("after_score_pixels_stable",false)
             return appendRecord(noImages)
         }
         val created=mutableListOf<File>()

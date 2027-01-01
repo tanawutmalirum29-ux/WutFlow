@@ -31,3 +31,7 @@ No actual WB production training dataset or trained model yet exists. User-confi
 ## 1.3.3 candidate
 - Continuous read-only Assist recovery, persisted 3-speed selection, exact-frame geometry cache; keyboard/lock/thermal/permission protections unchanged.
 - Candidate-only automatic research capture from validated adjacent board and tray observations, RGB montage for Assist, targeted near-full/refill/empty evidence. Cloud review remains required before training; local acknowledged archive can roll under pressure. Relay caps expanded subject to deployment.
+
+## 1.3.5 candidate
+- Persistent Assist ghost view and human-visible dwell between clean captures; exact fresh board/tray match speeds recovery and filters unrelated animation.
+- Score research from actual game RGB crops and tracked recommendation vs observed transition; ambiguous events stay candidate-only. No OCR score formula inferred.

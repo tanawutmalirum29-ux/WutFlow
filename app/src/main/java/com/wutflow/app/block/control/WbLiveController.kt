@@ -195,6 +195,9 @@ internal class WbLiveController(
         }
         observe?.observe(f,now);batches?.observe(f,now)
         if(status.mode==WbLiveMode.OBSERVE)return
+        if(status.mode==WbLiveMode.ASSIST&&WbControlRule.alreadyFullLine(f.board!!)){
+            stableProof=null;planner.cancel();report(WbLiveMode.ASSIST,WbControlState.WAIT_STABLE,"รอการแตกเส้นและคะแนนนิ่ง • ยังไม่แนะนำ");return
+        }
         val waiting=pending
         if(waiting!=null){verify(f,waiting);return}
         if(refillBoard!=null){

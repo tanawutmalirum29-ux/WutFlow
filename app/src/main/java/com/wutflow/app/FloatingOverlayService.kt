@@ -1553,23 +1553,30 @@ class FloatingOverlayService : Service() {
             return service.hideWbAssistGhost()
         }
         /** 0 when no overlay was visible, otherwise earliest compositor-safe
-         * timestamp. Null means removal failed, so the caller must not capture. */
+         * timestamp. Null means invisibility failed, so the caller must not capture. */
         internal fun wbPrepareCleanCapture(owner:com.wutflow.app.block.WbRuntime):Long? {
             val service=active?:return null
             if(service.wb?.runtime!==owner)return null
-            if(service.wbAssistGhost==null)return 0L
-            if(!service.hideWbAssistGhost())return null
+            val ghost=service.wbAssistGhost?:return 0L
+            if(!ghost.visible)return 0L
+            if(!ghost.suspendForCapture())return null
             return android.os.SystemClock.elapsedRealtime()+100L
         }
         internal fun wbShowAssistGhost(owner:com.wutflow.app.block.WbRuntime,hint:com.wutflow.app.block.control.WbAssistHint?) {
             val service=active?:return
             if(service.wb?.runtime!==owner)return
-            if(!service.hideWbAssistGhost())return
             if(hint==null||service.stopping||service.expanded||service.captureHidden||owner.isPaused||owner.record||
-                owner.controlStatus.mode!=com.wutflow.app.block.control.WbLiveMode.ASSIST)return
-            val target=owner.target()?:return
+                owner.controlStatus.mode!=com.wutflow.app.block.control.WbLiveMode.ASSIST){
+                service.hideWbAssistGhost();return
+            }
+            val target=owner.target()?:run{service.hideWbAssistGhost();return}
             val now=android.os.SystemClock.elapsedRealtime()
-            if(hint.target.geometry!=target.geometry||hint.target.generation!=target.generation||now-hint.frameStampMs !in 0L..1600L)return
+            if(hint.target.geometry!=target.geometry||hint.target.generation!=target.generation||now-hint.frameStampMs !in 0L..1600L){
+                service.hideWbAssistGhost();return
+            }
+            val old=service.wbAssistGhost
+            if(old!=null&&service.wbAssistGhostOwner===owner&&old.update(hint))return
+            if(!service.hideWbAssistGhost())return
             val ghost=com.wutflow.app.block.WbAssistGhostOverlay(service.overlayContext,service.windowManager,hint)
             if(ghost.show()){service.wbAssistGhost=ghost;service.wbAssistGhostOwner=owner}
         }

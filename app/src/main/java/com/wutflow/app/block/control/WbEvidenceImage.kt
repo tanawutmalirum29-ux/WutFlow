@@ -30,6 +30,17 @@ internal class WbEvidenceImage private constructor(private val width:Int,private
         }
         return null
     }
+    /** Left is stable after placement, right is a real earlier animation
+     * sample. Only RGB game crops, never fabricated text or score. */
+    fun withFeedback(other:WbEvidenceImage):WbEvidenceImage?{
+        val a=rgb?:return null;val b=other.rgb?:return null
+        val w=width+8+other.width;val h=maxOf(height,other.height)
+        if(w>1536||h>1000)return null
+        val p=IntArray(w*h){0x0c0c0c}
+        for(y in 0 until height)System.arraycopy(a,y*width,p,y*w,width)
+        for(y in 0 until other.height)System.arraycopy(b,y*other.width,p,y*w+width+8,other.width)
+        return WbEvidenceImage(w,h,null,p)
+    }
     companion object{
         fun singleCrop(w:Int,h:Int,p:IntArray,region:WbRect):WbEvidenceImage?=runCatching{
             require(w in 160..768 && h in 160..768 && p.size==w*h && region.valid && region.width*region.height<=.25)
@@ -40,16 +51,21 @@ internal class WbEvidenceImage private constructor(private val width:Int,private
         }.getOrNull()
         /** Color review montage of only the measured board and tray. Retain
          * real RGB because flat themes may have similar grayscale levels. */
-        fun colorCapture(w:Int,h:Int,p:IntArray,board:WbRect,tray:WbRect):WbEvidenceImage?=runCatching{
+        fun colorCapture(w:Int,h:Int,p:IntArray,board:WbRect,tray:WbRect,score:WbRect?=null):WbEvidenceImage?=runCatching{
             require(w in 160..768 && h in 160..768 && p.size==w*h && board.valid&&tray.valid&&!board.overlaps(tray))
             fun region(r:WbRect)=intArrayOf(ceil(r.left*w).toInt(),ceil(r.top*h).toInt(),floor(r.right*w).toInt(),floor(r.bottom*h).toInt())
             val b=region(board);val t=region(tray);val bw=b[2]-b[0];val bh=b[3]-b[1];val tw=t[2]-t[0];val th=t[3]-t[1]
             require(minOf(bw,bh,tw,th)>=8)
-            val mw=max(bw,tw);val mh=bh+8+th;require(mw in 8..768&&mh in 8..768)
+            val sr=score?.takeIf{it.valid&&!it.overlaps(board)&&!it.overlaps(tray)}?.let(::region)
+            val sw=sr?.let{it[2]-it[0]}?:0;val sh=sr?.let{it[3]-it[1]}?:0
+            val scoreTop=if(sw>=8&&sh>=8)sh+8 else 0
+            val mw=max(max(bw,tw),if(scoreTop>0)sw else 0);val mh=scoreTop+bh+8+th
+            require(mw in 8..768&&mh in 8..1000)
             val pixels=IntArray(mw*mh){0x0c0c0c}
             fun place(r:IntArray,cw:Int,ch:Int,top:Int){for(y in 0 until ch)
                 System.arraycopy(p,(r[1]+y)*w+r[0],pixels,(top+y)*mw+(mw-cw)/2,cw)}
-            place(b,bw,bh,0);place(t,tw,th,bh+8)
+            if(scoreTop>0&&sr!=null)place(sr,sw,sh,0)
+            place(b,bw,bh,scoreTop);place(t,tw,th,scoreTop+bh+8)
             WbEvidenceImage(mw,mh,null,pixels)
         }.getOrNull()
         fun capture(w:Int,h:Int,p:IntArray,board:WbRect,tray:WbRect,rotation:Int):WbEvidenceImage?{

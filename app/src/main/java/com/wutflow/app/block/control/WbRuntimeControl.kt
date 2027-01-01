@@ -262,6 +262,11 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         val at=WbAndroidControlClock.captureElapsedMs(originalStampMs)?:return null
         return WbAssistVision.capture(target,viewport,at,w,h,rgb,gray,board,bubble,candidates)
     }
+    fun refreshAdvisory(previous:WbLiveFrame,target:WbLiveTarget,viewport:WbRect,originalStampMs:Long,w:Int,h:Int,rgb:IntArray,bubble:WbRect):WbLiveFrame?{
+        if(closed||!advisoryMode)return null
+        val at=WbAndroidControlClock.captureElapsedMs(originalStampMs)?:return null
+        return WbAssistVision.exactRefresh(previous,target,viewport,at,w,h,rgb,bubble)
+    }
     fun resetVision(){vision.reset()} // worker thread, before new epoch
     /** Main-side call, only after WbRuntime final foreground validation. */
     fun accept(frame:WbLiveFrame,gameOverMatch:WbGameOverTemplateMatch?=null){
@@ -269,14 +274,24 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         val acceptedAt=WbAndroidControlClock.elapsedMs()
         if(!frame.validCapture(acceptedAt))return
         if(advisoryMode)advisoryObserved=frame.masks()?.filterNotNull()?.toSet().orEmpty()
+        val assisting=advisoryMode
+        if(assisting)controller.onFrame(frame)
+        val hint=controller.status.hint
+        val advice=controller.status.suggestion?.takeIf{
+            advisoryMode&&hint!=null&&hint.target==frame.target&&hint.frameStampMs==frame.capturedAtMs
+        }
+        val researchFrame=frame.copy(advice=advice)
         enqueue{
             if(researchGapPending.getAndSet(false)){researchGate.reset();transitionRecorder.invalidate();batches.invalidate()}
-            if(frame.surface==WbSurface.GAME_OVER){researchGate.reset();transitionRecorder.invalidate();batches.invalidate();gameOver.observe(frame,gameOverMatch?:frame.gameOverMatch,acceptedAt)}
-            else if(researchGate.accept(frame,acceptedAt)){transitionRecorder.observe(frame,acceptedAt);batches.observe(frame,acceptedAt)}
-            else if(!frame.usable(acceptedAt)||frame.masks()==null){transitionRecorder.gap();batches.invalidate()}
+            if(researchFrame.surface==WbSurface.GAME_OVER){researchGate.reset();transitionRecorder.invalidate();batches.invalidate();gameOver.observe(researchFrame,gameOverMatch?:researchFrame.gameOverMatch,acceptedAt)}
+            else if(researchGate.accept(researchFrame,acceptedAt)){
+                val scored=researchFrame.copy(scoreStable=researchGate.scoreStable)
+                transitionRecorder.observe(scored,acceptedAt);batches.observe(scored,acceptedAt)
+            }
+            else if(!researchFrame.usable(acceptedAt)||researchFrame.masks()==null){transitionRecorder.gap();batches.invalidate()}
             if(acceptedAt-lastFrameReconcileMs>=2000L){lastFrameReconcileMs=acceptedAt;reconcile()}
         }
-        controller.onFrame(frame)
+        if(!assisting)controller.onFrame(frame)
     }
     private var lastFrameReconcileMs=0L
     private var snapshotSequence=0
@@ -337,7 +352,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         closed=true;controller.stop();planner.close()
         // Drain accepted evidence to the persistent queue even after the last
         // capture. The periodic cloud worker handles offline/restart delivery.
-        runCatching{worker.execute{repeat(17){reconcile()}}}
+        runCatching{worker.execute{transitionRecorder.invalidate();repeat(17){reconcile()}}}
         worker.shutdown()
     }
     private companion object{const val CLOUD_ORIGIN="https://wutflow-learning-inbox.tanawutmalirum29.workers.dev"} // drain accepted metadata; no more input

@@ -11,9 +11,11 @@ import android.view.View
 import android.view.WindowManager
 import com.wutflow.app.block.control.WbAssistHint
 
-/** Non-touchable advisory drawing. It is physically removed before each
- * MediaProjection capture; a failure to remove blocks that capture. */
-internal class WbAssistGhostOverlay(context:Context,private val manager:WindowManager,private val hint:WbAssistHint){
+/** Non-touchable advisory drawing. Temporarily invisible for a clean
+ * compositor-fenced capture, retained as a view so an identical confirmed
+ * hint can be restored without window recreation. */
+internal class WbAssistGhostOverlay(context:Context,private val manager:WindowManager,hint:WbAssistHint){
+    private var hint=hint
     private val geometry=hint.target.geometry
     private val view=object:View(context){
         private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
@@ -30,11 +32,19 @@ internal class WbAssistGhostOverlay(context:Context,private val manager:WindowMa
             canvas.drawRoundRect(src,8f,8f,paint)
         }
     }
+    val visible get()=view.visibility==View.VISIBLE
     fun show():Boolean=runCatching{
+        if(view.isAttachedToWindow){view.visibility=View.VISIBLE;view.invalidate();return@runCatching true}
+        view.visibility=View.VISIBLE
         manager.addView(view,WindowManager.LayoutParams(-1,-1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT).apply{gravity=Gravity.TOP or Gravity.START;alpha=.40f;title="WB placement hint"})
         true
     }.getOrDefault(false)
+    fun update(next:WbAssistHint):Boolean {
+        if(next.target.geometry!=geometry||!view.isAttachedToWindow)return false
+        hint=next;return show()
+    }
+    fun suspendForCapture():Boolean=runCatching{view.visibility=View.INVISIBLE;view.invalidate();view.visibility==View.INVISIBLE}.getOrDefault(false)
     fun hide():Boolean=runCatching{manager.removeViewImmediate(view);!view.isAttachedToWindow}.getOrElse{!view.isAttachedToWindow}
 }
