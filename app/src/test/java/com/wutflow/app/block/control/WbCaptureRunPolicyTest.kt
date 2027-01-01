@@ -9,6 +9,7 @@ class WbCaptureRunPolicyTest {
         assertTrue(p.displayAssist)
         assertFalse(p.recoverProjection)
         assertFalse(p.canStartAuto)
+        assertTrue(p.canStartResearchAuto)
     }
     @Test fun existingAssistAndObserveRemainNonRecording(){
         val assist=WbCaptureRunPolicy(recording=false,assist=true)
@@ -20,6 +21,7 @@ class WbCaptureRunPolicyTest {
         for(record in listOf(false,true))for(assist in listOf(false,true)){
             val p=WbCaptureRunPolicy(record,assist,true)
             assertFalse(p.displayAssist);assertFalse(p.recoverProjection);assertFalse(p.canStartAuto)
+            assertFalse(p.canStartResearchAuto)
         }
     }
     @Test fun existingMovieMayRetryAnalyzerOnlyWithSameVerifiedWindowAndNoBlock(){

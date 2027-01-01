@@ -95,3 +95,9 @@ test('dashboard route is empty of account data and restricts code/network origin
   assert.equal((await wbDashboardRoute(new Request('https://example.test/wb-dashboard',{method:'POST'}))).status,405);
   assert.equal(await wbDashboardRoute(new Request('https://example.test/v1/wp-lab/session')),null);
 });
+
+test('Auto diagnostic may be inspected but never reviewed as image or training evidence',()=>{
+ const p={source:'real',profile_id:'com.example.synthetic_test',provenance:'wb_auto_diagnostic',session_id:'test',events:[{type:'gesture_dispatch',reason:'path_blocked',at_ms:1,mode:'AUTO_PLAY'}]};
+ const o={id:h,kind:'discrepancy',profile:p.profile_id,review_status:'candidate',verified:false,payload:p};
+ assert.throws(()=>c.expectedEvidence(o));assert.throws(()=>c.reviewCandidate(o));assert.throws(()=>c.decision(o,'fixture reviewer',true,new Map()));
+});

@@ -7,6 +7,10 @@ const transitionFields=[...common,'before','after','before_tray','after_tray','b
 const discrepancyFields=[...common,'before','after','before_tray','after_tray','before_capture_sha256','after_capture_sha256','before_stamp_ms','after_stamp_ms','slot','mask','refill_observed','reason'];
 const batchFields=[...common,'sequence','continuity','board','masks','capture_sha256','stamp_ms'];
 const snapshotFields=[...common,'sequence','masks','capture_sha256','capture_evidence_sha256','stamp_ms'];
+const diagnosticFields=[...common,'sequence','stamp_ms','events'];
+const diagnosticRequired=['type','reason','at_ms','mode'];
+const diagnosticStates=new Set(['OBSERVING','WAIT_STABLE','ASSISTING','PLANNING','EXECUTING','VERIFYING','WAIT_REFILL','SAFE_PAUSE','STOPPED','GAME_OVER']);
+const diagnosticModes=new Set(['OBSERVE','ASSIST','AUTO_PLAY','PENDING_AUTO']);
 const gameOverFields=[...common,'board','remaining_masks','capture_sha256','stamp_ms','ui_proof_type','ui_template_sha256','ui_region_sha256','candidate_has_legal_move'];
 const only=(o,fields)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===fields.length&&fields.every(k=>Object.hasOwn(o,k));
 const exactWithEvidence=(o,fields,parts,allowResearch=false)=>{
@@ -63,10 +67,28 @@ function legalMove(boardMask,masks){
   }
   return false;
 }
+// Bounded device diagnostics are not rule/shape evidence. Accept only
+// structured enums, geometry and booleans; never arbitrary text or images.
+function validAutoEvent(e,normalizedMask){
+  if(!e||typeof e!=='object'||Array.isArray(e)||!diagnosticRequired.every(k=>Object.hasOwn(e,k)))return false;
+  const code=(v,n)=>typeof v==='string'&&v.length<=n&&/^[a-z][a-z0-9_]*$/.test(v);
+  const checks={type:v=>code(v,48),reason:v=>code(v,64),at_ms:v=>ints(v,0,Number.MAX_SAFE_INTEGER),mode:v=>diagnosticModes.has(v),
+    state:v=>diagnosticStates.has(v),attempt:v=>ints(v,0,1000000000),frame_stamp_ms:v=>ints(v,1,Number.MAX_SAFE_INTEGER),
+    board,expected_board:board,masks:v=>Array.isArray(v)&&v.length===3&&v.every(m=>m===null||normalizedMask(m)),
+    slot:v=>ints(v,0,2),x:v=>ints(v,0,7),y:v=>ints(v,0,7),
+    source_x:v=>ints(v,0,65535),source_y:v=>ints(v,0,65535),destination_x:v=>ints(v,0,65535),destination_y:v=>ints(v,0,65535),
+    accepted:v=>typeof v==='boolean',claimed:v=>typeof v==='boolean',score_context:v=>typeof v==='boolean',scene_present:v=>typeof v==='boolean',hud_matches:v=>typeof v==='boolean'};
+  return Object.entries(e).every(([k,v])=>Object.hasOwn(checks,k)&&checks[k](v));
+}
 export function validateObservation(o,{normalizedMask,profileAllowed}){
   if(!o||o.schema!==1||o.game_id!=='wb'||o.source!=='real'||o.review_status!=='needs_validation'||
       typeof o.session_id!=='string'||!SESSION.test(o.session_id)||!profileAllowed(o.profile_id)||
       o.game_package!==o.profile_id||!isHash(o.geometry_sha256))throw Error('schema');
+  if(o.provenance==='wb_auto_diagnostic'){
+    if(!only(o,diagnosticFields)||!ints(o.sequence,0,1000000000)||!ints(o.stamp_ms,1,Number.MAX_SAFE_INTEGER)||
+      !Array.isArray(o.events)||o.events.length<1||o.events.length>6||!o.events.every(e=>validAutoEvent(e,normalizedMask)))throw Error('auto_diagnostic');
+    return 'discrepancy'; // existing DB kind; distinct provenance, never a training observation
+  }
   // Full visible tray crop for discovery alone. Null masks explicitly mean
   // geometry was visible but the identity is uncertain. Never a rule/refill event.
   if(o.provenance==='observed_tray_snapshot'){

@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
  */
 internal class WbRuntimeControl(context:Context,private val profileId:String,
     private val gamePackage:String,onStatus:(WbControlStatus)->Unit={},private val evidenceWarning:(String)->Unit={},
-    private val fullBoardPhotos:Boolean=false){
+    private val fullBoardPhotos:Boolean=false,private val onDiagnostic:(org.json.JSONObject)->Unit={}){
     private val app=context.applicationContext
     private val root=File(app.filesDir,"wb-control-v1/"+WbModelFormat.sha256(profileId.toByteArray(Charsets.UTF_8)))
     private val key:PublicKey?=runCatching {
@@ -47,6 +47,14 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     private val store=WbTransitionStore(File(root,"observations"),onEvidenceBudget={warnEvidence("พื้นที่ภาพหลักฐานเต็ม • เก็บข้อมูลโครงสร้างเท่านั้น")})
     private val worker=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(8))
     private val session=UUID.randomUUID().toString()
+    private val diagnosticWorker=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(32))
+    private val diagnostics=WbAutoDiagnostics(session,profileId,save={row->
+        // Do not lose a terminal diagnostic behind PNG encoding or a large
+        // reconcile batch. All writes stay app-private and off the UI thread.
+        try{diagnosticWorker.execute{
+            if(store.appendRecord(row))reconcile() else evidenceWarning("เก็บรายงาน Auto ไม่สำเร็จ")
+        }}catch(_:java.util.concurrent.RejectedExecutionException){evidenceWarning("คิวรายงาน Auto เต็ม")}
+    },trace=onDiagnostic)
     private val installationId=app.getSharedPreferences("wb-installation-v1",Context.MODE_PRIVATE).let{p->
         p.getString("id",null)?:UUID.randomUUID().toString().also{p.edit().putString("id",it).commit()}
     }
@@ -69,7 +77,16 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     // current independently read geometry. It has NO Auto gesture permit.
     @Volatile private var advisoryMode=false
     @Volatile private var observationTargetMode=true
-    fun captureTarget()=com.wutflow.app.HarvestAccess.wbTarget(gamePackage,observationTargetMode)
+    // An Auto+MP4 session keeps its game-window identity for recording
+    // after input is disarmed. This does NOT keep any gesture permit.
+    @Volatile private var strictMovieCapture=false
+    private fun observationTarget()=observationTargetMode&&!strictMovieCapture
+    fun captureTarget()=com.wutflow.app.HarvestAccess.wbTarget(gamePackage,observationTarget())
+    fun captureDiagnostic(type:String,reason:String){
+        if(!researchAutoPending&&!autoActive&&type !in setOf("auto_stop","capture_failure"))return
+        diagnostics.record(wbAutoEvent(type,reason,WbAndroidControlClock.elapsedMs(),
+            if(researchAutoPending)"PENDING_AUTO" else controller.status.mode.name,controller.status.state.name))
+    }
     @Volatile private var advisoryObserved=emptySet<String>()
     val assistActive get()=advisoryMode
     @Volatile private var autoActive=false
@@ -127,13 +144,17 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         }
     },trace={lastTrace=it},planCache=WbExactPlanCache(File(app.noBackupFilesDir,
         "wb-plan-memory-v1/"+WbModelFormat.sha256(("$gamePackage|$profileId").toByteArray(Charsets.UTF_8)))))
-    private val livePort=WbAndroidGesturePort(gamePackage,observation={observationTargetMode})
+    private val livePort=WbAndroidGesturePort(gamePackage,observation={observationTarget()},
+        gestureEnabled={autoActive&&!observationTargetMode},diagnostic={request,reason->
+            diagnostics.record(wbAutoEvent("gesture_platform",reason,WbAndroidControlClock.elapsedMs(),
+                WbLiveMode.AUTO_PLAY.name,request=request))
+        })
     private val controller=WbLiveController(WbAndroidControlClock,livePort,planner,{it in confirmed || ((advisoryMode||researchAutoMode) && it in advisoryObserved)},onStatus={status->
         autoActive=status.mode==WbLiveMode.AUTO_PLAY
         observationTargetMode=!autoActive&&!researchAutoPending
         if(status.mode!=WbLiveMode.AUTO_PLAY)researchAutoMode=false
         if(status.mode!=WbLiveMode.ASSIST){advisoryMode=false;if(!researchAutoMode)advisoryObserved=emptySet()}
-        if(Looper.myLooper()==Looper.getMainLooper())onStatus(status)else main.post{onStatus(status)}})
+        if(Looper.myLooper()==Looper.getMainLooper())onStatus(status)else main.post{onStatus(status)}},onDiagnostic=diagnostics::record)
     private fun warnEvidence(message:String){
         evidenceWarning(message)
         main.post{if(!closed&&researchAutoMode)controller.invalidate("หยุดเล่นเอง • "+message)}
@@ -283,16 +304,26 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     fun beginAuto():Boolean{
         researchStart=null;researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet();observationTargetMode=false
         com.wutflow.app.HarvestAccess.resetWbObservationIdentity()
+        captureTarget()?.geometry?.let{diagnostics.begin(it);diagnostics.record(wbAutoEvent("auto_requested","signed_auto_tap",WbAndroidControlClock.elapsedMs(),"PENDING_AUTO"))}
         val gate=installedGate?.certificate
         return controller.beginAuto(gate,gate?.scope)
     }
     /** Explicit local tap only. Switch capture to the strict observation
      * target before requesting projection, but do not bind the actual
      * gesture permit until after consent and first valid game frame. */
-    fun armResearchAuto(geometry:com.wutflow.app.block.WbGeometry,liftY:Double):Boolean{
-        if(closed||geometry.packageId!=gamePackage||
-            com.wutflow.app.HarvestAccess.wbTarget(gamePackage,false)?.geometry!=geometry)return false
-        val request=WbResearchAutoStart.fromExplicitTap(geometry,liftY,WbAndroidControlClock.elapsedMs())?:return false
+    fun armResearchAuto(geometry:com.wutflow.app.block.WbGeometry,liftY:Double,recordMovie:Boolean=false):Boolean{
+        if(closed||geometry.packageId!=gamePackage)return false
+        diagnostics.begin(geometry)
+        diagnostics.record(wbAutoEvent("auto_requested","explicit_local_tap",WbAndroidControlClock.elapsedMs(),"PENDING_AUTO"))
+        if(com.wutflow.app.HarvestAccess.wbTarget(gamePackage,false)?.geometry!=geometry){
+            diagnostics.record(wbAutoEvent("start_rejected","target_changed",WbAndroidControlClock.elapsedMs(),"PENDING_AUTO"))
+            return false
+        }
+        val request=WbResearchAutoStart.fromExplicitTap(geometry,liftY,WbAndroidControlClock.elapsedMs())?:run{
+            diagnostics.record(wbAutoEvent("start_rejected","invalid_request",WbAndroidControlClock.elapsedMs(),"PENDING_AUTO"))
+            return false
+        }
+        strictMovieCapture=recordMovie
         researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet()
         researchStart=request
         controller.beginObserve(false)
@@ -303,12 +334,17 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     private fun completeResearchStart(frame:WbLiveFrame,now:Long){
         val request=researchStart?:return
         when(request.review(frame,livePort.currentTarget(),now)){
-            WbResearchAutoStart.Result.WAIT -> return
+            WbResearchAutoStart.Result.WAIT -> {
+                diagnostics.record(wbAutoEvent("start_wait","frame_guard",now,"PENDING_AUTO",frame=frame))
+                return
+            }
             WbResearchAutoStart.Result.REJECT -> {
+                diagnostics.record(wbAutoEvent("start_rejected","frame_target_or_age",now,"PENDING_AUTO",frame=frame))
                 researchStart=null
                 controller.rejectResearchStart("ไม่ยืนยันหน้าจอหลังขอสิทธิ์ Auto • กดเริ่มใหม่")
             }
             WbResearchAutoStart.Result.READY -> {
+                diagnostics.record(wbAutoEvent("start_bound","first_frame_guard",now,"PENDING_AUTO",frame=frame))
                 researchStart=null
                 advisoryMode=false;researchAutoMode=true;advisoryObserved=emptySet();observationTargetMode=false
                 if(!controller.beginResearch(request.liftY,frame.target))researchAutoMode=false
@@ -327,6 +363,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     fun stopInput(){researchStart=null;controller.stop()}
     fun tick(){
         if(researchStart?.expired(WbAndroidControlClock.elapsedMs())==true){
+            captureDiagnostic("start_rejected","start_deadline")
             researchStart=null
             controller.rejectResearchStart("หมดเวลารอเริ่ม Auto • กดเริ่มใหม่")
         }
@@ -354,9 +391,10 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     fun resetVision(){vision.reset()} // worker thread, before new epoch
     /** Main-side call, only after WbRuntime final foreground validation. */
     fun accept(frame:WbLiveFrame,gameOverMatch:WbGameOverTemplateMatch?=null){
-        if(closed || frame.target!=livePort.currentTarget())return
+        if(closed)return
+        if(frame.target!=livePort.currentTarget()){captureDiagnostic("precondition_rejected","capture_target_changed");return}
         val acceptedAt=WbAndroidControlClock.elapsedMs()
-        if(!frame.validCapture(acceptedAt))return
+        if(!frame.validCapture(acceptedAt)){captureDiagnostic("precondition_rejected","capture_invalid");return}
         completeResearchStart(frame,acceptedAt)
         // A rejected/expired request may switch back to observation identity;
         // the unreconciled strict frame is no longer eligible.
@@ -409,6 +447,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     /** Foreground/rotation/permissions/overlay interruption, not animation. */
     fun invalidate(reason:String){
         val pendingStart=researchStart!=null
+        if(pendingStart||autoActive)captureDiagnostic("capture_failure","frame_invalidated")
         researchStart=null
         if(pendingStart)controller.rejectResearchStart("Auto • "+reason+" • กดเริ่มใหม่")
         else controller.invalidate(reason)
@@ -416,7 +455,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     }
     fun reconcilePending(){enqueue{repeat(17){reconcile()}}}
     private var reconcileOffset=0
-    private fun reconcile(){
+    @Synchronized private fun reconcile(){
         var page=store.pending(32,reconcileOffset)
         if(page.isEmpty()){reconcileOffset=0;page=store.pending(32)}
         reconcileOffset+=page.size
@@ -443,10 +482,13 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
     }
     fun close(){
         if(closed)return
+        captureDiagnostic("auto_stop","session_closed")
+        diagnostics.flush()
         closed=true;researchStart=null;controller.stop();planner.close()
         // Drain accepted evidence to the persistent queue even after the last
         // capture. The periodic cloud worker handles offline/restart delivery.
         runCatching{worker.execute{transitionRecorder.invalidate();repeat(17){reconcile()}}}
+        diagnosticWorker.shutdown()
         worker.shutdown()
     }
     private companion object{const val CLOUD_ORIGIN="https://wutflow-learning-inbox.tanawutmalirum29.workers.dev"} // drain accepted metadata; no more input

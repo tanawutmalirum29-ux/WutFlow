@@ -82,3 +82,17 @@ test('score images and exact recommendation annotation stay candidate-only',()=>
  assert.equal(validateObservation(unresolved,helper),'discrepancy');
  assert.throws(()=>validateObservation({...unresolved,research:{...unresolved.research,recommendation}},helper));
 });
+
+test('WB Auto diagnostics record refused and dispatched gestures without imagery or training promotion',async()=>{
+ const start={type:'start',reason:'request_received',at_ms:1000,mode:'PENDING_AUTO',score_context:true};
+ const attempt={type:'gesture_dispatch',reason:'path_checked',at_ms:1200,mode:'AUTO_PLAY',state:'EXECUTING',attempt:1,frame_stamp_ms:1100,board:hex(before),expected_board:hex(0n),masks:['11',null,'1/1'],slot:0,x:2,y:3,source_x:100,source_y:500,destination_x:200,destination_y:230,accepted:true,claimed:true};
+ const payload={...common,provenance:'wb_auto_diagnostic',sequence:0,stamp_ms:1200,events:[start,attempt]};
+ assert.equal(validateObservation(payload,helper),'discrepancy');
+ for(const patch of [{type:'with space'},{reason:'http://secret.test'},{mode:'UNKNOWN'},{state:'OTHER'},{at_ms:-1},{accepted:'yes'},{board:'000'},{masks:['1','11']},{source_x:65536},{slot:3},{x:8},{device_private:'secret'},{frame_stamp_ms:0}])assert.throws(()=>validateObservation({...payload,events:[{...attempt,...patch}]},helper));
+ for(const bad of [{...payload,events:[]},{...payload,events:Array(7).fill(start)},{...payload,capture_evidence_sha256:h},{...payload,review_status:'verified'}])assert.throws(()=>validateObservation(bad,helper));
+ const e=await fixture();assert.equal((await call(e,{method:'POST',bearer:read,payload})).status,403);
+ const receipt=await(await call(e,{method:'POST',payload})).json();assert.equal(receipt.kind,'discrepancy');assert.equal(receipt.verified,false);
+ assert.equal((await call(e,{method:'POST',payload})).status,200);assert.equal(e.d.prepare('SELECT COUNT(*) AS n FROM wb_observations').get().n,1);
+ const got=await(await call(e)).json();assert.deepEqual(got.items[0].payload,payload);assert.equal(got.items[0].verified,false);
+ assert.equal((await(await call(e,{bearer:otherToken})).json()).items.length,0);e.d.close();
+});

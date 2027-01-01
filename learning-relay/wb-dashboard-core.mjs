@@ -117,6 +117,7 @@ export function wbDashboardCore(){
   function expectedEvidence(o){
     const p=o?.payload;
     if(!p||o.review_status!=='candidate'||o.verified!==false)fail('observation candidate');
+    if(p.provenance==='wb_auto_diagnostic')fail('device diagnostic is not image evidence');
     const expected=o.kind==='transition'||o.kind==='discrepancy'?['before','after']:o.kind==='batch'?['capture']:o.kind==='game_over'?['capture','ui']:[];
     if(!expected.length||expected.some(role=>!isHash(p[role+'_evidence_sha256'])))fail('no explicit crop evidence reference');
     return expected.map(role=>({role,hash:p[role+'_evidence_sha256']}));
@@ -131,6 +132,7 @@ export function wbDashboardCore(){
   function reviewCandidate(o){
     if(!o||o.review_status!=='candidate'||o.verified!==false||!o.payload||o.payload.profile_id!==o.profile||o.payload.source!=='real')fail('candidate provenance');
     const p=o.payload;
+    if(p.provenance==='wb_auto_diagnostic')fail('device diagnostic is not training evidence');
     if(o.kind==='batch'){
       if(p.provenance!=='observed_full_tray'||!isHash(p.capture_sha256)||typeof p.session_id!=='string'||!Array.isArray(p.masks)||p.masks.length!==3)fail('batch candidate');
       p.masks.forEach(mask);

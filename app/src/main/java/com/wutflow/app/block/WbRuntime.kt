@@ -94,7 +94,9 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private var pieceProofGeometry:WbGeometry?=null
     private val shapeStore=WbShapeRegistryStore(context,packageId)
     private var shapeState=shapeStore.snapshot()
-    private val control=WbRuntimeControl(context,packageId,packageId,evidenceWarning={message->main.post{if(!closed)report(message)}},fullBoardPhotos=fullBoardPhotos)
+    private val trace=RecordingTrace(record)
+    private val control=WbRuntimeControl(context,packageId,packageId,evidenceWarning={message->main.post{if(!closed)report(message)}},fullBoardPhotos=fullBoardPhotos,
+        onDiagnostic={event->trace.event("wb_auto_diagnostic",null,event)})
     val fullBoardPhotoCount get()=control.fullBoardPhotoCount
     private var cloudConfirmed=emptySet<String>()
     private var cloudPollAt=0L
@@ -157,8 +159,9 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     }
     fun armResearchAuto(geometry:WbGeometry,liftY:Double):Boolean {
         if(com.wutflow.app.ScreenCaptureService.cleanObservation){report("ต้องขอสิทธิ์จับภาพใหม่เพื่อเริ่ม Auto");return false}
-        if(!capturePolicy.canStartAuto||!fullBoardPhotos)return false
-        return control.armResearchAuto(geometry,liftY).also{if(it)report("Auto • รอภาพแรกหลังอนุญาต")}
+        if(!capturePolicy.canStartResearchAuto||!fullBoardPhotos||
+            record&&geometry.viewport!=WbRect(0.0,0.0,1.0,1.0))return false
+        return control.armResearchAuto(geometry,liftY,record).also{if(it)report("Auto • รอภาพแรกหลังอนุญาต")}
     }
     fun stopInput(){control.observeOnly();trace.event("wb_mode",null,JSONObject().put("mode","OBSERVE").put("video_enabled",record))}
 
@@ -220,7 +223,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private var movieTarget:WbCaptureTarget?=null
     var captureFailure:String?=null
         private set
-    fun noteCaptureFailure(reason:String){captureFailure=reason;trace.event("wb_capture_failure",null,JSONObject().put("reason",reason))}
+    fun noteCaptureFailure(reason:String){captureFailure=reason;control.captureDiagnostic("capture_failure","capture_service_failed");trace.event("wb_capture_failure",null,JSONObject().put("reason",reason))}
     private var frames=0L
     private var accepted=0L
     private var boardProbes=0L
@@ -230,7 +233,6 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private var independentCandidates=0L
     private var independentProofs=0L
     private var shapeSaveFailures=0L
-    private val trace=RecordingTrace(record)
     private var recordedAssistKey:String?=null
     private var lastFrameTraceAt=0L
     private var lastFrameTraceKey:String?=null
@@ -280,7 +282,12 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     }
     fun recordingSafe():Boolean=record && movieTarget?.let{target()==it}==true
     private var nativeVision=false
-    fun captureSource(clean:Boolean){ nativeVision=clean;trace.event("capture_source",null,JSONObject().put("clean_window_vision",clean)) }
+    fun captureSource(clean:Boolean){
+        nativeVision=clean
+        control.captureDiagnostic("capture_source",if(clean)"clean_window" else "legacy_projection")
+        trace.event("capture_source",null,JSONObject().put("clean_window_vision",clean))
+    }
+    fun autoCaptureWait(reason:String){control.captureDiagnostic("capture_wait",reason)}
     fun recordingStarted()=trace.recordingStarted()
     fun recordingFinished():String {
         val stored=shapeStore.snapshot()
@@ -503,7 +510,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 }
                 if(assessment.state==WbFrameState.STABLE || (control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG)){
                     accepted++
-                    if(attempted&&liveFrame==null){control.researchGap();if(control.assistActive)control.clearAssistAdvice("รอกระดานและช่องที่อ่านได้ครบ",keepPlan=true)}
+                    if(attempted&&liveFrame==null){control.captureDiagnostic("precondition_rejected","vision_no_live_frame");control.researchGap();if(control.assistActive)control.clearAssistAdvice("รอกระดานและช่องที่อ่านได้ครบ",keepPlan=true)}
                     if(attempted&&!freshBoard){
                         // While research Auto is armed, one missed grid read
                         // is uncertainty, not evidence to drag or restart.
@@ -597,6 +604,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         else -> "ยังไม่พบกระดาน • เปิดเกมให้เห็นทั้งกระดาน"
                     })
                 }else{
+                    control.captureDiagnostic("capture_wait",if(assessment.state==WbFrameState.UNCHANGED_TOO_LONG)"image_unchanged_too_long" else "frame_unstable")
                     control.researchMotion();if(control.assistActive)control.clearAssistAdvice("กำลังอ่านหลังเคลื่อนบล็อก",keepPlan=true)
                     assistMotionWatch.reset();FloatingOverlayService.wbHideAssistGhost(this)
                     frame.recycle()

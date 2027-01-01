@@ -132,9 +132,9 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
         if(ScreenCaptureService.captureInProgress || ScreenCaptureService.active){
             summary="ปิดการจับภาพของเกมเดิมก่อน";refresh();return
         }
-        // Auto is deliberately image-only. Keep the user's video preference
-        // for Assist/Observe, not for automatic gestures.
-        val record=!auto&&prefs.getBoolean("record_game",false)
+        // The shared recording checkbox is explicit for all modes.
+        // Auto always collects full-board photos, even if video is off.
+        val record=prefs.getBoolean("record_game",false)
         if(record && target.geometry.viewport!=WbRect(0.0,0.0,1.0,1.0)){
             summary="ปิดติ๊กอัดคลิปก่อน • เกมไม่เต็มจอ";refresh();return
         }
@@ -149,7 +149,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
         WbCloudQueue.reconcileConfirmed(context)
         draft.clear();draftGeometry=null;region=WbRegion.BOARD
         detailsOpen=false;manualOpen=false;review=null;presented.clear()
-        summary=if(auto)"Auto • ขอสิทธิ์จับภาพเกม (ไม่อัดคลิป)" else "กำลังเปิดสิทธิ์อ่านภาพ…";consent()
+        summary=if(auto)"Auto • ขอสิทธิ์จับภาพเกม "+(if(record)"(อัดคลิป+รายงาน)" else "(ภาพ+รายงาน)") else "กำลังเปิดสิทธิ์อ่านภาพ…";consent()
     }
     /** Reuse a strict image-only capture only when it already collects full
      * board/tray photos. Otherwise stop the old non-video session before
@@ -242,8 +242,9 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             addView(ui.note(if(candidate==null)"เปิดเกม Block Puzzle และเปิดสิทธิ์ Accessibility"
                 else "เกมด้านหน้า: ${candidate.geometry.packageId}\nเลือกเล่นเองหรือให้ WB ช่วย"))
             if(!finishing&&candidate!=null){
+                addView(ui.recordingCheckbox(prefs,refresh))
                 addView(ui.button("เริ่มเล่นอัตโนมัติ • Auto",OverlayPanelViews.ACCENT){start(candidate,auto=true)})
-                addView(ui.note("ลากให้เองเมื่อยืนยันแผนครบ • เก็บกระดาน+ถาดทุกชุด ไม่อัดคลิป • แตะ WB เพื่อหยุด • ทดลอง ไม่เริ่มเกมใหม่เอง"))
+                addView(ui.note("ลากเมื่อยืนยันแผนครบ • เก็บภาพ+รายงาน Auto ทุกครั้ง • ติ๊กอัดคลิปหากต้องการวิดีโอ • แตะ WB เพื่อหยุด"))
                 addView(android.widget.CheckBox(context).apply{
                     text="แคปกระดาน + ถาดครบ 3 ชิ้น อัตโนมัติ"
                     setTextColor(android.graphics.Color.WHITE);textSize=14f
@@ -252,8 +253,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                     setOnCheckedChangeListener{_,value->prefs.edit().putBoolean("full_board_photos",value).apply();refresh()}
                 })
                 addView(ui.note("ถ้าเลือก จะเก็บภาพเฉพาะถาดเต็มที่อ่านได้พร้อมกระดาน และส่ง Cloud อัตโนมัติเมื่อเปิดซิงก์ • ไม่ต้องอัดคลิป"))
-                addView(ui.recordingCheckbox(prefs,refresh))
-                addView(ui.note("ติ๊กอัดคลิปสำหรับช่วยวางและเก็บข้อมูลเท่านั้น • Auto เก็บภาพ ไม่อัดคลิป"))
+                addView(ui.note("ติ๊กอัดคลิปก่อนเริ่มได้ทุกโหมด รวม Auto • ถ้าไม่ติ๊ก Auto ยังส่งภาพและรายงานการทำงาน"))
             }
             addView(ui.button(if(candidate==null)"เปิด Block Blast!" else "เริ่มช่วยวาง (เงา)",OverlayPanelViews.ACCENT){start(candidate,assist=true)}.apply{isEnabled=!finishing})
             if(candidate!=null)addView(paceControl(null))
@@ -265,6 +265,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
         }else{
             if(owner.fullBoardPhotos)addView(ui.note("แคปกระดาน + ถาดครบ 3 ชิ้น • เปิดใช้งาน"))
             addView(ui.button("กลับไปเล่น",OverlayPanelViews.ACCENT){resume(owner)})
+            if(owner.record)addView(ui.note("กำลังอัดคลิป • ถ้าต้องการเปลี่ยนโหมด ให้หยุดคลิปก่อนแล้วเริ่ม Auto ใหม่"))
             if(!owner.record){
                 val freshConsent=!owner.fullBoardPhotos||ScreenCaptureService.cleanObservation
                 addView(ui.button(if(freshConsent)"เริ่ม Auto • ขอสิทธิ์ใหม่" else "เริ่มเล่นอัตโนมัติ • Auto",OverlayPanelViews.ACCENT){
