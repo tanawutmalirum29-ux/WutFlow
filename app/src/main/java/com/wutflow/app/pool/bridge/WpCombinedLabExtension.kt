@@ -15,7 +15,9 @@ internal class WpCombinedLabExtension(
     private val stopPreview:()->Unit,
     private val index:()->org.json.JSONArray,
     private val replay:(String,PoolPhysicsProfile)->JSONObject?,
-    private val board:()->JSONObject?={null}
+    private val board:()->JSONObject?={null},
+    private val practice:((WpCommand,Long)->WpReply)?=null,
+    private val stopPractice:(String)->Unit={}
 ):WpLabExtension {
     private val worker=Executors.newSingleThreadExecutor()
     private data class Work(val session:String,val shot:String,val revision:Long,val expires:Long,val token:Long)
@@ -25,10 +27,12 @@ internal class WpCombinedLabExtension(
     private var future:Future<*>?=null
     private var completed:Completed?=null
     private var closed=false
-    override fun capabilities()=setOf("preview","freezeSnapshot","replayShot","getComparison","getBoard")
+    override fun capabilities()=setOf("preview","freezeSnapshot","replayShot","getComparison","getBoard")+
+        if(practice!=null)setOf("movePracticeBall","aimPracticeCue","setPracticePower","getPracticeAction")else emptySet()
     override fun execute(command:WpCommand,snapshot:PoolPhysicsSnapshot,revision:Long):WpReply=synchronized(this) {
         if(closed)return@synchronized WpReply("NOT_READY",revision)
         when(command.action) {
+            "movePracticeBall","aimPracticeCue","setPracticePower","getPracticeAction" -> practice?.invoke(command,revision)?:WpReply("NOT_READY",revision)
             "getBoard" -> {
                 require(command.args.length()==0)
                 board()?.let{bounded(it,revision)}?:WpReply("NOT_READY",revision)
@@ -103,6 +107,7 @@ internal class WpCombinedLabExtension(
     @Synchronized override fun stopRemote(session:String) {
         if(pending?.session==session){generation++;pending=null;future?.cancel(true);future=null}
         if(completed?.work?.session==session)completed=null
+        stopPractice(session)
         stopPreview()
     }
     @Synchronized fun close(){closed=true;generation++;pending=null;completed=null;future?.cancel(true);worker.shutdownNow();stopPreview()}

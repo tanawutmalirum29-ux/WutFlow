@@ -134,6 +134,20 @@ class WpCommandBridgeTest {
         assertEquals(2,cancellations)
     }
 
+    @Test fun detachedObserverIsNotRevocationAndPracticeNeedsExperimentScope() {
+        val generation=grant.generation
+        installed=null
+        assertFalse(send(raw("getStatus","pause",-1)).data!!.getBoolean("ready"))
+        assertEquals("NOT_READY",send(raw("movePracticeBall","paused",0)).code)
+        assertEquals(generation,bridge.current()!!.generation)
+        installed=controller
+        assertTrue(send(raw("getStatus","resume",-1)).data!!.getBoolean("ready"))
+        assertEquals(generation,bridge.current()!!.generation)
+        grant=bridge.grant("session-1","device-1",WpScope.READ)
+        assertEquals("READ_ONLY",send(raw("movePracticeBall","move",0)).code)
+        assertEquals("READ_ONLY",send(raw("aimPracticeCue","aim",0)).code)
+    }
+
     @Test fun unavailableExtensionsDoNotInventResults() {
         for((i,command) in listOf("preview","freezeSnapshot","replayShot","getComparison").withIndex()){
             assertEquals("NOT_READY",send(raw(command,"ext$i",0)).code)

@@ -165,6 +165,40 @@ class PoolPowerAccess : AccessibilityService() {
         return true
     }
 
+    /** Only an observed offline practice frame and live paired grant may
+     * drive these two typed controls. Never dispatch from browser pixels. */
+    private fun remotePractice(owner:PoolObserver,f:RemotePracticeFrame,drag:LabDrag,place:Boolean,
+                               button:Rect,strip:Rect,authorized:()->Boolean,done:(Boolean)->Unit):Boolean {
+        val s=f.screen
+        if(!s.valid || inFlight!=null || owner.remotePracticeFrame!==f || !authorized() ||
+            owner.practice.shotInProgress() || owner.lab!=null || owner.drill!=null || owner.boardSurvey ||
+            SystemClock.elapsedRealtime()-f.at !in 0..350 || (place&&!f.editor) || (!place&&!f.aim))return false
+        val window=foreground(owner,s.sw,s.sh) ?: return false
+        if(!place)return swipe(owner,s,drag,f.at,window,button,strip,false,{done(false)}){ok,_->done(ok&&authorized())}
+        val a=s.project(drag.from);val b=s.project(drag.to)
+        if(a==b || !clear(window,button,strip,a,b))return false
+        var cancelled=false
+        val point=Path().apply{moveTo(a.x.toFloat(),a.y.toFloat())}
+        val down=GestureDescription.StrokeDescription(point,0,450,true)
+        inFlight={cancelled=true}
+        fun valid()=!cancelled&&authorized()&&runCatching{foreground(owner,s.sw,s.sh)==window}.getOrDefault(false)
+        fun finish(ok:Boolean){inFlight=null;done(ok&&valid())}
+        fun send(stroke:GestureDescription.StrokeDescription,next:()->Unit){
+            if(!runCatching{dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(),object:GestureResultCallback(){
+                override fun onCompleted(gestureDescription:GestureDescription?)=next()
+                override fun onCancelled(gestureDescription:GestureDescription?)=finish(false)
+            },null)}.getOrDefault(false))finish(false)
+        }
+        send(down){
+            if(!valid())cancelled=true
+            val path=Path(point)
+            if(!cancelled)path.lineTo(b.x.toFloat(),b.y.toFloat())
+            val duration=if(cancelled)1L else (160+260*(a-b).length()/s.sh).toLong().coerceAtMost(600)
+            send(down.continueStroke(path,0,duration,false)){finish(true)}
+        }
+        return true
+    }
+
     private fun assist(owner:PoolObserver,turn:AssistTurn,button:Rect,strip:Rect):Boolean {
         if (owner.lab!=null || owner.assist?.owns(turn)!=true || inFlight!=null || owner.practice.shotInProgress())
             return false
@@ -378,6 +412,10 @@ class PoolPowerAccess : AccessibilityService() {
             return owner.lab==null && (!starting || access.inFlight==null && !owner.practice.shotInProgress()) &&
                 runCatching { access.foreground(owner,s.sw,s.sh)!=null }.getOrDefault(false)
         }
+        internal fun remotePractice(owner:PoolObserver,f:RemotePracticeFrame,drag:LabDrag,place:Boolean,
+            button:Rect,strip:Rect,authorized:()->Boolean,done:(Boolean)->Unit):Boolean =
+            runCatching{service.get()?.remotePractice(owner,f,drag,place,button,strip,authorized,done)==true}.getOrDefault(false)
+
         internal fun rotate(owner:PoolObserver,turn:AssistTurn,button:Rect,strip:Rect):Boolean =
             runCatching { service.get()?.assist(owner,turn,button,strip)==true }.getOrDefault(false)
 
