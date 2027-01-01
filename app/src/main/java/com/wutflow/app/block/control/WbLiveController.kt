@@ -17,7 +17,7 @@ internal interface WbGesturePort {
     fun dispatch(request:WbDragRequest,finished:(Boolean)->Unit):Boolean
 }
 internal data class WbControlStatus(val mode:WbLiveMode,val state:WbControlState,val message:String,
-    val suggestion:WbControlAction?=null)
+    val suggestion:WbControlAction?=null,val plan:List<WbControlAction> = emptyList(),val emptyFinish:Boolean=false,val hint:WbAssistHint?=null)
 
 /**
  * One-use, short-lived request derived from an independently verified legal
@@ -102,8 +102,16 @@ internal class WbLiveController(
     var status=WbControlStatus(WbLiveMode.OBSERVE,WbControlState.OBSERVING,"อ่านเกมเท่านั้น")
         private set
 
-    private fun report(mode:WbLiveMode,state:WbControlState,message:String,action:WbControlAction?=null){
-        status=WbControlStatus(mode,state,message,action);onStatus(status)
+    private fun report(mode:WbLiveMode,state:WbControlState,message:String,action:WbControlAction?=null,
+        plan:List<WbControlAction> = emptyList(),emptyFinish:Boolean=false,hint:WbAssistHint?=null){
+        status=WbControlStatus(mode,state,message,action,plan,emptyFinish,hint);onStatus(status)
+    }
+    /** Motion hides advisory state immediately; it must not invalidate the
+     * before/after evidence recorder or arm any gesture. */
+    @Synchronized fun clearAssistAdvice(reason:String){
+        if(status.mode!=WbLiveMode.ASSIST)return
+        stableProof=null;planner.cancel()
+        report(WbLiveMode.ASSIST,WbControlState.WAIT_STABLE,reason)
     }
     private fun clearAuthority(){token++;planner.cancel();permit=null;pending=null;stableProof=null;refillBoard=null}
     /** Only an actual local user action may call this begin method. Model
@@ -168,6 +176,7 @@ internal class WbLiveController(
         if(!f.usable(now) || f.capturedAtMs<=lastStamp){
             stableProof=null
             if(pending==null)planner.cancel()
+            if(status.mode==WbLiveMode.ASSIST)report(WbLiveMode.ASSIST,WbControlState.WAIT_STABLE,"กำลังอ่านกระดานใหม่")
             // Normal animation can be unstable; a pending gesture still
             // times out rather than dispatching anything else.
             return
@@ -178,6 +187,7 @@ internal class WbLiveController(
             stableProof=null;planner.cancel();observe?.gap()
             if(status.mode==WbLiveMode.AUTO_PLAY && pending==null)
                 pause("บล็อกยังไม่ยืนยันครบ • หยุดอัตโนมัติ")
+            else if(status.mode==WbLiveMode.ASSIST)report(WbLiveMode.ASSIST,WbControlState.WAIT_STABLE,"บล็อกหรือช่องยังไม่ชัด • รอภาพใหม่")
             return
         }
         observe?.observe(f,now);batches?.observe(f,now)
@@ -193,7 +203,9 @@ internal class WbLiveController(
         stableProof=f
         if(old==null || old.target!=f.target || old.profileId!=f.profileId || old.board!=f.board ||
             old.masks()!=masks || old.rotationToUpright!=f.rotationToUpright){
-            planner.cancel();return
+            planner.cancel()
+            if(status.mode==WbLiveMode.ASSIST)report(WbLiveMode.ASSIST,WbControlState.WAIT_STABLE,"กระดานเปลี่ยน • คิดใหม่")
+            return
         }
         // A larger interval does not make the *current* fresh frame stale
         // but still require a second fresh consistent frame before input.
@@ -220,7 +232,11 @@ internal class WbLiveController(
                 // never play a partial move or restart to force progress.
                 report(mode,WbControlState.WAIT_STABLE,"ตรวจครบแล้วแต่ยังไม่พบวิธีวางครบชุด • รออ่านกระดานใหม่");return
             }
-            WbPlanDecision.Unavailable->{pause("แผนหรือคลังที่ยืนยันยังไม่พร้อม");return}
+            WbPlanDecision.Unavailable->{
+                if(mode==WbLiveMode.ASSIST)report(mode,WbControlState.WAIT_STABLE,"ยังอ่านบล็อกไม่ครบ • รอตรวจภาพ")
+                else pause("แผนหรือคลังที่ยืนยันยังไม่พร้อม")
+                return
+            }
             is WbPlanDecision.Ready->decision.sequence
         }
         // Independently replay EVERY remaining piece before considering the
@@ -244,7 +260,11 @@ internal class WbLiveController(
             return
         }
         if(mode==WbLiveMode.ASSIST){
-            report(mode,WbControlState.ASSISTING,"พบวิธีวางครบชุด • ตำแหน่งแนะนำแรก",action);return
+            val empty=simulated==0L
+            val message=if(empty)"พบแผนวางครบและล้างกระดาน" else if((decision as? WbPlanDecision.Ready)?.emptySearchExhausted==true)
+                "วางครบชุด • ไม่พบแผนล้างหมดในกระดานนี้" else "วางครบชุด • ยังค้นไม่ครบทุกทางล้างหมด"
+            val hint=WbAssistHint.from(f,action,empty)?:run{report(mode,WbControlState.WAIT_STABLE,"ยืนยันตำแหน่งเงาไม่ได้");return}
+            report(mode,WbControlState.ASSISTING,message,action,sequence,empty,hint);return
         }
         if(!authorityValid()){pause("สิทธิ์หรือเกมเปลี่ยน");return}
         val p=permit?:return

@@ -265,6 +265,7 @@ class ScreenCaptureService : Service() {
     private var wbBubble:android.graphics.Rect?=null
     private var wbMovieFinalizing=false
     private var wbMissingWindow=0
+    private var wbCleanAfterMs=0L
     private val wbTimeout=Runnable { if(!received && !cancelled)fail(if(blankFrames>0)"WB • ภาพดำหรือว่าง • หยุดอ่านภาพ" else "WB • ไม่พบภาพใหม่ • หยุดอ่านภาพ") }
     private val wbFrame=object:Runnable {
         override fun run(){
@@ -280,6 +281,11 @@ class ScreenCaptureService : Service() {
             wbMissingWindow=0
             if(wbTarget?.geometry?.let{it!=target.geometry}==true){fail("WB • ขนาด ทิศ หรือพื้นที่เกมเปลี่ยน • อนุญาตใหม่");return}
             if(!owner.captureReady()){main.postDelayed(this,350);return}
+            // A ghost is a display-only suggestion, never an input to vision.
+            val clean=FloatingOverlayService.wbPrepareCleanCapture(owner)
+            if(clean==null){fail("WB • ปิดเงาก่อนอ่านภาพไม่ได้");return}
+            if(clean>0L){wbCleanAfterMs=clean;main.postDelayed(this,110);return}
+            if(android.os.SystemClock.elapsedRealtime()<wbCleanAfterMs){main.postDelayed(this,20);return}
             val bubble=FloatingOverlayService.bubbleBounds()
             if(bubble==null){main.postDelayed(this,350);return}
             received=false;blankFrames=0;wbTarget=target;wbBubble=android.graphics.Rect(bubble)
@@ -659,6 +665,11 @@ class ScreenCaptureService : Service() {
         }
         val image = try { source.acquireLatestImage() } catch(e: Exception) { null } ?: return
         if(captureMode==CaptureMode.BLOCK){
+            if(wbCleanAfterMs>0L){
+                val captureAt=com.wutflow.app.block.control.WbAndroidControlClock.captureElapsedMs(image.timestamp/1_000_000L)
+                if(captureAt==null||captureAt<wbCleanAfterMs){image.close();return}
+                wbCleanAfterMs=0L
+            }
             if(wbTarget==null || wbOwner?.target()!=wbTarget || image.timestamp<=0L){
                 image.close();fail("WB • หน้าต่างเกมหรือเวลาภาพเปลี่ยนระหว่างจับภาพ");return
             }
@@ -1087,7 +1098,7 @@ class ScreenCaptureService : Service() {
             if(it.record && !hadWbMovie)FloatingOverlayService.wbMovieFinished(it,null)
             it.close()
         }
-        wbOwner=null;wbTarget=null;wbBubble=null
+        wbOwner=null;wbTarget=null;wbBubble=null;wbCleanAfterMs=0L
         main.removeCallbacks(poolFrame)
         main.removeCallbacks(poolTimeout)
         main.removeCallbacks(poolRefresh)

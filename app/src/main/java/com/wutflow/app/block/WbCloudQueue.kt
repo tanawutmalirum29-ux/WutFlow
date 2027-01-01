@@ -356,7 +356,7 @@ internal object WbCloudQueue {
                 !File(folder,file.name+".blocked").exists()&&File(root,"observations/"+file.name.substringBefore('.')+".receipt").exists()
         }?.sortedBy{it.name}.orEmpty()
         var status="ภาพหลักฐาน Cloud พร้อม"
-        for(file in files.take(4)){
+        for(file in files.take(16)){
             if(!authorized(c,a)||!prefs(c).getBoolean("observation_evidence_enabled",false))return
             val (id,part,digest)=file.name.split('.')
             val conn=connection("observations/$id/evidence/$part",a.token)

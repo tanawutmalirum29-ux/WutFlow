@@ -58,6 +58,8 @@ class FloatingOverlayService : Service() {
     private var wg:com.wutflow.app.gardens.WgPanel?=null
     private var wb:com.wutflow.app.block.WbPanel?=null
     private var wbGuide:com.wutflow.app.block.WbGuideOverlay?=null
+    private var wbAssistGhost:com.wutflow.app.block.WbAssistGhostOverlay?=null
+    private var wbAssistGhostOwner:com.wutflow.app.block.WbRuntime?=null
     private var wp: PoolPanel?=null
     private val preferences by lazy {
         getSharedPreferences(if (pool) "pool-overlay" else if(gardens) "wg-overlay" else if(blocks) "wb-overlay" else "floating_overlay", MODE_PRIVATE)
@@ -670,7 +672,13 @@ class FloatingOverlayService : Service() {
         if (!debugMode && farm) plantingUi.detach()
     }
 
+    private fun hideWbAssistGhost():Boolean {
+        val current=wbAssistGhost?:return true
+        if(!current.hide())return false
+        wbAssistGhost=null;wbAssistGhostOwner=null;return true
+    }
     private fun hideWbGuide(){
+        hideWbAssistGhost()
         wbGuide?.hide();wbGuide=null
     }
 
@@ -1539,6 +1547,32 @@ class FloatingOverlayService : Service() {
         private fun notifyState() { listeners.toList().forEach { it.onOverlayChanged() } }
         internal fun wbRuntime():com.wutflow.app.block.WbRuntime?=active?.takeUnless{it.stopping}?.wb?.runtime
         internal fun wbPaused()=active?.let{it.expanded || it.captureHidden || it.wbGuide!=null || it.controlWindow?.busy!=false}?:true
+        internal fun wbHideAssistGhost(owner:com.wutflow.app.block.WbRuntime):Boolean {
+            val service=active?:return true
+            if(service.wb?.runtime!==owner && service.wbAssistGhostOwner!==owner)return false
+            return service.hideWbAssistGhost()
+        }
+        /** 0 when no overlay was visible, otherwise earliest compositor-safe
+         * timestamp. Null means removal failed, so the caller must not capture. */
+        internal fun wbPrepareCleanCapture(owner:com.wutflow.app.block.WbRuntime):Long? {
+            val service=active?:return null
+            if(service.wb?.runtime!==owner)return null
+            if(service.wbAssistGhost==null)return 0L
+            if(!service.hideWbAssistGhost())return null
+            return android.os.SystemClock.elapsedRealtime()+100L
+        }
+        internal fun wbShowAssistGhost(owner:com.wutflow.app.block.WbRuntime,hint:com.wutflow.app.block.control.WbAssistHint?) {
+            val service=active?:return
+            if(service.wb?.runtime!==owner)return
+            if(!service.hideWbAssistGhost())return
+            if(hint==null||service.stopping||service.expanded||service.captureHidden||owner.isPaused||owner.record||
+                owner.controlStatus.mode!=com.wutflow.app.block.control.WbLiveMode.ASSIST)return
+            val target=owner.target()?:return
+            val now=android.os.SystemClock.elapsedRealtime()
+            if(hint.target.geometry!=target.geometry||hint.target.generation!=target.generation||now-hint.frameStampMs !in 0L..1600L)return
+            val ghost=com.wutflow.app.block.WbAssistGhostOverlay(service.overlayContext,service.windowManager,hint)
+            if(ghost.show()){service.wbAssistGhost=ghost;service.wbAssistGhostOwner=owner}
+        }
         internal fun wbEnded(owner:com.wutflow.app.block.WbRuntime,reason:String?){
             val service=active?:return
             if(!service.stopping && service.wb?.runtime===owner){
