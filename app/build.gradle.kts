@@ -83,17 +83,6 @@ val aiReleaseTestAssets = tasks.register<Sync>("prepareAiReleaseTestAssets") {
     into(layout.buildDirectory.dir("aiReleaseTestAssets"))
 }
 
-// A planner catalogue built for other dynamics must never become an
-// active hint bank. Normalise line endings for identical JVM/Android IDs.
-val wpDynamicsId = MessageDigest.getInstance("SHA-256").run {
-    for (name in listOf("PoolPhysics", "PoolMouths", "SoloPractice", "PoolBoard",
-            "PoolShotPlanner", "PoolCombinations", "PoolNomination", "PoolUncertainty")) {
-        val src = file("src/main/java/com/wutflow/app/pool/$name.kt")
-        update(src.readText().replace("\r\n", "\n").toByteArray())
-    }
-    digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-}
-
 android {
     // Legacy map fixtures exercise upgrades only. Never ship them in the app.
     sourceSets["test"].kotlin.srcDir("src/sharedTest/java")
@@ -105,13 +94,12 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId = "com.wutflow.app"
-        buildConfigField("String", "WP_DYNAMICS_ID", "\"$wpDynamicsId\"")
         manifestPlaceholders["appLabel"] = "@string/app_name"
         manifestPlaceholders["accessLabel"] = "WutFlow • Hay Day"
         minSdk = 26
         targetSdk = 36
-        versionCode = 170
-        versionName = "1.4.6"
+        versionCode = 171
+        versionName = "1.4.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

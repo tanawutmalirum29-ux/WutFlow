@@ -46,6 +46,45 @@ class PoolAssistAimTest {
         return requireNotNull(observe(board))
     }
 
+    @Test fun oneTapChoosesALivePocketAndStillNeedsVerification() {
+        a.start(frame(),75,now,choosePocket=true)
+        tap(cue.center)
+        assertNull(a.work)
+        tap(target.center)
+        assertEquals(State.CALCULATING,a.state)
+        assertNull(a.hole)
+        assertTrue(a.blocksShot)
+        assertNull(observe())
+        assertEquals(State.CALCULATING,a.state)
+        solve()
+        assertEquals(State.AIMING,a.state)
+        assertEquals(d.pockets[1],a.hole)
+        assertEquals(target,a.ball)
+        assertTrue(a.blocksShot)
+        a.reset()
+        start()
+        tap(target.center)
+        assertEquals(State.SELECT_POCKET,a.state)
+        assertNull(a.work)
+        tap(d.pockets[2])
+        assertEquals(2,requireNotNull(a.work).pocket)
+    }
+
+    @Test fun cancelledPocketSearchCannotRearmOrReplaceASelection() {
+        a.start(frame(),75,now,choosePocket=true)
+        tap(target.center)
+        val stale=requireNotNull(a.work)
+        a.reset(State.CANCELLED)
+        start()
+        tap(target.center)
+        val result=stale.solve(PoolCourse.baseline,PullHistory(),PoolExpertModel())
+        assertNotNull(result)
+        a.solved(stale,result,now)
+        assertEquals(State.SELECT_POCKET,a.state)
+        assertNull(a.hole)
+        assertNull(a.work)
+    }
+
     @Test fun manualRequestWaitsForMatchingFreshObservationsAfterTheStripTap() {
         a.requestManual(now)
         assertTrue(a.blocksShot)

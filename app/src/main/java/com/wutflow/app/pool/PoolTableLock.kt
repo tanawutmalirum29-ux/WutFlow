@@ -55,7 +55,9 @@ internal class PoolTableLock {
     private fun sameCloth(f:Pixels,table:PoolVision.TableEvidence):Boolean {
         val b=table.box
         val cloth=table.surface
-        if (b.l<4 || b.t<4 || b.r+4>=f.w || b.b+4>=f.h) return false
+        val stride=if (cloth.neutral) maxOf(1,f.h/480) else 1
+        val margin=4*stride
+        if (b.l<margin || b.t<margin || b.r+margin>=f.w || b.b+margin>=f.h) return false
         var felt=0
         for (y in 1..9) for (x in 1..17)
             if (cloth.matches(f[b.l+x*b.w/18,b.t+y*b.h/10])) felt++
@@ -64,7 +66,7 @@ internal class PoolTableLock {
         // each rail. Sampling the blue surround alone also matches felt.
         for (side in 0..3) {
             val horizontal=side<2
-            val step=if (side%2==0) 1 else -1
+            val step=if (side%2==0) stride else -stride
             var votes=0
             for (i in 2..22) {
                 val x=if (horizontal) b.l+i*b.w/24 else if (side==2) b.l else b.r
@@ -75,6 +77,8 @@ internal class PoolTableLock {
                 val c=f[x+dx,y+dy]
                 if (cloth.blue) {
                     if ((a shr 8 and 255)+(a and 255)-(c shr 8 and 255)-(c and 255)>48) votes++
+                } else if (cloth.neutral) {
+                    if (peak(a)>67 && peak(c)<35 && cloth.matches(f[x+4*dx,y+4*dy])) votes++
                 } else if (cloth.matches(f[x-4*dx,y-4*dy]) && abs(peak(a)-peak(c))>16) votes++
             }
             if (votes<11) return false
@@ -86,6 +90,9 @@ internal class PoolTableLock {
 
     private fun visibleWells(f:Pixels,table:PoolVision.TableEvidence):Int {
         val r=table.box.h*.025
+        // On charcoal cloth a generic dark-pixel vote also matches
+        // the playfield. Require the same black core as the full scan.
+        val threshold=if (table.surface.neutral) 8 else 66
         var mask=0
         for ((slot,well) in table.holes.withIndex()) {
             val p=table.box.onScreen(well)
@@ -93,7 +100,7 @@ internal class PoolTableLock {
             for (v in rim) {
                 val x=(p.x+v.x*r).roundToInt()
                 val y=(p.y+v.y*r).roundToInt()
-                if (x in 0 until f.w && y in 0 until f.h && peak(f[x,y])<66) votes++
+                if (x in 0 until f.w && y in 0 until f.h && peak(f[x,y])<threshold) votes++
             }
             if (votes>=11) mask=mask or (1 shl slot)
         }

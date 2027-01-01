@@ -25,25 +25,30 @@ private val marked=0xffff70bc.toInt()
 /** A sibling of the draggable label. A cancel press takes effect on DOWN
  * and consumes its own UP even if the controller has already stopped. */
 @SuppressLint("ViewConstructor","ClickableViewAccessibility")
-internal class AssistButton(context:Context,private val active:()->Boolean,click:()->Unit):View(context) {
+internal class AssistButton(context:Context,private val active:()->Boolean,private val automatic:Boolean,click:()->Unit):View(context) {
     private val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style=Paint.Style.STROKE
         strokeCap=Paint.Cap.ROUND
     }
     private var cancelling=false
     init {
-        contentDescription="WP ช่วยเล็ง"
+        contentDescription=if (automatic) "WP เลือกลูก หาหลุมให้อัตโนมัติ" else "WP เลือกลูกและหลุมเอง"
         setOnClickListener { click() }
     }
     fun update(aim:PoolAssistAim) {
+        contentDescription=when {
+            aim.active -> "ยกเลิกการช่วยเล็ง"
+            automatic -> "WP เลือกลูก หาหลุมให้อัตโนมัติ"
+            else -> "WP เลือกลูกและหลุมเอง"
+        }
         val tint=when {
+            aim.active && !aim.acquiring && aim.bestPocket!=automatic -> 0xff858da0.toInt()
             aim.state==PoolAssistAim.State.READY -> 0xff70f2b1.toInt()
             aim.active -> measured
             else -> Color.WHITE
         }
         if (tint!=pen.color) {
             pen.color=tint
-            contentDescription=if (aim.active) "WP ช่วยเล็ง • ยกเลิก" else "WP ช่วยเล็ง"
             invalidate()
         }
     }
@@ -59,6 +64,13 @@ internal class AssistButton(context:Context,private val active:()->Boolean,click
         val y=height*.5f
         val r=minOf(x,y)*.45f
         pen.strokeWidth=r*.21f
+        if (automatic) {
+            canvas.drawCircle(x,y,r*1.38f,pen)
+            canvas.drawLine(x-r*.55f,y+r*.65f,x,y-r*.65f,pen)
+            canvas.drawLine(x+r*.55f,y+r*.65f,x,y-r*.65f,pen)
+            canvas.drawLine(x-r*.35f,y+r*.23f,x+r*.35f,y+r*.23f,pen)
+            return
+        }
         canvas.drawCircle(x,y,r,pen)
         canvas.drawPoint(x,y,pen)
         for (sign in listOf(-1,1)) {

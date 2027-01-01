@@ -73,15 +73,14 @@ internal class AimPreparation(private val d:Detection,private val target:Int,pri
     private val bodies=d.positionBodies()
     private val candidates=java.util.concurrent.atomic.AtomicReferenceArray<DirectShot.Solution?>(d.pockets.size)
 
-    fun prepare(model:Model,history:PullHistory,expert:PoolExpertModel,atlas:AtlasLibrary?=null,
-                cancelled:()->Boolean) {
+    fun prepare(model:Model,history:PullHistory,expert:PoolExpertModel,cancelled:()->Boolean) {
         val ordered=d.pockets.indices.sortedBy {
             PoolShotPlanner.direct(bodies,d.pockets,target,it)?.difficulty ?: Double.MAX_VALUE
         }
         for (i in ordered) {
             if (cancelled()) return
             val job=DirectShot(d,target,i,power,autoPower=true)
-            job.solve(model,history,expert,atlas,cancelled) ?: continue
+            job.solve(model,history,expert,cancelled) ?: continue
             if (cancelled()) return
             candidates.set(i,job.solution)
         }
@@ -107,24 +106,18 @@ internal class AimPreparation(private val d:Detection,private val target:Int,pri
     }
 }
 
-/** A user-nominated ball/pocket. Automatic aim chooses the force
- * and direct or one-rail trajectory, never a different ball/pocket or shot.
- * Both selection and final confirmation use the visible preview physics. */
+/** Keep the nominated ball and any explicit pocket fixed. BEST_POCKET
+ * is only used during selection. The live heading must then pass the
+ * same preview physics for the chosen pocket before a shot is ready. */
 internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val percent:Int,
                           val verify:Boolean=false,val excludedShots:List<Pair<Double,Int>> = emptyList(),
                           val autoPower:Boolean=false,val chosen:LabRoute?=null,val allowIndirect:Boolean=autoPower,
                           private val rejectedAngles:List<Double> = emptyList(),private val prepared:Solution?=null) {
-    data class Solution(val route:LabRoute,val angle:Double,val percent:Int,val atlasSeed:Boolean=false)
+    data class Solution(val route:LabRoute,val angle:Double,val percent:Int,val stable:Boolean=false)
     @Volatile var solution:Solution?=null
         private set
     var simulations=0
         private set
-    var usedAtlas=false
-        private set
-    var verifiedRails=0
-        private set
-    private var verifiedModel:Model?=null
-    fun confirmedWith(model:Model)=verifiedModel==model && solution!=null
     var usedPreparation=false
         private set
 
@@ -156,18 +149,43 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         return balls.map { if (it===cue) it.copy(p=start) else it }
     }
 
-    fun solve(model:Model,history:PullHistory,expert:PoolExpertModel,cancelled:()->Boolean={false}):Double? =
-        solve(model,history,expert,null,cancelled)
+    companion object {
+        const val BEST_POCKET=-1
+    }
 
-    @Suppress("UNUSED_PARAMETER")
-    fun solve(model:Model,history:PullHistory,expert:PoolExpertModel,atlas:AtlasLibrary?,
-              cancelled:()->Boolean={false}):Double? {
+    // The target never changes. Compare live forecasts for all six
+    // pockets, preferring a direct pot that survives both angle offsets.
+    // Only search rails if there is no verified direct route.
+    private fun bestPocket(model:Model,history:PullHistory,expert:PoolExpertModel,
+                           cancelled:()->Boolean):Double? {
+        if (verify || frame.balls.any { it.remembered } || frame.balls.getOrNull(target)?.number==0 ||
+            target !in frame.balls.indices || PoolMouths.read(frame.pockets)==null) return null
+        val choices=mutableListOf<Solution>()
+        for (rails in listOf(false,true)) {
+            for (slot in frame.pockets.indices) {
+                if (cancelled()) return null
+                val job=DirectShot(frame,target,slot,percent,autoPower=autoPower,allowIndirect=rails)
+                job.solve(model,history,expert,cancelled)
+                simulations+=job.simulations
+                job.solution?.let { choices+=it }
+            }
+            if (cancelled()) return null
+            val best=choices.minWithOrNull(compareBy<Solution> { !it.stable }
+                .thenBy { it.route.difficulty }.thenBy { it.percent })
+            if (best!=null) {
+                solution=best
+                return best.angle
+            }
+        }
+        return null
+    }
+
+    fun solve(model:Model,history:PullHistory,expert:PoolExpertModel,cancelled:()->Boolean={false}):Double? {
         solution=null
-        verifiedModel=null
         simulations=0
-        usedAtlas=false
         usedPreparation=false
         if(cancelled() || frame.packed || frame.missingBlockers)return null
+        if (pocket==BEST_POCKET) return bestPocket(model,history,expert,cancelled)
         val mouths=PoolMouths.read(frame.pockets) ?: return null
         val balls=frame.positionBodies()
         val selected=balls.getOrNull(target)?.takeUnless{it.id==0} ?: return null
@@ -223,8 +241,8 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             return trace.takeIf { PoolNomination.made(it,route,checkedEvents=true) }
         }
         fun makes(route:LabRoute,angle:Double,force:Int)=prediction(route,angle,force)!=null
-        fun accept(route:LabRoute,angle:Double,force:Int):Double {
-            solution=Solution(route,angle,force,usedAtlas)
+        fun accept(route:LabRoute,angle:Double,force:Int,stable:Boolean=false):Double {
+            solution=Solution(route,angle,force,stable)
             return angle
         }
         fun rejected(angle:Double,force:Int)=excludedShots.any {
@@ -245,10 +263,8 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             for(force in powers) {
                 if(cancelled())return null
                 if (rejected(angle,force)) continue
-                val result=prediction(route,angle,force) ?: continue
+                prediction(route,angle,force) ?: continue
                 if (cancelled()) return null
-                verifiedRails=result.events.count { it.kind==Impact.CUSHION }
-                verifiedModel=model
                 return accept(route,angle,force)
             }
             return null
@@ -262,37 +278,9 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
                 val angle=(route.angle+PoolAutoAim.error(prepared.angle,prepared.route.angle)+360)%360
                 if (makes(route,angle,prepared.percent)) {
                     usedPreparation=true
-                    usedAtlas=prepared.atlasSeed
                     return accept(route,angle,prepared.percent)
                 }
             }
-        }
-        // A new nomination may borrow a seed. A rejected angle, a manual
-        // force and an optical verification must stand on their own.
-        val search=if (atlas!=null && atlas.model==model && mouths.recessed && autoPower &&
-            excludedShots.isEmpty() && rejectedAngles.isEmpty() && frame.balls.none { it.remembered }) {
-            val cue=balls.singleOrNull { it.id==0 } ?: return null
-            val hints=atlas.nearest(balls,selected,PoolMouths.slot(frame.pockets[pocket]),spin)
-            if (hints.isEmpty()) null else AtlasSearch(hints,cue.radius+selected.radius,cancelled,::prediction)
-        } else null
-        fun fromAtlas(s:Solution):Double? {
-            if (cancelled()) return null
-            usedAtlas=true
-            return accept(s.route,s.angle,s.percent)
-        }
-        if (search!=null) {
-            search.direct(direct?.takeIf(::readable),entrance?.takeIf(::readable))?.let { return fromAtlas(it) }
-        }
-        var triedBanks=false
-        fun lookUpBanks():Solution? {
-            if (triedBanks || search==null || !allowIndirect || cancelled()) return null
-            triedBanks=true
-            val caroms=if (search.hasCarom && balls.size>2)
-                paths.caroms(selected,pocket).filter { r ->
-                    r.relayRail==null && balls.indexOfFirst { it.id==r.second }
-                        .let { it>=0 && !frame.balls[it].blackCandidate }
-                } else emptyList()
-            return search.indirect((indirectRoutes+caroms).filter(::readable))
         }
         // Lower powers first for direct/short routes. If a rail path needs
         // more energy, continue up to full force. Refine only real forecasts
@@ -301,8 +289,6 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         var fallback:Solution?=null
         var bestCost=Int.MAX_VALUE
         for(route in routes){
-            // Do not skip the ordinary direct search for a cached bank.
-            if (route.indirect && fallback==null) lookUpBanks()?.let { return fromAtlas(it) }
             val offsets=if(route.indirect) doubleArrayOf(0.0,.003,-.003,.006,-.006,.012,-.012,.020,-.020)
                 else doubleArrayOf(0.0,.0015,-.0015,.003,-.003,.005,-.005)
             val angles=offsets.map { Math.toDegrees(atan2(it,route.approach)) }.toMutableList()
@@ -320,7 +306,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
                     val tolerance=PoolAutoAim.TOLERANCE
                     fun holds(error:Double)=makes(route,(angle-error+360)%360,force) &&
                         makes(route,(angle+error+360)%360,force)
-                    if(holds(tolerance))return accept(route,angle,force)
+                    if(holds(tolerance))return accept(route,angle,force,stable=true)
                     val extra=if (!route.bank) 0 else trace.events.count {
                         it.kind==Impact.CUSHION && it.id==selected.id ||
                             it.kind==Impact.BALL && (it.id==selected.id || it.other==selected.id)
@@ -337,7 +323,6 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             if(fallback!=null && (bestCost<=1 || route.kick!=null))break
         }
         if (cancelled()) return null
-        if (fallback==null) lookUpBanks()?.let { return fromAtlas(it) }
         return fallback?.let{accept(it.route,it.angle,it.percent)}
     }
 }

@@ -258,6 +258,8 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         queue!=null && state==State.SELECT_BALL -> "เลือก ${queue.targets.size} ลูก • แตะเป้าเริ่ม"
         queue!=null && state==State.WAIT_TARGET -> (if(readableTurnFrame)"รอลูกที่ยังไม่ผ่าน" else waitLabel)+" • "+queue.label
         queue!=null && active && readableTurnFrame && state in listOf(State.AIMING,State.VERIFYING) -> queue.label+" • "+drill?.progress
+        bestPocket && state==State.SELECT_BALL -> "เลือกลูก • หาหลุมให้"
+        bestPocket && state==State.CALCULATING -> "กำลังเทียบหลุม"
         drill==null -> state.text+(if(chosenRoute!=null && state in listOf(State.AIMING,State.VERIFYING,State.READY)) " $power%" else "")
         state==State.IDLE -> "แตะเป้าเลือกลูก"
         active && !readableTurnFrame -> waitLabel
@@ -290,7 +292,8 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
     // drag once, even when the held gesture had multiple corrections.
     private var turnsCompleted=0
     private var searches=0
-    private var atlasSeed=false
+    var bestPocket=false
+        private set
     private var attemptDeadline=0L
     private var bestTurnError=Double.POSITIVE_INFINITY
     private var chosenRoute:LabRoute?=null
@@ -354,7 +357,6 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         .put("actual_deg",live?.d?.ui?.aimAngle).put("moves",aim.moves)
         .put("turns_completed",turnsCompleted.takeIf { drill==null })
         .put("search_simulations",searches.takeIf { drill==null && it>0 })
-        .put("atlas_seed",true.takeIf { drill==null && atlasSeed })
         .put("short_rail",live?.shortRail?.takeIf { it })
         .put("pending",pending!=null).put("solver",work!=null).put("solve_ms",lastSolveMs).put("editor",live?.editor)
         .put("solve_phase",lastVerify?.let { if(it) "VERIFY" else "SEARCH" })
@@ -365,7 +367,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
                 put("from_state",prior.getString("assist_state"))
                 for (k in listOf("control","pocket_slot","goal_deg","actual_deg","power_pct","route_kind","moves","editor",
                         "prepared","replans","reason","frame_gap_ms","frame_age_ms","solve_ms","solve_phase",
-                        "turns_completed","search_simulations","atlas_seed"))
+                        "turns_completed","search_simulations"))
                     if (prior.has(k) && (!k.startsWith("solve_") || !has(k))) put(k,prior.get(k))
             }
         }
@@ -387,7 +389,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         prepared=false
         turnsCompleted=0
         searches=0
-        atlasSeed=false
+        bestPocket=false
         attemptDeadline=0L
         bestTurnError=Double.POSITIVE_INFINITY
         chosenRoute=null
@@ -585,7 +587,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         return true
     }
 
-    fun start(frame:AssistFrame?,percent:Int,now:Long) {
+    fun start(frame:AssistFrame?,percent:Int,now:Long,choosePocket:Boolean=false) {
         if (active && drill!=null && state==State.READY) reset()
         if (active) return reset(State.CANCELLED)
         if (frame==null || now-frame.at !in 0..500) return fail("รอภาพโต๊ะใหม่")
@@ -599,6 +601,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             else -> "รอหลักฐานมุมและลูกเป้า"
         })
         reset(State.SELECT_BALL)
+        bestPocket=choosePocket && drill==null
         power=percent
         base=frame
         live=frame
@@ -677,7 +680,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         val f=live ?: return fail("เปลี่ยนแรงแล้ว • เลือกเป้าใหม่")
         val target=ball?.let { matchingDisk(f.d,it) }
         val pocket=hole?.let { p -> f.d.pockets.indices.singleOrNull { (f.d.pockets[it]-p).length()<.012 } }
-        if (target==null || pocket==null || !f.usable() || !f.stable ||
+        if (target==null || pocket==null && !bestPocket || !f.usable() || !f.stable ||
             now-f.at !in 0..500 || base?.sameBoard(f)!=true) {
             fail("เปลี่ยนแรงแล้ว • เลือกเป้าใหม่")
             return
@@ -690,7 +693,9 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         until=now+18_000
         attemptDeadline=until
         state=State.CALCULATING
-        work=DirectShot(f.d,target,pocket,percent,allowIndirect=true)
+        if (bestPocket) hole=null
+        work=DirectShot(f.d,target,if (bestPocket) DirectShot.BEST_POCKET else requireNotNull(pocket),
+            percent,allowIndirect=true)
     }
 
     fun checkTime(now:Long) {
@@ -769,6 +774,10 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
                     state=State.AIMING
                     until=now+18_000
                     after=now
+                } else if (bestPocket) {
+                    if (!f.stable || !f.usable()) return fail("รอโต๊ะนิ่ง")
+                    val index=matchingDisk(f.d,nearest) ?: return fail("ตรวจเป้าและหลุมใหม่")
+                    nominate(f,index,DirectShot.BEST_POCKET,now)
                 } else {
                     state=State.SELECT_POCKET
                     // A practice picker must not compete with fresh optical
@@ -783,17 +792,20 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         val pocket=f.d.pockets.singleOrNull { (it-point).length()<=GuideInk.POCKET_RADIUS } ?: return
         val index=matchingDisk(f.d,target) ?: return fail("ตรวจเป้าและหลุมใหม่")
         if (!f.stable) return fail("รอโต๊ะนิ่ง")
+        drill?.select(f,target,pocket,now)
+        nominate(f,index,f.d.pockets.indexOf(pocket),now)
+    }
+
+    private fun nominate(f:AssistFrame,index:Int,slot:Int,now:Long) {
         pickerPocket=null
         pickerCandidate=null
         pickerRecovering=false
-        hole=pocket
-        drill?.select(f,target,pocket,now)
+        hole=f.d.pockets.getOrNull(slot)
         base=f
         state=State.CALCULATING
         until=now+18_000
         attemptDeadline=until
         after=now
-        val slot=f.d.pockets.indexOf(pocket)
         val hint=preparation?.candidate(f.d,index,slot)
         preparation=null
         work=DirectShot(f.d,index,slot,power,autoPower=autoPower,prepared=hint)
@@ -805,7 +817,6 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
         work=null
         if (!job.verify && drill==null) {
             searches+=job.simulations
-            atlasSeed=job.usedAtlas
         }
         if (job.verify && drill==null && !readableTurnFrame) {
             // The camera lost the line during the solve. Resume only on
@@ -820,6 +831,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             else if (continuous && job.verify && f!=null && f.stable && f.usable() && now-f.at in 0..200)
                 retry(f,now,"แนวไม่ตรง • ลองใหม่")
             else if(drill==null && job.verify && f!=null) replanPrediction(f,now,job.frame.ui.aimAngle)
+            else if(job.pocket==DirectShot.BEST_POCKET) fail("ไม่พบหลุมที่เล็งได้ • เลือกลูกใหม่")
             else if(drill==null && failedHeadings.isNotEmpty()) fail("แนวทำนายยังไม่ลงหลุม")
             else fail(if (job.allowIndirect) "ไม่พบวิถีที่ลงหลุมนี้อย่างปลอดภัย" else "ไม่พบวิถียิงตรง")
             return
@@ -851,6 +863,10 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             bestMiss=Double.POSITIVE_INFINITY
             fineCorrection=false
             missedLock=false
+            if (job.pocket==DirectShot.BEST_POCKET) {
+                val slot=job.solution?.route?.pocket ?: return fail("ตรวจเป้าและหลุมใหม่")
+                hole=job.frame.pockets.getOrNull(slot) ?: return fail("ตรวจเป้าและหลุมใหม่")
+            }
             prepared=job.usedPreparation
             goal=angle
             bestTurnError=Double.POSITIVE_INFINITY
@@ -1345,6 +1361,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null,private val traine
             return null
         }
         val pocket=hole?.let { p -> d.pockets.indices.singleOrNull { (d.pockets[it]-p).length()<.012 } }
+        if (target!=null && state==State.CALCULATING && work?.pocket==DirectShot.BEST_POCKET) return null
         if (target==null || pocket==null && drill?.lesson!=AimLesson.BALL ||
             d.ui.prohibited!=null && aligned && work?.verify!=false && queue==null) {
             if (continuous && target!=null && frame.stable && pending==null) retry(frame,now,"แนวถูกบัง • ลองใหม่") else if (!continuous || target==null) fail("ตรวจเป้าและหลุมใหม่")
