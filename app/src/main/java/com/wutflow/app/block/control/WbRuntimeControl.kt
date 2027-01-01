@@ -257,7 +257,7 @@ internal class WbRuntimeControl(context:Context,private val profileId:String,
         controller.beginObserve(true);return true
     }
     fun observeOnly(){researchAutoMode=false;advisoryMode=false;advisoryObserved=emptySet();controller.beginObserve(false)}
-    fun clearAssistAdvice(reason:String)=controller.clearAssistAdvice(reason)
+    fun clearAssistAdvice(reason:String,keepPlan:Boolean=false)=controller.clearAssistAdvice(reason,keepPlan)
     fun researchMotion(){enqueue{researchGate.reset()}}
     fun researchGap(){enqueue{researchGate.reset();transitionRecorder.gap();batches.invalidate()}}
     fun stopInput(){controller.stop()}

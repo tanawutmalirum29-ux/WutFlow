@@ -160,8 +160,13 @@ object WbSolver {
             // Keep the best actual trace for each different first action, not
             // arbitrary millions of duplicated branches.
             val i=alternatives.indexOfFirst{it.steps.first().action==candidate.steps.first().action}
-            if(i>=0){if(compare(candidate,alternatives[i])>0)alternatives[i]=candidate}
-            else alternatives+=candidate
+            if(i>=0){
+                if(compare(candidate,alternatives[i])<=0)return
+                alternatives[i]=candidate
+            }else{
+                if(alternatives.size>=options.maxAlternatives+1&&compare(candidate,alternatives.last())<=0)return
+                alternatives+=candidate
+            }
             alternatives.sortWith{a,b->compare(b,a)}
             if(alternatives.size>options.maxAlternatives+1)alternatives.removeAt(alternatives.lastIndex)
         }

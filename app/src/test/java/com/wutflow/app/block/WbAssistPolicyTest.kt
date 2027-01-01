@@ -72,6 +72,13 @@ class WbAssistPolicyTest {
             assertEquals(plan.steps,WbBitboard.replay(SimBoard(expectedBoards[i]),pieces,plan.steps.map{it.action}))
             val first=plan.steps.first().action
             assertNotNull(WbAssistHint.from(frame,WbControlAction(first.slot,first.x,first.y,0),plan.emptyFinish))
+            val full=plan.steps.map{WbControlAction(it.action.slot,it.action.x,it.action.y,it.result.board.bits)}
+            val hint=requireNotNull(WbAssistHint.fromPlan(frame,full))
+            assertEquals(full.take(hint.placements.size).map{it.slot},hint.placements.map{it.slot})
+            assertEquals((1..hint.placements.size).toList(),hint.placements.map{it.order})
+            val shown=hint.placements.flatMap{it.cells}
+            assertEquals(shown.size,shown.distinct().size)
+            assertTrue(shown.all{frame.boardBounds!!.contains(it)})
 
         }
         // The observed 2×2 placement after frame 6 matches frame 7.

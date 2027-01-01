@@ -433,7 +433,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     .put("collection_reason",when{!attempted->"wait_stable";proposal==null->"board_missing";regions.size<5->"tray_geometry_missing";shapes==null->"mask_uncertain";else->"candidate"}),sample=true)
                 if(assessment.state==WbFrameState.STABLE || (control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG)){
                     accepted++
-                    if(attempted&&liveFrame==null){control.researchGap();if(control.assistActive)control.clearAssistAdvice("รอกระดานและช่องที่อ่านได้ครบ")}
+                    if(attempted&&liveFrame==null){control.researchGap();if(control.assistActive)control.clearAssistAdvice("รอกระดานและช่องที่อ่านได้ครบ",keepPlan=true)}
                     if(attempted&&!freshBoard)control.invalidate("กระดานไม่ยืนยัน • เก็บเฉพาะรูปร่าง")
                     liveFrame?.let{control.accept(it)}
                     if(control.assistActive&&liveFrame!=null){
@@ -449,6 +449,11 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                                 .put("stamp_ms",liveFrame.capturedAtMs).put("slot",action.slot).put("x",action.x).put("y",action.y)
                                 .put("expected_board",java.lang.Long.toUnsignedString(action.expectedBoard,16).padStart(16,'0'))
                                 .put("empty_finish",hint?.emptyFinish==true).put("is_recommendation",true)
+                                .put("visible_ghosts",org.json.JSONArray(hint?.placements.orEmpty().map{ghost->
+                                    JSONObject().put("order",ghost.order).put("slot",ghost.slot)}))
+                                .put("planned_order",org.json.JSONArray(control.controlStatus.plan.mapIndexed{i,step->
+                                    JSONObject().put("order",(hint?.placements?.firstOrNull()?.order?:1)+i)
+                                        .put("slot",step.slot).put("x",step.x).put("y",step.y)}))
                             trace.event("wb_assist_decision",null,details)
                         }
                         recordedAssistKey=key
@@ -507,7 +512,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         else -> "ยังไม่พบกระดาน • เปิดเกมให้เห็นทั้งกระดาน"
                     })
                 }else{
-                    control.researchMotion();if(control.assistActive)control.clearAssistAdvice("กำลังอ่านหลังเคลื่อนบล็อก")
+                    control.researchMotion();if(control.assistActive)control.clearAssistAdvice("กำลังอ่านหลังเคลื่อนบล็อก",keepPlan=true)
                     FloatingOverlayService.wbHideAssistGhost(this)
                     frame.recycle()
                     shapeProof.reset();latestObservation=null

@@ -113,6 +113,7 @@ internal class WbLiveController(
     }
     private var pending:Pending?=null
     private var stableProof:WbLiveFrame?=null
+    private val assistPlanMemory=WbAssistPlanMemory()
     private var lastStamp=0L
     private var refillBoard:Long?=null
     private var stopped=false
@@ -125,12 +126,13 @@ internal class WbLiveController(
     }
     /** Motion hides advisory state immediately; it must not invalidate the
      * before/after evidence recorder or arm any gesture. */
-    @Synchronized fun clearAssistAdvice(reason:String){
+    @Synchronized fun clearAssistAdvice(reason:String,keepPlan:Boolean=false){
         if(status.mode!=WbLiveMode.ASSIST)return
+        if(!keepPlan)assistPlanMemory.reset()
         stableProof=null;planner.cancel()
         report(WbLiveMode.ASSIST,WbControlState.WAIT_STABLE,reason)
     }
-    private fun clearAuthority(){token++;planner.cancel();permit=null;research=null;pending=null;stableProof=null;refillBoard=null}
+    private fun clearAuthority(){token++;assistPlanMemory.reset();planner.cancel();permit=null;research=null;pending=null;stableProof=null;refillBoard=null}
     /** Only an actual local user action may call this begin method. Model
      * downloads and sync callbacks have no route to it.
      */
@@ -155,7 +157,7 @@ internal class WbLiveController(
         report(WbLiveMode.OBSERVE,WbControlState.STOPPED,"หยุด WB")
     }
     @Synchronized fun invalidate(reason:String){
-        observe?.invalidate();batches?.invalidate();stableProof=null;planner.cancel()
+        observe?.invalidate();batches?.invalidate();assistPlanMemory.reset();stableProof=null;planner.cancel()
         if(status.mode==WbLiveMode.AUTO_PLAY)pause(reason)
         else if(!stopped)report(status.mode,WbControlState.WAIT_STABLE,reason)
     }
@@ -255,7 +257,8 @@ internal class WbLiveController(
             pause("สิทธิ์อุปกรณ์หรือโปรไฟล์ไม่ตรง");return
         }
         val board=f.board!!
-        val decision=runCatching{planner.plan(WbPlanInput(board,pieces,clock.elapsedMs()+350,f.profileId,f.target))}
+        val retained=if(mode==WbLiveMode.ASSIST)assistPlanMemory.resolve(f)else null
+        val decision=retained?.decision ?: runCatching{planner.plan(WbPlanInput(board,pieces,clock.elapsedMs()+350,f.profileId,f.target))}
             .getOrDefault(WbPlanDecision.Unavailable)
         val sequence=when(decision){
             is WbPlanDecision.Thinking->{
@@ -299,8 +302,12 @@ internal class WbLiveController(
             val message=if(empty)"พบแผนวางครบและล้างกระดาน" else if((decision as? WbPlanDecision.Ready)?.comboPlanned==true)
                 "วางครบชุด • คิดคอมโบและพื้นที่" else if((decision as? WbPlanDecision.Ready)?.emptySearchExhausted==true)
                 "วางครบชุด • ไม่พบแผนล้างหมดในกระดานนี้" else "วางครบชุด • ยังค้นไม่ครบทุกทางล้างหมด"
-            val hint=WbAssistHint.from(f,action,empty)?:run{report(mode,WbControlState.WAIT_STABLE,"ยืนยันตำแหน่งเงาไม่ได้");return}
-            report(mode,WbControlState.ASSISTING,message,action,sequence,empty,hint);return
+            val order=retained?.firstOrder?:1
+            val hint=WbAssistHint.fromPlan(f,sequence,order)?:run{assistPlanMemory.reset();report(mode,WbControlState.WAIT_STABLE,"ยืนยันตำแหน่งเงาไม่ได้");return}
+            assistPlanMemory.remember(f,decision as WbPlanDecision.Ready,order)
+            val instruction="วางตามเลข "+hint.placements.joinToString(" → "){it.order.toString()}+
+                if(hint.placements.size<hint.remainingSteps)" • รอเงาถัดไป" else ""
+            report(mode,WbControlState.ASSISTING,"$instruction • $message",action,sequence,empty,hint);return
         }
         if(!authorityValid()){pause("สิทธิ์หรือเกมเปลี่ยน");return}
         val p=permit

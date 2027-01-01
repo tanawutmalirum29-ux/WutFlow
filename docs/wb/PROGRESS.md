@@ -40,3 +40,5 @@ No actual WB production training dataset or trained model yet exists. User-confi
 
 ### 1.3.8 — Combo-aware local planning (candidate)
 Implemented: actual path clear counts are used to rank complete-tray witnesses, with all-clear preference and unchanged legal replay gate; assist/research-auto enable the conservative strength-2 policy. No actual HUD combo reading is asserted. Tested: held-out 30,720 feasible trays per policy, reference replay with no invalid placements; common-board 1,981 matched pairs. See [release notes](../releases/1.3.8.md). Android CI and device verification pending. Existing signed OTA weights remain supported; future new policy fields or algorithms require a compatible runtime, not unsigned downloads.
+
+WB Assist 1.3.8 follow-up: implemented ordered multi-piece ghost and retained exact verified suffix. Order labels on source and destination; conflicting/clear-dependent steps appear only after verified board changes. Reduced advisory polling and unnecessary alternative sort operations; untouched deeper fallback and capture fence. Device rendering/latency still pending.
