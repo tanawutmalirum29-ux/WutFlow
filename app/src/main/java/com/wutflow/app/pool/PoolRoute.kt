@@ -75,26 +75,34 @@ internal data class RouteDrawing(val table:Bounds,val width:Int,val height:Int,
     val rolls:List<RollGuide> = emptyList(),val cueTail:List<V> = emptyList(),val guideCentre:V?=null,
     val pockets:List<V> = emptyList(),val numbers:List<Int?> = emptyList(),
     val primaryNumber:Int?=null,val byBall:Boolean=false,val disks:List<Reading> = emptyList(),
-    val selected:Reading?=null,val selectedPocket:V?=null,val selectionAxis:V?=null,val queuedDisks:List<Reading> = emptyList(),val survey:BoardSurvey?=null) {
+    val selected:Reading?=null,val selectedPocket:V?=null,val selectionAxis:V?=null,val queuedDisks:List<Reading> = emptyList(),val survey:BoardSurvey?=null,
+    val gaps:List<Pair<V,V>> = emptyList()) {
     val hasMotion get()=measured.size>1 || others.isNotEmpty()
 }
 
 /** One small list of measured points per moving outline. A lost track
  * stops there. Never jump across a gap or use a forecast to fill one. */
-internal class RouteHistory {
+internal class RouteHistory(private val followAll:Boolean=false) {
     private class Trail(val key:Int,val cue:Boolean,start:V) {
-        val actual=mutableListOf(start)
+        var actual=mutableListOf(start)
+        val segments=mutableListOf<List<V>>()
+        val gaps=mutableListOf<Pair<V,V>>()
+        var samples=1
         var ended=false
     }
     private var pending:RouteDrawing?=null
     private var last=0L
     private var running=false
+    private var skipped=false
     private var liveRollSeen=false
     private var trails=emptyList<Trail>()
-    fun reset() { pending=null; trails=emptyList(); running=false; liveRollSeen=false }
+    fun reset() { pending=null; trails=emptyList(); running=false; liveRollSeen=false; skipped=false }
     fun update(d:Detection?,w:Int,h:Int,ms:Long,focus:PoolFocus?,keys:List<Int>,moving:Boolean,rolls:List<RollGuide> = emptyList()):RouteDrawing? {
         val prior=pending
-        if (d==null || d.balls.isEmpty() || keys.size!=d.balls.size) { reset(); return null }
+        if (d==null || d.balls.isEmpty() || keys.size!=d.balls.size || keys.distinct().size!=keys.size) {
+            if(moving && ms-last in 1..350)skipped=true else reset()
+            return null
+        }
         if (prior!=null && (ms-last !in 1..350 || w!=prior.width || h!=prior.height ||
             !sameTable(prior.table,d.table))) reset()
         if (!moving) {
@@ -107,6 +115,10 @@ internal class RouteHistory {
                     requireNotNull(board).calibrated)
             if (focus==null || i==null || route==null || board!=null && main==null) {
                 if (focus!=null || d.ui.aimAngle!=null || d.ui.cueAngle!=null) reset()
+                else if(trails.isNotEmpty() && trails.all { trail->
+                    val observed=d.balls.getOrNull(keys.indexOf(trail.key))
+                    observed!=null && !observed.remembered && observed.center==trail.actual.last()
+                })last=ms // a fresh observation even when the painted aim vanishes
                 return null
             }
             // The meter sometimes returns to rest one frame before motion.
@@ -132,30 +144,58 @@ internal class RouteHistory {
             pending=RouteDrawing(d.table,w,h,route,board=board,aim=focus.path,cueTail=focus.cueTail,
                 guideCentre=guide,pockets=d.pockets,numbers=numbers,primaryNumber=numbers[i])
             val follow=listOf(i)+(board?.lines?.map { it.index } ?: emptyList())
-            trails=follow.distinct().map { k -> Trail(keys[k],d.balls[k].number==0,d.balls[k].center) }
+            val indices=if(followAll)follow+d.balls.indices else follow
+            trails=indices.distinct().filterNot{d.balls[it].remembered}.map { k ->
+                Trail(keys[k],d.balls[k].number==0,d.balls[k].center)
+            }
+            skipped=false
             return pending
         }
         running=true
         if(rolls.isNotEmpty()) liveRollSeen=true
-        if(liveRollSeen && rolls.isEmpty()) return null
+        if(followAll && pending==null) {
+            // The recording may begin mid-shot. Start only at observed disks.
+            pending=RouteDrawing(d.table,w,h,PoolRoute(emptyList(),"ROLL"),pockets=d.pockets)
+            trails=d.balls.mapIndexedNotNull { i,b->
+                if(b.remembered)null else Trail(keys[i],b.number==0,b.center)
+            }
+            last=ms
+        }
         val plan=pending ?: return rolls.firstOrNull()?.let {
             RouteDrawing(d.table,w,h,PoolRoute(it.path,"ROLL"),rolls=rolls)
         }
+        val gap=skipped || ms-last>125
+        skipped=false
         last=ms
         for (trail in trails) {
             if (trail.ended) continue
             val match=d.balls.getOrNull(keys.indexOfFirst { it==trail.key })
-            if (match==null || (match.number==0)!=trail.cue) { trail.ended=true; continue }
+            if (match==null || match.remembered || (match.number==0)!=trail.cue) {
+                trail.ended=true
+                continue
+            }
             val points=trail.actual
-            if (points.size<160 && (match.center-points.last()).length()>maxOf(.005,2.0/d.table.h))
+            val delta=(match.center-points.last()).length()
+            if(trail.samples>=768) { trail.ended=true;continue }
+            if(gap) {
+                if(points.size>1)trail.segments+=points.toList()
+                if(delta>.005)trail.gaps+=points.last() to match.center
+                trail.actual=mutableListOf(match.center)
+                trail.samples++
+            } else if(delta>maxOf(.0025,1.0/d.table.h)) {
                 points+=match.center
+                trail.samples++
+            }
         }
         if (trails.all { it.ended }) {
             reset()
             return rolls.firstOrNull()?.let { RouteDrawing(d.table,w,h,PoolRoute(it.path,"ROLL"),rolls=rolls) }
         }
-        return plan.copy(measured=trails.first().actual.toList(),
-            others=trails.drop(1).mapNotNull { it.actual.takeIf { p -> p.size>1 }?.toList() },rolls=rolls)
+        val drawing=if(liveRollSeen && rolls.isEmpty())plan.copy(board=null,aim=emptyList(),
+            cueTail=emptyList(),route=PoolRoute(emptyList(),"ROLL")) else plan
+        return drawing.copy(measured=trails.first().actual.toList(),
+            others=trails.flatMap{it.segments}+trails.drop(1).mapNotNull { it.actual.takeIf { p -> p.size>1 }?.toList() },
+            gaps=trails.flatMap{it.gaps},rolls=rolls)
     }
 
     private fun sameTable(a:Bounds,b:Bounds):Boolean {

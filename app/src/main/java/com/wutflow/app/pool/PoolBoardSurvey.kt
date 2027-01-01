@@ -10,7 +10,8 @@ import kotlin.math.*
  * units are retained separately from raw pixels and inferred grid lines. */
 internal data class SurveyDiamond(val rail:Int,val step:Int,val point:V)
 internal data class BoardSurvey(val table:Bounds,val pockets:List<V>,val diamonds:List<SurveyDiamond>,
-                                val columns:List<Double>,val rows:List<Double>,val width:Int,val height:Int) {
+                                val columns:List<Double>,val rows:List<Double>,val width:Int,val height:Int,
+                                val refined:Set<String> = emptySet()) {
     val complete get()=diamonds.size==18
     fun cell(p:V):String? {
         if(p.x !in columns.first()..columns.last() || p.y !in rows.first()..rows.last()) return null

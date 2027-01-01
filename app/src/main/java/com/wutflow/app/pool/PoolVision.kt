@@ -185,18 +185,18 @@ internal object PoolVision {
 
     // Segment each mouth independently. A dark rail, margin or nearby eight
     // ball must not pull the centre towards the edge of the search area.
-    private fun pocket(f: Pixels,x: Int,y: Int,h: Int): V? {
+    private fun pocket(f: Pixels,x: Int,y: Int,h: Int,work:Scratch?=null): V? {
         val reach=(h*.115).roundToInt()
         val l=max(0,x-reach)
         val t=max(0,y-reach)
         val w=min(f.w,x+reach+1)-l
         val height=min(f.h,y+reach+1)-t
-        val mask=BooleanArray(w*height)
+        val mask=work?.wellMask(w*height) ?: BooleanArray(w*height)
         for (j in 0 until height) {
             val row=(t+j)*f.w+l
             for (i in 0 until w) mask[j*w+i]=high(f.rgb[row+i])<48
         }
-        val queue=IntArray(mask.size)
+        val queue=work?.wellQueue(mask.size) ?: IntArray(mask.size)
         var best: V?=null
         var bestArea=0
         for (seed in mask.indices) {
@@ -318,6 +318,16 @@ internal object PoolVision {
         var profile:LongArray?=null
         fun mark(stage:Int) { profile?.let { it[stage]=System.nanoTime() } }
         private var distances=IntArray(0)
+        private var mask=BooleanArray(0)
+        private var queue=IntArray(0)
+        fun wellMask(n:Int):BooleanArray {
+            if(mask.size!=n)mask=BooleanArray(n)
+            return mask // pocket() overwrites every cell before the flood fill
+        }
+        fun wellQueue(n:Int):IntArray {
+            if(queue.size<n)queue=IntArray(n)
+            return queue
+        }
         var foreground=IntArray(0)
             private set
         fun clear(size:Int):IntArray {
@@ -457,12 +467,56 @@ internal object PoolVision {
         return box.takeIf{strongCloth(box,surface::matches)}
     }
 
+    /** Re-validate the frozen cloth boundary and all six mouths in this
+     * frame. A moved table, UI overlay or unreadable well triggers reacquisition. */
+    private fun motionTable(f:Pixels,audit:FrameAudit,region:MotionRegion,scratch:Scratch):TableEvidence? {
+        val b=region.box
+        val h=b.h
+        // The bright-blue rail itself also passes the cloth hue test.
+        // Sample beyond the rail, in the wooden surround.
+        val rim=(h*.055).roundToInt()
+        if(b.l<rim || b.t<rim || b.r>=f.w-rim || b.b>=f.h-rim)return null
+        val surface=Cloth()
+        var edges=0
+        for(i in 1..15) {
+            val x=b.l+i*b.w/16
+            val y=b.t+i*h/16
+            if(surface.matches(f[x,b.t+5]) && !surface.matches(f[x,b.t-rim]))edges++
+            if(surface.matches(f[x,b.b-5]) && !surface.matches(f[x,b.b+rim]))edges++
+            if(surface.matches(f[b.l+5,y]) && !surface.matches(f[b.l-rim,y]))edges++
+            if(surface.matches(f[b.r-5,y]) && !surface.matches(f[b.r+rim,y]))edges++
+        }
+        if(edges<36)return null
+        val mouths=ArrayList<V>(6)
+        for(row in 0..1)for(col in 0..2) {
+            val x=b.l+col*b.w/2
+            val y=b.t+row*h
+            val p=pocket(f,x,y,h,scratch) ?: shadow(f,x,y,h,col-1,2*row-1) ?: return null
+            val q=b.point(p.x,p.y)
+            if((q-region.frame.pockets[mouths.size]).length()>.012)return null
+            mouths+=q
+        }
+        audit.box=b
+        audit.mask=63
+        audit.felt=surface::matches
+        return TableEvidence(b,mouths,surface,false,true)
+    }
+
     fun detect(f: Pixels,audit:FrameAudit,scratch:Scratch=Scratch(),positionsOnly:Boolean=false,
-               opticalOnly:Boolean=false,soloStroke:Boolean=false,centrePractice:Boolean=false): Detection? {
+               opticalOnly:Boolean=false,soloStroke:Boolean=false,centrePractice:Boolean=false): Detection? =
+        detect(f,audit,scratch,positionsOnly,opticalOnly,soloStroke,centrePractice,null)
+
+    fun detect(f:Pixels,audit:FrameAudit,scratch:Scratch,positionsOnly:Boolean,
+               opticalOnly:Boolean=false,soloStroke:Boolean=false,centrePractice:Boolean=false,region:MotionRegion?):Detection? {
         // A practice editor can place duplicate-number balls beyond a
         // regulation rack. Only the rotation-only lesson uses this path.
         val expanded=positionsOnly && centrePractice && !opticalOnly
-        val table=findTable(f,audit,scratch) ?: return null
+        val table=if(region==null) findTable(f,audit,scratch) ?: return null
+            else motionTable(f,audit,region,scratch) ?: return null
+        // A returning shaft must go through the regular control and aim reader.
+        // Absence of a shaft can never end a shot or authorise another one.
+        val rollingUI=region?.let { controls(f,table.box) }
+        if(rollingUI?.meter!=null || rollingUI?.power!=null)return null
         val box=table.box
         val h=box.h
         val holes=table.holes
@@ -485,7 +539,9 @@ internal object PoolVision {
         var count=0
         for (y in 1 until h-1) {
             val row=(box.t+y)*f.w+box.l
-            for (x in 1 until w-1) {
+            val from=region?.left?.get(y) ?: 1
+            val to=region?.right?.get(y) ?: w-1
+            for (x in from until to) {
                 val i=y*w+x
                 if (!pale) {
                     val j=row+x
@@ -611,6 +667,25 @@ internal object PoolVision {
             }
             val ui=indicators(f,box,visible.singleOrNull { it.number==0 },null,surface)
             return Detection(box,holes,visible,ui).also(audit::observed)
+        }
+        if(rollingUI!=null) {
+            // Preserve fresh optical classifications only. A merged pair, lost
+            // cue or clipped disk is retried by the full detector on this frame.
+            // A red spot or captured overlay line can split the usual ivory
+            // classifier. Demand a unique, measured, filled face in all four
+            // quadrants. A stripe, number patch or touching pair abstains.
+            val ivoryDisk=if(balls.none{it.number==0} && region?.frame?.balls?.count{it.number==0}==1)
+                balls.singleOrNull { b->
+                    !b.darkDisk && b.number==null && b.radius in .023.. .034 &&
+                        balls.none{it!==b && (it.center-b.center).length()<.078} &&
+                        motionIvory(f,box,b)
+                } else null
+            val visible=balls.map{when {
+                it===ivoryDisk -> it.copy(number=0,confidence=.78,tint=null)
+                it.number==0 || it.number==null -> it
+                else -> it.copy(number=null)
+            }}
+            return Detection(box,holes,visible,rollingUI,positionsOnly=true).also(audit::observed)
         }
         val surround=if (!pale && !positionsOnly) PoolSurround.read(f,box) else PoolSurround()
         val recessed=glossy && recessedWells
@@ -791,6 +866,30 @@ internal object PoolVision {
     /** Bright outer selection rings can mask the cloth at 6–9 of the
      * usual votes. An independent warm face, dark shell and exterior are
      * required even when the guide or red spot splits the centre peak. */
+    internal fun motionIvory(f:Pixels,box:Bounds,b:Reading):Boolean {
+        val p=box.onScreen(b.center)
+        val x=p.x.roundToInt()
+        val y=p.y.roundToInt()
+        val r=(box.h*.024).roundToInt()
+        if(r<5 || x !in r until f.w-r || y !in r until f.h-r)return false
+        var sum=0
+        var n=0
+        for(sx in -1..1 step 2)for(sy in -1..1 step 2) {
+            var count=0
+            var total=0
+            for(i in 1..r)for(j in 1..r) {
+                if(i*i+j*j>r*r)continue
+                val c=f[x+i*sx,y+j*sy]
+                if(red(c)>160 && green(c)>150 && blue(c)>132 && high(c)-low(c)<80)count++
+                total++
+            }
+            if(count<total*.63)return false
+            sum+=count
+            n+=total
+        }
+        return sum>=n*.82
+    }
+
     internal fun soloFace(f:Pixels,b:Bounds,x:Int,y:Int,surface:Cloth=Cloth()):Boolean {
         val r=b.h*.0295
         val pad=ceil(1.96*r).toInt()

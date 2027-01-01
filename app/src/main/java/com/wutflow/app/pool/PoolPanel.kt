@@ -86,7 +86,7 @@ internal class PoolObserver(
                 !PoolPowerAccess.connected -> lab.stop("เปิดสิทธิ์ WutFlow • WP ฝึกแรง อีกครั้ง",LabStop.CONTROL)
                 com.wutflow.app.FloatingOverlayService.poolStripBusy() -> lastFrame=SystemClock.elapsedRealtime()
                 com.wutflow.app.FloatingOverlayService.poolPaused() -> lab.stop("เปิดเมนู WP",LabStop.USER)
-                SystemClock.elapsedRealtime()-lastFrame>1800 && !lab.soloTraining -> lab.stop("ภาพขาดช่วง • แชร์ทั้งหน้าจออีกครั้ง",LabStop.VISION)
+                SystemClock.elapsedRealtime()-lastFrame>1800 && !lab.soloTraining && lab.grid==null -> lab.stop("ภาพขาดช่วง • แชร์ทั้งหน้าจออีกครั้ง",LabStop.VISION)
             }
             if (lab.running) main.postDelayed(this,350) else update(null,lab.label)
         }
@@ -307,7 +307,7 @@ internal class PoolObserver(
         return refreshAssist()
     }
 
-    private val routes=RouteHistory()
+    private val routes=RouteHistory(followAll=true)
     private val ink=GuideMask()
     private val preferences=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
     private var generation=0
@@ -318,6 +318,7 @@ internal class PoolObserver(
     private fun newClip()=PoolSessionTrace(store,model=study?.controller,study=study,drill=drill,settings=JSONObject()
         .put("recording_privacy","WP_TABLE_ONLY_HUD_MASK_V1")
         .put("board_survey_enabled",boardSurvey)
+        .put("grid_lab",true.takeIf{lab?.grid!=null})
         .put("aim_lesson",drill?.lesson?.name)
         .put("learning_role",study?.run?.role?.name)
         .put("locked_pct",study?.run?.lockedPower)
@@ -334,6 +335,7 @@ internal class PoolObserver(
         GameSession.poolWorker.execute {
             shotTrace=WpShotTrace(recorder,JSONObject().put("recording_privacy","WP_TABLE_ONLY_HUD_MASK_V1").put("target_pct",practice.target)
                 .put("model_versions",activeModel.json()).put("aim_lesson",drill?.lesson?.name)
+                .put("grid_lab",true.takeIf{lab?.grid!=null})
                 .put("live_route",preferences.getBoolean("live-route",false))
                 .put("lab_mode",lab?.settings?.mode?.name))
         }
@@ -378,7 +380,7 @@ internal class PoolObserver(
         // without a recording is for play only, with no persistent shot data.
         if(lab==null && clips?.isStarted!=true)return
         val train=lab?.complete(record) ?: true
-        if (study!=null) {
+        if (study!=null || lab?.grid!=null) {
             clips?.shot(record)
             return
         }
@@ -435,8 +437,9 @@ internal class PoolObserver(
                 val wall=capturedAt
                 val t=tracker ?: PoolTracker(BuildConfig.VERSION_NAME,activeModel,
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
-                    leftControlRestOnly=drill!=null || lab?.soloTraining==true || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
-                    soloTraining=lab?.soloTraining==true,aimVision=lab==null,centrePractice=drill?.queue!=null,expert={ activeExpert() }) { history }.also { tracker=it }
+                    leftControlRestOnly=lab==null || drill!=null || lab.soloTraining || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
+                    soloTraining=lab?.soloTraining==true,gridTraining=lab?.grid!=null,
+                    aimVision=lab==null || lab.grid!=null,centrePractice=drill?.queue!=null,expert={ activeExpert() }) { history }.also { tracker=it }
                 study?.let { t.practiceModel(it.controller) }
                 val stats=history ?: store.pulls().also { history=it }
                 val target=practice.target
@@ -456,7 +459,7 @@ internal class PoolObserver(
                 }
                 val d=if (blank || tracker==null) null else t.latest
                 val evidence=if (blank) FrameAudit().apply { issue=FrameIssue.BLANK } else audit
-                if (tracker==null || evidence.issue==FrameIssue.OVERLAY && lab?.selectingSpin!=true && lab?.soloTraining!=true)
+                if (lab?.grid==null && (tracker==null || evidence.issue==FrameIssue.OVERLAY && lab?.selectingSpin!=true && lab?.soloTraining!=true))
                     lab?.stop(evidence.issue.label,LabStop.VISION)
                 lab?.sample(capturedTick,d,t.trackKeys,t.moving,t.settledResult)
                 lab?.observeRings(image,d)
@@ -465,20 +468,22 @@ internal class PoolObserver(
                 val routesOn=drill==null && (showRoutes || preferences.getBoolean("live-route",false)) && lab?.selectingSpin!=true
                 val planned=if (routesOn && d!=null && !t.moving && item==null) lab?.preview(d,activeExpert()) else null
                 val exactPrediction=assist?.exactPrediction==true
-                val focus=planned ?: if (routesOn || drill==null && lab==null) tracker?.preview(target,item,exact=exactPrediction) else null
+                val focus=planned ?: if (!t.moving && (routesOn || drill==null && lab==null)) tracker?.preview(target,item,exact=exactPrediction) else null
                 val observed=if (clips!=null && drill==null) tracker?.focus(item,estimate=false) else null
                 val drawing=if (!routesOn) {
                     routes.reset()
                     null
                 } else routes.update(d,w,h,stamp,focus,t.trackKeys,t.moving,t.rollGuides)
-                val signal=guard?.observe(image,d?.table,capturedTick) ?: PoolTurnGuard.Signal.UNKNOWN
+                val survey=if(boardSurvey && d!=null && !t.moving && evidence.issue==FrameIssue.OK) BoardSurvey.read(image,d) else null
+                val grid=lab?.grid
+                if(!t.moving)grid?.inspect(image,d?.takeIf{evidence.issue==FrameIssue.OK},survey,capturedTick)
+                val signal=grid?.signal ?: guard?.observe(image,d?.table,capturedTick) ?: PoolTurnGuard.Signal.UNKNOWN
                 val drillRest=drill!=null && d!=null && t.gauge?.confirmsRest(d.ui)==true
                 val editor=guard!=null && signal==PoolTurnGuard.Signal.UNKNOWN && d!=null &&
                     (PoolPracticeToolbar.visible(image,d.table) ||
                         (PoolPracticeToolbar.triangle(image,d.table)!=null || PoolPracticeToolbar.controlVisible(image,d.table)))
                 val rail=if (editor && drill==null && !t.moving && item==null &&
                     t.gauge?.confirmsRest(d.ui)==true) PoolVision.editorRail(image,d) else null
-                val survey=if(boardSurvey && d!=null && evidence.issue==FrameIssue.OK) BoardSurvey.read(image,d) else null
                 val cueCell=survey?.let { grid -> d?.balls?.singleOrNull{it.number==0 && !it.remembered && it.confidence>=.74}
                     ?.let{grid.cell(it.center)} }
                 if(boardSurvey) {
@@ -495,7 +500,7 @@ internal class PoolObserver(
                 val us=(System.nanoTime()-begin)/1000L
                 val decision=if (clips!=null && drill==null) (tracker?.decision(us,item,observed,drawing?.board) ?: JSONObject())
                     .apply{assistTrace?.let{put("assist",it)};put("turn_signal",signal.name)
-                        .put("practice_control",editor).put("left_rest",d!=null && t.gauge?.confirmsRest(d.ui)==true)
+                        .put("practice_control",editor || grid?.tools!=null).put("left_rest",d!=null && t.gauge?.confirmsRest(d.ui)==true)
                         if(boardSurvey)put("survey",JSONObject().put("diamonds",survey?.diamonds?.size ?: 0)
                             .put("cue_cell",cueCell ?: JSONObject.NULL).put("verified",survey!=null).put("all_diamonds_visible",survey?.complete==true)
                             .put("covered_cells",surveyCoverage.count))
@@ -508,16 +513,19 @@ internal class PoolObserver(
                 }
                 if (decision!=null) lab?.report(decision,d)
                 clips?.append(image,capturedTick,d,evidence,decision)
+                if(grid!=null)item?.let(::save)
                 if(drill==null) shotTrace?.observe(capturedTick,d,w,h,decision,evidence,t.moving,
                     d!=null && t.gauge?.confirmsRest(d.ui)==true,item ?: failedAttempt)
                 else shotTrace?.frame(capturedTick,d,w,h,decision,evidence)
                 val display=drawing?.copy(byBall=preferences.getBoolean("route-by-ball",true),
                     disks=d?.balls.orEmpty())
-                val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,display,exactPrediction,survey) }
+                val overlayGrid=if(grid==null) survey else
+                    (grid.board ?: survey)?.takeIf{it.table==d?.table}?.copy(refined=grid.book.refined)
+                val sample=d?.let { FocusFrame(image,it,focus,captured,stamp,display,exactPrediction,overlayGrid) }
                 captured++
                 if (evidence.issue==FrameIssue.OVERLAY) overlayFrames++
                 else if (d==null) unreadable++ else if (evidence.issue!=FrameIssue.OK) partial++
-                item?.let(::save)
+                if(grid==null)item?.let(::save)
                 val patch=AimPatch(image,evidence.felt)
                 val action=lab?.frame(image,LabScreen(w,h,screenW,screenH),capturedTick,d,
                     d!=null && t.gauge?.confirmsRest(d.ui)==true,t.confirmed!=null,t.moving,activeModel,
@@ -551,7 +559,7 @@ internal class PoolObserver(
                     frameIssue=issue
                     frameFailures=0
                     cadence.complete(SystemClock.elapsedRealtime()-elapsed,
-                        moving || sample?.focus!=null || sample?.detection?.ui?.meter!=null)
+                        moving || sample?.focus!=null || sample?.detection?.ui?.meter!=null,motion=moving)
                     images.update(sample,moving)
                     val drawn=assistFrame(live,signal,sample,patch)
                     val d=sample?.detection
@@ -791,8 +799,8 @@ internal class PoolPanel(
             uploadCountAt=SystemClock.elapsedRealtime()
             uploadCount=" • ↑${WpShotInbox.sent(context)}/${WpShotInbox.pending(context)}"
         }
-        val survey=observer?.takeIf{it.boardSurvey}?.surveyStatus
-        return (shotHint?.let(::wpStripStatus) ?: survey ?: wpStripStatus(status))+
+        val survey=observer?.takeIf{it.boardSurvey && it.lab==null}?.surveyStatus
+        return (shotHint?.let(::wpStripStatus) ?: observer?.lab?.takeIf{it.grid!=null}?.label ?: survey ?: wpStripStatus(status))+
             if(observer?.autoShotUpload==true)uploadCount else ""
     }
 
@@ -936,7 +944,7 @@ internal class PoolPanel(
             stop
         }
         if (owner.assist!=null) owner.controls={ shotWindow.obstacles(strip) }
-        shotWindow.attach(width,height,strip,emergency,owner.drill!=null || owner.lab?.learning?.run?.editor==true,
+        shotWindow.attach(width,height,strip,emergency,owner.drill!=null || owner.lab?.learning?.run?.editor==true || owner.lab?.grid!=null,
             powerRow=if(owner.drill==null && owner.lab==null)powerRow() else null) { button,bar ->
             if (observer!==owner || closed || owner.drill!=null || owner.assist?.blocksShot==true) return@attach
             if (!PoolPowerAccess.connected) {
@@ -1082,6 +1090,7 @@ internal class PoolPanel(
             r.put("power_stats",store.powerHistory().summary()).put("last_power",store.lastPower())
                 .put("expert",store.physicsExpertSummary())
                 .put("lab",PoolLabStore(store).memory().state)
+            if(page==Page.BOARD_SURVEY)r.put("grid",store.gridBook().report())
             store.comparison()?.let { r.put("comparison",it) }
             store.screenResult()?.let { r.put("screen_result",it) }
             Snapshot(r,store.model().version,store.officialVersion(),store.history())
@@ -1090,7 +1099,7 @@ internal class PoolPanel(
             version=it.version
             official=it.official
             history=it.history
-            if (page in listOf(Page.LAB_STATS,Page.HISTORY,Page.STATS,Page.MODEL,Page.PHYSICS)) redraw()
+            if (page in listOf(Page.BOARD_SURVEY,Page.LAB_STATS,Page.HISTORY,Page.STATS,Page.MODEL,Page.PHYSICS)) redraw()
         }
     }
     private fun remoteUpdate(install:Boolean) {
@@ -1149,7 +1158,7 @@ internal class PoolPanel(
 
     private fun show(next: Page) {
         page=next
-        if (next in listOf(Page.LAB_STATS,Page.HISTORY,Page.MODEL,Page.STATS,Page.PHYSICS)) refresh()
+        if (next in listOf(Page.BOARD_SURVEY,Page.LAB_STATS,Page.HISTORY,Page.MODEL,Page.STATS,Page.PHYSICS)) refresh()
         redraw()
     }
 
@@ -1212,8 +1221,9 @@ internal class PoolPanel(
             return
         }
         val initial=settings?.cap ?: targetPct
-        val practice=PowerPractice(initial,settings?.cap)
-        val lab=settings?.let { PoolAutoPlay(it,PoolLabStore(store),practice) }
+        val grid=if(survey && settings!=null)GridSession({store.gridBook()},store::saveGrid) else null
+        val practice=PowerPractice(initial,settings?.cap,solo=grid!=null)
+        val lab=settings?.let { PoolAutoPlay(it,PoolLabStore(store),practice,grid=grid) }
         compact=lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์"
         val requested=manualRecord ?: (prefs.getBoolean("record_game",false) || prefs.getBoolean("wp-shot-auto",false))
         val stream=requested && prefs.getBoolean("wp-shot-auto",false)
@@ -1289,11 +1299,13 @@ internal class PoolPanel(
         pendingMovie=owner.takeIf { willFinish }
         finishingClip=willFinish
         page=when {
+            owner.lab?.grid!=null -> Page.BOARD_SURVEY
             owner.drill!=null -> Page.AIM_DRILL
             else -> Page.HOME
         }
-        owner.recordingEnding(reason)
+        owner.recordingEnding(if(owner.lab?.grid!=null)"GRID_${owner.lab.stopCode ?: LabStop.ENDED}" else reason)
         owner.close()
+        if(owner.lab?.grid!=null)refresh()
         val detail=listOf(reason,owner.aimReportStatus,if(willFinish)"กำลังบันทึกวิดีโอ…" else "").filter{it.isNotBlank()}.joinToString("\n")
         message(detail)
         if(owner.aimReportStatus.startsWith("รายงานฝึก"))watchAimReport(reason)
@@ -1402,7 +1414,10 @@ internal class PoolPanel(
                     }
                 }
             })
-            if(WpShotInbox.ready(context)) note("GitHub • ส่งแล้ว ${WpShotInbox.sent(context)} • รอส่ง ${WpShotInbox.pending(context)}")
+            if(WpShotInbox.ready(context)) {
+                note("GitHub • ส่งแล้ว ${WpShotInbox.sent(context)} • รอส่ง ${WpShotInbox.pending(context)}")
+                WpShotInbox.issue(context)?.let{note(it)}
+            }
         }
         fun applyPower(pct: Int) {
             targetPct=pct
@@ -1449,6 +1464,15 @@ internal class PoolPanel(
                 add(ui.recordingCheckbox(prefs) {})
                 note("ติ๊กอัดเพื่อส่งคลิปจริงและพิกัดอ้างอิงพร้อมรายงาน WP เดิม")
                 action("เริ่มเก็บข้อมูลกระดาน",observer?.let{!it.share && it.lab==null && it.drill==null}!=false,true) { beginSurvey() }
+                note("ห้องทดลองอัตโนมัติ • เปิดแถบจัดลูกในสนามฝึกเดี่ยวที่อนุญาต เหลือลูกขาวลูกเดียว สปินกลาง ห้ามใช้ในแมตช์")
+                note("ระบบจะย้ายลูก เล็ง และยิงต่อเนื่อง กดหยุดได้ทุกเมื่อ บันทึกพิกัดในเครื่องแม้ไม่อัดวิดีโอ")
+                if(!PoolPowerAccess.connected)action("เปิดสิทธิ์ควบคุม WP") { access() }
+                auto.startProblem()?.let{note(it)}
+                action("ยืนยันสนามฝึก • เริ่มเก็บอัตโนมัติ",auto.startProblem()==null &&
+                    observer?.let{!it.share && it.lab==null && it.drill==null}!=false && !updateBusy,true) {
+                    observe(settings=LabSettings(cap=100,untimed=true),survey=true)
+                }
+                note(report.optString("grid","กำลังอ่านข้อมูลห้องทดลอง"))
             }
             Page.FUNCTIONS -> {
                 add(auto.launch(::access,{ settings->observe(settings) },::togglePrediction,!updateBusy,prefs.getBoolean("live-route",false)))

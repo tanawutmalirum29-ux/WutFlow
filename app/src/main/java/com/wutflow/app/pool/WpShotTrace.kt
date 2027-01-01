@@ -60,10 +60,14 @@ internal class WpShotTrace(private val recorder:WpShotSink,private val settings:
     fun finish(tick:Long,record:JSONObject?,kind:String){
         val at=start ?: return
         val evidence=record ?: outcome
+        val gridVerified=!settings.optBoolean("grid_lab") || evidence?.let {
+            it.has("grid_result") && it.optString("stop_basis")=="LEFT_CONTROL" &&
+                it.optJSONObject("power_action")?.optString("status")=="MEASURED"
+        }==true
         val data=JSONObject().put("app_version",BuildConfig.VERSION_NAME).put("kind",kind)
             .put("capture_settings",settings).put("start_elapsed_ms",at).put("end_elapsed_ms",tick)
             .put("frames",JSONArray(frames.map{it.data})).put("observation",evidence ?: JSONObject.NULL)
-            .put("confirmed",kind=="SHOT" && evidence?.optString("failed_cases")=="none" && evidence?.has("actual_results")==true)
+            .put("confirmed",kind=="SHOT" && gridVerified && evidence?.optString("failed_cases")=="none" && evidence?.has("actual_results")==true)
         recorder.end(tick,data);start=null;frames.clear();moved=false;outcome=null
     }
 }

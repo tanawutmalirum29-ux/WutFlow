@@ -64,6 +64,11 @@ class PoolPowerAccess : AccessibilityService() {
     private fun act(owner:PoolObserver,action:LabAction,button:Rect,strip:Rect):Boolean {
         val lab=owner.lab ?: return false
         val s=action.screen
+        if (action is LabAction.Edit && lab.grid!=null) {
+            val window=foreground(owner,s.sw,s.sh) ?: return false
+            if (!clear(window,button,strip,s.project(action.path.from),s.project(action.path.to)))
+                return lab.blockedPlacement(action)
+        }
         if (inFlight!=null || !lab.claim(action,SystemClock.elapsedRealtime())) return false
         val window=foreground(owner,s.sw,s.sh) ?: return false
         val drag=when (action) {
@@ -94,17 +99,20 @@ class PoolPowerAccess : AccessibilityService() {
             { lab.stop("คำสั่งถูกยกเลิก",LabStop.CONTROL) },lab::delivered)
     }
 
-    // A long editor drag is only for a verified TRAIN setup. Ordinary aim
+    // A long drag is restricted to a verified editor setup. Ordinary aim
     // gestures retain their shorter distance and duration limits.
     private fun arrange(owner:PoolObserver,action:LabAction.Edit,window:Rect,button:Rect,strip:Rect):Boolean {
         val lab=owner.lab ?: return false
-        val session=lab.learning ?: return false
-        if (!lab.settings.untimed || session.run.role!=StudyRole.TRAIN || !session.arranging ||
-            session.layout!=action.layout || !lab.running || inFlight!=null) return false
+        val session=lab.learning
+        if (!lab.settings.untimed || !lab.running || inFlight!=null) return false
+        if(session!=null) {
+            if(session.run.role!=StudyRole.TRAIN || !session.arranging || session.layout!=action.layout)return false
+        } else if(lab.grid?.permits(action)!=true)return false
         val s=action.screen
         val a=s.project(action.path.from)
         val b=s.project(action.path.to)
-        if (!clear(window,button,strip,a,b) || !session.live(action.time)) return false
+        if (!clear(window,button,strip,a,b) || session?.live(action.time)==false ||
+            SystemClock.elapsedRealtime()-action.time !in 0..200) return false
         val drag=action.kind!=TableEdit.CLEAR
         if (drag==(a==b)) return false
         val hold=when (action.kind) {
@@ -116,7 +124,7 @@ class PoolPowerAccess : AccessibilityService() {
         val down=GestureDescription.StrokeDescription(start,0,hold,drag)
         var cancelled=false
         inFlight={ cancelled=true }
-        fun stillHere()=!cancelled && lab.running && !session.expired() && runCatching {
+        fun stillHere()=!cancelled && lab.running && session?.expired()!=true && runCatching {
             foreground(owner,s.sw,s.sh)==window
         }.getOrDefault(false)
         fun finish(ok:Boolean) {
@@ -130,7 +138,7 @@ class PoolPowerAccess : AccessibilityService() {
                     override fun onCancelled(gestureDescription:GestureDescription?)=finish(false)
                 },null)
             }.getOrDefault(false)
-            if (stroke===down) session.dispatched(sent,SystemClock.elapsedRealtime())
+            if (stroke===down) session?.dispatched(sent,SystemClock.elapsedRealtime())
             if (!sent) finish(false)
         }
         send(down) {

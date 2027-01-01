@@ -16,7 +16,7 @@ class StudyDrillTest {
         Indicators(207.0,207.0,V(1.0,.31),spin=V.ZERO,meter=gauge,pull=0.0,spinButton=V(980.0,30.0)),positionsOnly=true)
     private val empty=d.copy(balls=listOf(white))
     private val dark=Pixels(1024,576,IntArray(1024*576))
-    private fun editor(second:Boolean=false):Pixels {
+    internal fun editor(second:Boolean=false):Pixels {
         val rgb=IntArray(s.w*s.h)
         fun paint(x:Int,y:Int,w:Int,h:Int,c:Int) {
             for (i in -w..w) for (j in -h..h) rgb[(y+j)*s.w+x+i]=c

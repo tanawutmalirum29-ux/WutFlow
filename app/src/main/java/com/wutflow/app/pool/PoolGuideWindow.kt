@@ -41,12 +41,13 @@ internal class GuidePainter {
         val width=GuideInk.width(d.table).toFloat()
         val dash=if (d.board!=null && d.rolls.isEmpty()) null
             else DashPathEffect(floatArrayOf(width*4,width*3),0f)
+        val gapDash=DashPathEffect(floatArrayOf(width*2,width*2),0f)
         GuideInk.lines(d) { a,b,color ->
             pen.color=color
             pen.strokeWidth=GuideInk.strokeWidth(d.table,color).toFloat()
             val mark=color==GuideInk.SELECTED || color==GuideInk.SELECTED_POCKET
             if (!mark) pen.alpha=(255*GuideInk.OPACITY/GuideInk.WINDOW_OPACITY+.5f).toInt()
-            pen.pathEffect=if (color==GuideInk.SURVEY) DashPathEffect(floatArrayOf(width*1.5f,width*2.5f),0f) else if (mark || color==GuideInk.OBSERVED) null else dash
+            pen.pathEffect=if(color==GuideInk.GAP)gapDash else if (color==GuideInk.SURVEY) DashPathEffect(floatArrayOf(width*1.5f,width*2.5f),0f) else if (mark || color==GuideInk.OBSERVED) null else dash
             canvas.drawLine(a.x.toFloat(),a.y.toFloat(),b.x.toFloat(),b.y.toFloat(),pen)
         }
         pen.pathEffect=null

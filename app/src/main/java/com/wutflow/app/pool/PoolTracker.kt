@@ -12,6 +12,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
                            private val soloTraining:Boolean=false,
                            private val aimVision:Boolean=false,
                            private val centrePractice:Boolean=false,
+                           private val gridTraining:Boolean=false,
                            private val calibration:()->PullHistory?={ null }) {
     private var preview=PoolPreview(model)
     fun practiceModel(next:Model) {
@@ -30,8 +31,17 @@ internal class PoolTracker(private val app: String, private var model: Model,
     private var forecast:PoolForecast?=null
     private var drawnMs=0L
     private var leadMs=0L
-    private val workspace=PoolVision.Scratch()
-    fun profileStages(timestamps:LongArray) { workspace.profile=timestamps }
+    private val scanner=MotionScanner()
+    private var scanStart=0L
+    private var scanEnd=0L
+    private var analysed=0
+    private var localScans=0
+    private var unread=0
+    private var scanNanos=0L
+    private var cachedMotion=false
+    var regionScan=false
+        private set
+    fun profileStages(timestamps:LongArray) { scanner.profile(timestamps) }
     private val tracks=PoolTracks()
     private val turn=PoolTurnMemory()
     private val rest=PoolRestWindow()
@@ -81,19 +91,33 @@ internal class PoolTracker(private val app: String, private var model: Model,
         private set
 
     fun feed(f: Pixels,ms: Long,wall: Long,blank:Boolean=false): JSONObject? {
+        if(lastMs!=0L && ms<=lastMs) {
+            // A duplicate or out-of-order capture never supplies dt or a stop.
+            audit=FrameAudit().apply { issue=FrameIssue.DETECTOR }
+            latest=null
+            gauge=null
+            return null
+        }
+        val begin=System.nanoTime()
+        val wasMoving=moving
         val prev=lastPixels
-        val armedSolo=soloTraining && automaticStrokeExpected
+        val scanMotion=moving && positionsOnly && !centrePractice
+        regionScan=false
+        val armedSolo=(soloTraining || gridTraining) && automaticStrokeExpected
         // Exact pixel equality, not an integer hash collision. This single
         // in-memory frame dies with the observation session.
         val raw=when {
             blank -> { audit=FrameAudit().apply { issue=FrameIssue.BLANK }; null }
-            cachedSolo==armedSolo && prev?.w==f.w && prev.h==f.h && f.rgb.contentEquals(prev.rgb) -> {
+            !scanMotion && !cachedMotion && cachedSolo==armedSolo && prev?.w==f.w && prev.h==f.h && f.rgb.contentEquals(prev.rgb) -> {
                 audit=cachedAudit
                 cached
             }
             else -> {
-                audit=FrameAudit()
-                PoolVision.detect(f,audit,workspace,positionsOnly,soloStroke=armedSolo,centrePractice=centrePractice).also {
+                val anchor=last?.takeIf { scanMotion && prev?.w==f.w && prev.h==f.h && retries==0 }
+                scanner.read(f,ms,anchor,tracks,positionsOnly,armedSolo,centrePractice).also {
+                    audit=scanner.audit
+                    regionScan=scanner.local
+                    cachedMotion=scanMotion
                     cached=it; cachedSolo=armedSolo; cachedAudit=audit; lastPixels=f; evaluations++
                 }
             }
@@ -104,9 +128,28 @@ internal class PoolTracker(private val app: String, private var model: Model,
             raw.copy(ui=raw.ui.copy(meter=slot,power=reading.power,verifiedPower=reading.power,
                 pull=(reading.tip-reading.rest.t).toDouble()/reading.rest.h))
         } else raw
-        val optics=if (aimVision && enriched!=null) AimDrillVision(f,audit.felt) else null
+        val optics=if (aimVision && !regionScan && enriched!=null) AimDrillVision(f,audit.felt) else null
         val measured=if (optics!=null && enriched!=null) optics.read(enriched) else enriched
-        return observe(measured,ms,wall,f.w,f.h,reading,optics)
+        val result=observe(measured,ms,wall,f.w,f.h,reading,optics)
+        if(!wasMoving && moving) {
+            scanStart=ms
+            analysed=0
+            localScans=0
+            unread=0
+            scanNanos=0L
+        }
+        if(wasMoving || moving) {
+            scanEnd=ms
+            analysed++
+            if(regionScan)localScans++
+            if(measured?.balls?.singleOrNull{it.number==0 && !it.remembered && it.confidence>=.74}==null)unread++
+            scanNanos+=System.nanoTime()-begin
+            if(result!=null && analysed>1 && scanEnd>scanStart) {
+                result.put("motion_scan",JSONObject().put("frames",analysed).put("local",localScans)
+                    .put("missing_cue",unread).put("span_ms",scanEnd-scanStart).put("read_us",scanNanos/1000))
+            }
+        }
+        return result
     }
 
     internal fun observe(raw:Detection?,ms:Long,wall:Long,width:Int,height:Int,
@@ -200,7 +243,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
         // outline under it invalidates the aim, never starts another stroke.
         // The first returning frame may include the last real displacement.
         // Later jitter must not invent velocity, collisions or a training label.
-        if (!solo && changed && (idle && (!moving || stayedIdle) || leftControlRestOnly && !moving && !automaticStrokeExpected)) {
+        if (!solo && !(gridTraining && moving) && changed && (idle && (!moving || stayedIdle) || leftControlRestOnly && !moving && !automaticStrokeExpected)) {
             preview.reset()
             previousStable=null
             draft=null
@@ -330,7 +373,10 @@ internal class PoolTracker(private val app: String, private var model: Model,
         }==true
         if (!soloReady) soloStillSince=null
         else if (!stayedIdle || changed || gap || tracks.incomplete || soloStillSince==null) soloStillSince=ms
-        val settled=if (solo) soloStillSince?.let { ms-it>=100 }==true
+        // Grid timing belongs exclusively to the returning left stick. Motion
+        // continuity can reject evidence but never decides the stop instant.
+        val settled=if (gridTraining) leftControlRestOnly && stayedIdle
+            else if (solo) soloStillSince?.let { ms-it>=100 }==true
             else measuredSettled && (!leftControlRestOnly || stayedIdle)
         if (gap || tracks.incomplete) rest.reset()
         // Reacquiring the idle controls can end a noisy run. Do not score
@@ -390,16 +436,24 @@ internal class PoolTracker(private val app: String, private var model: Model,
             current.pockets.size<6 -> "CHECK_POCKETS"
             else -> "CHECK_AIM"
         }
+        // Serialized frames deliberately omit remembered outlines. Never
+        // leave indices from the unsliced display layout in a replay report.
+        val visible=current?.balls?.indices?.filterNot{current.balls[it].remembered}.orEmpty()
+        val exported=focus?.takeUnless{it.basis=="PREVIEW"}?.json()?.let { f->
+            if(!f.has("target_index"))f
+            else visible.indexOf(f.getInt("target_index")).takeIf{it>=0}?.let{f.put("target_index",it)}
+        }
         return JSONObject().put("state",state).put("scan_us",us).put("stable",stable)
             .put("tracks",JSONArray(if (current==null || current.balls.isEmpty()) emptyList<Int>() else tracks.keys.filterIndexed { i,_ -> !current.balls[i].remembered }))
             .put("shot_id",(finished ?: record)?.getString("id"))
-            .put("focus",focus?.takeUnless { it.basis=="PREVIEW" }?.json())
+            .put("focus",exported)
             .put("preview",preview?.takeIf { it.previewPct!=null && current!=null && !moving &&
-                finished==null && it.lines.isNotEmpty() }?.let { plan ->
+                finished==null && it.lines.isNotEmpty() && it.lines.all{line->line.index in visible} &&
+                (it.target==null || it.target in visible) }?.let { plan ->
                 JSONObject().put("target_pct",plan.previewPct).put("history",plan.fromHistory)
-                    .put("contact_only",plan.contactOnly).put("target_index",plan.target)
+                    .put("contact_only",plan.contactOnly).put("target_index",plan.target?.let(visible::indexOf))
                     .put("paths",JSONArray(plan.lines.map { line ->
-                        JSONArray().put(line.index).put(line.points.last().xy()).put(line.potted)
+                        JSONArray().put(visible.indexOf(line.index)).put(line.points.last().xy()).put(line.potted)
                     }))
             })
             .put("roll_paths",rollGuides.takeIf { it.isNotEmpty() }?.let { lines -> JSONArray(lines.map { line ->

@@ -6,6 +6,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PoolReceiptTest {
+    @Test fun ordinaryWpScreenHasStableRetryKeyWithoutChangingOtherGames() {
+        val session=JSONObject().put("source","screen").put("session_id","sample")
+        val event=JSONObject().put("type","pool_screen").put("data",session)
+        val settings=JSONObject().put("game_id","pool").put("mode","POOL_REPLAY")
+        val root=JSONObject().put("settings",settings).put("events",org.json.JSONArray().put(event))
+        val original=root.toString()
+        assertEquals(original.studyHash(),VideoInbox.screenKey(original))
+        session.put("session_id","second")
+        assertNotEquals(VideoInbox.screenKey(original),VideoInbox.screenKey(root.toString()))
+        settings.put("game_id","hayday")
+        assertNull(VideoInbox.screenKey(root.toString()))
+    }
     @Test fun onlyMatchingFinalReceiptConfirmsBothFiles() {
         val receipt=JSONObject().put("state","queued").put("accepted",true).put("id","job")
             .put("sha256","movie").put("trace_sha256","trace").put("bytes",312L)

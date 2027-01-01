@@ -16,12 +16,58 @@ internal class PoolContacts {
         private set
     private var post:Pair<Int,Int>?=null
 
-    fun gap() { older=null; prior=null; post=null }
+    private val recent=ArrayDeque<Frame>()
+    fun gap() { older=null; prior=null; post=null; recent.clear() }
+
+    /** Three adjacent images at high FPS can have less than one pixel of
+     * displacement. Keep the actual extremum until both legs clear the
+     * detector noise. Never bridge a lost identity, second ball or mouth. */
+    private fun banks(frame:Frame,holes:List<V>,height:Int) {
+        val time=frame.time
+        if(recent.lastOrNull()?.let { time-it.time !in 1..200 }==true)recent.clear()
+        recent.addLast(frame)
+        while(time-recent.first().time>360 || recent.size>36)recent.removeFirst()
+        if(recent.size<4 || events.length()>=64)return
+        val noise=maxOf(3.0/height,.012)
+        for((id,ball) in frame.balls) {
+            val p=ball.p
+            if(minOf(p.x,2-p.x,p.y,1-p.y)>ball.radius+.22)continue
+            for(rail in 0..3) {
+                fun depth(q:V)=when(rail) { 0->q.x;1->2-q.x;2->q.y;else->1-q.y }
+                if(depth(p)>ball.radius+.22)continue
+                var low=depth(p)
+                var peak=frame
+                for(i in recent.lastIndex-1 downTo 0) {
+                    val item=recent[i]
+                    val b=item.balls[id] ?: break
+                    if(item.balls.any{(k,other)-> k!=id && (b.p-other.p).length()<=b.radius+other.radius+noise*2})break
+                    val d=depth(b.p)
+                    if(d<low) { peak=item;low=d;continue }
+                    if(low>ball.radius+noise || depth(p)-low<=noise || d-low<=noise ||
+                        maxOf(d,depth(p))-low<.016)continue
+                    val mid=peak.balls.getValue(id).p
+                    if(peak.time-item.time !in 1..200 || time-peak.time !in 1..200 ||
+                        holes.any{(it-mid).length()<3*ball.radius} ||
+                        (mid-b.p).length()>.01*(peak.time-item.time) ||
+                        (p-mid).length()>.01*(time-peak.time))break
+                    if(!seen(peak.time,id,rail))events.put(JSONArray(listOf(peak.time,Impact.CUSHION.ordinal,id,rail)))
+                    if(events.length()>=64)return
+                    break
+                }
+            }
+        }
+    }
+
+    private fun seen(time:Int,id:Int,rail:Int)=(0 until events.length()).any { i->
+        val e=events.getJSONArray(i)
+        e.getInt(1)==Impact.CUSHION.ordinal && e.getInt(2)==id && e.getInt(3)==rail && abs(e.getInt(0)-time)<220
+    }
     fun observe(ms:Int,balls:Map<Int,Ball>,holes:List<V>,height:Int) {
         val a=older
         val b=prior
         older=b
         prior=Frame(ms,balls)
+        banks(requireNotNull(prior),holes,height)
         if (a==null || b==null || b.time-a.time !in 1..200 || ms-b.time !in 1..200) return
         // Only the two frames strictly after contact supply this speed.
         // Another immediate hit, a lost identity or a long interval abstains.
@@ -29,6 +75,7 @@ internal class PoolContacts {
         post=null
         val noise=maxOf(3.0/height,.012)
         fun record(kind:Impact,id:Int,other:Int) {
+            if(kind==Impact.CUSHION && seen(b.time,id,other))return
             if (events.length()<64) events.put(JSONArray(listOf(b.time,kind.ordinal,id,other)))
         }
         for ((id,mid) in b.balls) {
@@ -89,5 +136,5 @@ internal class PoolContacts {
         }
     }
 
-    fun result()=events
+    fun result()=JSONArray((0 until events.length()).map{events.getJSONArray(it)}.sortedBy{it.getInt(0)})
 }

@@ -22,6 +22,16 @@ internal class PoolTracks {
         incomplete=false
     }
 
+    fun region(frame:Detection,ms:Long):MotionRegion? {
+        if(tracks.size!=frame.balls.size || tracks.indices.any { i->
+            val t=tracks[i]
+            t.hidden || t.reading.center!=frame.balls[i].center || ms-t.at !in 1..240
+        })return null
+        return MotionRegion(frame,tracks.map { t->
+            MotionRegion.project(t.reading.center,t.velocity,(ms-t.at)/1000.0,t.reading.radius)
+        })
+    }
+
     fun update(frame:Detection,ms:Long,moving:Boolean=false):Detection {
         val aiming=!moving && !frame.ui.placing && frame.ui.meter!=null && frame.positionsOnly
         val old=tracks.filter { ms-it.at in 1..350 && (!it.hidden || aiming) }
@@ -33,7 +43,8 @@ internal class PoolTracks {
         val noise=maxOf(.005,2.1/frame.table.h)
         val costs=old.map { track ->
             val dt=(ms-track.at)/1000.0
-            val predicted=track.reading.center+track.velocity*dt
+            val predicted=if(moving) MotionRegion.project(track.reading.center,track.velocity,dt,track.reading.radius)
+                else track.reading.center+track.velocity*dt
             DoubleArray(input.size) { j ->
                 val b=input[j]
                 val distance=(track.reading.center-b.center).length()
@@ -43,12 +54,19 @@ internal class PoolTracks {
                 val wasCue=track.reading.number==0
                 val isCue=b.number==0
                 val radiusError=kotlin.math.abs(track.reading.radius-b.radius)
+                // Two strong incompatible identities veto a moving association.
+                // A colour or number alone never selects another outline.
+                val prior=track.reading
+                val conflict=moving && (prior.number!=null && b.number!=null && prior.number!=b.number ||
+                    prior.tint!=null && b.tint!=null && prior.tint!=b.tint && prior.tint%8!=b.tint%8)
                 when {
+                    conflict -> Double.POSITIVE_INFINITY
                     track.hidden && distance>noise*2 -> Double.POSITIVE_INFINITY
                     distance>10*dt+noise || wasCue!=isCue -> Double.POSITIVE_INFINITY
                     isCue -> minOf(distance,residual)
                     radiusError>maxOf(noise,track.reading.radius*.45) -> Double.POSITIVE_INFINITY
                     minOf(distance,residual)>(if (moving) .24 else .12) -> Double.POSITIVE_INFINITY
+                    moving && track.velocity!=V.ZERO -> minOf(distance+minOf(.06,track.velocity.length()*dt*.5),residual)+radiusError
                     else -> minOf(distance,residual)+radiusError
                 }
             }

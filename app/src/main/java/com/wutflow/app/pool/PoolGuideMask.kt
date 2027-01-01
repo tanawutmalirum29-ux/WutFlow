@@ -12,6 +12,7 @@ internal object GuideInk {
     const val SECONDARY=0xffffb724.toInt()
     const val SURVEY=0xffe0a625.toInt()
     const val OBSERVED=0xff28ff54.toInt()
+    const val GAP=0xffff8c31.toInt()
     // Display only. Avoid pure white (game guide) and neon green (observations).
     private val palette=intArrayOf(CUE,0xffffdc35.toInt(),0xff3652ff.toInt(),0xffff3347.toInt(),
         0xffb258ff.toInt(),0xffff8225.toInt(),0xff008952.toInt(),0xff9c2944.toInt(),0xff181523.toInt())
@@ -127,6 +128,13 @@ internal object GuideInk {
                 draw(pixel(t,V(x,0.0)),pixel(t,V(x,1.0)),SURVEY)
             for(y in grid.rows.drop(1).dropLast(1))
                 draw(pixel(t,V(0.0,y)),pixel(t,V(2.0,y)),SURVEY)
+            for(cell in grid.refined) {
+                val col=cell[0]-'A';val row=cell[1]-'1'
+                val l=grid.columns[col];val r=grid.columns[col+1]
+                val a=grid.rows[row];val b=grid.rows[row+1]
+                draw(pixel(t,V((l+r)/2,a)),pixel(t,V((l+r)/2,b)),SURVEY)
+                draw(pixel(t,V(l,(a+b)/2)),pixel(t,V(r,(a+b)/2)),SURVEY)
+            }
         }
         val plan=d.board
         if (d.rolls.isNotEmpty()) {
@@ -182,6 +190,7 @@ internal object GuideInk {
             draw(p+dy,p-dx,SECONDARY)
             draw(p-dx,p-dy,SECONDARY)
         }
+        for((a,b) in d.gaps)draw(pixel(t,a),pixel(t,b),GAP)
         polyline(d.measured,t,OBSERVED,draw)
         for (path in d.others) polyline(path,t,OBSERVED,draw)
         for (disk in d.queuedDisks) {
