@@ -114,4 +114,31 @@ class WbAssistPolicyTest {
         assertEquals(listOf("100/010/001","10/11/10","11/11"),before.masks());assertEquals(listOf("100/010/001",null,"11/11"),after.masks())
         assertEquals(after.board,WbControlRule.apply(before.board!!,requireNotNull(WbControlShape.parse("10/11/10")),1,3)?.board)
     }
+    @Test fun actualUserStoppedAfterFirstPlacementScreenshot(){
+        val dir=System.getenv("WB_PRIVATE_FIXTURES")?:return
+        val path=File(dir,"assist-2107/IMG_4582-game.png")
+        assumeTrue(path.isFile)
+        val src=ImageIO.read(path)
+        val factor=minOf(1.0,720.0/max(src.width,src.height));val w=(src.width*factor).roundToInt();val h=(src.height*factor).roundToInt()
+        val img=BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);val painter=img.createGraphics()
+        painter.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        painter.drawImage(src,0,0,w,h,null);painter.dispose()
+        val rgb=img.getRGB(0,0,w,h,null,0,w);val gray=IntArray(rgb.size){j->val a=rgb[j];((a shr 16 and 255)*77+(a shr 8 and 255)*150+(a and 255)*29) shr 8}
+        val board=requireNotNull(WbGridProposal.find(w,h,gray)).relative
+        val target=WbLiveTarget(WbGeometry("com.block.juggle",w,h,0,WbRect(0.0,0.0,1.0,1.0)),1)
+        val frame=requireNotNull(WbAssistVision.capture(target,target.geometry.viewport,1000,w,h,rgb,gray,board,WbRect(.025,.015,.16,.095),WbPieceDiscovery.find(w,h,rgb,board)))
+        assertEquals("e0c08080c0c08000",WbControlRule.hex(frame.board!!))
+        assertEquals(listOf("01/10",null,"11"),frame.masks())
+        // Prior full-tray candidate received at 21:07:12, before the user
+        // screenshot. Its middle shape exactly explains the observed board
+        // delta; not evidence of a recorded score or a live session test.
+        val before=SimBoard.fromHex("e0c0808080000000")
+        assertEquals(frame.board,WbControlRule.apply(before.bits,WbControlShape.parse("01/11/10")!!,6,1)?.board)
+        val pieces=frame.masks()!!.mapIndexedNotNull{slot,mask->mask?.let{SimPiece(slot,SimShape.parse(it))}}
+        val plan=WbSolver.plan(SimBoard(frame.board!!),pieces,SearchOptions(timeBudgetMs=5000,nodeBudget=20000,comboPolicy=WbComboPolicy(2)),pieces.map{it.shape})
+        assertTrue(plan.completeBatch)
+        val hint=WbAssistHint.fromPlan(frame,plan.steps.map{WbControlAction(it.action.slot,it.action.x,it.action.y,it.result.board.bits)})
+        assertNotNull(hint)
+        assertEquals(2,hint!!.remainingSteps)
+    }
 }

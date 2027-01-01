@@ -5,10 +5,10 @@ import com.wutflow.app.HarvestAccess
 
 /** Local-only WB-specific port. No permission or accessibility service is
  * created here; reuse the already-authorized WutFlow service. */
-internal class WbAndroidGesturePort(private val confirmedPackage:String):WbGesturePort {
-    override fun currentTarget():WbLiveTarget?=HarvestAccess.wbTarget(confirmedPackage)?.let{WbLiveTarget(it.geometry,it.generation)}
+internal class WbAndroidGesturePort(private val confirmedPackage:String,private val observation:()->Boolean={false}):WbGesturePort {
+    override fun currentTarget():WbLiveTarget?=HarvestAccess.wbTarget(confirmedPackage,observation())?.let{WbLiveTarget(it.geometry,it.generation)}
     override fun dispatch(request:WbDragRequest,finished:(Boolean)->Unit):Boolean=
-        HarvestAccess.wbPerform(request,finished)
+        !observation() && HarvestAccess.wbPerform(request,finished)
 }
 internal object WbAndroidControlClock:WbControlClock{
     override fun elapsedMs()=SystemClock.elapsedRealtime()

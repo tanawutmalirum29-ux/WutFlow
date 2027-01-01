@@ -7,4 +7,8 @@ internal data class WbCaptureRunPolicy(val recording:Boolean,val assist:Boolean,
     val displayAssist get()=assist&&!closed
     val recoverProjection get()=displayAssist&&!recording
     val canStartAuto get()=!recording&&!closed
+    /** Retry only analyzer failures while the same positively verified
+     * authorized game and existing encoder are still active. */
+    fun recoverRecordingAnalysis(sameMovieTarget:Boolean,encoderActive:Boolean,blocked:Boolean,retries:Int):Boolean=
+        displayAssist&&recording&&sameMovieTarget&&encoderActive&&!blocked&&retries in 0..2
 }

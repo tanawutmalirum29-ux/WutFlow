@@ -15,7 +15,7 @@ import java.lang.ref.WeakReference
 /** No external intent, imported file, or saved flow can dispatch gestures. */
 class HarvestAccess : AccessibilityService() {
     override fun onServiceConnected() {
-        instance = WeakReference(this); wgWindowEpoch++
+        instance = WeakReference(this); wgWindowEpoch++;wbObservationIdentity.invalidate()
         // Window metadata (owner/geometry only) lets WG reject taps intercepted
         // by a foreign overlay or payment window. No child text is collected.
         runCatching { serviceInfo=serviceInfo.apply {
@@ -24,16 +24,31 @@ class HarvestAccess : AccessibilityService() {
         } }
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event?.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED)wgWindowEpoch++
+        if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event?.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED){
+            wgWindowEpoch++
+            // Do not let the app's own non-touchable ghost create a new
+            // read-only session identity. Re-validate actual game ownership
+            // and higher foreign windows after every window event while WB
+            // observation is active. Strict gesture epoch remains unchanged.
+            if(wbObservationIdentity.active){
+                val sender=event?.packageName?.toString()
+                // Explicit foreign foreground transitions invalidate even
+                // if the window has vanished by the next sample.
+                if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                    sender!=null && sender!=packageName && sender!=Game.BLOCK.packageName)
+                    wbObservationIdentity.invalidate()
+                else wbTarget(Game.BLOCK.packageName,observation=true)
+            }
+        }
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.packageName?.toString() != GAME)
             onWindowChange?.invoke()
     }
 
-    override fun onInterrupt() { wgWindowEpoch++;onLost?.invoke() }
+    override fun onInterrupt() { wgWindowEpoch++;wbObservationIdentity.invalidate();onLost?.invoke() }
     override fun onDestroy() {
         if (instance.get() === this) {
             instance.clear()
-            wgWindowEpoch++
+            wgWindowEpoch++;wbObservationIdentity.invalidate()
             onLost?.invoke()
         }
         super.onDestroy()
@@ -76,11 +91,19 @@ class HarvestAccess : AccessibilityService() {
         // WG is a separate explicit runtime. It cannot use the WF gesture
         // methods and never dispatches outside the selected Gardenscapes window.
         @Volatile private var wgWindowEpoch=0L
+        private val wbObservationIdentity=com.wutflow.app.block.WbObservationWindowIdentity()
         internal fun wgGeneration()=wgWindowEpoch
+        internal fun resetWbObservationIdentity(){wbObservationIdentity.invalidate()}
         /** WB reads only current window ownership and geometry, never child node text.
          * The caller must explicitly confirm the displayed package before capture.
          * Known other WutFlow games/system apps are not eligible. */
-        internal fun wbTarget(expected:String?):com.wutflow.app.block.WbCaptureTarget? {
+        internal fun wbTarget(expected:String?,observation:Boolean=false):com.wutflow.app.block.WbCaptureTarget? {
+            // Non-local early returns must also clear the observation identity.
+            val result=runCatching { wbTargetChecked(expected,observation) }.getOrNull()
+            if(observation && result==null)wbObservationIdentity.invalidate()
+            return result
+        }
+        private fun wbTargetChecked(expected:String?,observation:Boolean):com.wutflow.app.block.WbCaptureTarget? {
             val service=instance.get()?:return null
             if(GameSession.switching || Game.selected(service)!=Game.BLOCK)return null
             val epoch=wgWindowEpoch
@@ -116,7 +139,9 @@ class HarvestAccess : AccessibilityService() {
                 val viewport=com.wutflow.app.block.WbRect(rect.left.toDouble()/w,rect.top.toDouble()/h,
                     rect.right.toDouble()/w,rect.bottom.toDouble()/h)
                 val geometry=com.wutflow.app.block.WbGeometry(id,w,h,rotation,viewport)
-                com.wutflow.app.block.WbCaptureTarget(geometry,epoch).takeIf{geometry.valid}
+                if(!geometry.valid)return null
+                val generation=if(observation)wbObservationIdentity.observe(active.id,geometry)else epoch
+                com.wutflow.app.block.WbCaptureTarget(geometry,generation)
             }.getOrNull()
         }
         internal fun wgForeground(): Boolean {

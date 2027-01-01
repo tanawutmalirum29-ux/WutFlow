@@ -83,7 +83,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
     fun movieFinished(owner:WbRuntime,clip:RecordedClip?):Boolean {
         if(pendingMovie!==owner)return false
         pendingMovie=null;finishing=false
-        summary=if(clip==null)"ไม่มีคลิปที่ยืนยันได้ • ไม่เผยแพร่" else "คลิปและรายงานพร้อมส่ง"
+        summary=if(clip==null)owner.captureFailure?.let{"คลิปหยุด • "+it}?:"ไม่มีคลิปที่ยืนยันได้ • ไม่เผยแพร่" else "คลิปและรายงานพร้อมส่ง"
         return true
     }
     fun uploadStatus(message:String){summary=message;status?.text=message}
