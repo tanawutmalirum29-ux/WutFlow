@@ -119,6 +119,34 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
     var usedPreparation=false
         private set
 
+    /** On a rejected direct lock the new painted exit tells us which
+     * side of the target we actually hit. Project the cue onto that
+     * incoming line, allowing only the transverse error of the two rims.
+     * Use the fit for a new direct search only. No measurement, rail shot
+     * or verification inherits the correction. */
+    private fun refitDirect(balls:List<Ball>,selected:Ball):List<Ball> {
+        val ui=frame.ui
+        if (verify || rejectedAngles.isEmpty()) return balls
+        val heading=ui.aimAngle ?: return balls
+        val guide=ui.guide ?: return balls
+        if (abs(PoolAutoAim.error(rejectedAngles.last(),heading))>PoolAutoAim.TOLERANCE) return balls
+        val normal=frame.measuredNormal(target) ?: return balls
+        if (PoolFocus.direction(frame)?.target!=target) return balls
+        val cue=balls.singleOrNull { it.id==0 } ?: return balls
+        val axis=V.direction(heading)
+        val radii=selected.radius+cue.radius
+        val contact=selected.p-normal*radii
+        val side=axis.normal()
+        val delta=(contact-cue.p) dot side
+        val h=frame.table.h
+        if (((contact-cue.p) dot axis)*h<2 || abs(delta)*h>1.5 ||
+            (contact-guide.centre).length()*h>1.5 || abs((guide.centre-cue.p) dot side)*h>1.5) return balls
+        val start=cue.p+side*delta
+        if (minOf(start.x,2-start.x,start.y,1-start.y)<cue.radius ||
+            balls.any { it!==cue && (it.p-start).length()<it.radius+cue.radius }) return balls
+        return balls.map { if (it===cue) it.copy(p=start) else it }
+    }
+
     @Suppress("UNUSED_PARAMETER")
     fun solve(model:Model,history:PullHistory,expert:PoolExpertModel,cancelled:()->Boolean={false}):Double? {
         if(cancelled() || frame.packed || frame.missingBlockers)return null
@@ -130,7 +158,9 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         val ratio=if(mouths.recessed) PoolPhysics.RAIL_TANGENT/PoolPhysics.RAIL_NORMAL else 1.0/model.k.cushion
         // Most nominated pockets are direct. Do not enumerate banks/kicks
         // across other pockets before testing the nominated direct path.
-        val direct=PoolShotPlanner.direct(balls,frame.pockets,target,pocket)
+        val directBalls=if (mouths.recessed) refitDirect(balls,selected) else balls
+        val direct=PoolShotPlanner.direct(directBalls,frame.pockets,target,pocket)
+        val entrance=PoolShotPlanner.direct(directBalls,frame.pockets,target,pocket,mouths)
         // Do not turn a precision estimate into a claim that no path
         // exists. Short legs need corroboration after rotating, when the
         // corresponding guide actually becomes visible.
@@ -140,7 +170,12 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         val routes=sequence {
             if(verify && chosen!=null) yield(chosen.copy(ball=selected.id,pocket=pocket))
             else {
-                if(direct!=null)yield(direct)
+                // Preserve a working centre line. On retry the old line
+                // has already failed with the live guide, so try the
+                // physical opening first. Both precede every rail shot.
+                val lines=if (rejectedAngles.isEmpty()) listOfNotNull(direct,entrance)
+                    else listOfNotNull(entrance,direct)
+                yieldAll(lines.distinctBy { it.angle })
                 if(allowIndirect && !cancelled())yieldAll(indirectRoutes())
             }
         }.filter(::readable)
@@ -171,7 +206,8 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             // Fail at the first irreversible mismatch, even in verification.
             // Only search may batch empty ticks. A viable verification
             // still runs to rest at the same fixed step as the preview.
-            val trace=PoolPreviewPhysics.play(balls,shot,model,frame.pockets,white,launch,
+            val bodies=if (route.indirect) balls else directBalls
+            val trace=PoolPreviewPhysics.play(bodies,shot,model,frame.pockets,white,launch,
                 recordPath=false,fixedStep=verify,rejectEvent=reject)
             return trace.takeIf { it.stopped && 0 !in it.potted && PoolUncertainty.pot(it,route) }
         }
@@ -204,7 +240,9 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         }
         if(prepared!=null && autoPower && excludedShots.isEmpty() && rejectedAngles.isEmpty() &&
             prepared.route.ball==selected.id && prepared.route.pocket==pocket) {
-            val route=if (prepared.route.indirect) prepared.route.takeIf { allowIndirect } else direct
+            val route=if (prepared.route.indirect)
+                prepared.route.takeIf { allowIndirect && entrance==null && direct==null }
+            else listOfNotNull(entrance,direct).minByOrNull { abs(PoolAutoAim.error(it.angle,prepared.route.angle)) }
             if (route!=null && readable(route)) {
                 val angle=(route.angle+PoolAutoAim.error(prepared.angle,prepared.route.angle)+360)%360
                 if (makes(route,angle,prepared.percent)) {
