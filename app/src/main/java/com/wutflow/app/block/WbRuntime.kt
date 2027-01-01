@@ -10,6 +10,7 @@ import com.wutflow.app.HarvestAccess
 import com.wutflow.app.RecordingTrace
 import com.wutflow.app.BuildConfig
 import com.wutflow.app.block.control.WbRuntimeControl
+import com.wutflow.app.block.control.WbCaptureRunPolicy
 import com.wutflow.app.block.control.WbLiveFrame
 import com.wutflow.app.block.control.WbLiveTarget
 import com.wutflow.app.block.control.WbLiveMode
@@ -93,19 +94,24 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     fun latestSearchTrace()=control.latestSearchTrace()
 
     val controlStatus get()=control.controlStatus
-    val continuousAssist get()=!closed && !record && control.assistActive
+    private val capturePolicy get()=WbCaptureRunPolicy(record,control.assistActive,closed)
+    val assistDisplayActive get()=capturePolicy.displayAssist
+    // Automatic projection recovery remains read-only and recording-off.
+    val continuousAssist get()=capturePolicy.recoverProjection
     @Volatile private var assistPace=WbAssistPace.BALANCED
     fun setAssistPace(pace:WbAssistPace){
         if(pace==assistPace)return
         assistPace=pace;control.setAssistPace(pace)
-        if(continuousAssist)FloatingOverlayService.wbHideAssistGhost(this)
+        if(assistDisplayActive)FloatingOverlayService.wbHideAssistGhost(this)
     }
     val fieldGateReady get()=control.fieldGateReady
     val activeModelVersion get()=control.activeModelVersion
-    fun startAssist():Boolean=control.beginAssist()
-    fun startAuto():Boolean=control.beginAuto()
-    fun startResearchAuto(liftY:Double):Boolean=control.beginResearchAuto(liftY)
-    fun stopInput()=control.observeOnly()
+    fun startAssist():Boolean=control.beginAssist().also{started->
+        if(started)trace.event("wb_mode",null,JSONObject().put("mode","ASSIST").put("video_enabled",record))
+    }
+    fun startAuto():Boolean=capturePolicy.canStartAuto && control.beginAuto()
+    fun startResearchAuto(liftY:Double):Boolean=capturePolicy.canStartAuto && control.beginResearchAuto(liftY)
+    fun stopInput(){control.observeOnly();trace.event("wb_mode",null,JSONObject().put("mode","OBSERVE").put("video_enabled",record))}
 
     private var savingShapes=false
     val pendingShapes get()=shapeState?.records?.values?.count{it.status==WbShapeStatus.PENDING&&!remoteKnown(it.shape.serial)}?:0
@@ -173,6 +179,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private var independentProofs=0L
     private var shapeSaveFailures=0L
     private val trace=RecordingTrace(record)
+    private var recordedAssistKey:String?=null
     var preview:WbPreview?=null
         private set
     var status="รอสิทธิ์อ่านภาพ WB"
@@ -239,7 +246,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         if(bubble==null){
             bitmap.recycle();invalidateFrame("ยังยืนยันตำแหน่งปุ่มลอยไม่ได้");next(500L);return
         }
-        if(continuousAssist&&control.controlStatus.hint==null&&control.controlStatus.state!=com.wutflow.app.block.control.WbControlState.PLANNING)report("กำลังอ่านกระดานและรูปร่าง…")
+        if(assistDisplayActive&&control.controlStatus.hint==null&&control.controlStatus.state!=com.wutflow.app.block.control.WbControlState.PLANNING)report("กำลังอ่านกระดานและรูปร่าง…")
         processing=true
         worker.execute {
             var owned:Bitmap?=null
@@ -415,6 +422,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 regions.forEach{(kind,r)->regionJson.put(kind.name,r.toJson())}
                 trace.event("wb_frame",null,JSONObject().put("schema_version",1).put("stamp_ms",stamp)
                     .put("state",assessment.state.name).put("difference",assessment.difference)
+                    .put("control_mode",control.controlStatus.mode.name)
                     .put("captured_width",metadata.capturedWidth).put("captured_height",metadata.capturedHeight)
                     .put("source_width",sw).put("source_height",sh).put("rotation",metadata.geometry.rotation)
                     .put("viewport",metadata.geometry.viewport.toJson()).put("regions",regionJson)
@@ -428,7 +436,23 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     if(attempted&&liveFrame==null){control.researchGap();if(control.assistActive)control.clearAssistAdvice("รอกระดานและช่องที่อ่านได้ครบ")}
                     if(attempted&&!freshBoard)control.invalidate("กระดานไม่ยืนยัน • เก็บเฉพาะรูปร่าง")
                     liveFrame?.let{control.accept(it)}
-                    if(control.assistActive&&liveFrame!=null)FloatingOverlayService.wbShowAssistGhost(this,control.controlStatus.hint)
+                    if(control.assistActive&&liveFrame!=null){
+                        val hint=control.controlStatus.hint
+                        FloatingOverlayService.wbShowAssistGhost(this,hint)
+                        // Record exact, current advice in the same MP4/JSON session.
+                        // Never report stale plan coordinates as an executed action.
+                        val action=control.controlStatus.suggestion
+                        val key=if(hint!=null&&action!=null&&hint.target==liveFrame.target&&hint.frameStampMs==liveFrame.capturedAtMs)
+                            "${liveFrame.captureSha256}:${action.slot}:${action.x}:${action.y}" else null
+                        if(record&&key!=null&&key!=recordedAssistKey&&action!=null){
+                            val details=JSONObject().put("mode","ASSIST").put("capture_sha256",liveFrame.captureSha256)
+                                .put("stamp_ms",liveFrame.capturedAtMs).put("slot",action.slot).put("x",action.x).put("y",action.y)
+                                .put("expected_board",java.lang.Long.toUnsignedString(action.expectedBoard,16).padStart(16,'0'))
+                                .put("empty_finish",hint?.emptyFinish==true).put("is_recommendation",true)
+                            trace.event("wb_assist_decision",null,details)
+                        }
+                        recordedAssistKey=key
+                    }
                     else FloatingOverlayService.wbHideAssistGhost(this)
                     val geometry=metadata.geometry
                     if(calibration!=null && calibration?.geometry!=geometry){calibration=null;shapeProof.reset();latestObservation=null}
@@ -475,7 +499,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         clearPreview();preview=WbPreview(metadata,frame,proposal,bubble,regions)
                     }else frame.recycle()
                     report(when {
-                        continuousAssist || control.researchAutoActive || control.controlStatus.state==com.wutflow.app.block.control.WbControlState.SAFE_PAUSE -> control.controlStatus.message
+                        assistDisplayActive || control.researchAutoActive || control.controlStatus.state==com.wutflow.app.block.control.WbControlState.SAFE_PAUSE -> control.controlStatus.message
                         latestComplete && calibration!=null -> "กรอบพร้อม ✓ เล่นต่อได้ตามปกติ"
                         latestComplete -> "พบกระดานและบล็อกครบ 3 ชิ้น • กำลังยืนยัน"
                         preview?.proposal!=null && calibration!=null -> "บันทึกกรอบแล้ว • กำลังอ่านภาพ"
@@ -501,7 +525,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     })
                 }
                 val steady=assessment.state==WbFrameState.STABLE||control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG
-                next(if(continuousAssist){if(control.controlStatus.hint!=null&&steady)assistPace.ghostDwellMs else if(steady)assistPace.stableDelayMs else assistPace.changingDelayMs}else if(control.researchAutoActive)if(steady)350L else 180L else if(steady)450L else 250L)
+                next(if(assistDisplayActive){if(control.controlStatus.hint!=null&&steady)assistPace.ghostDwellMs else if(steady)assistPace.stableDelayMs else assistPace.changingDelayMs}else if(control.researchAutoActive)if(steady)350L else 180L else if(steady)450L else 250L)
             }
         }
     }
