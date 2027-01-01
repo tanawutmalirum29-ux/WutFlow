@@ -1,6 +1,7 @@
 package com.wutflow.app.pool
 
 import kotlin.math.abs
+import org.json.JSONObject
 
 internal data class AssistFrame(val screen:LabScreen,val at:Long,val d:Detection,
                                val idle:Boolean,val stable:Boolean,val editor:Boolean=false) {
@@ -108,7 +109,7 @@ internal class AssistTurn(val screen:LabScreen,val at:Long,val drag:LabDrag)
 
 /** Main-thread state. Worker calculations and gesture callbacks have one-use
  * identities. Neither can restart a cancelled session or initiate a shot. */
-internal class PoolAssistAim(private val drill:AimDrill?=null) {
+internal class PoolAssistAim(private val drill:AimDrill?=null,private val trainedProfile:()->JSONObject={JSONObject()}) {
     enum class State(val text:String) {
         IDLE("พร้อมช่วยเล็ง"), SELECT_BALL("เลือกลูกบอล"), SELECT_POCKET("เลือกหลุม"),
         WAIT_TARGET("รอเห็นลูกในคิว"), CALCULATING("กำลังคำนวณ"), AIMING("กำลังเล็ง"), VERIFYING("กำลังปรับมุม"),
@@ -166,9 +167,18 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
     private var queueFailures=0
     private val continuous get()=drill?.continuous==true
     private val ballDrill get()=drill?.lesson==AimLesson.BALL
-    val turnFrame get()=live?.takeIf { readableTurnFrame && pending!=null && control==Control.EDITOR && it.editor && it.stable }
+    val turnFrame get()=live?.takeIf { readableTurnFrame && pending!=null && it.stable &&
+        (control==Control.EDITOR && it.editor || drill==null && control==Control.LEFT_CLOCK) }
         ?.let { PoolAutoPlay.TurnFrame(it.at,it.d) }
-    private val gestureLimit get()=if (drill!=null) 7800L else 1000L
+    private val gestureLimit=7800L
+
+    private fun sharedAim(f:AssistFrame)=PoolAutoAim(PoolSwipeMemory(trainedProfile(),f.screen,f.d.table.h,fit=false,drillSeed=true))
+
+    fun traceState(at:Long)=JSONObject().put("at_ms",at).put("assist_state",state.name)
+        .put("label",label).put("control",control?.name).put("goal_deg",goal.takeIf{chosenRoute!=null})
+        .put("power_pct",power.takeIf{chosenRoute!=null}).put("route_kind",chosenRoute?.kind)
+        .put("actual_deg",live?.d?.ui?.aimAngle).put("moves",aim.moves)
+        .put("pending",pending!=null).put("solver",work!=null).put("editor",live?.editor)
     var work:DirectShot?=null
         private set
 
@@ -430,7 +440,7 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
                 chosenRoute=plan.route
                 drill?.plannedPocket(power,plan.route.kind)
             }
-            if (drill!=null) aim=drill.aim(requireNotNull(live),angle)
+            aim=drill?.aim(requireNotNull(live),angle) ?: sharedAim(requireNotNull(live))
             state=State.AIMING
         }
     }
@@ -503,13 +513,15 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
     }
 
     fun continued(turn:AssistTurn,part:PracticeSweep,ended:Long,read:Long) {
-        if (!owns(turn) || drill==null) return
+        if (!owns(turn)) return
         val before=lastPart ?: return
-        drill.trace.delivered(ended,true)
-        drill.trace.response(read,PoolAutoAim.error(part.before,before.before),false)
+        drill?.let {
+            it.trace.delivered(ended,true)
+            it.trace.response(read,PoolAutoAim.error(part.before,before.before),false)
+        }
         aim.continued(part)
         lastPart=part
-        drill.trace.rotate(read,drill.number,turn.screen,part.drag(),aim,part.before,goal,drill.resetting)
+        drill?.let { it.trace.rotate(read,it.number,turn.screen,part.drag(),aim,part.before,goal,it.resetting) }
     }
 
     fun owns(turn:AssistTurn)=pending===turn
@@ -716,15 +728,12 @@ internal class PoolAssistAim(private val drill:AimDrill?=null) {
         }
         if (work!=null || pending!=null || frame.at-after<100 ||
             frame.at-after<600 && aim.unchanged(actual)) return null
-        // A silent device or a lagging compositor must not collect blind retries.
-        if (drill==null && aim.unchanged(actual)) {
-            fail()
-            return null
-        }
+        // A silent response is handled by the common motor's bounded
+        // fresh-frame retry, not by instantly dropping the nominated target.
         val verified=deliveredAt?.let { frame.at-it in 80..1200 }==true
-        val step=aim.read(d,goal,target,kick=chosenRoute?.kick,shortCut=true,patch=patch.takeIf { frame.editor },practice=frame.editor,
-            delivered=verified,at=frame.at,resetAngle=drill?.resetting==true,recoverOversteer=continuous,
-            ballDrill=ballDrill,unrestrictedDrill=drill!=null,centreQueue=queue!=null) { delta,learned,command,observed ->
+        val step=aim.read(d,goal,target,kick=chosenRoute?.kick,shortCut=true,patch=patch.takeIf { frame.editor },practice=frame.editor || drill==null,
+            delivered=verified,at=frame.at,resetAngle=drill?.resetting==true,recoverOversteer=continuous || drill==null,
+            ballDrill=ballDrill,unrestrictedDrill=drill!=null,centreQueue=queue!=null,sharedAssist=drill==null) { delta,learned,command,observed ->
             drill?.trace?.response(frame.at,delta,learned,command,observed)
             if (learned) drill?.feedback()
             deliveredAt=null

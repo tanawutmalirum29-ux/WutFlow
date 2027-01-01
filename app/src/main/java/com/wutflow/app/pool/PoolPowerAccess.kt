@@ -153,7 +153,7 @@ class PoolPowerAccess : AccessibilityService() {
         val s=turn.screen
         val window=foreground(owner,s.sw,s.sh) ?: return false
         if (turn.drag.from==turn.drag.to) return false
-        if (owner.drill!=null && turn.drag.sweep!=null)
+        if (turn.drag.sweep!=null)
             return HeldRotation(owner,LabAction.Rotate(s,turn.at,turn.drag),window,button,strip,turn).start()
         return swipe(owner,s,turn.drag,turn.at,window,button,strip,false,owner::cancelAssist) { ok,now ->
             owner.assistDelivered(turn,ok,now)
@@ -194,7 +194,7 @@ class PoolPowerAccess : AccessibilityService() {
             if (cancelled || closed) return false
             if (turn==null) {
                 if (lab==null || !lab.running || lab.learning?.expired()==true) return false
-            } else if (lab!=null || owner.drill==null || owner.assist?.owns(turn)!=true) return false
+            } else if (lab!=null || owner.assist?.owns(turn)!=true || owner.practice.shotInProgress()) return false
             return runCatching { foreground(owner,screen.sw,screen.sh)==window }.getOrDefault(false)
         }
         private fun finish(ok:Boolean) {

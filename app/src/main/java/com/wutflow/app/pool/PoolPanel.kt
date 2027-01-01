@@ -86,7 +86,11 @@ internal class PoolObserver(
     private val guide=PoolGuideWindow(context)
     // A manual observer can only own the rotation-only controller.
     init { require(drill==null || lab==null) }
-    val assist=if (lab==null) PoolAssistAim(drill) else null
+    val assist=if (lab==null) PoolAssistAim(drill) {
+        runCatching { JSONObject(context.getSharedPreferences("wp-aim-training",Context.MODE_PRIVATE)
+            .getString("profile",null) ?: "{}") }.getOrDefault(JSONObject())
+    } else null
+    @Volatile private var assistTrace:JSONObject?=null
     var controls:(()->Pair<Rect,Rect>?)?=null
     var assistChanged:(()->Unit)?=null
     private var latest:AssistFrame?=null
@@ -218,6 +222,7 @@ internal class PoolObserver(
             main.removeCallbacks(assistWatch)
             if (a.state!=PoolAssistAim.State.IDLE) main.postDelayed(clearAssist,2000)
         }
+        assistTrace=a.traceState(SystemClock.elapsedRealtime())
         assistChanged?.invoke()
         val job=a.work ?: return ok
         if (job===scheduled) return ok
@@ -430,11 +435,13 @@ internal class PoolObserver(
                 val signal=guard?.observe(image,d?.table,capturedTick) ?: PoolTurnGuard.Signal.UNKNOWN
                 val drillRest=drill!=null && d!=null && t.gauge?.confirmsRest(d.ui)==true
                 val editor=guard!=null && signal==PoolTurnGuard.Signal.UNKNOWN && d!=null &&
-                    (PoolPracticeToolbar.visible(image,d.table) || drill!=null &&
+                    (PoolPracticeToolbar.visible(image,d.table) ||
                         (PoolPracticeToolbar.triangle(image,d.table)!=null || PoolPracticeToolbar.controlVisible(image,d.table)))
                 ink.restore(image)
                 val us=(System.nanoTime()-begin)/1000L
-                val decision=if (clips!=null && drill==null) tracker?.decision(us,item,observed,drawing?.board) else null
+                val decision=if (clips!=null && drill==null) (tracker?.decision(us,item,observed,drawing?.board) ?: JSONObject())
+                    .apply{assistTrace?.let{put("assist",it)};put("turn_signal",signal.name)
+                        .put("practice_control",editor).put("left_rest",d!=null && t.gauge?.confirmsRest(d.ui)==true)} else null
                 var failedAttempt:JSONObject?=null
                 if (drill==null) practice.let { session ->
                     val stats=powerHistory ?: store.powerHistory().also { powerHistory=it }
@@ -464,9 +471,10 @@ internal class PoolObserver(
                     else if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
                 ObservedFrame(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),
                     t.moving,evidence.issue,action,
-                    if (lab!=null || d==null || drill==null && (t.moving || item!=null) || evidence.issue==FrameIssue.OVERLAY) null
+                    if (lab!=null || d==null || drill==null && !editor && (t.moving || item!=null) || evidence.issue==FrameIssue.OVERLAY) null
                     else AssistFrame(LabScreen(w,h,screenW,screenH),capturedTick,d,
-                        t.gauge?.confirmsRest(d.ui)==true,if(drill!=null) drillRest else t.confirmed!=null,editor),signal,patch)
+                        t.gauge?.confirmsRest(d.ui)==true,if(drill!=null) drillRest else
+                            if(editor) t.gauge?.confirmsRest(d.ui)==true else t.confirmed!=null,editor),signal,patch)
             }
             frame.recycle()
             main.post {
