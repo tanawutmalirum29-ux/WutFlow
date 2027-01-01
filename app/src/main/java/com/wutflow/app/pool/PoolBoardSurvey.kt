@@ -13,6 +13,28 @@ internal data class BoardSurvey(val table:Bounds,val pockets:List<V>,val diamond
                                 val columns:List<Double>,val rows:List<Double>,val width:Int,val height:Int,
                                 val refined:Set<String> = emptySet()) {
     val complete get()=diamonds.size==18
+
+    // The solo editor can cover the top rail. The six lower marks give
+    // every non-pocket column. Both sides must independently give every row.
+    // Keep complete and the exported measurements strictly observational.
+    val supportsLab:Boolean get() {
+        if(complete)return true
+        if(diamonds.size !in 12..17 || PoolMouths.read(pockets)?.recessed!=true)return false
+        val lower=diamonds.filter{it.rail==1}
+        if(lower.map{it.step}.toSet()!=setOf(1,2,3,5,6,7))return false
+        for(rail in 2..3) {
+            if(diamonds.filter{it.rail==rail}.map{it.step}.toSet()!=setOf(1,2,3))return false
+        }
+        // Do not accept a nominal line substituted for an inconsistent mark.
+        return diamonds.all { mark->
+            val q=table.point(mark.point.x,mark.point.y)
+            when(mark.rail) {
+                0,1 -> abs(q.x-mark.step*.25)<=.025
+                2,3 -> abs(q.y-mark.step*.25)<=.015
+                else -> false
+            }
+        }
+    }
     fun cell(p:V):String? {
         if(p.x !in columns.first()..columns.last() || p.y !in rows.first()..rows.last()) return null
         val c=columns.indexOfFirst{it>p.x}.let{if(it<0)8 else it}

@@ -15,6 +15,8 @@ internal class GridSession(load:()->GridBook,private val save:(JSONObject,JSONOb
     var signal=PoolTurnGuard.Signal.UNKNOWN
         private set
     private var observedAt=Long.MIN_VALUE
+    private var candidate:BoardSurvey?=null
+    private var consecutive=0
     private var observed:Detection?=null
     private var attempt=0
     var goal:GridGoal?=null
@@ -30,6 +32,10 @@ internal class GridSession(load:()->GridBook,private val save:(JSONObject,JSONOb
     /** Run on the current clean frame, before restoring the route overlay.
      * UNKNOWN by itself is never evidence that this is an editor. */
     fun inspect(image:Pixels,d:Detection?,survey:BoardSurvey?,at:Long) {
+        val previous=candidate
+        val count=if(at-observedAt in 1..500)consecutive else 0
+        candidate=null
+        consecutive=0
         observedAt=at
         observed=d
         signal=guard.observe(image,d?.table,at)
@@ -42,9 +48,24 @@ internal class GridSession(load:()->GridBook,private val save:(JSONObject,JSONOb
             board=null
             reset()
         }
-        if(board==null && survey?.complete==true) board=survey
+        if(board?.complete==true)return
+        if(survey==null || !survey.supportsLab || survey.table!=d.table ||
+            survey.width!=image.w || survey.height!=image.h)return
+        if(survey.complete) {
+            board=survey
+            return
+        }
+        candidate=survey
+        val same=previous!=null && previous.width==survey.width && previous.height==survey.height &&
+            matches(previous.table,survey.table) &&
+            previous.columns.indices.all{abs(previous.columns[it]-survey.columns[it])<=.01} &&
+            previous.rows.indices.all{abs(previous.rows[it]-survey.rows[it])<=.01} &&
+            previous.pockets.indices.all{(previous.pockets[it]-survey.pockets[it]).length()<=.012}
+        consecutive=if(same)minOf(3,count+1) else 1
+        if(consecutive==3)board=survey
     }
-    fun verified(d:Detection?,at:Long)=d!=null && d===observed && observedAt==at && tools!=null && board!=null
+    fun verified(d:Detection?,at:Long)=d!=null && d===observed && observedAt==at && tools!=null &&
+        board!=null && (board?.complete==true || consecutive==3)
     fun select(cue:Reading,at:Long,model:Model?=null):GridGoal? {
         if(goal==null) {
             goal=book.choose(requireNotNull(board),cue.radius,attempt,model)
