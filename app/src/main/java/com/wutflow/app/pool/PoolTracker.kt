@@ -173,7 +173,11 @@ internal class PoolTracker(private val app: String, private var model: Model,
         val dt=ms-lastMs
         val prior=last
         val solo=soloTraining && leftControlRestOnly && moving && automaticStrokeExpected
-        val gapLimit=if (solo && retries>0) 650 else 500
+        val gapLimit=when {
+            solo && retries>0 -> 650
+            manualMatch && moving && (retries>0 || raw==null || raw.balls.isEmpty()) -> 350
+            else -> 500
+        }
         val same=raw?.ui?.placing!=true && audit.issue!=FrameIssue.OVERLAY && prior!=null && dt in 1..gapLimit && (raw==null || sameTable(prior.table,raw.table))
         val idle=raw!=null && reading?.confirmsRest(raw.ui)==true
         val stayedIdle=same && idle && previousIdle && (!leftControlRestOnly || dt in 1..250)
