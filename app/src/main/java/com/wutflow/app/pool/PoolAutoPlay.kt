@@ -785,7 +785,7 @@ internal class PoolAutoPlay(val settings:LabSettings,private val dataset:PoolAut
             status=when {
                 g.signal!=PoolTurnGuard.Signal.UNKNOWN -> "พบตัวจับเวลา • งดควบคุม"
                 g.tools==null -> "รอตัวแก้ไขฝึก • ลูกขาวลูกเดียว"
-                g.board==null -> "รอเพชรครบ 18 จุด"
+                !verified -> "ตรวจจุดขาวขอบล่าง 6 จุด และด้านข้างฝั่งละ 3 จุด"
                 else -> "รอไม้แรงซ้ายและตรวจภาพ"
             }
             if(g.goal!=null && at-g.start>12_000)return retry()

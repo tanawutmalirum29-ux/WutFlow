@@ -62,6 +62,41 @@ class GridLabTest {
         assertEquals(0,book.count)
     }
 
+    @Test fun coveredTopNeedsThreeFreshSurveysAndNeverFabricatesMissingMarks() {
+        // Measured 1.2.15 markers, with the existing test editor and cue.
+        val partial=board.copy(diamonds=listOf(
+            SurveyDiamond(1,1,V(220.56250,554.62500)),
+            SurveyDiamond(1,2,V(317.81250,554.62500)),
+            SurveyDiamond(1,3,V(415.06250,554.68750)),
+            SurveyDiamond(1,5,V(607.88235,554.58824)),
+            SurveyDiamond(1,6,V(704.88235,554.82353)),
+            SurveyDiamond(1,7,V(802.18750,554.62500)),
+            SurveyDiamond(2,1,V(92.00000,233.00000)),
+            SurveyDiamond(2,2,V(92.11765,330.23529)),
+            SurveyDiamond(2,3,V(92.05882,427.41176)),
+            SurveyDiamond(3,1,V(930.75000,233.81250)),
+            SurveyDiamond(3,2,V(930.75000,330.81250)),
+            SurveyDiamond(3,3,V(930.88235,427.82353))))
+        assertFalse(partial.complete)
+        assertTrue(partial.supportsLab)
+        assertEquals(12,partial.json().getInt("measured_count"))
+        val missing=partial.copy(diamonds=partial.diamonds.dropLast(1))
+        val bad=partial.copy(diamonds=partial.diamonds.dropLast(1)+SurveyDiamond(3,3,V(930.0,310.0)))
+        repeat(4){assertNull(step(survey=bad))}
+        repeat(2){assertNull(step(survey=partial))}
+        assertNull(step(survey=missing))
+        repeat(2){assertNull(step(survey=partial))}
+        assertNull(grid.board)
+        val edit=(1..10).firstNotNullOfOrNull { step(survey=partial) } as LabAction.Edit
+        assertTrue(grid.permits(edit))
+        assertFalse(requireNotNull(grid.board).complete)
+        assertNull(step(survey=missing))
+        assertFalse(grid.permits(edit))
+        val run=GridRun(List(10){GridPoint(it*100,V(.41+it*.008,.55))},.0295,holes,Shot(.0,.25),model)
+        book.record(partial,GridReplay(run,GridFit()),GridReplay(run,book.fit))
+        assertEquals(1,book.count)
+    }
+
     @Test fun failedPlacementReplansAndVerifiesRealCueAndHeadingBeforeShoot() {
         val first=next() as LabAction.Edit
         assertTrue(lab.claim(first,time))

@@ -56,7 +56,7 @@ internal class GridBook(val state:JSONObject=JSONObject()) {
     private fun landmark(p:V,board:BoardSurvey)=board.pockets.indexOfFirst{(it-p).length()<.21}
     private fun frac(i:Int,k:Double)=(i*k)%1
     fun choose(board:BoardSurvey,radius:Double,retry:Int=0,model:Model?=null):GridGoal? {
-        if(!board.complete || done)return null
+        if(!board.supportsLab || done)return null
         val shortlist=mutableListOf<Pair<Double,GridGoal>>()
         var top=Double.NEGATIVE_INFINITY
         val seed=1+count+retry
@@ -149,7 +149,7 @@ internal class GridBook(val state:JSONObject=JSONObject()) {
     // Also used by the host to seed statistics from the verified training
     // clip only, after its coefficients have been frozen.
     fun coverage(board:BoardSurvey,current:GridReplay) {
-        require(board.complete)
+        require(board.supportsLab)
         val run=current.run
         val error=current.loss
         val pct=run.shot.power*100
@@ -174,7 +174,7 @@ internal class GridBook(val state:JSONObject=JSONObject()) {
     }
     fun record(board:BoardSurvey,base:GridReplay,current:GridReplay) {
         val run=base.run
-        require(board.complete && run===current.run && current.fit==fit && base.fit==GridFit())
+        require(board.supportsLab && run===current.run && current.fit==fit && base.fit==GridFit())
         coverage(board,current)
         if(validation) {
             val previous=GridReplay(run,checkpoint())
