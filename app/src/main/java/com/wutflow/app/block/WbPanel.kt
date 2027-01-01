@@ -257,7 +257,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
                             region=core.firstOrNull{it !in draft}?:WbRegion.BOARD
                             manualOpen=true;refresh()
                         })
-                        addView(ui.note("ถ้าเหลือบล็อกไม่ครบ 3 ชิ้น ให้เล่นชุดนั้นให้จบ • WB จะตรวจชุดใหม่เอง"))
+                        addView(ui.note("WB เก็บรูปร่างแต่ละชิ้นที่เห็นได้แม้ถาดไม่ครบ 3 ชิ้น"))
                     }else{
                         val info=ui.note("").also{addView(it)}
                         fun explain(){

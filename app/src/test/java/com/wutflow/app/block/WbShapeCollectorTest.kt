@@ -93,6 +93,49 @@ class WbShapeCollectorTest {
         require(mask.size==3)
         return WbFullTray(mask.map{WbPieceCandidate(requireNotNull(WbShapeMask.parse(it.split("/"))),WbRect(.1,.2,.3,.4),0)})
     }
+    @Test fun independentDiscoveryNeedsActualBevelGeometryAndRejectsFlatBackground(){
+        // Synthetic fixture: no real shape-library records are seeded.
+        val pixels=IntArray(w*h){0xff507090.toInt()}
+        val pitch=20;val startX=80;val startY=535
+        fun paint(flat:Boolean){
+            for(y in startY until startY+pitch*3)for(x in startX until startX+pitch){
+                val xx=(x-startX)%pitch;val yy=(y-startY)%pitch
+                val v=if(flat)160 else if(xx<3||yy<3)200 else if(xx>=pitch-3||yy>=pitch-3)110 else 160
+                pixels[y*w+x]=(0xff000000L or (v.toLong() shl 16) or (v.toLong() shl 8) or (v/2).toLong()).toInt()
+            }
+        }
+        assertTrue(WbPieceDiscovery.find(w,h,pixels,board).isEmpty())
+        paint(true)
+        assertTrue("A uniform flat rectangle is not a beveled block",WbPieceDiscovery.find(w,h,pixels,board).isEmpty())
+        paint(false)
+        assertEquals(listOf("1/1/1"),WbPieceDiscovery.find(w,h,pixels,board).map{it.piece.shape.serial})
+    }
+    @Test fun independentPiecesDoNotFabricateFullTrayObservations(){
+        val pieces=tray(masks).pieces
+        val a=WbShapeLedger.empty(profile).observeCandidates(pieces.take(2),1000)
+        assertEquals(2,a.pendingCount);assertEquals(0L,a.batchObservations)
+        assertSame(a,a.observeCandidates(pieces.take(2),1200))
+        val restored=WbShapeLedger.parse(JSONObject(a.json().toString()),profile)
+        val id=pieces[0].shape.id
+        assertEquals(0L,restored.records.getValue(id).observedBatches)
+        assertEquals(1L,restored.records.getValue(id).candidateObservations)
+        val approved=restored.markPrompted(id,1300).review(id,WbShapeStatus.CONFIRMED,1400)
+        val full=approved.observe(WbFullTray(pieces),1500)
+        assertEquals(1L,full.batchObservations); assertEquals(1L,full.records.getValue(id).observedBatches)
+        assertEquals(WbShapeStatus.CONFIRMED,full.records.getValue(id).status)
+        assertEquals(full.records,WbShapeLedger.parse(full.json(),profile).records)
+    }
+    @Test fun independentProofDoesNotRequireOtherSlotsOrWholeBoard(){
+        val pieces=tray(masks).pieces
+        val p=WbPieceProof()
+        val a=WbPieceDiscovery.Candidate(0,pieces[0]);val b=WbPieceDiscovery.Candidate(1,pieces[1])
+        assertTrue(p.offer(listOf(a,b),1000).isEmpty())
+        assertEquals(listOf(a.piece),p.offer(listOf(a),1400))
+        assertTrue(p.offer(listOf(b),1700).isEmpty())
+        assertEquals(listOf(b.piece),p.offer(listOf(b),2000))
+        assertTrue(p.offer(listOf(b),4500).isEmpty())
+        p.reset();assertTrue(p.offer(listOf(b),4900).isEmpty())
+    }
     @Test fun persistentLedgerDedupReviewAndDistinctObservationCounts(){
         val a=tray(masks)
         val duplicateOrder=tray(masks.reversed())

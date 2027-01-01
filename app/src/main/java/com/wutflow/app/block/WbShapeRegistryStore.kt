@@ -47,8 +47,12 @@ internal class WbShapeRegistryStore(context:Context,private val packageId:String
             else evidencePath(r.shape.id).takeIf(::validCrop)?.let{WbShapeReview(r,it)}
         }
     }.getOrNull()}
-    fun observe(tray:WbFullTray,atMs:Long,crops:Map<String,Bitmap>):WbShapeLedger?=synchronized(lock){runCatching{
-        val before=read();val after=before.observe(tray,atMs)
+    fun observe(tray:WbFullTray,atMs:Long,crops:Map<String,Bitmap>):WbShapeLedger?=
+        observeWith(crops){it.observe(tray,atMs)}
+    fun observeCandidates(pieces:List<WbPieceCandidate>,atMs:Long,crops:Map<String,Bitmap>):WbShapeLedger?=
+        observeWith(crops){it.observeCandidates(pieces,atMs)}
+    private fun observeWith(crops:Map<String,Bitmap>,update:(WbShapeLedger)->WbShapeLedger):WbShapeLedger?=synchronized(lock){runCatching{
+        val before=read();val after=update(before)
         if(after===before)return@synchronized before
         require(directory.isDirectory||directory.mkdirs())
         val fresh=after.records.keys-before.records.keys

@@ -84,4 +84,30 @@ class WbShapePrivateReplayTest {
         assertEquals(listOf("1111","11/10/10","11/11/11"),observed.pieces.map{it.shape.serial})
         // Previous board geometry is not board state; overlay still obscures it.
     }
+    @Test fun actualRecordingFramesReadFullAndPartialTraysIndependently(){
+        val path=System.getenv("WB_PRIVATE_FIXTURES")
+        assumeTrue("Owner private images only",!path.isNullOrBlank())
+        val dir=File(path!!,"live-1124/frames")
+        val short=File(dir,"short-1.55.png")
+        assumeTrue(short.isFile)
+        fun rgb(f:File):Triple<Int,Int,IntArray>{
+            val source=ImageIO.read(f);val factor=minOf(1.0,720.0/max(source.width,source.height))
+            val w=(source.width*factor).roundToInt();val h=(source.height*factor).roundToInt()
+            val resized=BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);val g=resized.createGraphics()
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            g.drawImage(source,0,0,w,h,null);g.dispose()
+            return Triple(w,h,resized.getRGB(0,0,w,h,null,0,w))
+        }
+        val (w,h,p)=gray(ImageIO.read(short))
+        val board=requireNotNull(WbGridProposal.find(w,h,p)).relative
+        fun masks(name:String):Map<Int,String>{
+            val (rw,rh,raw)=rgb(File(dir,name))
+            return WbPieceDiscovery.find(rw,rh,raw,board).associate{it.slot to it.piece.shape.serial}
+        }
+        assertEquals(mapOf(0 to "1111",1 to "11/10/10",2 to "11/11/11"),masks("short-1.55.png"))
+        assertEquals(mapOf(0 to "1111",1 to "11/10/10"),masks("long-1.408.png"))
+        assertEquals(mapOf(0 to "1/1/1/1",1 to "1/1/1/1/1",2 to "1/1/1/1"),masks("long-31.275.png"))
+        assertEquals(mapOf(0 to "1/1/1/1"),masks("long-33.802.png"))
+        assertTrue(masks("long-5.318.png").isEmpty())
+    }
 }
