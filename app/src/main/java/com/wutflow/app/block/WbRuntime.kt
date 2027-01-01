@@ -131,7 +131,8 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     fun latestSearchTrace()=control.latestSearchTrace()
 
     val controlStatus get()=control.controlStatus
-    val cleanObservationEligible get()=!control.researchAutoActive && controlStatus.mode!=WbLiveMode.AUTO_PLAY
+    val awaitingAutoStart get()=control.researchAutoPending
+    val cleanObservationEligible get()=!awaitingAutoStart&&!control.researchAutoActive && controlStatus.mode!=WbLiveMode.AUTO_PLAY
     private val capturePolicy get()=WbCaptureRunPolicy(record,control.assistActive,closed)
     val assistDisplayActive get()=capturePolicy.displayAssist
     // Automatic projection recovery remains read-only and recording-off.
@@ -153,9 +154,10 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         if(com.wutflow.app.ScreenCaptureService.cleanObservation){report("ภาพเกมล้วน • สังเกตเท่านั้น ปิดโหมดก่อนเริ่ม Auto");return false}
         return capturePolicy.canStartAuto && control.beginAuto()
     }
-    fun startResearchAuto(liftY:Double):Boolean {
-        if(com.wutflow.app.ScreenCaptureService.cleanObservation){report("ภาพเกมล้วน • สังเกตเท่านั้น ปิดโหมดก่อนเริ่ม Auto");return false}
-        return capturePolicy.canStartAuto && control.beginResearchAuto(liftY)
+    fun armResearchAuto(geometry:WbGeometry,liftY:Double):Boolean {
+        if(com.wutflow.app.ScreenCaptureService.cleanObservation){report("ต้องขอสิทธิ์จับภาพใหม่เพื่อเริ่ม Auto");return false}
+        if(!capturePolicy.canStartAuto||!fullBoardPhotos)return false
+        return control.armResearchAuto(geometry,liftY).also{if(it)report("Auto • รอภาพแรกหลังอนุญาต")}
     }
     fun stopInput(){control.observeOnly();trace.event("wb_mode",null,JSONObject().put("mode","OBSERVE").put("video_enabled",record))}
 
@@ -246,7 +248,8 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
             .put("mode","OBSERVE").put("schema_version",1).put("ai_version",JSONObject.NULL))
     }
     private fun report(message:String){
-        status=message; update(status)
+        status=if(control.controlStatus.state==WbControlState.SAFE_PAUSE)control.controlStatus.message else message
+        update(status)
     }
     fun target():WbCaptureTarget?=control.captureTarget()
     fun captureReady():Boolean=!closed && !processing && !paused && !FloatingOverlayService.wbPaused() && target()!=null
@@ -385,7 +388,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     lastProposalAttempt=stamp
                     val (pw,ph,rgba)=requireNotNull(source)
                     val pdata=toGray(rgba)
-                    val fresh=if(control.assistActive)assistGridCache.find(pw,ph,pdata)?.relative else WbGridProposal.find(pw,ph,pdata)?.relative
+                    val fresh=if(control.freshVisionActive)assistGridCache.find(pw,ph,pdata)?.relative else WbGridProposal.find(pw,ph,pdata)?.relative
                     freshBoard=fresh!=null && !viewport.within(fresh).overlaps(bubble)
                     if(freshBoard)measuredBoard=fresh
                     // Existing measured calibration can locate a visible tray even
@@ -500,7 +503,14 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 if(assessment.state==WbFrameState.STABLE || (control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG)){
                     accepted++
                     if(attempted&&liveFrame==null){control.researchGap();if(control.assistActive)control.clearAssistAdvice("รอกระดานและช่องที่อ่านได้ครบ",keepPlan=true)}
-                    if(attempted&&!freshBoard)control.invalidate("กระดานไม่ยืนยัน • เก็บเฉพาะรูปร่าง")
+                    if(attempted&&!freshBoard){
+                        // While research Auto is armed, one missed grid read
+                        // is uncertainty, not evidence to drag or restart.
+                        // Clear proof, give the strict target a bounded fresh
+                        // rescan; the controller watchdog safely disarms.
+                        if(control.researchAutoActive||awaitingAutoStart)control.researchGap()
+                        else control.invalidate("กระดานไม่ยืนยัน • เก็บเฉพาะรูปร่าง")
+                    }
                     liveFrame?.let{control.accept(it)}
                     if(control.assistActive&&liveFrame!=null){
                         val hint=control.controlStatus.hint
@@ -577,6 +587,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         clearPreview();preview=WbPreview(metadata,frame,proposal,bubble,regions)
                     }else frame.recycle()
                     report(when {
+                        awaitingAutoStart -> "Auto • รอกระดานและถาดที่ยืนยันได้"
                         assistDisplayActive || control.researchAutoActive || control.controlStatus.state==com.wutflow.app.block.control.WbControlState.SAFE_PAUSE -> control.controlStatus.message
                         latestComplete && calibration!=null -> "กรอบพร้อม ✓ เล่นต่อได้ตามปกติ"
                         latestComplete -> "พบกระดานและบล็อกครบ 3 ชิ้น • กำลังยืนยัน"
@@ -593,7 +604,8 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     if(assessment.state!=WbFrameState.UNCHANGED_TOO_LONG){
                         proof.reset();latestComplete=false;clearPreview()
                     }
-                    report(if(control.controlStatus.state==com.wutflow.app.block.control.WbControlState.SAFE_PAUSE)control.controlStatus.message else when(assessment.state){
+                    report(if(control.controlStatus.state==com.wutflow.app.block.control.WbControlState.SAFE_PAUSE)control.controlStatus.message
+                    else if(awaitingAutoStart)"Auto • รอภาพเกมนิ่งก่อนเริ่มลาก" else when(assessment.state){
                         WbFrameState.BLACK_OR_FLAT -> "ภาพดำ • กลับเข้าเกมที่เปิดไว้"
                         WbFrameState.STALE -> "กำลังรอภาพใหม่"
                         WbFrameState.UNCHANGED_TOO_LONG -> if(preview?.proposal!=null && calibration==null)
@@ -603,7 +615,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                     })
                 }
                 val steady=assessment.state==WbFrameState.STABLE||control.assistActive&&assessment.state==WbFrameState.UNCHANGED_TOO_LONG
-                next(if(assistDisplayActive){if(control.controlStatus.hint!=null&&steady)if(canWatchGhost())WbAssistMotionWatch.FIRST_POLL_MS else if(nativeVision)WbAssistMotionWatch.POLL_MS else assistPace.ghostDwellMs else if(steady)assistPace.stableDelayMs else assistPace.changingDelayMs}else if(control.researchAutoActive)if(steady)350L else 180L else if(steady)450L else 250L)
+                next(if(assistDisplayActive){if(control.controlStatus.hint!=null&&steady)if(canWatchGhost())WbAssistMotionWatch.FIRST_POLL_MS else if(nativeVision)WbAssistMotionWatch.POLL_MS else assistPace.ghostDwellMs else if(steady)assistPace.stableDelayMs else assistPace.changingDelayMs}else if(control.researchAutoActive||awaitingAutoStart)if(steady)350L else 180L else if(steady)450L else 250L)
             }
         }
     }

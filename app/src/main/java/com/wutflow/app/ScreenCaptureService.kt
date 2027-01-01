@@ -305,8 +305,13 @@ class ScreenCaptureService : Service() {
             val target=owner.target()
             if(target==null){
                 if(retryWbAssist("WB • รอกลับเข้าเกม • ช่วยวางยังเปิดอยู่"))return
-                owner.invalidateFrame("ยังยืนยันเกมด้านหน้าไม่ได้")
-                if(++wbMissingWindow>=8){fail("WB • เกมไม่อยู่ด้านหน้าหรือมีหน้าต่างอื่นทับ");return}
+                // Immediately after explicit Auto + projection consent the
+                // old consent Activity may still be closing. No gesture
+                // permit exists yet. Briefly await the exact game; never
+                // recover an already armed Auto when its window is lost.
+                val awaiting=owner.awaitingAutoStart
+                if(!awaiting)owner.invalidateFrame("ยังยืนยันเกมด้านหน้าไม่ได้")
+                if(++wbMissingWindow>=(if(awaiting)20 else 8)){fail("WB • เกมไม่อยู่ด้านหน้าหรือมีหน้าต่างอื่นทับ");return}
                 main.postDelayed(this,350);return
             }
             wbMissingWindow=0

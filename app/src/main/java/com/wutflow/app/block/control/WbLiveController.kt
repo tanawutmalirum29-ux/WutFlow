@@ -96,20 +96,29 @@ internal class WbLiveController(
     private data class Pending(val token:Long,val before:WbLiveFrame,val action:WbControlAction,
         val sentAtMs:Long,var completedAtMs:Long?=null,var verificationProof:WbLiveFrame?=null)
     private var token=0L
+    // Do not let later passive observation hide why explicit Auto stopped.
+    // Only a new local mode selection clears this status.
+    private var autoStopSticky=false
     private var permit:Permit?=null
     private data class ResearchPermit(val target:WbLiveTarget,val expiresMs:Long,val liftY:Double,
-        var scene:String?=null,var verifiedMoves:Int=0)
+        var lastUsableMs:Long,var lastProgressMs:Long,var scene:String?=null,var verifiedMoves:Int=0)
     private var research:ResearchPermit?=null
     val researchActive get()=research!=null
     val activeResearchAction get()=pending?.action
-    @Synchronized fun beginResearch(liftY:Double):Boolean{
-        clearAuthority();stopped=false
+    @Synchronized fun beginResearch(liftY:Double,expectedTarget:WbLiveTarget?=null):Boolean{
+        clearAuthority();stopped=false;autoStopSticky=false
         val t=port.currentTarget()
-        if(t==null||!liftY.isFinite()||liftY !in 0.0..2.0){
-            report(WbLiveMode.OBSERVE,WbControlState.SAFE_PAUSE,"ยังไม่พร้อมทดลองลาก");return false
+        if(t==null||(expectedTarget!=null&&t!=expectedTarget)||!liftY.isFinite()||liftY !in 0.0..2.0){
+            autoStopSticky=true
+            report(WbLiveMode.OBSERVE,WbControlState.SAFE_PAUSE,"ยังไม่พร้อมทดลองลาก • กดเริ่ม Auto ใหม่");return false
         }
-        research=ResearchPermit(t,clock.elapsedMs()+12*60*60*1000L,liftY)
+        val now=clock.elapsedMs()
+        research=ResearchPermit(t,now+12*60*60*1000L,liftY,now,now)
         report(WbLiveMode.AUTO_PLAY,WbControlState.WAIT_STABLE,"ทดลองเล่นเพื่อเก็บคะแนน • ตรวจการลากครั้งแรก");return true
+    }
+    @Synchronized fun rejectResearchStart(reason:String){
+        clearAuthority();stopped=false;autoStopSticky=true
+        report(WbLiveMode.OBSERVE,WbControlState.SAFE_PAUSE,reason)
     }
     private var pending:Pending?=null
     private var stableProof:WbLiveFrame?=null
@@ -137,10 +146,11 @@ internal class WbLiveController(
      * downloads and sync callbacks have no route to it.
      */
     @Synchronized fun beginAuto(gate:WbPlayGate?,scope:WbPlayExpectations?):Boolean{
-        clearAuthority();stopped=false
+        clearAuthority();stopped=false;autoStopSticky=false
         val current=port.currentTarget()
         if(gate==null || scope==null || current==null || !gate.valid(scope,clock.epochMs()) ||
             scope.gamePackage!=current.geometry.packageId || scope.geometrySha256!=current.geometrySha256){
+            autoStopSticky=true
             report(WbLiveMode.OBSERVE,WbControlState.SAFE_PAUSE,"ยังไม่ผ่านการตรวจอุปกรณ์และกติกา • อ่านเกมเท่านั้น")
             return false
         }
@@ -148,27 +158,41 @@ internal class WbLiveController(
         report(WbLiveMode.AUTO_PLAY,WbControlState.WAIT_STABLE,"รอภาพที่ยืนยันได้");return true
     }
     @Synchronized fun beginObserve(assist:Boolean=false){
-        clearAuthority();stopped=false
+        clearAuthority();stopped=false;autoStopSticky=false
         report(if(assist)WbLiveMode.ASSIST else WbLiveMode.OBSERVE,
             if(assist)WbControlState.WAIT_STABLE else WbControlState.OBSERVING,"อ่านเกมเท่านั้น")
     }
     @Synchronized fun stop(){
-        clearAuthority();stopped=true;observe?.invalidate();batches?.invalidate()
+        clearAuthority();stopped=true;autoStopSticky=false;observe?.invalidate();batches?.invalidate()
         report(WbLiveMode.OBSERVE,WbControlState.STOPPED,"หยุด WB")
     }
     @Synchronized fun invalidate(reason:String){
         observe?.invalidate();batches?.invalidate();assistPlanMemory.reset();stableProof=null;planner.cancel()
         if(status.mode==WbLiveMode.AUTO_PLAY)pause(reason)
-        else if(!stopped)report(status.mode,WbControlState.WAIT_STABLE,reason)
+        else if(!stopped&&!autoStopSticky)report(status.mode,WbControlState.WAIT_STABLE,reason)
+    }
+    /** Transient missing or moving pixels on the same strict target revoke
+     * frame proof, without dispatching another drag or granting a new permit.
+     * A foreign window/geometry change still uses invalidate immediately. */
+    @Synchronized fun researchUnsettled(){
+        if(research==null)return
+        stableProof=null
+        pending?.verificationProof=null
+        if(pending==null)planner.cancel()
+        if(pending==null)report(WbLiveMode.AUTO_PLAY,WbControlState.WAIT_STABLE,"Auto • รอภาพกระดานและถาดนิ่ง")
     }
     @Synchronized fun tick(){
         if(stopped)return
+        val now=clock.elapsedMs()
         if(status.mode==WbLiveMode.AUTO_PLAY && !authorityValid())pause("เจ้าของหน้าต่างหรือสิทธิ์เล่นเปลี่ยน")
-        else if(pending?.let{clock.elapsedMs()-it.sentAtMs>(if(research!=null)12_000L else 4500L)}==true)
+        else if(pending?.let{now-it.sentAtMs>(if(research!=null)12_000L else 4500L)}==true)
             pause("ยังยืนยันผลการวางไม่ได้ • หยุดอัตโนมัติ")
+        else if(research?.let{now-it.lastUsableMs>15_000L || now-it.lastProgressMs>60_000L}==true)
+            pause("Auto • ไม่พบผลที่ยืนยันได้ในเวลาที่กำหนด • กดเริ่มใหม่เมื่อพร้อม")
     }
     private fun pause(reason:String){
         val keepAssist=status.mode==WbLiveMode.ASSIST
+        if(status.mode==WbLiveMode.AUTO_PLAY)autoStopSticky=true
         clearAuthority()
         report(if(keepAssist)WbLiveMode.ASSIST else WbLiveMode.OBSERVE,WbControlState.SAFE_PAUSE,reason)
     }
@@ -181,9 +205,9 @@ internal class WbLiveController(
     }
 
     @Synchronized fun onFrame(f:WbLiveFrame){
-        if(stopped)return
+        if(stopped||autoStopSticky)return
         val now=clock.elapsedMs();tick()
-        if(stopped)return
+        if(stopped||autoStopSticky)return
         // No automatic restart and no interaction with unknown or payment UI.
         if(f.target!=port.currentTarget() || f.origin!=WbFrameOrigin.REAL_SCREEN){
             invalidate("หน้าต่างเกมไม่ตรงหรือภาพไม่ใช่เกมจริง");return
@@ -199,6 +223,7 @@ internal class WbLiveController(
         }
         if(!f.usable(now) || f.capturedAtMs<=lastStamp){
             stableProof=null
+            if(research!=null)pending?.verificationProof=null
             if(pending==null)planner.cancel()
             if(status.mode==WbLiveMode.ASSIST)report(WbLiveMode.ASSIST,WbControlState.WAIT_STABLE,"กำลังอ่านกระดานใหม่")
             // Normal animation can be unstable; a pending gesture still
@@ -219,6 +244,7 @@ internal class WbLiveController(
         if((status.mode==WbLiveMode.ASSIST||research!=null)&&WbControlRule.alreadyFullLine(f.board!!)){
             stableProof=null;planner.cancel();report(status.mode,WbControlState.WAIT_STABLE,"รอการแตกเส้นและคะแนนนิ่ง");return
         }
+        research?.lastUsableMs=now
         val waiting=pending
         if(waiting!=null){verify(f,waiting);return}
         if(refillBoard!=null){
@@ -268,7 +294,9 @@ internal class WbLiveController(
                 // This is an exhausted search under the *read* board/masks,
                 // not evidence of real game-over. Keep observing fresh state;
                 // never play a partial move or restart to force progress.
-                report(mode,WbControlState.WAIT_STABLE,"ตรวจครบแล้วแต่ยังไม่พบวิธีวางครบชุด • รออ่านกระดานใหม่");return
+                if(r!=null)pause("Auto • ตรวจครบแล้วยังไม่มีแผนวางครบชุด • ไม่ลากหรือเริ่มเกมใหม่")
+                else report(mode,WbControlState.WAIT_STABLE,"ตรวจครบแล้วแต่ยังไม่พบวิธีวางครบชุด • รออ่านกระดานใหม่")
+                return
             }
             WbPlanDecision.Unavailable->{
                 if(mode==WbLiveMode.ASSIST)report(mode,WbControlState.WAIT_STABLE,"ยังอ่านบล็อกไม่ครบ • รอตรวจภาพ")
@@ -361,7 +389,7 @@ internal class WbLiveController(
             // Theme can change only after a correctly predicted empty board,
             // confirmed twice with the next tray and stable score.
             if(frame.board==0L)r.scene=scene
-            r.verifiedMoves++
+            r.verifiedMoves++;r.lastProgressMs=clock.elapsedMs()
         }
         pending=null;stableProof=null
         if(last && after.all{it==null}){
