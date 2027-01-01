@@ -9,7 +9,7 @@
 | Phase | Status | PR / branch / commit | ข้อจำกัด |
 |---|---|---|---|
 | 01 | PR OPEN | [#224](https://github.com/tanawutmalirum29-ux/WutFlow/pull/224) · feat/wp-live-lab-p01 · a151937 | ยังไม่ทดสอบเครื่องจริง |
-| 02 | TODO | — | ต้องต่อจาก 01 |
+| 02 | PR OPEN | feat/wp-live-lab-p02 | Local Lab เท่านั้น; รอ Android CI/เครื่องจริง |
 | 03 | TODO | — | ต้องต่อจาก 02 |
 | 04 | TODO | — | ต้องต่อจาก 03 |
 | 05 | TODO | — | ต้องต่อจาก 04; ทำใน WutBrowser |
@@ -25,6 +25,13 @@
 - ผลตรวจในเครื่อง Gradle 9.9.4 และ JDK 21 ผ่าน :app:testDebugUnitTest 176/176 (14 คลาส ได้แก่ PoolPhysicsProfile, PoolCore, PoolExpert, PoolPreview, PoolBank, PoolRoll, PoolMouths, PoolStroke, PoolRelease, PoolKickForecast, PoolAutoPlay, PoolCut, GridLab, SoloPractice ลงท้ายด้วย Test) และ :app:compileDebugAndroidTestKotlin ผ่านแยกอีก 1/1 ด้วย -I tools/wp_lab_host.gradle บน Robolectric API 35 กรณี PoolRemoteStoreTest.liveProfileRestartsInactiveAndCannotOverwriteOrFollowAnotherModel ตรวจทะเบียน 31 ID และ git diff --check ผ่าน
 - ไม่ได้รัน lint, ชุดเต็ม, emulator หรือเครื่องจริง เกมจริง/Redfinger **NOT TESTED** ไม่รอ CI ไม่มี merge ไม่มี APK หรือการแก้ signed model/channel
 - รับช่วง Phase 02 จาก main หลังรวม หรือหัว #224 เมื่อเจ้าของสั่งให้ต่อก่อน จัด UI และ cache ตามแผน ใช้ PoolParameter.entries และ lab.snapshot() หนึ่งครั้งต่องาน ส่ง model ทั้งชุด ห้ามลดเหลือเพียง model.k หรือนำค่าทดลองไปเขียน current
+
+## ส่งต่อ Phase 02
+
+- ต่อจาก #224 HEAD 0d535f325fb2def8559e527c438949247c29f9d1. สาขา feat/wp-live-lab-p02, candidate 1.4.9 (173). Phase 03/04 ทำพร้อมกันจาก #224 ตามเจ้าของสั่ง; ผู้รวมต้องรักษางานทั้งสามเฟส. ไม่รวม main หรือเผยแพร่ APK เอง
+- [คู่มือ/จุดเชื่อม](WP_LIVE_LAB_LOCAL_TH.md): Local Lab UI, input จาก FocusFrame ที่ยืนยันด้วยแถบแรงซ้าย, A/B preview แยกจาก normal tracker/recording, save/reset/undo/redo และภาพพัก. ไม่เปลี่ยน signed model; 10 writable/31 IDs ตาม Phase 01. ขยาย 21 read-only เป็นค่าที่เชื่อมสูตรและมีการทดสอบจริงใน Phase 01B/งานเพิ่มเติมก่อนจูนครบทุกกลุ่ม
+- pure core PoolLivePreview.kt มี PoolLiveEdits / LivePreviewInput / PoolLivePreview; ใช้ interface นี้ต่อกับ Phase 03/04 โดยไม่จำลอง ACK หรืออ้างผลจริง; UI ใน PoolLiveLabPanel.kt, จุดเปิดหน้าใน PoolPanel.kt, focusability ใน FloatingOverlayService.kt. Phase 03/04 แยกไฟล์และใช้ controller interface ภายหลัง
+- Host JVM 22/22 ผ่านจาก 3 คลาส (4 tests ใหม่) และ compile UI ใหม่ด้วย Kotlin compiler/Android API jar + resource stub ผ่าน. ไม่ได้รัน Gradle Android เต็ม/lint/API 35/37/Redfinger; ไม่ได้ทดสอบ UI จริง. ไม่มีภาพคลิปผู้ใช้เพิ่มใน Git; ผลก่อน/หลังเป็น unit fixture ไม่ใช่ประสิทธิภาพเกมจริง
 
 ## แบบฟอร์มอัปเดตก่อนจบเซสชัน
 

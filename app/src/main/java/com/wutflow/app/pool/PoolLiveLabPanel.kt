@@ -1,0 +1,263 @@
+package com.wutflow.app.pool
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.Spinner
+import android.widget.TextView
+import com.wutflow.app.OverlayPanelViews
+import java.util.concurrent.Executors
+
+/** A private, picture-only lab. The controller exposes result revisions
+ * without depending on touch coordinates. Phase 04 can share the profile
+ * commands; the normal game tracker and recording remain untouched. */
+internal class PoolLiveLabPanel(
+    context:Context,private val ui:OverlayPanelViews,private val edits:PoolLiveEdits,
+    private val save:(PoolPhysicsProfile,(Boolean)->Unit)->Unit,private val startCapture:()->Unit
+):LinearLayout(context) {
+    private val worker=Executors.newSingleThreadExecutor()
+    private val core=PoolLivePreview()
+    private val main=Handler(Looper.getMainLooper())
+    private var closed=false
+    private var busy=false
+    private var serial=0L
+    private var pending=false
+    private var frozen=false
+    private var frame:FocusFrame?=null
+    private var percent=50
+    private var lastInput:Detection?=null
+    private var lastLiveAt=0L
+    private val delay=Runnable { dispatch() }
+    private val resultText=ui.note("รอภาพโต๊ะที่นิ่ง")
+    private val profileText=ui.note("",true)
+    private val valueInfo=ui.note("")
+    private val board=LiveCompareBoard(context)
+    private val field=EditText(context).apply {
+        inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+        setTextColor(Color.WHITE);textSize=16f;setSingleLine(true)
+        contentDescription="ค่าฟิสิกส์ทดลอง"
+    }
+    private val params=Spinner(context)
+    private val groups=Spinner(context)
+    private var groupParams=PoolParameter.entries.toList()
+    private var current=groupParams.first()
+    private lateinit var apply:View
+    private lateinit var undo:View
+    private lateinit var redo:View
+    private lateinit var restore:View
+    private lateinit var saveButton:View
+    private lateinit var reset:View
+    private lateinit var freeze:android.widget.Button
+    private val groupNames=listOf("ทั้งหมด")+PoolGroup.entries.map { it.name }
+    private fun add(v:View,h:Int=-2) { addView(v,LayoutParams(-1,h).apply { topMargin=dp(4) }) }
+    private fun dp(v:Int)=(resources.displayMetrics.density*v).toInt()
+    private fun row(vararg views:View) { add(LinearLayout(context).apply {
+        orientation=HORIZONTAL
+        views.forEach { addView(it,LayoutParams(0,-2,1f).apply { marginEnd=dp(2) }) }
+    }) }
+    private fun button(text:String,action:()->Unit)=ui.button(text,OverlayPanelViews.SURFACE,action)
+    private fun adapter(labels:List<String>)=ArrayAdapter(context,android.R.layout.simple_spinner_item,labels)
+        .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+    private fun selectOne(p:PoolParameter) {
+        current=p
+        val before=p.value(edits.base.model)
+        val v=p.value(edits.snapshot().model)
+        valueInfo.text="${p.id} • ${p.unit}\nเดิม $before · ทดลอง $v"+
+            (p.range?.let { "\nช่วง ${it.start}–${it.endInclusive}" } ?: " · อ่านอย่างเดียว")
+        field.isEnabled=p.editable
+        field.setText(v.toString())
+        apply.isEnabled=p.editable
+    }
+    private fun refresh() {
+        val p=edits.snapshot().profile
+        profileText.text="WP ${p.model.version} · ${p.origin.name} · revision ${p.revision}\nสีฟ้าเดิม / สีส้มทดลอง · ${PoolParameter.writable.size}/${PoolParameter.entries.size} ค่าแก้ได้"
+        undo.isEnabled=edits.canUndo;redo.isEnabled=edits.canRedo
+        restore.isEnabled=edits.hasSaved&&!closed
+        saveButton.isEnabled=p.origin==PhysicsOrigin.EXPERIMENT
+        reset.isEnabled=p.origin==PhysicsOrigin.EXPERIMENT
+        selectOne(current)
+    }
+    init {
+        orientation=VERTICAL
+        isFocusableInTouchMode=true
+        add(ui.note("Live Physics Lab • เปรียบเทียบคำทำนายเท่านั้น ไม่เปลี่ยนค่าเล่นจริง",true))
+        add(profileText)
+        add(board,dp(132)); add(resultText)
+        freeze=button("พักภาพ") {
+            if(!frozen && frame==null) { resultText.text="ยังไม่มีภาพที่นิ่งให้พัก";return@button }
+            frozen=!frozen
+            freeze.text=if(frozen)"กลับภาพสด" else "พักภาพ"
+            if(!frozen) { frame=null;lastInput=null;request() }
+            else if(frame!=null)request()
+        }
+        row(freeze,button("กลับไปอ่านโต๊ะ",startCapture))
+        groups.adapter=adapter(groupNames)
+        params.adapter=adapter(groupParams.map { it.id })
+        add(groups);add(params);add(valueInfo)
+        apply=button("ปรับและทำนาย") {
+            val value=field.text.toString().trim().toDoubleOrNull()
+            if(value==null) resultText.text="ใส่ตัวเลขให้ถูกต้อง"
+            else try { edits.set(current.id,value); refresh(); request() }
+            catch(e:IllegalArgumentException) { resultText.text="ค่าไม่อยู่ในช่วงที่รองรับ" }
+        }
+        row(field,apply)
+        undo=button("ย้อนค่า"){ edits.undo();refresh();request() }
+        redo=button("ทำซ้ำ"){ edits.redo();refresh();request() }
+        reset=button("คืนเดิม"){ edits.reset();refresh();request() }
+        row(undo,redo,reset)
+        restore=button("โหลดทดลอง"){ edits.resumeSaved();refresh();request() }
+        saveButton=button("เก็บชุดทดลอง") {
+            val profile=edits.snapshot().profile
+            saveButton.isEnabled=false
+            save(profile) { ok ->
+                if(!closed) {
+                    if(ok)edits.saved(profile)
+                    refresh();resultText.text=if(ok)"เก็บชุดทดลองในเครื่องแล้ว ไม่ทับค่าจริง" else "บันทึกไม่ได้ หรือค่าฐานเปลี่ยน"
+                }
+            }
+        }
+        row(restore,saveButton)
+        groups.onItemSelectedListener=object:AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent:AdapterView<*>?)=Unit
+            override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long) {
+                groupParams=PoolParameter.entries.filter { position==0 || it.group==PoolGroup.entries[position-1] }
+                params.adapter=adapter(groupParams.map { it.id+if(it.editable) "" else " • อ่าน" })
+                selectOne(groupParams.first())
+            }
+        }
+        params.onItemSelectedListener=object:AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent:AdapterView<*>?)=Unit
+            override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long) {
+                groupParams.getOrNull(position)?.let(::selectOne)
+            }
+        }
+        refresh()
+        if(edits.rejectedSave)resultText.text="ชุดทดลองเก่าไม่เข้ากับค่าปัจจุบัน • ไม่เปิดใช้อัตโนมัติ"
+        requestFocus()
+    }
+    // Opening from a confirmed view intentionally keeps a frozen snapshot.
+    // The user can return to live input; old positions are never used for control.
+    fun initialSnapshot(snapshot:FocusFrame?,power:Int) {
+        if(snapshot==null || !LivePreviewInput.readable(snapshot.detection))return
+        frame=snapshot;lastInput=snapshot.detection;percent=power;frozen=true
+        freeze.text="กลับภาพสด";request()
+    }
+    /** Only a newly confirmed rest image can replace the live input.
+     * Missing frames invalidate the live result, not an explicitly frozen image. */
+    fun offer(next:FocusFrame?,power:Int) {
+        if(closed || frozen)return
+        if(next==null) {
+            if(frame!=null){frame=null;lastInput=null;request()}
+            return
+        }
+        val d=next.detection
+        if(!LivePreviewInput.readable(d)) { offer(null,power);return }
+        if(lastInput==d && percent==power && frame!=null)return
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(frame!=null && now-lastLiveAt<300L)return
+        lastLiveAt=now
+        frame=next;lastInput=d;percent=power;request()
+    }
+    private fun request() {
+        serial++;pending=true
+        board.showInput(frame)
+        resultText.text=if(frame==null)"รอภาพโต๊ะที่นิ่ง • แถบแรงซ้าย" else "กำลังคำนวณชุดค่าใหม่…"
+        main.removeCallbacks(delay)
+        main.postDelayed(delay,90)
+    }
+    private fun dispatch() {
+        if(closed||busy||!pending||!isAttachedToWindow)return
+        pending=false
+        val f=frame ?: return
+        val input=LivePreviewInput(f,percent)
+        val selected=edits.snapshot()
+        val ticket=serial
+        busy=true
+        worker.execute {
+            val response=runCatching { core.calculate(input,edits.base,selected) }
+            main.post {
+                busy=false
+                if(closed)return@post
+                if(ticket==serial && isAttachedToWindow) {
+                    val result=response.getOrNull()
+                    board.set(result)
+                    resultText.text=if(result?.complete==true)
+                        "${if(frozen) "ภาพพัก" else "ภาพสด"} #${input.id} · แรง ${input.percent}% · rev ${selected.profile.revision}\nคำทำนาย A/B จากภาพเดียวกัน ยังไม่ใช่ผลยิงจริง"
+                    else "ยังทำนายครบไม่ได้ • ตรวจภาพใหม่"
+                }
+                if(pending)dispatch()
+            }
+        }
+    }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if(!closed && frame!=null)request()
+    }
+    override fun onDetachedFromWindow() {
+        serial++;pending=false;main.removeCallbacks(delay);board.set(null)
+        if(!frozen){frame=null;lastInput=null}
+        super.onDetachedFromWindow()
+    }
+    fun close() { closed=true;serial++;main.removeCallbacksAndMessages(null);worker.shutdownNow();board.set(null);frame=null;lastInput=null }
+}
+
+/** Render the exact observed table crop once, not a reconstructed game or
+ * an injected overlay. Both paths use the same coordinate transform. */
+private class LiveCompareBoard(context:Context):View(context) {
+    private val pen=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private var result:LivePreviewResult?=null
+    private var shown:FocusFrame?=null
+    private var crop:Bitmap?=null
+    fun showInput(next:FocusFrame?) {
+        result=null
+        if(next!==shown) {
+            crop?.recycle();crop=null;shown=next
+            next?.let { f ->
+                val t=f.detection.table
+                if(t.l>=0&&t.t>=0&&t.r<=f.pixels.w&&t.b<=f.pixels.h&&t.w>0&&t.h>0)
+                    crop=Bitmap.createBitmap(f.pixels.rgb,t.t*f.pixels.w+t.l,f.pixels.w,t.w,t.h,Bitmap.Config.ARGB_8888)
+            }
+        }
+        invalidate()
+    }
+    fun set(next:LivePreviewResult?) {
+        showInput(next?.input?.frame)
+        result=next;invalidate()
+    }
+    override fun onDraw(canvas:Canvas) {
+        val bitmap=crop ?: return
+        val scale=minOf(width.toFloat()/bitmap.width,height.toFloat()/bitmap.height)
+        val w=bitmap.width*scale;val h=bitmap.height*scale
+        val area=RectF((width-w)/2,(height-h)/2,(width+w)/2,(height+h)/2)
+        pen.style=Paint.Style.FILL;pen.pathEffect=null
+        canvas.drawBitmap(bitmap,null,area,pen)
+        val r=result ?: return
+        canvas.save();canvas.clipRect(area)
+        fun draw(plan:BoardPlan?,color:Int,dashed:Boolean) {
+            pen.color=color;pen.strokeWidth=2*resources.displayMetrics.density
+            pen.style=Paint.Style.STROKE
+            pen.pathEffect=if(dashed)DashPathEffect(floatArrayOf(8f,5f),0f) else null
+            fun x(p:V)=area.left+(p.x*w/2).toFloat()
+            fun y(p:V)=area.top+(p.y*h).toFloat()
+            for(line in plan?.lines.orEmpty()) {
+                for((a,b) in line.points.zipWithNext())canvas.drawLine(x(a),y(a),x(b),y(b),pen)
+                line.points.lastOrNull()?.let { canvas.drawCircle(x(it),y(it),4f,pen) }
+            }
+        }
+        draw(r.original,Color.CYAN,true)
+        draw(r.experimental,0xffffb33b.toInt(),false)
+        canvas.restore()
+    }
+}

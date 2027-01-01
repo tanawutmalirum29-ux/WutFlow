@@ -1,4 +1,6 @@
-# WutFlow 1.4.8
+# WutFlow 1.4.9
+
+**WP Live Physics Lab Phase 02 • รอตรวจรับ** ทดลองปรับค่าและเทียบเส้นเดิม/ใหม่บนภาพโต๊ะจริงเดียวกัน โดยไม่เปลี่ยนโมเดลที่ใช้เล่น [วิธีใช้](docs/WP_LIVE_LAB_LOCAL_TH.md) · [ผลตรวจ](docs/releases/1.4.9.md)
 
 **WP Live Physics Lab Phase 01 • รอตรวจรับ** เพิ่มโปรไฟล์ทดลองแยกจากโมเดลทางการ รองรับการขยายทุกกลุ่ม [ทะเบียนค่า](docs/WP_PHYSICS_PARAMETERS_TH.md) · [บันทึกรุ่น](docs/releases/1.4.8.md)
 

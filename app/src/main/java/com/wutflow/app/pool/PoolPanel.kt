@@ -53,6 +53,10 @@ internal class PoolObserver(
     private val main=Handler(Looper.getMainLooper())
     var onLabAction:((LabAction)->Unit)?=null
     private val study=lab?.learning
+    // Expose only a fresh, independently observed stationary table to the
+    // local prediction lab; never use old positions after movement or a lost frame.
+    var livePhysicsFrame:FocusFrame?=null
+        private set
     // Resolve on the pool worker, once per confirmed practice run. A
     // TRAIN run owns its own evolving controller, including paired trials.
     private val defaultModel by lazy { store.model() }
@@ -613,6 +617,7 @@ internal class PoolObserver(
                 if (closed) return@post
                 result.fold({ (sample,status,moving,issue,action,live,signal,patch) ->
                     if (epoch!=generation || com.wutflow.app.FloatingOverlayService.poolVisionPaused()) {
+                        livePhysicsFrame=null
                         if (epoch==generation && !com.wutflow.app.FloatingOverlayService.poolStripBusy())
                             lab?.stop("พักการอ่านภาพ")
                         if(assist?.recoverInput("รอกลับโต๊ะฝึก")!=true)cancelAssist()
@@ -629,6 +634,8 @@ internal class PoolObserver(
                     cadence.complete(SystemClock.elapsedRealtime()-elapsed,
                         moving || sample?.focus!=null || d?.ui?.meter!=null,motion=moving,armed=armed)
                     images.update(sample,moving)
+                    livePhysicsFrame=sample?.takeIf { !moving && !armed && issue==FrameIssue.OK &&
+                        LivePreviewInput.readable(it.detection) && lab==null && drill==null && !boardSurvey }
                     val drawn=assistFrame(live,signal,sample,patch)
                     observationStatus=if (drawn) (if(cleanWindow) "ภาพเกมล้วน • "+status else status) else "แสดงวิถีบนจอไม่ได้ • ตรวจขนาดภาพและสิทธิ์หน้าต่างลอย"
                     if (clips?.events!=null) {
@@ -647,6 +654,7 @@ internal class PoolObserver(
                         else -> 120L
                     })
                 }, { cause ->
+                    livePhysicsFrame=null
                     if(drill?.queue!=null && cause !is Error) {
                         // Recover transient frame/decoder exceptions without
                         // ending the training or claiming a completed target.
@@ -686,6 +694,7 @@ internal class PoolObserver(
 
     fun flush() {
         if (closed) return
+        livePhysicsFrame=null
         lab?.stop("เปิดเมนู",LabStop.USER)
         generation++
         if(assist?.recoverInput("รอกลับโต๊ะฝึก")!=true)cancelAssist()
@@ -831,7 +840,7 @@ internal class PoolPanel(
     private val resumeAfterTap:()->Unit,
     private val requestCapture: ()->Unit
 ) {
-    private enum class Page { HOME, FUNCTIONS, BOARD_SURVEY, AIM_DRILL, LAB_OPTIONS, LAB_STATS, MORE, POWER, DETECTION, PHYSICS, STATS, HISTORY, MODEL }
+    private enum class Page { HOME, FUNCTIONS, BOARD_SURVEY, AIM_DRILL, LAB_OPTIONS, LAB_STATS, MORE, POWER, DETECTION, PHYSICS, LIVE_PHYSICS, STATS, HISTORY, MODEL }
     private val main=Handler(Looper.getMainLooper())
     private val prefs=context.getSharedPreferences("pool-settings",Context.MODE_PRIVATE)
     private val auto=PoolAutoPanel(context,ui,prefs)
@@ -846,6 +855,40 @@ internal class PoolPanel(
     private var quickLevels:PoolQuickLevels?=null
     private var mini:FocusMini?=null
     private var reviewing:FocusFrame?=null
+    private var livePhysicsPanel:PoolLiveLabPanel?=null
+    private var livePhysicsLoading=false
+    val livePhysicsTyping get()=page==Page.LIVE_PHYSICS
+    private fun leaveLivePhysics() { livePhysicsPanel?.close();livePhysicsPanel=null }
+    private fun openLivePhysics() {
+        if (closed || updateBusy || finishingClip || observer?.let { it.lab!=null || it.drill!=null || it.boardSurvey }==true)return
+        val initial=observer?.livePhysicsFrame
+        val initialPower=observer?.practice?.target ?: targetPct
+        page=Page.LIVE_PHYSICS
+        observer?.cancelAssist()
+        if(livePhysicsPanel!=null || livePhysicsLoading){redraw();return}
+        livePhysicsLoading=true
+        redraw()
+        GameSession.poolWorker.execute {
+            val loaded=runCatching { PoolLiveEdits(store.livePhysics()) }
+            main.post {
+                livePhysicsLoading=false
+                if(closed || page!=Page.LIVE_PHYSICS)return@post
+                loaded.onSuccess { edits ->
+                    livePhysicsPanel=PoolLiveLabPanel(context,ui,edits,{ profile,done ->
+                        GameSession.poolWorker.execute {
+                            val ok=runCatching{store.saveLiveExperiment(profile)}.isSuccess
+                            main.post{if(!closed)done(ok)}
+                        }
+                    },{
+                        if(observer==null){leaveLivePhysics();page=Page.HOME;startManual(false)}
+                        else resume()
+                    })
+                    livePhysicsPanel?.initialSnapshot(initial,initialPower)
+                    redraw()
+                }.onFailure{message("เปิดห้องทดลองไม่ได้");redraw()}
+            }
+        }
+    }
 
     fun reviewWindow(resume:()->Unit):View? {
         val frame=reviewing ?: return null
@@ -905,7 +948,7 @@ internal class PoolPanel(
     // A menu does not own the prediction switch. Only full-screen frozen
     // image review or a training controller may suspend a live route.
     val expandedPredictionAllowed get()=reviewing==null && observer?.let {
-        it.lab==null && it.drill==null && (prefs.getBoolean("live-route",false) || it.fineGridEnabled)
+        it.lab==null && it.drill==null && (page==Page.LIVE_PHYSICS || prefs.getBoolean("live-route",false) || it.fineGridEnabled)
     }==true
     val recordButtonVisible get()=observer?.let{it.lab==null && it.drill==null} ?: true
     fun ensurePassive() {
@@ -1256,6 +1299,7 @@ internal class PoolPanel(
     }
 
     private fun show(next: Page) {
+        if(next!=Page.LIVE_PHYSICS)leaveLivePhysics()
         page=next
         if (next in listOf(Page.BOARD_SURVEY,Page.LAB_STATS,Page.HISTORY,Page.MODEL,Page.STATS,Page.PHYSICS)) refresh()
         redraw()
@@ -1344,6 +1388,7 @@ internal class PoolPanel(
             }
             val sample=observer?.images?.current
             mini?.update(sample)
+            if(page==Page.LIVE_PHYSICS) livePhysicsPanel?.takeIf{it.isAttachedToWindow}?.offer(observer?.livePhysicsFrame,practice.target)
             shotWindow.refresh(observer?.assist?.blocksShot!=true && practice.canTap())
             if (lab?.manualSolo==true) manualWindow.refresh(lab.manualReady(SystemClock.elapsedRealtime()))
             val line=observer?.takeIf { drill!=null }?.assist?.label ?: lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
@@ -1388,6 +1433,7 @@ internal class PoolPanel(
         aimReportWatch=check;main.postDelayed(check,1000L)
     }
     fun endObservation(reason:String,fromCapture:Boolean=false) {
+        leaveLivePhysics()
         reviewing=null
         val owner=observer ?: return
         observer=null
@@ -1447,6 +1493,7 @@ internal class PoolPanel(
         if (closed) return
         closed=true
         recordStarting=false
+        leaveLivePhysics()
         observer?.close()
         observer=null
         main.removeCallbacksAndMessages(null)
@@ -1695,7 +1742,19 @@ internal class PoolPanel(
                     note("หน่วยระยะ = ความสูงโต๊ะ • ความเร็ว = ความสูงโต๊ะ/วินาที")
                 }
             }
+            Page.LIVE_PHYSICS -> {
+                val panel=livePhysicsPanel
+                if(panel==null) {
+                    note(if(livePhysicsLoading)"กำลังเปิดห้องทดลอง" else "ลองเปิดห้องทดลองอีกครั้ง")
+                    if(!livePhysicsLoading)action("เปิดห้องทดลอง"){openLivePhysics()}
+                } else {
+                    (panel.parent as? android.view.ViewGroup)?.removeView(panel)
+                    add(panel)
+                    panel.offer(observer?.livePhysicsFrame,observer?.practice?.target ?: targetPct)
+                }
+            }
             Page.PHYSICS -> {
+                action("ปรับฟิสิกส์สด • Live Lab",observer?.let{it.lab!=null || it.drill!=null || it.boardSurvey}!=true,true){openLivePhysics()}
                 note(report.optString("screen_result","ยังไม่มีผลการทำนายจากเกมจริง"))
                 note(report.optString("last_power","ยังไม่มีข้อมูลแรงแทง"))
             }
