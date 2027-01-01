@@ -25,7 +25,7 @@ import kotlin.math.roundToInt
 internal data class WbPreview(val capture:WbFrameCapture,val bitmap:Bitmap,val proposal:WbRect?,val bubble:WbRect?,
     val regions:Map<WbRegion,WbRect> = emptyMap())
 private data class WbAnalysis(val capture:WbFrameCapture,val assessment:WbFrameAssessment,val attempted:Boolean,
-    val regions:Map<WbRegion,WbRect>,val shapes:WbFullTray?,val boardBits:Long?,val liveFrame:WbLiveFrame?)
+    val regions:Map<WbRegion,WbRect>,val shapes:WbFullTray?,val boardBits:Long?,val liveFrame:WbLiveFrame?,val freshBoard:Boolean)
 internal data class WbCaptureTarget(val geometry:WbGeometry,val generation:Long)
 
  /** Read-only WB owner. Exactly one frame in flight; no gesture or solver API.
@@ -141,6 +141,11 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     private var movieTarget:WbCaptureTarget?=null
     private var frames=0L
     private var accepted=0L
+    private var boardProbes=0L
+    private var fullTrayProbes=0L
+    private var maskProbes=0L
+    private var shapeProofs=0L
+    private var shapeSaveFailures=0L
     private val trace=RecordingTrace(record)
     var preview:WbPreview?=null
         private set
@@ -184,6 +189,13 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
     fun recordingSafe():Boolean=record && movieTarget?.let{target()==it}==true
     fun recordingStarted()=trace.recordingStarted()
     fun recordingFinished():String {
+        val stored=shapeStore.snapshot()
+        trace.event("wb_collection_summary",null,JSONObject()
+            .put("frames",frames).put("stable_frames",accepted).put("board_probes",boardProbes)
+            .put("full_tray_probes",fullTrayProbes).put("mask_probes",maskProbes).put("shape_proofs",shapeProofs)
+            .put("shape_save_failures",shapeSaveFailures).put("confirmed",stored?.confirmedCount?:JSONObject.NULL)
+            .put("pending",stored?.pendingCount?:JSONObject.NULL)
+            .put("distinct_batches",stored?.batchObservations?:JSONObject.NULL).put("status",status).put("review_deferred_recording",record))
         trace.event("recording_finished",null)
         return trace.snapshot()
     }
@@ -225,32 +237,43 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 // groups; partial trays abstain. Two distinct stable probes
                 // confirm calibration, then reduce probe cadence.
                 // Shape collector needs fresh tray observations even after calibration.
-                // Still capped at one geometry probe per 1.4 seconds while stable.
-                val delay=1400L
+                // Two fresh measured probes are still required; faster stable-frame
+                // probes avoid missing an entire three-piece batch during normal play.
+                val delay=600L
                 val attempt=stable && (!wasStable || stamp-lastProposalAttempt>=delay)
                 var shapes:WbFullTray?=null
                 var boardBits:Long?=null
                 var liveFrame:WbLiveFrame?=null
+                var freshBoard=false
                 val regions=if(attempt){
                     lastProposalAttempt=stamp
                     val (pw,ph,pdata)=grayscale(crop,720)
-                    val board=WbGridProposal.find(pw,ph,pdata)?.relative
-                    val screenBoard=board?.let(viewport::within)?.takeUnless{it.overlaps(bubble)}
+                    val fresh=WbGridProposal.find(pw,ph,pdata)?.relative
+                    freshBoard=fresh!=null && !viewport.within(fresh).overlaps(bubble)
+                    // Existing measured calibration can locate a visible tray even
+                    // when a full board is obscured or grid fitting fails. It is
+                    // never proof of current board occupancy or legal gestures.
+                    val known=store.load(geometry)?.regions?.get(WbRegion.BOARD)?.let{r->
+                        WbRect((r.left-viewport.left)/viewport.width,(r.top-viewport.top)/viewport.height,
+                            (r.right-viewport.left)/viewport.width,(r.bottom-viewport.top)/viewport.height)
+                    }?.takeIf{it.valid}
+                    val board=fresh?.takeIf{freshBoard}?:known
+                    val screenBoard=board?.let(viewport::within)
                     if(board==null || screenBoard==null)emptyMap()
                     else {
                         val tray=WbTrayProposal.find(pw,ph,pdata,board)
                         val core=tray?.regions(board)?.mapValues{(_,r)->viewport.within(r)}
-                        val detected=if(core!=null && WbCalibration(geometry,1,core).issue(bubble)==null && tray!=null){
+                        val detected=if(core!=null && WbCalibration(geometry,1,core).shapeIssue(bubble)==null && tray!=null){
                             shapes=WbShapeVision.find(pw,ph,pdata,board,tray)
-                            boardBits=WbBoardOccupancy.upright(pw,ph,pdata,board,tray.rotationToUpright)
+                            if(freshBoard)boardBits=WbBoardOccupancy.upright(pw,ph,pdata,board,tray.rotationToUpright)
                             core
                         }else mapOf(WbRegion.BOARD to screenBoard)
-                        liveFrame=control.analyzeStable(WbLiveTarget(captured.geometry,captured.generation),viewport,stamp,pw,ph,pdata,board,tray,shapes,bubble)
+                        if(freshBoard)liveFrame=control.analyzeStable(WbLiveTarget(captured.geometry,captured.generation),viewport,stamp,pw,ph,pdata,board,tray,shapes,bubble)
                         detected
                     }
                 }else emptyMap()
                 wasStable=stable;proposalGeometry=geometry
-                WbAnalysis(record,assessment,attempt,regions,shapes,boardBits,liveFrame)
+                WbAnalysis(record,assessment,attempt,regions,shapes,boardBits,liveFrame,freshBoard)
             }
             if(owned!==bitmap)bitmap.recycle()
             main.post {
@@ -269,23 +292,29 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                 if(frame==null || analysis==null){
                     frame?.recycle();invalidateFrame("อ่านภาพไม่สำเร็จ");next(600L);return@post
                 }
-                val (metadata,assessment,attempted,regions,shapes,boardBits,liveFrame)=analysis
+                val (metadata,assessment,attempted,regions,shapes,boardBits,liveFrame,freshBoard)=analysis
                 val proposal=regions[WbRegion.BOARD]
+                if(attempted && freshBoard)boardProbes++
+                if(attempted && regions.size>=5)fullTrayProbes++
+                if(shapes!=null)maskProbes++
                 val regionJson=JSONObject()
                 regions.forEach{(kind,r)->regionJson.put(kind.name,r.toJson())}
                 trace.event("wb_frame",null,JSONObject().put("schema_version",1).put("stamp_ms",stamp)
                     .put("state",assessment.state.name).put("difference",assessment.difference)
                     .put("captured_width",metadata.capturedWidth).put("captured_height",metadata.capturedHeight)
                     .put("source_width",sw).put("source_height",sh).put("rotation",metadata.geometry.rotation)
-                    .put("viewport",metadata.geometry.viewport.toJson()).put("regions",regionJson),sample=true)
+                    .put("viewport",metadata.geometry.viewport.toJson()).put("regions",regionJson)
+                    .put("probe_attempted",attempted).put("fresh_board",freshBoard).put("mask_detected",shapes!=null)
+                    .put("collection_reason",when{!attempted->"wait_stable";proposal==null->"board_missing";regions.size<5->"tray_geometry_missing";shapes==null->"mask_uncertain";else->"candidate"}),sample=true)
                 if(assessment.state==WbFrameState.STABLE){
                     accepted++
+                    if(attempted&&!freshBoard)control.invalidate("กระดานไม่ยืนยัน • เก็บเฉพาะรูปร่าง")
                     liveFrame?.let{control.accept(it)}
                     val geometry=metadata.geometry
                     if(calibration!=null && calibration?.geometry!=geometry){calibration=null;shapeProof.reset();latestObservation=null}
                     if(attempted){
                         val current=WbCalibration(geometry,1,regions)
-                        latestComplete=current.issue(bubble)==null
+                        latestComplete=freshBoard && current.issue(bubble)==null
                         if(latestComplete && calibration?.let{!WbAutoCalibration.compatible(it,current)}==true)calibration=null
                         val confirmed=if(latestComplete)proof.offer(geometry,regions,bubble,stamp)else{proof.reset();null}
                         if(confirmed!=null){
@@ -299,9 +328,11 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         // Only after two compatible stable full-tray detections,
                         // current capture and bubble foreground proof. Partial or
                         // ambiguous geometry never enters the persistent catalog.
-                        val confirmedShapes=shapeProof.offer(current.takeIf{latestComplete},shapes,stamp,bubble)
-                        if(confirmedShapes && calibration!=null && shapes!=null){
-                            if(boardBits!=null)latestObservation=WbReadOnlyObservation(metadata,boardBits,shapes)
+                        val shapeCalibration=current.takeIf{it.shapeIssue(bubble)==null && (freshBoard || store.load(geometry)!=null)}
+                        val confirmedShapes=shapeProof.offer(shapeCalibration,shapes,stamp,bubble,shapeOnly=true)
+                        if(confirmedShapes && shapes!=null){
+                            shapeProofs++
+                            if(latestComplete && calibration!=null && boardBits!=null)latestObservation=WbReadOnlyObservation(metadata,boardBits,shapes)
                             else latestObservation=null
                             rememberShapes(frame,shapes)
                         }else latestObservation=null
@@ -334,7 +365,7 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
                         else -> "กำลังอ่านภาพ… เล่นต่อได้ตามปกติ"
                     })
                 }
-                next(if(assessment.state==WbFrameState.STABLE)650L else 300L)
+                next(if(assessment.state==WbFrameState.STABLE)450L else 250L)
             }
         }
     }
@@ -342,11 +373,12 @@ internal class WbRuntime(private val context:Context,val packageId:String,val re
         val state=shapeState?:return
         if(savingShapes || state.lastBatchKey==tray.key || closed)return
         val fresh=tray.pieces.distinctBy{it.shape.id}.filter{it.shape.id !in state.records}
-        if(state.records.size+fresh.size>WbShapeLedger.MAX_SHAPES){report("คลังรูปร่างเต็ม • เก็บแบบใหม่ไม่ได้");return}
+        if(state.records.size+fresh.size>WbShapeLedger.MAX_SHAPES){shapeSaveFailures++;report("คลังรูปร่างเต็ม • เก็บแบบใหม่ไม่ได้");return}
         val crops=linkedMapOf<String,Bitmap>()
         for(piece in fresh){
             val crop=WbShapeRegistryStore.cropPiece(frame,piece)
             if(crop==null){
+                shapeSaveFailures++;trace.event("wb_shape_crop_failed",null,JSONObject().put("reason","invalid_crop"))
                 crops.values.forEach{it.recycle()};return
             }
             crops[piece.shape.id]=crop

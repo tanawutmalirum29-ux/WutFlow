@@ -1586,6 +1586,26 @@ class PrototypeDeviceTest {
             assertNull(movie.finish())
             val verifiedClip=requireNotNull(RecordedClip.inspect(context,uri))
             assertTrue(verifiedClip.duration>0 && verifiedClip.bytes>0)
+            // Exercise actual completed codec output with a same-session WB
+            // diagnostic trace, through the private clip recovery path.
+            val wbTrace=org.json.JSONObject().put("schema",1).put("recording_offset_ms",0)
+                .put("dropped_events",0).put("settings",org.json.JSONObject().put("game_id","wb").put("mode","OBSERVE"))
+                .put("events",org.json.JSONArray().put(org.json.JSONObject().put("t_ms",0).put("type","wb_collection_summary")
+                    .put("plot",org.json.JSONObject.NULL).put("data",org.json.JSONObject().put("frames",3)))).toString()
+            val wbClip=verifiedClip.copy(trace=wbTrace)
+            val wbStore=com.wutflow.app.block.WbClipStore
+            val wbSidecar=File(context.filesDir,"wb-clips/${uri.lastPathSegment}.json")
+            try {
+                assertTrue(wbStore.remember(context,wbClip))
+                val recovered=requireNotNull(wbStore.latestUnsent(context))
+                assertEquals(wbClip.uri,recovered.uri)
+                assertEquals(wbClip.bytes,recovered.bytes)
+                assertEquals(wbTrace,recovered.trace)
+                wbStore.markSubmitted(context,recovered)
+                assertNotEquals(wbClip.uri,wbStore.latestUnsent(context)?.uri)
+            }finally{
+                wbSidecar.delete();File(wbSidecar.path+".submitted").delete()
+            }
             val gate=RecordingOfferGate<Any,RecordedClip>()
             val recorded=Any();val unrecorded=Any()
             gate.start(recorded,true)

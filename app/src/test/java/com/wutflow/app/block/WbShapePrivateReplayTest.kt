@@ -70,4 +70,18 @@ class WbShapePrivateReplayTest {
         val (pw,ph,after)=gray(crop(partial))
         assertNull(WbTrayProposal.find(pw,ph,after,b))
     }
+    @Test fun latestActualTrayCanBeReadWithPreviouslyMeasuredBoard(){
+        val path=System.getenv("WB_PRIVATE_FIXTURES")
+        assumeTrue("Owner private images only",!path.isNullOrBlank())
+        val dir=File(path!!)
+        val full=File(dir,"new/IMG_4554.jpeg");val latest=File(dir,"new/IMG_4562.jpeg")
+        assumeTrue(full.isFile&&latest.isFile)
+        fun crop(file:File)=ImageIO.read(file).getSubimage(160,238,695,1236)
+        val (w,h,p)=gray(crop(full));val board=requireNotNull(WbGridProposal.find(w,h,p)).relative
+        val (lw,lh,lp)=gray(crop(latest))
+        val tray=requireNotNull(WbTrayProposal.find(lw,lh,lp,board)){"visible tray geometry"}
+        val observed=requireNotNull(WbShapeVision.find(lw,lh,lp,board,tray)){"visible tray masks"}
+        assertEquals(listOf("1111","11/10/10","11/11/11"),observed.pieces.map{it.shape.serial})
+        // Previous board geometry is not board state; overlay still obscures it.
+    }
 }

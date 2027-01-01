@@ -12,6 +12,7 @@ import android.widget.TextView
 import com.wutflow.app.HarvestAccess
 import com.wutflow.app.OverlayPanelViews
 import com.wutflow.app.RecordedClip
+import com.wutflow.app.RecordingTrace
 import com.wutflow.app.ScreenCaptureService
 import com.wutflow.app.block.control.WbLiveMode
 import java.io.File
@@ -19,7 +20,7 @@ import org.json.JSONObject
 
 internal class WbPanel(private val context:Context,private val ui:OverlayPanelViews,
                        private val refresh:()->Unit,private val collapse:()->Unit,private val consent:()->Unit,
-                       private val showGuide:(WbPreview)->Boolean,private val requestReview:()->Unit) {
+                       private val showGuide:(WbPreview)->Boolean,private val requestReview:()->Unit,private val offerClip:(RecordedClip)->Unit) {
     private val prefs=context.getSharedPreferences("wb-settings",Context.MODE_PRIVATE)
     private val store=WbCalibrationStore(context.applicationContext)
     var runtime:WbRuntime?=null
@@ -33,12 +34,14 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
     val compact get()=!detailsOpen
     private var manualOpen=false
     private var review:WbShapeReview?=null
+    private var idleReview:WbShapeReview?=null
+    private var idleReviewProfile:String?=null
     private val presented=mutableSetOf<String>()
-    val isReviewing get()=review!=null
-    fun dismissReview(){review=null}
+    val isReviewing get()=review!=null || idleReview!=null
+    fun dismissReview(){review=null;idleReview=null;idleReviewProfile=null}
     fun beginReview(manual:Boolean=false):Boolean {
         val owner=runtime?:return false
-        if(review!=null || owner.record || owner.target()==null || (!manual && !owner.currentCalibration))return false
+        if(review!=null || owner.record || owner.target()==null)return false
         val next=owner.pendingReview(if(manual)emptySet()else presented,automatic=!manual)?:return false
         if(!owner.markShapePrompted(next.record.shape.id))return false
         review=next;presented+=next.record.shape.id
@@ -52,7 +55,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
     private val core=listOf(WbRegion.BOARD,WbRegion.TRAY,WbRegion.SLOT_1,WbRegion.SLOT_2,WbRegion.SLOT_3)
     private var region=WbRegion.BOARD
     fun detach(){status=null;bubble=null}
-    fun close(){runtime?.close();runtime=null;review=null;presented.clear();draft.clear();draftGeometry=null;detach()}
+    fun close(){runtime?.close();runtime=null;dismissReview();presented.clear();draft.clear();draftGeometry=null;detach()}
     fun pause(){detailsOpen=false;manualOpen=false;review=null;runtime?.pause()}
     fun end(message:String,fromCapture:Boolean=false){
         val owner=runtime?:return
@@ -67,13 +70,14 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
     fun movieFinished(owner:WbRuntime,clip:RecordedClip?):Boolean {
         if(pendingMovie!==owner)return false
         pendingMovie=null;finishing=false
-        summary=if(clip==null)"ไม่มีคลิปที่ยืนยันได้ • ไม่เผยแพร่" else "คลิปและรายงานบันทึกในเครื่องแล้ว"
+        summary=if(clip==null)"ไม่มีคลิปที่ยืนยันได้ • ไม่เผยแพร่" else "คลิปและรายงานพร้อมส่ง"
         return true
     }
+    fun uploadStatus(message:String){summary=message;status?.text=message}
     private fun update(message:String){
         summary=message;status?.text=message;refreshBubble()
         val owner=runtime
-        if(review==null && owner?.record==false && owner.currentCalibration &&
+        if(review==null && owner?.record==false && owner.target()!=null &&
             owner.pendingShapes>0 && owner.pendingReview(presented)!=null)requestReview()
     }
     private fun refreshBubble(){
@@ -140,12 +144,38 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
         addView(ui.note(summary,true).also{status=it})
         if(owner==null){
             val candidate=HarvestAccess.wbTarget(null)
+            val profile=candidate?.geometry?.packageId
+            val local=profile?.let{WbShapeRegistryStore(context.applicationContext,it)}
+            val snapshot=local?.snapshot()
+            if(!finishing){WbClipStore.latestUnsent(context)?.let{clip->addView(ui.button("ส่งคลิปและรายงานล่าสุด",OverlayPanelViews.SURFACE){offerClip(clip)})}}
+            if(!finishing && local!=null && profile!=null){
+                val item=idleReview?.takeIf{idleReviewProfile==profile} ?: local.pendingReview(emptySet(),true)?.takeIf{
+                    local.markPrompted(it.record.shape.id,System.currentTimeMillis())!=null
+                }
+                if(item!=null){
+                    idleReview=item;idleReviewProfile=profile
+                    addView(shapeCard(item){choice->
+                        if(HarvestAccess.wbTarget(profile)!=null && local.review(item.record.shape.id,choice,System.currentTimeMillis())!=null){
+                            idleReview=null;idleReviewProfile=null
+                            if(choice==WbShapeStatus.CONFIRMED)WbCloudQueue.reconcileConfirmed(context)
+                            refresh()
+                        }else{summary="บันทึกไม่ได้ • กลับเข้าเกมเดิม";refresh()}
+                    })
+                    return@apply
+                }
+                addView(ui.note("ยืนยัน ${snapshot?.confirmedCount?:0} แบบ • รอตรวจ ${snapshot?.pendingCount?:0} แบบ"))
+                if((snapshot?.pendingCount?:0)>0)addView(ui.button("ตรวจรูปร่างที่รอ",OverlayPanelViews.ACCENT){
+                    idleReview=local.pendingReview(emptySet(),false)?.takeIf{local.markPrompted(it.record.shape.id,System.currentTimeMillis())!=null}
+                    idleReviewProfile=profile;refresh()
+                })
+            }
             addView(ui.note(if(candidate==null)"เปิดเกม Block Puzzle และเปิดสิทธิ์ Accessibility"
                 else "เกมด้านหน้า: ${candidate.geometry.packageId}\nอ่านภาพอย่างเดียว • ไม่แตะเกม"))
             addView(ui.button("เริ่มเก็บบล็อก",OverlayPanelViews.ACCENT){start(candidate)}.apply{isEnabled=!finishing})
             if(!finishing){
                 addView(WbCloudQueue.controls(context,ui,refresh))
                 addView(ui.recordingCheckbox(prefs,refresh))
+                addView(ui.note("เก็บรูปร่างได้ทั้งสองโหมด • เมื่ออัดคลิป จะแสดงการยืนยันหลังหยุดอัดเพื่อไม่บังภาพ"))
             }
         }else{
             addView(ui.button("กลับไปเล่น",OverlayPanelViews.ACCENT){resume(owner)})
@@ -249,7 +279,12 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
     /** One compact decision at a time, using only the private observed piece crop
      * and the orientation-preserving mask. Reading is paused while the overlay
      * is visible. Skip/reject are durable and never prompt again automatically. */
-    private fun reviewCard(owner:WbRuntime,item:WbShapeReview)=LinearLayout(context).apply {
+    private fun reviewCard(owner:WbRuntime,item:WbShapeReview)=shapeCard(item){choice->
+        if(owner.reviewShape(item.record.shape.id,choice)){
+            review=null;resume(owner)
+        }else{summary="บันทึกไม่ได้ • ตรวจว่าอยู่ในเกมเดิม";refresh()}
+    }
+    private fun shapeCard(item:WbShapeReview,choose:(WbShapeStatus)->Unit)=LinearLayout(context).apply {
         orientation=LinearLayout.VERTICAL
         val record=item.record
         addView(ui.note(if(summary.startsWith("บันทึกไม่ได้"))summary else "รูปร่างใหม่ • ตรวจให้ตรงกับภาพจริง",true))
@@ -272,13 +307,7 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
             orientation=LinearLayout.HORIZONTAL
             fun decide(label:String,color:Int,choice:WbShapeStatus){
                 val button=ui.button(label,color){
-                    if(owner.reviewShape(record.shape.id,choice)){
-                        review=null
-                        resume(owner)
-                    }else {
-                        summary="บันทึกไม่ได้ • ตรวจว่าอยู่ในเกมเดิม"
-                        refresh()
-                    }
+                    choose(choice)
                 }
                 addView(button,LinearLayout.LayoutParams(0,-2,1f))
             }
@@ -293,6 +322,27 @@ internal class WbPanel(private val context:Context,private val ui:OverlayPanelVi
 /** Save only the paired trace of a finished playable WB clip. The existing
  * private recording provider remains its MP4 owner. No new network route. */
 internal object WbClipStore {
+    private fun dir(context:Context)=File(context.filesDir,"wb-clips")
+    private fun sidecar(context:Context,clip:RecordedClip):File? {
+        val name=clip.uri.lastPathSegment?:return null
+        if(!name.matches(Regex("WutFlow-[0-9-]+\\.mp4")))return null
+        return File(dir(context),"${name}.json")
+    }
+    fun latestUnsent(context:Context):RecordedClip?=dir(context).listFiles()?.asSequence()
+        ?.filter{it.isFile&&it.name.endsWith(".mp4.json") && !File(it.path+".submitted").exists()}
+        ?.sortedByDescending{it.lastModified()}?.take(20)?.firstNotNullOfOrNull{f->runCatching{
+            require(f.length() in 1..(RecordingTrace.MAX_BYTES.toLong()+4096))
+            val j=JSONObject(f.readText());require(j.getInt("schema_version")==1)
+            val trace=j.getJSONObject("trace");val settings=trace.getJSONObject("settings")
+            require(settings.getString("game_id")=="wb" && settings.getString("mode")=="OBSERVE")
+            val uri=android.net.Uri.parse(j.getString("uri"))
+            val clip=requireNotNull(RecordedClip.inspect(context,uri,trace.toString()))
+            require(sidecar(context,clip)==f && clip.bytes==j.getLong("bytes") && clip.duration==j.getLong("duration_ms"))
+            clip
+        }.getOrNull()}
+    fun markSubmitted(context:Context,clip:RecordedClip){
+        sidecar(context,clip)?.let{runCatching{File(it.path+".submitted").writeText("accepted")}}
+    }
     fun remember(context:Context,clip:RecordedClip):Boolean=runCatching {
         val dir=File(context.filesDir,"wb-clips").apply{mkdirs()}
         val name=clip.uri.lastPathSegment ?: return false

@@ -108,7 +108,7 @@ def download(game,token,m,directory,getter=None):
         b,h=getter(game,ident+'/trace',token,m['trace_bytes'])
         if len(b)!=m['trace_bytes'] or hashlib.sha256(b).hexdigest()!=m['trace_sha256'] or h.get('X-Trace-SHA256')!=m['trace_sha256']:raise ValueError('trace integrity')
         j=json.loads(b);settings=j['settings'];mode=settings.get('mode');g=settings.get('game_id')
-        if (game=='pool' and (g!='pool' or mode!='POOL_REPLAY')) or (game=='gardenscapes' and (g!='gardenscapes' or mode!='WG_SESSION')) or (game=='hayday' and (g not in (None,'hayday') or mode in ('POOL_REPLAY','WG_SESSION','SYNTHETIC_TEST'))):raise ValueError('game mismatch')
+        if (game=='pool' and (g!='pool' or mode!='POOL_REPLAY')) or (game=='gardenscapes' and (g!='gardenscapes' or mode!='WG_SESSION')) or (game=='wb' and (g!='wb' or mode!='OBSERVE')) or (game=='hayday' and (g not in (None,'hayday') or mode in ('POOL_REPLAY','WG_SESSION','SYNTHETIC_TEST'))):raise ValueError('game mismatch')
         training=training_info(j) if game=='pool' else None
         aim=aim_drill_info(j) if game=='pool' else None
         side.write_bytes(b)
@@ -122,7 +122,7 @@ def download(game,token,m,directory,getter=None):
     return result
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--game',choices=['hayday','pool','gardenscapes'],required=True);p.add_argument('--token-file',required=True)
+    p=argparse.ArgumentParser();p.add_argument('--game',choices=['hayday','pool','gardenscapes','wb'],required=True);p.add_argument('--token-file',required=True)
     subs=p.add_subparsers(dest='operation',required=True);subs.add_parser('list');sub=subs.add_parser('download');sub.add_argument('id');sub.add_argument('--directory',required=True)
     args=p.parse_args();token=read_token(args.token_file)
     if args.operation=='list':

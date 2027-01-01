@@ -77,6 +77,18 @@ class WbShapeCollectorTest {
         assertFalse(proof.offer(calibration,tray,7200L,null))
         assertTrue(proof.offer(calibration,tray,7900L,null))
     }
+    @Test fun shapeOnlyProofAllowsPreviouslyMeasuredBoardCoveredButRequiresClearTray(){
+        val pixels=scene(listOf(130,160,190))
+        val proposal=requireNotNull(WbTrayProposal.find(w,h,pixels,board))
+        val tray=requireNotNull(WbShapeVision.find(w,h,pixels,board,proposal))
+        val calibration=WbCalibration(geometry,1,proposal.regions(board))
+        val proof=WbShapeProof()
+        assertNotNull(calibration.issue(board))
+        assertNull(calibration.shapeIssue(board))
+        assertFalse(proof.offer(calibration,tray,100L,board,shapeOnly=true))
+        assertTrue(proof.offer(calibration,tray,800L,board,shapeOnly=true))
+        assertFalse(proof.offer(calibration,tray,1200L,proposal.tray,shapeOnly=true))
+    }
     private fun tray(mask:List<String>):WbFullTray {
         require(mask.size==3)
         return WbFullTray(mask.map{WbPieceCandidate(requireNotNull(WbShapeMask.parse(it.split("/"))),WbRect(.1,.2,.3,.4),0)})

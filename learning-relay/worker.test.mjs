@@ -180,17 +180,18 @@ test('confirmed WP replay reuses V2 without mixing with Hay Day crops or losing 
 test('direct review lists only requested game, exact bytes, no ack or deletion',async()=>{
  const wf='wf-read-test-'+ 'a'.repeat(32),wp='wp-read-test-'+ 'b'.repeat(32),wg='wg-read-test-'+ 'c'.repeat(32);
  const v={...env(),VIDEO_BUCKET:fakeBucket(),WF_REVIEW_TOKEN:wf,WP_REVIEW_TOKEN:wp,WG_REVIEW_TOKEN:wg};
- const scopes={hayday:{Authorization:'Bearer '+wf},pool:{Authorization:'Bearer '+wp},gardenscapes:{Authorization:'Bearer '+wg}};
+ const wb='b'.repeat(64);v.WB_REVIEW_TOKEN=wb;
+ const scopes={wb:{Authorization:'Bearer '+wb},hayday:{Authorization:'Bearer '+wf},pool:{Authorization:'Bearer '+wp},gardenscapes:{Authorization:'Bearer '+wg}};
  const data=mp4(),digest=await sha256(data);
- const ids={hayday:'1'.repeat(32),pool:'2'.repeat(32),synthetic:'3'.repeat(32),gardenscapes:'4'.repeat(32)};
+ const ids={hayday:'1'.repeat(32),pool:'2'.repeat(32),synthetic:'3'.repeat(32),gardenscapes:'4'.repeat(32),wb:'5'.repeat(32)};
  for(const [game,id] of Object.entries(ids)){
-  const settings=game==='pool'?{game_id:'pool',mode:'POOL_REPLAY'}:game==='synthetic'?{mode:'SYNTHETIC_TEST'}:game==='gardenscapes'?{game_id:'gardenscapes',mode:'WG_SESSION'}:{mode:'SCAN'};
+  const settings=game==='pool'?{game_id:'pool',mode:'POOL_REPLAY'}:game==='synthetic'?{mode:'SYNTHETIC_TEST'}:game==='gardenscapes'?{game_id:'gardenscapes',mode:'WG_SESSION'}:game==='wb'?{game_id:'wb',mode:'OBSERVE'}:{mode:'SCAN'};
   const trace=JSON.stringify({schema:1,recording_offset_ms:0,settings,dropped_events:0,events:[{t_ms:0,type:'scan',plot:null,data:{source:'screen'}}]});
   assert.equal((await beginLarge(v,id,data.length,digest,{trace,trace_sha256:await sha256(Buffer.from(trace))})).status,201);
   assert.equal((await putLarge(v,id,0,data)).status,201);
   assert.equal((await worker.fetch(req('/v2/video/'+id+'/finish','POST',videoAuth),v)).status,200);
  }
- for(const game of ['hayday','pool','gardenscapes']){
+ for(const game of ['hayday','pool','gardenscapes','wb']){
   const base='/review/v2/video/'+game+'/';
   const other=game==='pool'?'hayday':'pool';
   for(const wrong of Object.keys(scopes).filter(x=>x!==game)){

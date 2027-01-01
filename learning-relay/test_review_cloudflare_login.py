@@ -18,6 +18,15 @@ class LoginReaderTests(unittest.TestCase):
             with self.assertRaises(ValueError):a.get('pool',ident+'/ack',None,1)
             with self.assertRaises(ValueError):a.select('DELETE FROM large_videos')
             with self.assertRaises(ValueError):a.select('SELECT 1; DELETE FROM large_videos')
+    def test_wb_scope_isolated_from_all_other_games(self):
+        db=sqlite3.connect(':memory:')
+        db.execute('CREATE TABLE clips(trace TEXT)')
+        for game,mode in [('wb','OBSERVE'),('wb','SYNTHETIC_TEST'),('pool','POOL_REPLAY'),('gardenscapes','WG_SESSION'),('hayday','SCAN')]:
+            db.execute('INSERT INTO clips VALUES (?)',(json.dumps({'settings':{'game_id':game,'mode':mode}}),))
+        for game in ['wb','pool','gardenscapes','hayday']:
+            rows=db.execute("SELECT json_extract(trace,'$.settings.game_id') FROM clips WHERE "+c.game_filter(game)).fetchall()
+            self.assertEqual(rows,[(game,)])
+        db.close()
     def test_cleanup_exact_reviewed_clip_and_not_other_game(self):
         a=c.Reader('a'*32); db=sqlite3.connect(':memory:');db.row_factory=sqlite3.Row
         db.executescript(Path(__file__).with_name('video-large-schema.sql').read_text())
