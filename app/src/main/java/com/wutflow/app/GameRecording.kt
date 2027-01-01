@@ -22,18 +22,20 @@ internal interface CaptureMovie {
 
 /** Silent H.264 using the same consent and VirtualDisplay as vision. Only the
  * recorder owns the output descriptor. Publish a playable clip after stop(). */
-internal class GameRecording(private val context: Context, private val width: Int, private val height: Int):CaptureMovie {
+internal class GameRecording(private val context: Context, private val width: Int, private val height: Int,
+    private val poolPrivacy:Boolean=false):CaptureMovie {
     private var encoder: MediaRecorder? = null
     private var output: ParcelFileDescriptor? = null
     private var staged: File? = null
     private var name = ""
     private var started = false
     private var done = false
-    private var discardOutput = false
+    @Volatile private var discardOutput = false
     /** WB privacy guard invalidates a recording before finalization. */
     fun discard(){discardOutput=true}
     private var input: Surface? = null
-    override val surface: Surface get() = requireNotNull(input)
+    private var privacy:com.wutflow.app.pool.WpPrivacySurface?=null
+    override val surface: Surface get() = if(poolPrivacy)requireNotNull(privacy).surface else requireNotNull(input)
 
     @Suppress("DEPRECATION")
     override fun start(onError: () -> Unit) {
@@ -67,7 +69,11 @@ internal class GameRecording(private val context: Context, private val width: In
                 start()
             }
             started = true
+            if(poolPrivacy)privacy=com.wutflow.app.pool.WpPrivacySurface(width,height,requireNotNull(input)) {
+                discard();onError()
+            }
         } catch (e: Exception) {
+            if(poolPrivacy)discard()
             finish()
             throw e
         }
@@ -77,6 +83,8 @@ internal class GameRecording(private val context: Context, private val width: In
     override fun finish(): Uri? {
         if (done) return null
         done = true
+        if(runCatching{privacy?.close()}.isFailure)discard()
+        privacy=null
         val recorder = encoder
         encoder = null
         val ok = runCatching {

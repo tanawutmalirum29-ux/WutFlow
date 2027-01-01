@@ -21,13 +21,15 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
         for (i in 0 until rows.length()) {
             val row=rows.optJSONArray(i) ?: continue
             val gain=row.optDouble(1)
-            if (abs(gain) in .01..2.0) apply(row.getInt(0),gain,row.optInt(2,0))
+            if (abs(gain) in .01..2.0) apply(row.getInt(0),gain,row.optInt(2,0),row.optInt(5)==1)
         }
     }
 
-    private fun apply(lane:Int,gain:Double,retry:Int) {
-        gains.addLast(gain)
-        if (gains.size>9) gains.removeFirst()
+    private fun apply(lane:Int,gain:Double,retry:Int,confirmed:Boolean) {
+        if(!drillSeed || confirmed) {
+            gains.addLast(gain)
+            if (gains.size>9) gains.removeFirst()
+        }
         lanes.getOrPut(lane) { mutableListOf() }.add(retry)
     }
 
@@ -52,7 +54,7 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
             lanes[old]?.removeAt(0)
             rows.remove(0)
         }
-        apply(lane,gain,retry)
+        apply(lane,gain,retry,fit==true && abs(remaining)<=PoolAutoAim.TOLERANCE)
         val row=JSONArray().put(lane).put(gain.rounded()).put(retry)
         if (fit==true) row.put(band(gap)).put(elapsed).put(if (abs(remaining)<=PoolAutoAim.TOLERANCE) 1 else 0)
         rows.put(row)
@@ -81,46 +83,45 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
 
     /** Real-session responses differ with lever/direction. Do not pool
      * a slow lane with a fast one when selecting the first turn. */
-    fun drillLaneGain(lane:Int):Double? {
+    fun drillLaneGain(lane:Int,gap:Double?=null):Double? {
         if(!drillSeed) return null
-        val values=(0 until rows.length()).mapNotNull { i ->
-            val row=rows.getJSONArray(i)
-            row.optDouble(1).takeIf { row.optInt(0)==lane && abs(it) in .01..2.0 }
+        val laneRows=(0 until rows.length()).map{rows.getJSONArray(it)}.filter{it.optInt(0)==lane}
+        val relevant=if(gap==null)laneRows else laneRows.filter{it.optInt(3,-1)==band(gap)}
+        // Prefer the newest coherent, successful readings in this lane and
+        // angular range. Intermediate/non-locking gestures can guide the
+        // current pointer but must not become a prior for another round.
+        val values=relevant.takeLast(6).mapNotNull{row->
+            row.optDouble(1).takeIf{row.optInt(5)==1 && abs(it) in .01..2.0}
         }
-        if(values.size>=3) {
-            val median=values.sorted()[values.size/2]
-            val close=values.filter { abs(it-median)<=.45*abs(median) }
-            if(close.size>=3 && close.size*2>values.size) return close.average()
+        val latest=relevant.lastOrNull()
+        if(values.size>=3 && latest?.optInt(5)==1) {
+            val window=values.takeLast(3)
+            val median=window.sorted()[1]
+            if(window.all{abs(it/median-1)<=.20})return window.average()
         }
-        // A weak prior from the real 1.1.6 clip, only the matching
-        // screen geometry and only before any local lane observation.
-        if(values.isNotEmpty() || !measuredDrillGeometry || gains.any{it<0}) return null
-        // Lanes 31180/31090 retain 4/3 real earlier observations; lane
-        // 31270 now uses the recovered 12 long-range sample median.
-        // A different local lane does not
-        // invalidate this one, but a reversed device direction does.
+        // Older pre-1.2.4 priors remain weak probes only. The latest real
+        // 51-round report is an aggregate, not a set of successful per-gap
+        // samples; do not install its means/modes as trained values.
+        if(laneRows.isNotEmpty() || !measuredDrillGeometry || gains.any{it<0}) return null
         return when(lane) { 31180 -> .572255; 31090 -> 1.14662; 31270 -> .95792; else -> null }
     }
 
-    /** Recovered real profile: 12 long-range samples on lane 31270
-     * succeeded, median .95792, range .86865..1.03074. The wider arc
-     * requires matching local evidence; a default seed alone cannot enable it.
-     * Rows store gap-band, not the number of held segments. */
+    /** Wide held arcs are useful even on slow tables. The 1.2.4 report
+     * measured lane 31270 mean .54363 (25 responses, modes .49/.58), but
+     * only a fresh stable window of locally verified long successes may
+     * authorize a wider command. Never use the aggregate as a calibration. */
     fun longDrillGain(lane:Int):Double? {
         if(!measuredDrillGeometry || lane!=31270)return null
-        val values=(0 until rows.length()).mapNotNull{i->
-            val row=rows.getJSONArray(i)
-            row.optDouble(1).takeIf{row.optInt(0)==lane && row.optInt(3,-1)==2 && row.optInt(5)==1 && abs(it) in .01..2.0}
-        }
+        val laneRows=(0 until rows.length()).map{rows.getJSONArray(it)}.filter{it.optInt(0)==lane}
+        val recent=laneRows.filter{it.optInt(3,-1)==2}.takeLast(6)
+        val values=recent.mapNotNull{row->row.optDouble(1).takeIf{row.optInt(5)==1 && it in .40..1.20}}
         if(values.size<4)return null
         val sorted=values.sorted()
         val median=(sorted[(sorted.size-1)/2]+sorted[sorted.size/2])/2
-        if(median !in .75..1.20)return null
         val close=values.count{abs(it/median-1)<=.18}
-        if(close*4<values.size*3 || values.takeLast(3).any{abs(it/median-1)>.18})return null
-        // An opposite or inconsistent new measurement immediately disables
-        // the long command even if older successful samples remain.
-        val latest=(0 until rows.length()).map{rows.getJSONArray(it)}.lastOrNull{it.optInt(0)==lane} ?: return null
+        if(close*4<values.size*3 || recent.takeLast(3).any{it.optInt(5)!=1 || !it.optDouble(1).isFinite() || abs(it.optDouble(1)/median-1)>.18})return null
+        // Any recent opposite/failed measurement disables the shortcut.
+        val latest=laneRows.lastOrNull() ?: return null
         val lastGain=latest.optDouble(1)
         if(latest.optInt(5)!=1 || !lastGain.isFinite() || abs(lastGain/median-1)>.18)return null
         return median
@@ -139,9 +140,8 @@ internal class PoolSwipeMemory(private val state:JSONObject,screen:LabScreen,hei
         var n=0
         var hits=0
         var ms=0
-        for (i in 0 until rows.length()) {
-            val row=rows.getJSONArray(i)
-            if (row.getInt(0)!=lane || row.optInt(3,-1)!=band(gap)) continue
+        val matching=(0 until rows.length()).map{rows.getJSONArray(it)}.filter{it.getInt(0)==lane && it.optInt(3,-1)==band(gap)}
+        for (row in if(drillSeed)matching.takeLast(4) else matching) {
             n++
             hits+=row.getInt(5)
             ms+=row.getInt(4)

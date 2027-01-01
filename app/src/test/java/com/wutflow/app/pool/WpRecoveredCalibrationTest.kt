@@ -24,7 +24,7 @@ class WpRecoveredCalibrationTest {
     private fun at(angle:Double)=board.copy(ui=board.ui.copy(aimAngle=angle,cueAngle=angle))
 
     @Test fun recoveredMedianEnablesLongArcOnlyWithMatchingLocalEvidence() {
-        assertEquals(.95792,requireNotNull(profile().longDrillGain(31270)),.000001)
+        assertEquals(.93655,requireNotNull(profile().longDrillGain(31270)),.000001)
         assertNull(profile().longDrillGain(31180))
         assertNull(profile(ss=screen.copy(sw=1920,sh=1080)).longDrillGain(31270))
         assertNull(profile(JSONObject()).longDrillGain(31270))
@@ -76,6 +76,65 @@ class WpRecoveredCalibrationTest {
         }
         println("Measured-gain deterministic replay: $verified/$verified cases; old=$oldParts new=$newParts parts")
         assertTrue("old $oldParts new $newParts",newParts<oldParts)
+    }
+
+    @Test fun slowVerifiedLaneAdaptsToRecentLocalEvidenceNotAReportMean() {
+        val state=memory()
+        val p=profile(state)
+        // Hypothetical local verified samples in the response range reported
+        // by WP 1.2.4; these are not claimed to be individual real records.
+        for(g in listOf(.51,.54,.55,.53,.56,.54)) {
+            assertTrue(p.record(31270,50.0,50*g,0,1,140.0,.1,5000))
+        }
+        assertEquals(.54,requireNotNull(p.longDrillGain(31270)),.000001)
+        assertEquals((.53+.56+.54)/3,requireNotNull(p.drillLaneGain(31270,140.0)),.000001)
+        assertNull(p.drillLaneGain(31270,8.0))
+        assertTrue(p.record(31270,50.0,25.0,0,1,140.0,10.0,5000))
+        assertNull(p.longDrillGain(31270))
+        assertNull(p.drillLaneGain(31270,140.0))
+        assertTrue(requireNotNull(profile(state).gain())>.51)
+    }
+
+    @Test fun stableSlowFeedbackAllowsWiderCorrectionWithoutReleasingPointer() {
+        val first=requireNotNull(PracticeSweep.make(at(0.0),cue.center,179.0,0.0,72.0,90.0,.31,
+            fineDrill=true,wideGain=.54))
+        val next=requireNotNull(first.follow(at(38.88),true))
+        assertEquals(72.0,next.turn,.001)
+        assertEquals(first.points.last(),next.points.first())
+        val changed=requireNotNull(first.follow(at(70.0),true))
+        assertTrue(abs(changed.turn)<=56.0)
+        assertNull(PracticeSweep.make(at(0.0),cue.center,179.0,0.0,72.0,90.0,.31,
+            fineDrill=true,wideGain=.37))
+    }
+
+    @Test fun slowModeSensitivityCasesNeedFewerHeldPartsAtSameTolerance() {
+        fun run(goal:Double,gain:Double,wide:Boolean):Int {
+            val diff=PoolAutoAim.error(goal,0.0)
+            val limit=if(wide)72.0 else 56.0
+            val turn=(diff*.94/gain).coerceIn(-limit,limit)
+            var part=requireNotNull(PracticeSweep.make(at(0.0),cue.center,goal,0.0,turn,90.0,.31,
+                fineDrill=true,wideGain=gain.takeIf{wide}))
+            var angle=0.0
+            repeat(12) { n ->
+                angle=(angle+part.turn*gain+360)%360
+                if(abs(PoolAutoAim.error(goal,angle))<=PoolAutoAim.TOLERANCE)return n+1
+                part=part.follow(at(angle),true) ?: return 13
+            }
+            return 13
+        }
+        var oldParts=0;var newParts=0;var oldOk=0;var newOk=0
+        // Report modes .49 and .58 are aggregate summaries; these are
+        // deterministic sensitivity scenarios, NOT held-out game footage.
+        for(goal in listOf(140.0,179.0,220.0,181.0))for(g in listOf(.49,.54,.58)) {
+            val old=run(goal,g,false);val next=run(goal,g,true)
+            oldParts+=old;newParts+=next
+            if(old<=12)oldOk++
+            if(next<=12)newOk++
+        }
+        println("Low-gain deterministic scenarios: old $oldOk/12, new $newOk/12; parts old=$oldParts new=$newParts")
+        assertEquals(12,newOk)
+        assertTrue(newOk>=oldOk)
+        assertTrue(newParts<oldParts)
     }
 
     @Test fun widePartFallsBackAfterUnexpectedFeedback() {

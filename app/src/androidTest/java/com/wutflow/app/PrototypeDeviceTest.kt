@@ -1398,6 +1398,13 @@ class PrototypeDeviceTest {
             try {
                 assertTrue(file.length()>0)
                 assertTrue(report.getLong("video_duration_ms")>0)
+                // This display has no game table: the stream encoder may
+                // receive only black pixels, not the coloured QA input.
+                val decoder=android.media.MediaMetadataRetriever()
+                try {
+                    decoder.setDataSource(file.absolutePath)
+                    assertWpBlackFrame(requireNotNull(decoder.getFrameAtTime(0)))
+                } finally { decoder.release() }
                 reports.add(report)
             } finally { file.delete() }
         }
@@ -1444,6 +1451,68 @@ class PrototypeDeviceTest {
             if(started)runCatching{recorder.finish()}
             instrumentation.runOnMainSync { window?.dismiss() }
             vd?.release();monitor.close()
+        }
+    }
+
+    private fun assertWpBlackFrame(frame:android.graphics.Bitmap) {
+        try {
+            for(y in 0 until frame.height step 8)for(x in 0 until frame.width step 8) {
+                val c=frame.getPixel(x,y)
+                assertTrue("unmasked recording pixel at $x,$y",
+                    maxOf(c shr 16 and 255,c shr 8 and 255,c and 255)<=20)
+            }
+        }finally{frame.recycle()}
+    }
+
+    @Test fun wpPrivacyLegacyCodec() {
+        // Device transport QA only: an actual unmasked, coloured presentation
+        // is fed through the same WP legacy MP4 route, never to a learner.
+        val w=640;val h=352
+        val movie=GameRecording(context,w,h,poolPrivacy=true)
+        val failed=java.util.concurrent.atomic.AtomicBoolean(false)
+        val dm=context.getSystemService(android.hardware.display.DisplayManager::class.java)
+        val reader=android.media.ImageReader.newInstance(w,h,android.graphics.PixelFormat.RGBA_8888,2)
+        var vd:android.hardware.display.VirtualDisplay?=null
+        var window:android.app.Presentation?=null
+        var saved:android.net.Uri?=null
+        lateinit var scene:android.view.View
+        try {
+            val display=requireNotNull(dm.createVirtualDisplay("WP legacy privacy QA",w,h,160,reader.surface,
+                android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
+                    android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY))
+            vd=display
+            instrumentation.runOnMainSync {
+                window=android.app.Presentation(context,display.display)
+                scene=android.view.View(requireNotNull(window).context)
+                scene.setBackgroundColor(0xffff0000.toInt())
+                requireNotNull(window).setContentView(scene);requireNotNull(window).show()
+            }
+            // The real AI reader still sees the red screen before switching
+            // to the encoder. Only the MP4 input is redacted.
+            assertTrue(eventually(5000){ reader.acquireLatestImage()?.use {
+                val plane=it.planes[0]
+                (plane.buffer.get((h/2)*plane.rowStride+(w/2)*plane.pixelStride).toInt() and 255)>180
+            } ?: false })
+            movie.start{failed.set(true)}
+            display.surface=null;display.surface=movie.surface
+            repeat(20){i->
+                instrumentation.runOnMainSync{ scene.setBackgroundColor(0xff550000.toInt() or (i*8 shl 8)) }
+                Thread.sleep(100)
+            }
+            display.surface=null
+            saved=requireNotNull(movie.finish())
+            assertFalse(failed.get())
+            val decoder=android.media.MediaMetadataRetriever()
+            try{
+                decoder.setDataSource(context,requireNotNull(saved))
+                assertWpBlackFrame(requireNotNull(decoder.getFrameAtTime(0)))
+            } finally {decoder.release()}
+        } finally {
+            vd?.surface=null
+            runCatching{movie.finish()}
+            saved?.let{context.contentResolver.delete(it,null,null)}
+            instrumentation.runOnMainSync{window?.dismiss()}
+            vd?.release();reader.close()
         }
     }
 

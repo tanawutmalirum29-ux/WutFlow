@@ -328,13 +328,12 @@ internal object PoolVision {
             return distances
         }
     }
-    fun detect(f: Pixels,audit:FrameAudit,scratch:Scratch=Scratch(),positionsOnly:Boolean=false,
-               opticalOnly:Boolean=false,soloStroke:Boolean=false,centrePractice:Boolean=false): Detection? {
-        // A practice editor can place duplicate-number balls beyond a
-        // regulation rack. Only the rotation-only lesson uses this path.
-        val expanded=positionsOnly && centrePractice && !opticalOnly
-        if (f.w<200 || f.h<100 || f.w>4096 || f.h>4096) return audit.reject(FrameIssue.SIZE)
-        if (resultPanel(f)) return audit.reject(FrameIssue.OVERLAY)
+    private data class TableEvidence(val box:Bounds,val holes:List<V>,val surface:Cloth,
+        val pale:Boolean,val glossySeam:Boolean)
+    private fun findTable(f:Pixels,audit:FrameAudit,scratch:Scratch?=null):TableEvidence? {
+        fun reject(issue:FrameIssue):TableEvidence? { audit.reject(issue); return null }
+        if (f.w<200 || f.h<100 || f.w>4096 || f.h>4096) return reject(FrameIssue.SIZE)
+        if (resultPanel(f)) return reject(FrameIssue.OVERLAY)
         val hist = IntArray(4096)
         var most = 0
         var cloth = 0
@@ -348,7 +347,7 @@ internal object PoolVision {
         }
         val pale=neutral>f.w*f.h/34
         val surface=if (pale || blueCloth(cloth) && most>=f.w*f.h/1400) Cloth()
-            else Cloth(clothTone(f) ?: return audit.reject(FrameIssue.CLOTH))
+            else Cloth(clothTone(f) ?: return reject(FrameIssue.CLOTH))
         fun isFelt(c:Int)=if (pale) low(c)>128 && high(c)-low(c)<42 && blue(c)>=red(c)
             else surface.matches(c)
         audit.felt=::isFelt
@@ -375,11 +374,11 @@ internal object PoolVision {
             }
             return best.takeUnless { it.isEmpty() }
         }
-        val xs = band(cols) ?: return audit.reject(FrameIssue.BOUNDS)
-        val ys = band(rows) ?: return audit.reject(FrameIssue.BOUNDS)
+        val xs = band(cols) ?: return reject(FrameIssue.BOUNDS)
+        val ys = band(rows) ?: return reject(FrameIssue.BOUNDS)
         val outer = Bounds(xs.first,ys.first,min(f.w-1,xs.last),min(f.h-1,ys.last))
         audit.box=outer
-        if (outer.h < 95 || outer.w < f.w*.44) return audit.reject(FrameIssue.SHAPE)
+        if (outer.h < 95 || outer.w < f.w*.44) return reject(FrameIssue.SHAPE)
         val seam=inside(f,outer,surface)
         // Projection bands are inclusive. On small tables a single pixel
         // of width error is already a large fraction of the ball radius.
@@ -387,8 +386,8 @@ internal object PoolVision {
             outer.copy(r=outer.r+1,b=outer.b+1) else seam
         val h = box.h
         audit.box=box
-        if (h<95 || box.w.toDouble()/h !in 1.76..2.24 || box.w < f.w*.44) return audit.reject(FrameIssue.SHAPE)
-        scratch.mark(0)
+        if (h<95 || box.w.toDouble()/h !in 1.76..2.24 || box.w < f.w*.44) return reject(FrameIssue.SHAPE)
+        scratch?.mark(0)
         val holes=mutableListOf<V>()
         for ((row,y) in listOf(box.t,box.b).withIndex()) {
             for ((column,x) in listOf(box.l,(box.l+box.r)/2,box.r).withIndex()) {
@@ -400,8 +399,77 @@ internal object PoolVision {
                 }
             }
         }
-        if (holes.size<4) return audit.reject(FrameIssue.POCKETS)
-        scratch.mark(1)
+        if (holes.size<4) return reject(FrameIssue.POCKETS)
+        scratch?.mark(1)
+        return TableEvidence(box,holes,surface,pale,seam!=outer)
+    }
+
+    /** Privacy reads the table geometry from this exact frame, never from
+     * tracking memory or a previous AI sample. No ball identification work. */
+    fun recordingTable(f:Pixels):Bounds? {
+        val audit=FrameAudit()
+        val table=findTable(f,audit)
+        fun valid(b:Bounds)=b.h>=f.h*.45 && b.w>=f.w*.53 &&
+            b.t>=b.h*.20 && b.t<=b.h*.50 && b.b<f.h &&
+            b.l in (f.w*.04).roundToInt()..(f.w*.22).roundToInt() &&
+            b.r in (f.w*.78).roundToInt()..(f.w*.96).roundToInt()
+        fun strongCloth(b:Bounds,felt:(Int)->Boolean):Boolean {
+            var cloth=0;var samples=0
+            val quadrants=IntArray(4);val totals=IntArray(4)
+            for(y in 2..8)for(x in 1..19) {
+                val px=b.l+b.w*x/20;val py=b.t+b.h*y/10
+                val q=(if(x<=10)0 else 1)+(if(y<=5)0 else 2)
+                if(felt(f[px,py])){cloth++;quadrants[q]++}
+                samples++;totals[q]++
+            }
+            return cloth*100>=samples*65 && quadrants.indices.all{quadrants[it]*100>=totals[it]*50}
+        }
+        if(audit.mask==63 && table!=null && valid(table.box) &&
+            strongCloth(table.box,audit.felt))return table.box
+        // A large floating status panel or dense ball rack can split the
+        // felt projection. Independently look for all six real mouth cores
+        // in the full-screen WP layout, with a matching 2:1 cloth interior.
+        // Coordinates are just search origins: every mouth must be observed.
+        if(audit.issue==FrameIssue.OVERLAY || audit.issue==FrameIssue.SIZE ||
+            f.w.toDouble()/f.h !in 1.65..1.95)return null
+        val h=(f.h*.70).roundToInt()
+        val originX=listOf(.106,.5,.894).map{(f.w*it).roundToInt()}
+        val originY=listOf(.217,.933).map{(f.h*it).roundToInt()}
+        val mouths=ArrayList<V>(6)
+        for((row,y) in originY.withIndex())for((column,x) in originX.withIndex()){
+            val found=pocket(f,x,y,h) ?: shadow(f,x,y,h,column-1,row*2-1) ?: return null
+            mouths+=found
+        }
+        if(mouths.distinct().size!=6)return null
+        val top=mouths.take(3)
+        val bottom=mouths.drop(3)
+        if(top.maxOf{it.y}-top.minOf{it.y}>h*.058 ||
+            bottom.maxOf{it.y}-bottom.minOf{it.y}>h*.058 ||
+            top.zip(bottom).any{(a,b)->abs(a.x-b.x)>h*.05})return null
+        val l=((top.first().x+bottom.first().x)/2).roundToInt()
+        val r=((top.last().x+bottom.last().x)/2).roundToInt()
+        val t=top.map{it.y}.average().roundToInt()
+        val b=bottom.map{it.y}.average().roundToInt()
+        val box=Bounds(l,t,r,b)
+        if(!valid(box) || box.w.toDouble()/box.h !in 1.76..2.24 ||
+            abs(top[1].x-(l+r)*.5)>h*.045 || abs(bottom[1].x-(l+r)*.5)>h*.045)return null
+        val surface=Cloth(clothTone(f) ?: return null)
+        return box.takeIf{strongCloth(box,surface::matches)}
+    }
+
+    fun detect(f: Pixels,audit:FrameAudit,scratch:Scratch=Scratch(),positionsOnly:Boolean=false,
+               opticalOnly:Boolean=false,soloStroke:Boolean=false,centrePractice:Boolean=false): Detection? {
+        // A practice editor can place duplicate-number balls beyond a
+        // regulation rack. Only the rotation-only lesson uses this path.
+        val expanded=positionsOnly && centrePractice && !opticalOnly
+        val table=findTable(f,audit,scratch) ?: return null
+        val box=table.box
+        val h=box.h
+        val holes=table.holes
+        val surface=table.surface
+        val pale=table.pale
+        fun felt(x:Int,y:Int)=if (pale) f[x,y].let { c -> low(c)>128 && high(c)-low(c)<42 && blue(c)>=red(c) }
+            else surface.matches(f[x,y])
         // Chamfer distance peaks retain individual centres when balls touch.
         val w = box.w
         val dist = scratch.clear(w*h)
@@ -410,7 +478,7 @@ internal object PoolVision {
         val gap=max(1,h/110)
         val bridge=max(1,(h*.005).roundToInt())
         val recessedWells=!opticalOnly && PoolMouths.read(holes)?.recessed==true
-        val glossy=!pale && h>=190 && (seam!=outer || recessedWells)
+        val glossy=!pale && h>=190 && (table.glossySeam || recessedWells)
         // Iterate only non-cloth pixels in the reverse and peak passes.
         // A dense overlay falls back to the full scan, with bounded memory.
         val foreground=scratch.foreground

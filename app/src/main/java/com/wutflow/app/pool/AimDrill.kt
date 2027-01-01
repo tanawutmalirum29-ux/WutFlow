@@ -35,6 +35,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     private val dragCounts=mutableMapOf<Pair<String,Int>,Int>()
     private data class GainStats(var total:Double=0.0,var n:Int=0,val bins:MutableMap<Int,Int> = mutableMapOf())
     private val gainStats=mutableMapOf<Pair<String,Int>,GainStats>()
+    private var verifiedGainCandidate:Pair<Pair<String,Int>,Double>?=null
     private var startTravel=0.0
     private var downs=0
     private var parts=0
@@ -76,6 +77,7 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     private fun begin(f:AssistFrame,ball:Reading,pocket:V?,at:Long) {
         check(current==null)
         resetting=false
+        verifiedGainCandidate=null
         start=at
         shotBegin?.invoke(at)
         downs=trace.drags
@@ -105,11 +107,10 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
             val row=rows.getJSONArray(rows.length()-1)
             val lane=row.optInt(0,-1)
             val gain=row.optDouble(1)
-            if(lane>=0 && abs(gain) in .01..2.0) {
-                val g=gainStats.getOrPut(key to lane){GainStats()}
-                g.n++;g.total+=gain
-                val bin=(gain*100).roundToInt()
-                g.bins[bin]=(g.bins[bin] ?: 0)+1
+            if(current!=null && lane>=0 && abs(gain) in .01..2.0 && row.optInt(5)==1) {
+                // Report only the final measured candidate of a successful
+                // scored round, not a partial or cancelled gesture.
+                verifiedGainCandidate=(key to lane) to gain
             }
         }
         save(memory.toString())
@@ -123,6 +124,13 @@ internal class AimDrill(val lesson:AimLesson,val repetitions:Int,private var ori
     private fun finish(row:JSONObject,status:String,at:Long) {
         row.put("status",status).put("elapsed_ms",(at-start).coerceAtLeast(0))
             .put("drags",trace.drags-downs).put("parts",trace.parts-parts)
+        if(status=="LOCKED")verifiedGainCandidate?.let{(lane,gain)->
+            val stats=gainStats.getOrPut(lane){GainStats()}
+            stats.n++;stats.total+=gain
+            val bin=(gain*100).roundToInt()
+            stats.bins[bin]=(stats.bins[bin] ?: 0)+1
+        }
+        verifiedGainCandidate=null
         val key=status to row.getInt("drags")
         dragCounts[key]=(dragCounts[key] ?: 0)+1
         val travel=(trace.turnTravelPx-startTravel).coerceAtLeast(0.0)
