@@ -605,7 +605,7 @@ internal class PoolObserver(
                     d.ui.prohibited==null && !d.ui.placing && !d.ui.aimOnly && d.ui.manualAimRest() &&
                     t.gauge?.confirmsRest(d.ui)==true && PoolMouths.read(d.pockets)!=null &&
                     d.balls.none{it.remembered}) {
-                    val edit=StudyTools.read(image,d.table)!=null || PoolPracticeToolbar.visible(image,d.table)
+                    val edit=StudyTools.read(image,d.table)!=null || PoolPracticeToolbar.editVisibleForRemote(image,d.table)
                     val offline=edit || PoolPracticeToolbar.controlVisible(image,d.table)
                     val aim=d.ui.aimAngle;val cue=d.ui.cueAngle
                     if(offline) RemotePracticeFrame("elapsed:${sample.ms}:${sample.index}",d,

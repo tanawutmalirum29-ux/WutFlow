@@ -1,4 +1,6 @@
-# WutFlow 1.4.9
+# WutFlow 1.4.12
+
+**WP Live Lab 1.4.12 • candidate** อ่านปุ่ม Edit จากแถบตัวเลือกลูกที่ยังมองเห็นเมื่อแผงสถานะลอยบังปุ่มด้านขวา โดยคงการตรวจโต๊ะออฟไลน์และภาพใหม่ [ผลตรวจ](docs/releases/1.4.12.md)
 
 **WP Live Physics Lab Phase 01–04 • รอตรวจรับ** โปรไฟล์ทดลอง, เทียบเส้นบนภาพจริง, Replay A/B และ Android Command Bridge ที่เชื่อม controller เดียวกัน [วิธีใช้](docs/WP_LIVE_LAB_LOCAL_TH.md) · [Bridge](docs/WP_COMMAND_BRIDGE_TH.md) · [ผลตรวจ](docs/releases/1.4.9.md)
 

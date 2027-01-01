@@ -756,6 +756,27 @@ class PoolAssistAimTest {
         assertFalse(PoolPracticeToolbar.visible(image,table))
     }
 
+    @Test fun remoteEditorCanReadUncoveredPaletteWhenFloatingStripHidesRightControls() {
+        val image=Pixels(1024,576,IntArray(1024*576))
+        val table=Bounds(122,136,902,526)
+        fun paint(x:Int,y:Int,w:Int,h:Int,c:Int) {
+            for (v in y until y+h) image.rgb.fill(c,v*1024+x,v*1024+x+w)
+        }
+        // A normal game's blue/red HUD alone does not establish Edit.
+        paint(22,88,31,1,0x1268cb)
+        paint(26,106,1,1,0xb82018);paint(56,106,1,1,0xb82018)
+        paint(38,124,1,1,0x1268cb)
+        assertTrue(PoolPracticeToolbar.controlVisible(image,table))
+        assertFalse(PoolPracticeToolbar.editVisibleForRemote(image,table))
+        paint(160,64,33,16,0x1268cb);paint(210,64,33,16,0xd52332)
+        assertFalse(PoolPracticeToolbar.editVisibleForRemote(image,table))
+        paint(172,68,9,9,0xffffff);paint(222,68,9,9,0xffffff)
+        assertFalse(PoolPracticeToolbar.visible(image,table))
+        assertTrue(PoolPracticeToolbar.editVisibleForRemote(image,table))
+        paint(38,124,1,1,0)
+        assertFalse(PoolPracticeToolbar.editVisibleForRemote(image,table))
+    }
+
     @Test fun allSixPocketsConvergeDespiteDifferentSwipeGainAndDirection() {
         // Synthetic measurements. Recompute the visible contact for each actual
         // heading, including the correction away from a corner jaw.
