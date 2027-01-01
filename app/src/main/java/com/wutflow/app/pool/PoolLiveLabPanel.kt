@@ -40,6 +40,38 @@ internal class PoolLiveLabPanel(
     @Volatile private var remoteEnabled=false
     @Volatile private var lastResult:LivePreviewResult?=null
     @Volatile private var lastResultRevision=-1L
+    private data class BoardObservation(val json:String,val receivedMs:Long,val stationary:Boolean)
+    @Volatile private var observedBoard:BoardObservation?=null
+    private fun boardJson(f:FocusFrame,stationary:Boolean,issue:String):JSONObject {
+        val d=f.detection
+        return JSONObject().put("frameId","elapsed:${f.ms}:${f.index}").put("capturedMs",f.ms)
+            .put("source","ANDROID_GAME_CAPTURE").put("units","H").put("stationary",stationary)
+            .put("issue",issue).put("complete",d.ready&&!d.missingBlockers&&issue=="OK")
+            .put("tablePx",JSONArray(listOf(d.table.l,d.table.t,d.table.r,d.table.b)))
+            .put("pockets",JSONArray(d.pockets.map{JSONArray(listOf(it.x,it.y))}))
+            .put("balls",JSONArray(d.balls.filterNot{it.remembered}.map{b->
+                JSONObject().put("number",b.number?.takeIf{b.confidence>=.74}?:JSONObject.NULL)
+                    .put("displayNumber",b.displayNumber?:JSONObject.NULL)
+                    .put("x",b.center.x).put("y",b.center.y).put("radius",b.radius).put("confidence",b.confidence)
+            }))
+            .put("cueAngle",d.ui.cueAngle?.takeIf{it.isFinite()}?:JSONObject.NULL).put("aimAngle",d.ui.aimAngle?.takeIf{it.isFinite()}?:JSONObject.NULL)
+            .put("power",d.ui.power?.takeIf{it.isFinite()}?:JSONObject.NULL)
+    }
+    fun observeBoard(f:FocusFrame?,stationary:Boolean,issue:FrameIssue) {
+        if(closed||!remoteEnabled)return
+        if(f==null||issue==FrameIssue.OVERLAY){observedBoard=null;return}
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(observedBoard?.let{it.stationary==stationary&&now-it.receivedMs<60}==true)return
+        observedBoard=BoardObservation(boardJson(f,stationary,issue.name).toString(),now,stationary)
+    }
+    fun remoteBoard():JSONObject? {
+        if(closed)return null
+        remoteEnabled=true
+        val b=observedBoard?:return null
+        val age=android.os.SystemClock.elapsedRealtime()-b.receivedMs
+        if(age !in 0..1500)return null
+        return JSONObject(b.json).put("ageMs",age)
+    }
     private var busy=false
     private var serial=0L
     private var pending=false
@@ -160,10 +192,11 @@ internal class PoolLiveLabPanel(
     }
     // Opening from a confirmed view intentionally keeps a frozen snapshot.
     // The user can return to live input; old positions are never used for control.
-    @Synchronized fun initialSnapshot(snapshot:FocusFrame?,power:Int) {
+    @Synchronized fun initialSnapshot(snapshot:FocusFrame?,power:Int,freezeInitial:Boolean=true) {
         if(snapshot==null || !LivePreviewInput.readable(snapshot.detection))return
-        frame=snapshot;lastInput=snapshot.detection;percent=power;frozen=true
-        freeze.text="กลับภาพสด";request()
+        frame=snapshot;lastInput=snapshot.detection;percent=power;frozen=freezeInitial
+        if(!frozen)freshness.observe()
+        freeze.text=if(frozen)"กลับภาพสด" else "พักภาพ";request()
     }
     /** Only a newly confirmed rest image can replace the live input.
      * Missing frames invalidate the live result, not an explicitly frozen image. */
@@ -258,6 +291,7 @@ internal class PoolLiveLabPanel(
             .put("snapshotId","elapsed:${r.input.frame.ms}:${r.input.id}").put("frozen",frozen)
             .put("units","H").put("powerPct",r.input.percent)
             .put("tablePx",JSONArray(listOf(d.table.l,d.table.t,d.table.r,d.table.b)))
+            .put("board",boardJson(r.input.frame,true,"OK"))
             .put("complete",r.complete).put("profileDigest",r.profile.digest)
             .put("original",plan(r.original)?:JSONObject.NULL).put("experimental",plan(r.experimental)?:JSONObject.NULL)
     }
@@ -275,7 +309,7 @@ internal class PoolLiveLabPanel(
             .put("frameId",if(value&&f!=null)"elapsed:${f.ms}:${f.index}" else JSONObject.NULL)
     }
     fun stopRemote() {
-        remoteEnabled=false
+        remoteEnabled=false;observedBoard=null
         main.post { if(!closed&&!remoteEnabled&&!isAttachedToWindow) {
             serial++;pending=false;lastResult=null;lastResultRevision=-1;main.removeCallbacks(delay)
             if(!frozen){freshness.invalidate();frame=null;lastInput=null}

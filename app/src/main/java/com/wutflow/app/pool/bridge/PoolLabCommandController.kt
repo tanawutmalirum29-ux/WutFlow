@@ -17,7 +17,7 @@ internal class PoolLabCommandController(
 ):WpLabController {
     override fun revision()=lab.commandRevision()
     override fun capabilities()=setOf("getProfile","setParameters","resetExperiment","saveExperiment")+
-        (extension?.capabilities()?:emptySet()).intersect(setOf("preview","freezeSnapshot","replayShot","getComparison"))
+        (extension?.capabilities()?:emptySet()).intersect(setOf("preview","freezeSnapshot","replayShot","getComparison","getBoard"))
     override fun execute(command:WpCommand):WpReply = synchronized(lab) {
         val revision=revision()
         if(command.revision!=-1L && command.revision!=revision) return@synchronized WpReply("STALE_REVISION",revision)

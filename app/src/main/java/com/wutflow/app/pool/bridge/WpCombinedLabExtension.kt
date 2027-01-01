@@ -14,7 +14,8 @@ internal class WpCombinedLabExtension(
     private val freeze:(Boolean)->JSONObject?,
     private val stopPreview:()->Unit,
     private val index:()->org.json.JSONArray,
-    private val replay:(String,PoolPhysicsProfile)->JSONObject?
+    private val replay:(String,PoolPhysicsProfile)->JSONObject?,
+    private val board:()->JSONObject?={null}
 ):WpLabExtension {
     private val worker=Executors.newSingleThreadExecutor()
     private data class Work(val session:String,val shot:String,val revision:Long,val expires:Long,val token:Long)
@@ -24,10 +25,14 @@ internal class WpCombinedLabExtension(
     private var future:Future<*>?=null
     private var completed:Completed?=null
     private var closed=false
-    override fun capabilities()=setOf("preview","freezeSnapshot","replayShot","getComparison")
+    override fun capabilities()=setOf("preview","freezeSnapshot","replayShot","getComparison","getBoard")
     override fun execute(command:WpCommand,snapshot:PoolPhysicsSnapshot,revision:Long):WpReply=synchronized(this) {
         if(closed)return@synchronized WpReply("NOT_READY",revision)
         when(command.action) {
+            "getBoard" -> {
+                require(command.args.length()==0)
+                board()?.let{bounded(it,revision)}?:WpReply("NOT_READY",revision)
+            }
             "preview" -> {
                 require(command.args.length()==0)
                 val data=preview(revision)
