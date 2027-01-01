@@ -9,9 +9,10 @@ const batchFields=[...common,'sequence','continuity','board','masks','capture_sh
 const snapshotFields=[...common,'sequence','masks','capture_sha256','capture_evidence_sha256','stamp_ms'];
 const gameOverFields=[...common,'board','remaining_masks','capture_sha256','stamp_ms','ui_proof_type','ui_template_sha256','ui_region_sha256','candidate_has_legal_move'];
 const only=(o,fields)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===fields.length&&fields.every(k=>Object.hasOwn(o,k));
-const exactWithEvidence=(o,fields,parts)=>{
+const exactWithEvidence=(o,fields,parts,allowResearch=false)=>{
   const evidenceFields=parts.map(r=>r+'_evidence_sha256');
-  return only(o,fields)||only(o,[...fields,...evidenceFields])&&evidenceFields.every(k=>isHash(o[k]));
+  const actual=allowResearch&&Object.hasOwn(o,'research')?[...fields,'research']:fields;
+  return only(o,actual)||only(o,[...actual,...evidenceFields])&&evidenceFields.every(k=>isHash(o[k]));
 };
 const ints=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 const isHash=s=>typeof s==='string'&&HASH.test(s);
@@ -37,6 +38,21 @@ function replay(e){
   const {rr,cc,after}=clearPlaced(placed);
   return rr===e.candidate_cleared_rows_mask&&cc===e.candidate_cleared_cols_mask&&
     pop(rr)===e.row_count&&pop(cc)===e.col_count&&after===fromHex(e.after);
+}
+// Score research is image-only; recommendation metadata is independently
+// replayed, and never turns an ambiguous screen change into a labelled move.
+function validateResearch(o,transition,normalizedMask){
+  if(!Object.hasOwn(o,'research'))return true;
+  const r=o.research;if(!r||!only(r,Object.hasOwn(r,'recommendation')?['score_layout','feedback_in_after','before_score_pixels_stable','after_score_pixels_stable','recommendation']:['score_layout','feedback_in_after','before_score_pixels_stable','after_score_pixels_stable']))return false;
+  if(!['none','score_board_tray'].includes(r.score_layout)||typeof r.feedback_in_after!=='boolean'||typeof r.before_score_pixels_stable!=='boolean'||typeof r.after_score_pixels_stable!=='boolean')return false;
+  if((r.score_layout!=='none'||r.feedback_in_after||r.before_score_pixels_stable||r.after_score_pixels_stable)&&(!isHash(o.before_evidence_sha256)||!isHash(o.after_evidence_sha256)))return false;
+  if(!Object.hasOwn(r,'recommendation'))return true;
+  const a=r.recommendation;if(!only(a,['slot','x','y','expected_board','matched_observed'])||!ints(a.slot,0,2)||!ints(a.x,0,7)||!ints(a.y,0,7)||!board(a.expected_board))return false;
+  const mask=o.before_tray?.[a.slot];if(typeof mask!=='string'||!normalizedMask(mask))return false;
+  const rows=mask.split('/');if(a.x+rows[0].length>8||a.y+rows.length>8)return false;
+  let placement=0n;for(let y=0;y<rows.length;y++)for(let x=0;x<rows[0].length;x++)if(rows[y][x]==='1')placement|=bit(a.x+x,a.y+y);
+  const before=fromHex(o.before);if((before&placement)!==0n||clearPlaced(before|placement).after!==fromHex(a.expected_board))return false;
+  return transition?a.matched_observed===(a.slot===o.slot&&a.x===o.x&&a.y===o.y):a.matched_observed===null;
 }
 function legalMove(boardMask,masks){
   const occupied=fromHex(boardMask);
@@ -75,11 +91,16 @@ export function validateObservation(o,{normalizedMask,profileAllowed}){
   }
   const tray=t=>Array.isArray(t)&&t.length===3&&t.every(x=>x===null||normalizedMask(x));
   if(o.provenance==='observed_transition_discrepancy'){
-    if(!exactWithEvidence(o,discrepancyFields,['before','after'])||!board(o.before)||!board(o.after)||!tray(o.before_tray)||!tray(o.after_tray)||
+    if(!exactWithEvidence(o,discrepancyFields,['before','after'],true)||!board(o.before)||!board(o.after)||!tray(o.before_tray)||!tray(o.after_tray)||
       !isHash(o.before_capture_sha256)||!isHash(o.after_capture_sha256)||o.before_capture_sha256===o.after_capture_sha256||
       !ints(o.before_stamp_ms,1,Number.MAX_SAFE_INTEGER)||!ints(o.after_stamp_ms,o.before_stamp_ms+1,Number.MAX_SAFE_INTEGER)||
       !ints(o.slot,0,2)||!normalizedMask(o.mask)||o.before_tray[o.slot]!==o.mask||
-      typeof o.refill_observed!=='boolean'||!['no_rule_match','ambiguous_placement'].includes(o.reason))throw Error('discrepancy');
+      typeof o.refill_observed!=='boolean'||!['no_rule_match','ambiguous_placement','unresolved_advice_change'].includes(o.reason))throw Error('discrepancy');
+    if(!validateResearch(o,false,normalizedMask))throw Error('research');
+    if(o.reason==='unresolved_advice_change'){
+      if(o.refill_observed||o.research?.recommendation?.slot!==o.slot||(o.before===o.after&&o.before_tray.every((m,i)=>m===o.after_tray[i])))throw Error('unresolved_advice');
+      return 'discrepancy';
+    }
     const expected=o.before_tray.slice();expected[o.slot]=null;
     if(o.refill_observed){if(expected.some(x=>x!==null)||o.after_tray.some(x=>x===null))throw Error('refill')}
     else if(expected.some((x,i)=>x!==o.after_tray[i]))throw Error('tray');
@@ -95,7 +116,7 @@ export function validateObservation(o,{normalizedMask,profileAllowed}){
     return 'discrepancy';
   }
 
-  if(o.provenance!=='inferred_unique_rule_match'||!exactWithEvidence(o,transitionFields,['before','after'])||!board(o.before)||!board(o.after)||!tray(o.before_tray)||!tray(o.after_tray)||
+  if(o.provenance!=='inferred_unique_rule_match'||!exactWithEvidence(o,transitionFields,['before','after'],true)||!board(o.before)||!board(o.after)||!tray(o.before_tray)||!tray(o.after_tray)||
     !isHash(o.before_capture_sha256)||!isHash(o.after_capture_sha256)||o.before_capture_sha256===o.after_capture_sha256||
     !ints(o.before_stamp_ms,1,Number.MAX_SAFE_INTEGER)||!ints(o.after_stamp_ms,o.before_stamp_ms+1,Number.MAX_SAFE_INTEGER)||
     !ints(o.slot,0,2)||!normalizedMask(o.mask)||o.before_tray[o.slot]!==o.mask||
@@ -106,6 +127,7 @@ export function validateObservation(o,{normalizedMask,profileAllowed}){
     if(expected.some(x=>x!==null)||o.after_tray.some(x=>x===null))throw Error('refill');
   }else if(expected.some((x,i)=>x!==o.after_tray[i]))throw Error('tray');
   if(!replay(o))throw Error('replay');
+  if(!validateResearch(o,true,normalizedMask))throw Error('research');
   return 'transition';
 }
 async function bounded(req){

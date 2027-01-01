@@ -61,6 +61,48 @@ class WbControlTest {
         val c=WbControlRule.apply(b.board,WbControlShape.parse("1/1")!!,3,0)!!
         return WbPlanDecision.Ready(listOf(WbControlAction(0,0,0,a.board),WbControlAction(1,1,0,b.board),WbControlAction(2,3,0,c.board)))
     }
+    @Test fun researchAutoExplicitStartTwoFreshFramesAndVerifiedScoreAfterDrag(){
+        val c=Clock();val p=Port(target,c)
+        val planner=WbControlPlanner{input->
+            when(input.pieces.keys){setOf(0,1,2)->complete()
+                setOf(1,2)->WbPlanDecision.Ready(complete().sequence.drop(1))
+                else->WbPlanDecision.Unavailable}
+        }
+        val controller=WbLiveController(c,p,planner,{true})
+        fun f(at:Long,bits:Long=0,slots:List<WbObservedSlot> = listOf(one,two,three),guard:String=scene,score:String=hash)=
+            frame(at,bits,slots).copy(researchSceneSha256=guard,scoreHash=score,scoreContext=true)
+        fun offer(f:WbLiveFrame){c.time=f.capturedAtMs;controller.onFrame(f)}
+        offer(f(1000));offer(f(1300));assertEquals(0,p.calls)
+        assertTrue(controller.beginResearch(0.0))
+        offer(f(1600));offer(f(1900));assertEquals(1,p.calls)
+        assertEquals(WbControlState.EXECUTING,controller.status.state)
+        c.time=2000;p.callback!!(true)
+        val remaining=listOf(WbObservedSlot.Empty,two,three)
+        offer(f(2300,1,remaining));assertEquals(WbControlState.VERIFYING,controller.status.state)
+        offer(f(2600,1,remaining,score="d".repeat(64)));assertEquals(WbControlState.VERIFYING,controller.status.state)
+        offer(f(2900,1,remaining,score="d".repeat(64)));assertEquals(WbControlState.WAIT_STABLE,controller.status.state)
+        offer(f(3200,1,remaining,score="d".repeat(64)));assertEquals(1,p.calls)
+        offer(f(3500,1,remaining,score="d".repeat(64)));assertEquals(2,p.calls)
+        controller.stop();assertFalse(controller.researchActive)
+    }
+    @Test fun researchAutoMismatchOrSceneChangeNeverRetries(){
+        val c=Clock();val p=Port(target,c)
+        val controller=WbLiveController(c,p,WbControlPlanner{complete()},{true})
+        fun offer(at:Long,bits:Long=0,slots:List<WbObservedSlot> = listOf(one,two,three),guard:String=scene){
+            c.time=at;controller.onFrame(frame(at,bits,slots).copy(researchSceneSha256=guard,scoreHash=hash,scoreContext=true))
+        }
+        assertFalse(controller.beginResearch(Double.NaN))
+        assertTrue(controller.beginResearch(1.0));offer(1000);offer(1300);assertEquals(1,p.calls)
+        c.time=1400;p.callback!!(true)
+        offer(1700,2,listOf(WbObservedSlot.Empty,two,three))
+        assertEquals(WbControlState.SAFE_PAUSE,controller.status.state)
+        offer(2000);offer(2300);assertEquals(1,p.calls)
+        assertTrue(controller.beginResearch(0.0));offer(2600);offer(2900);assertEquals(2,p.calls)
+        c.time=3000;p.callback!!(true)
+        offer(3300,1,listOf(WbObservedSlot.Empty,two,three),guard="f".repeat(64))
+        assertEquals(WbControlState.SAFE_PAUSE,controller.status.state)
+        offer(3600);offer(3900);assertEquals(2,p.calls)
+    }
     @Test fun observeDefaultAndNoGateDoNotDispatch(){
         val c=Clock();val port=Port(target,c)
         val controller=WbLiveController(c,port,WbControlPlanner{complete()},{true})
@@ -254,5 +296,44 @@ class WbControlTest {
         assertTrue(im.width>8&&im.height>8)
         val colors=(0 until im.height).flatMap{y->(0 until im.width).map{x->im.getRGB(x,y) and 0xffffff}}.toSet()
         assertTrue(colors.contains(0x00d0c8));assertTrue(colors.contains(0xed6e10));assertFalse(colors.contains(0xff00ff))
+    }
+    @Test fun scoreMontageAndAdviceAreEvidenceNotInventedScore(){
+        val w=240;val h=320;val p=IntArray(w*h){0xffff00ff.toInt()}
+        val b=WbRect(.1,.2,.9,.65);val t=WbRect(.1,.7,.9,.9);val sr=WbRect(.2,.01,.8,.15)
+        fun paint(r:WbRect,c:Int){for(y in kotlin.math.ceil(r.top*h).toInt() until kotlin.math.floor(r.bottom*h).toInt())for(x in kotlin.math.ceil(r.left*w).toInt() until kotlin.math.floor(r.right*w).toInt())p[y*w+x]=c}
+        paint(b,0xff00d0c8.toInt());paint(t,0xffed6e10.toInt());paint(sr,0xff112233.toInt())
+        val image=WbEvidenceImage.colorCapture(w,h,p,b,t,sr)!!
+        val result=WbControlRule.apply(0,WbControlShape.parse("1")!!,0,0)!!
+        val old=frame(1000).copy(evidenceImage=image,scoreContext=true,advice=WbControlAction(0,0,0,result.board))
+        val new=frame(1500,1,listOf(WbObservedSlot.Empty,two,three)).copy(evidenceImage=image,scoreContext=true,feedback=image)
+        val tr=WbTransition("fixture",old,new,0,"1",0,0,result,false,includeEvidence=true)
+        val images=tr.evidenceParts();assertEquals(setOf("before","after"),images.keys)
+        val record=tr.record(images);assertFalse(record.has("score"))
+        val research=record.getJSONObject("research");assertEquals("score_board_tray",research.getString("score_layout"));assertTrue(research.getBoolean("feedback_in_after"))
+        assertTrue(research.getJSONObject("recommendation").getBoolean("matched_observed"))
+        val decoded=javax.imageio.ImageIO.read(images.getValue("before").inputStream())
+        val colors=(0 until decoded.height).flatMap{y->(0 until decoded.width).map{x->decoded.getRGB(x,y) and 0xffffff}}.toSet()
+        assertTrue(0x112233 in colors);assertFalse(0xff00ff in colors)
+    }
+    @Test fun assistedBoardWithFullLineWaitsForActualClear(){
+        val c=Clock();val p=Port(target,c);val controller=WbLiveController(c,p,WbControlPlanner{complete()},{true})
+        controller.beginObserve(true);controller.onFrame(frame(1000,255));c.time=1300;controller.onFrame(frame(1300,255))
+        assertEquals(WbLiveMode.ASSIST,controller.status.mode);assertNull(controller.status.hint)
+        assertEquals(WbControlState.WAIT_STABLE,controller.status.state)
+        c.time=1600;controller.onFrame(frame(1600));c.time=1900;controller.onFrame(frame(1900))
+        assertEquals(WbControlState.ASSISTING,controller.status.state);assertEquals(0,p.calls)
+    }
+    @Test fun scoreTransitionWaitsForStableHudOnSameAfterBoard(){
+        val w=240;val h=320;val rgb=IntArray(w*h){0xff123456.toInt()}
+        val image=WbEvidenceImage.colorCapture(w,h,rgb,WbRect(.1,.2,.9,.65),WbRect(.1,.7,.9,.9),WbRect(.2,.01,.8,.15))!!
+        val records=mutableListOf<WbTransition>();val rec=WbObserveTransitions("score-fixture",{true},WbTransitionSink{records.add(it)})
+        val old=frame(1000).copy(evidenceImage=image,scoreContext=true,scoreStable=true,advice=WbControlAction(0,0,0,1))
+        val after=frame(1500,1,listOf(WbObservedSlot.Empty,two,three)).copy(evidenceImage=image,scoreContext=true,scoreStable=false,feedback=image)
+        assertNull(rec.observe(old,1000))
+        assertNull(rec.observe(after,1500));assertTrue(records.isEmpty())
+        val stable=after.copy(capturedAtMs=1750,scoreStable=true,feedback=null)
+        assertNotNull(rec.observe(stable,1750));assertEquals(1,records.size)
+        assertEquals(1750L,records.single().after.capturedAtMs);assertNotNull(records.single().after.feedback)
+        assertTrue(records.single().record(records.single().evidenceParts()).getJSONObject("research").getBoolean("after_score_pixels_stable"))
     }
 }

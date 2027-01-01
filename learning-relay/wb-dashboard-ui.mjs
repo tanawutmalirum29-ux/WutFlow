@@ -137,6 +137,12 @@ export function wbDashboardUI(core){
     text($('review-count'),count);$('export-decisions').disabled=count===0;
     if(!o)return;
     try{core.expectedEvidence(o);$('review-load').disabled=false;}catch(e){$('review-evidence').append(element('p','ไม่มีตัวอ้างอิงภาพหลักฐานจริงของรายการนี้ • ไม่อนุญาตให้ยืนยัน','bad'));}
+    if(o.payload.research){
+      const r=o.payload.research,a=r.recommendation;
+      if(a)host.append(element('p','WB แนะนำชิ้น '+(a.slot+1)+' แถว '+(a.y+1)+' คอลัมน์ '+(a.x+1)+' · '+(a.matched_observed===null?'ยังไม่ยืนยันผล':a.matched_observed?'ตรงผลที่ตรวจ':'ไม่ตรงผลที่ตรวจ')));
+      if(r.score_layout==='score_board_tray')host.append(element('p','หลักฐานคะแนนก่อน/หลัง: แถบคะแนนด้านบน กระดานและถาดด้านล่าง • ไม่ได้ถอดคะแนนอัตโนมัติ • ก่อน '+(r.before_score_pixels_stable?'ภาพนิ่ง':'อาจเคลื่อนไหว')+' / หลัง '+(r.after_score_pixels_stable?'ภาพนิ่ง':'อาจเคลื่อนไหว')));
+      if(r.feedback_in_after)host.append(element('p','ภาพ after: ซ้ายสถานะหลังวาง ขวาภาพระหว่างเปลี่ยน (อาจมีคำชม/เอฟเฟกต์)'));
+    }
     if(o.payload.provenance==='observed_tray_snapshot'){
       host.append(element('p','ภาพถาดจริง 3 ชิ้นสำหรับตรวจรูปร่างเท่านั้น • ไม่ใช่หลักฐานกติกาหรือการแจกต่อเนื่อง'));
       const pieces=element('div',undefined,'row');for(const m of o.payload.masks){if(m)pieces.append(drawMask(m));else pieces.append(element('p','ยังไม่รู้รูปทรง'));}host.append(pieces);return;

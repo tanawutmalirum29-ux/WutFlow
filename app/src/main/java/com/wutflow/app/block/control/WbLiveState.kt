@@ -31,6 +31,10 @@ internal data class WbControlResult(val board:Long,val rows:Int,val columns:Int,
 /** Independent, simple check of the owner-specified simultaneous-line rule.
  * It is a hypothesis until compared with actual reliably read transitions. */
 internal object WbControlRule {
+    fun alreadyFullLine(board:Long):Boolean=(0..7).any{i->
+        val row=255L shl (8*i);val col=0x0101010101010101L shl i
+        board and row==row||board and col==col
+    }
     fun apply(board:Long,shape:WbControlShape,x:Int,y:Int):WbControlResult?{
         if(x !in 0..8-shape.width || y !in 0..8-shape.height)return null
         var added=0L
@@ -73,7 +77,9 @@ internal data class WbLiveFrame(
     val surface:WbSurface,val stable:Boolean,val board:Long?,val boardBounds:WbRect?,
     val trayBounds:WbRect?,val slots:List<WbObservedSlot>,
     val rotationToUpright:Int,val captureSha256:String,
-    val origin:WbFrameOrigin=WbFrameOrigin.REAL_SCREEN,val sceneGuardSha256:String?=null,val evidenceImage:WbEvidenceImage?=null,val gameOverMatch:WbGameOverTemplateMatch?=null
+    val origin:WbFrameOrigin=WbFrameOrigin.REAL_SCREEN,val sceneGuardSha256:String?=null,val evidenceImage:WbEvidenceImage?=null,val gameOverMatch:WbGameOverTemplateMatch?=null,
+    val scoreContext:Boolean=false,val advice:WbControlAction?=null,val feedback:WbEvidenceImage?=null,
+    val scoreHash:String?=null,val scoreStable:Boolean=false,val researchSceneSha256:String?=null
 ){
     fun usable(nowMs:Long):Boolean=surface==WbSurface.PLAYABLE && validCapture(nowMs)
     fun validCapture(nowMs:Long):Boolean{

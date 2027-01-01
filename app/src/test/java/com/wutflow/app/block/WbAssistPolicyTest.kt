@@ -56,6 +56,14 @@ class WbAssistPolicyTest {
             assertEquals(expected,candidates.map{it.piece.shape.serial})
             val target=WbLiveTarget(WbGeometry("com.block.juggle",w,h,0,WbRect(0.0,0.0,1.0,1.0)),1)
             val frame=requireNotNull(WbAssistVision.capture(target,target.geometry.viewport,1000,w,h,rgb,gray,board,WbRect(.88,.03,.99,.10),candidates))
+            // Unchanged board+tray can restore the exact hint on a new
+            // timestamp even if a pixel in the score/header changes.
+            val topChanged=rgb.copyOf();topChanged[0]=topChanged[0] xor 0x00010101
+            val refresh=WbAssistVision.exactRefresh(frame,target,target.geometry.viewport,1200,w,h,topChanged,WbRect(.88,.03,.99,.10))
+            assertNotNull(refresh);assertEquals(1200L,refresh!!.capturedAtMs);assertEquals(frame.board,refresh.board)
+            val changed=rgb.copyOf();val cy=((board.top+board.bottom)*h/2).toInt();val cx=((board.left+board.right)*w/2).toInt()
+            changed[cy*w+cx]=changed[cy*w+cx] xor 0x00010101
+            assertNull(WbAssistVision.exactRefresh(frame,target,target.geometry.viewport,1300,w,h,changed,WbRect(.88,.03,.99,.10)))
             assertEquals(expectedBoards[i],frame.board)
             assertEquals(when(i){1,5->listOf(null,null,expected.single());4->listOf(expected[0],null,expected[1]);else->expected},frame.masks())
             val pieces=requireNotNull(frame.masks()).mapIndexedNotNull{slot,mask->mask?.let{SimPiece(slot,SimShape.parse(it))}}
