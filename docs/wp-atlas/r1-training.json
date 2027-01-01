@@ -1,0 +1,482 @@
+{
+  "source": "simulation_only",
+  "notes": "Host Kotlin production physics, 1200 quick scenes per model; no game accuracy claim. Pack independently replays quantised suggestions.",
+  "1.0.0": {
+    "training": {
+      "schema": 1,
+      "sha256": "2466c4b82ab89ecab0686c0bfbd7ff2362f4a01a3e4abbc879d5d8eb8d64f519",
+      "force_noise_pp": 2,
+      "retained_array_bytes": 76805,
+      "unique_geometry": 1200,
+      "answers": 1643,
+      "solved": 927,
+      "weak_grid": 0,
+      "source": "simulation",
+      "data_bytes": 52225,
+      "pockets_uv": [
+        [
+          -0.01013,
+          -0.01378
+        ],
+        [
+          0.49936,
+          -0.04627
+        ],
+        [
+          1.00986,
+          -0.01327
+        ],
+        [
+          -0.01004,
+          1.02171
+        ],
+        [
+          0.4997,
+          1.03775
+        ],
+        [
+          1.00385,
+          1.01542
+        ]
+      ],
+      "dynamics": "6a779da315f60beccaad1fc349c13873affe3bcc4fc69dc17f290f561e672b2b",
+      "seconds": 31.53648,
+      "found": {
+        "cut": 73,
+        "heading": 32,
+        "spin-cut": 33,
+        "blocked-kick": 17,
+        "pocket-object": 7,
+        "combo": 10,
+        "two-blockers": 21,
+        "blocked-direct": 12,
+        "power-spin": 212,
+        "rail-object": 19,
+        "rail-cue": 35,
+        "blocked-exit": 16,
+        "carom": 8,
+        "pocket-cue": 19,
+        "grid": 398,
+        "partial": 15
+      },
+      "limit": 1200,
+      "model": {
+        "schema": 1,
+        "coefficients": [
+          2.1,
+          0.59,
+          0.78,
+          0.91,
+          0.095
+        ],
+        "version": "1.0.0",
+        "game_id": "pool"
+      },
+      "perfect_neighbourhood": 422,
+      "archive_bytes": 3227328,
+      "radius_h": 0.0295,
+      "profile": "quick",
+      "buckets": 615,
+      "multiple": 605,
+      "no_seed": 24,
+      "threads": 4,
+      "totals": {
+        "cut": 73,
+        "heading": 32,
+        "sealed": 6,
+        "spin-cut": 33,
+        "blocked-kick": 17,
+        "pocket-object": 28,
+        "combo": 11,
+        "two-blockers": 28,
+        "blocked-direct": 18,
+        "power-spin": 221,
+        "rail-object": 52,
+        "rail-cue": 53,
+        "blocked-exit": 30,
+        "carom": 8,
+        "pocket-cue": 21,
+        "grid": 552,
+        "partial": 17
+      },
+      "rows": 1627,
+      "revision": 1,
+      "angle_noise_deg": 0.2,
+      "calls": 37600,
+      "scenes": 1200,
+      "by_route": {
+        "kick+bank": 86,
+        "bank": 217,
+        "carom": 8,
+        "cut": 316,
+        "kick+combo": 6,
+        "kick": 288,
+        "direct": 706,
+        "combo": 10,
+        "kick+carom": 6
+      }
+    },
+    "pack": {
+      "schema": 1,
+      "checked_scenes": 1200,
+      "shortlist_by_route": {
+        "kick+bank": 83,
+        "bank": 217,
+        "carom": 8,
+        "cut": 316,
+        "kick+combo": 6,
+        "kick": 286,
+        "direct": 706,
+        "combo": 10,
+        "kick+carom": 6
+      },
+      "sha256": "91f1fbbd593b10ad47e3b1200b9e963967170fd4fbe5e78d55853b96cc22e744",
+      "force_noise_pp": 2,
+      "solved": 923,
+      "archive_answers": 1643,
+      "source": "simulation",
+      "data_bytes": 52065,
+      "pockets_uv": [
+        [
+          -0.01013,
+          -0.01378
+        ],
+        [
+          0.49936,
+          -0.04627
+        ],
+        [
+          1.00986,
+          -0.01327
+        ],
+        [
+          -0.01004,
+          1.02171
+        ],
+        [
+          0.4997,
+          1.03775
+        ],
+        [
+          1.00385,
+          1.01542
+        ]
+      ],
+      "revalidated": 1638,
+      "excluded": 5,
+      "dynamics": "6a779da315f60beccaad1fc349c13873affe3bcc4fc69dc17f290f561e672b2b",
+      "seconds": 23.15935,
+      "limit": 0,
+      "model": {
+        "schema": 1,
+        "coefficients": [
+          2.1,
+          0.59,
+          0.78,
+          0.91,
+          0.095
+        ],
+        "version": "1.0.0",
+        "game_id": "pool"
+      },
+      "radius_h": 0.0295,
+      "profile": "quick",
+      "multiple": 598,
+      "threads": 4,
+      "rows": 1622,
+      "revision": 1,
+      "input": [
+        {
+          "schema": 1,
+          "dynamics": "6a779da315f60beccaad1fc349c13873affe3bcc4fc69dc17f290f561e672b2b",
+          "angle_noise_deg": 0.2,
+          "force_noise_pp": 2,
+          "profile": "quick",
+          "limit": 1200,
+          "model": {
+            "schema": 1,
+            "coefficients": [
+              2.1,
+              0.59,
+              0.78,
+              0.91,
+              0.095
+            ],
+            "version": "1.0.0",
+            "game_id": "pool"
+          },
+          "source": "simulation",
+          "pockets_uv": [
+            [
+              -0.01013,
+              -0.01378
+            ],
+            [
+              0.49936,
+              -0.04627
+            ],
+            [
+              1.00986,
+              -0.01327
+            ],
+            [
+              -0.01004,
+              1.02171
+            ],
+            [
+              0.4997,
+              1.03775
+            ],
+            [
+              1.00385,
+              1.01542
+            ]
+          ],
+          "radius_h": 0.0295,
+          "revision": 1
+        }
+      ],
+      "angle_noise_deg": 0.2,
+      "calls": 13764
+    }
+  },
+  "1.0.2": {
+    "training": {
+      "schema": 1,
+      "sha256": "720bcc20f4577fd46280355f70eab833e75950e9903cdb2c6bf11824cbcb3e52",
+      "force_noise_pp": 2,
+      "retained_array_bytes": 76741,
+      "unique_geometry": 1200,
+      "answers": 1641,
+      "solved": 921,
+      "weak_grid": 0,
+      "source": "simulation",
+      "data_bytes": 52161,
+      "pockets_uv": [
+        [
+          -0.01013,
+          -0.01378
+        ],
+        [
+          0.49936,
+          -0.04627
+        ],
+        [
+          1.00986,
+          -0.01327
+        ],
+        [
+          -0.01004,
+          1.02171
+        ],
+        [
+          0.4997,
+          1.03775
+        ],
+        [
+          1.00385,
+          1.01542
+        ]
+      ],
+      "dynamics": "6a779da315f60beccaad1fc349c13873affe3bcc4fc69dc17f290f561e672b2b",
+      "seconds": 20.45087,
+      "found": {
+        "cut": 73,
+        "heading": 32,
+        "spin-cut": 33,
+        "blocked-kick": 17,
+        "pocket-object": 7,
+        "combo": 10,
+        "two-blockers": 21,
+        "blocked-direct": 12,
+        "power-spin": 216,
+        "rail-object": 16,
+        "rail-cue": 34,
+        "blocked-exit": 15,
+        "carom": 8,
+        "pocket-cue": 19,
+        "grid": 393,
+        "partial": 15
+      },
+      "limit": 1200,
+      "model": {
+        "schema": 1,
+        "coefficients": [
+          2.24,
+          0.64,
+          0.82,
+          0.95,
+          0.12001
+        ],
+        "version": "1.0.2",
+        "game_id": "pool"
+      },
+      "perfect_neighbourhood": 427,
+      "archive_bytes": 3194981,
+      "radius_h": 0.0295,
+      "profile": "quick",
+      "buckets": 607,
+      "multiple": 606,
+      "no_seed": 24,
+      "threads": 6,
+      "totals": {
+        "cut": 73,
+        "heading": 32,
+        "sealed": 6,
+        "spin-cut": 33,
+        "blocked-kick": 17,
+        "pocket-object": 28,
+        "combo": 11,
+        "two-blockers": 28,
+        "blocked-direct": 18,
+        "power-spin": 221,
+        "rail-object": 52,
+        "rail-cue": 53,
+        "blocked-exit": 30,
+        "carom": 8,
+        "pocket-cue": 21,
+        "grid": 552,
+        "partial": 17
+      },
+      "rows": 1625,
+      "revision": 1,
+      "angle_noise_deg": 0.2,
+      "calls": 37684,
+      "scenes": 1200,
+      "by_route": {
+        "kick+bank": 76,
+        "bank": 209,
+        "carom": 8,
+        "cut": 313,
+        "kick+combo": 6,
+        "kick": 298,
+        "direct": 715,
+        "combo": 10,
+        "kick+carom": 6
+      }
+    },
+    "pack": {
+      "schema": 1,
+      "checked_scenes": 1200,
+      "shortlist_by_route": {
+        "kick+bank": 75,
+        "bank": 208,
+        "carom": 8,
+        "cut": 313,
+        "kick+combo": 6,
+        "kick": 296,
+        "direct": 715,
+        "combo": 10,
+        "kick+carom": 6
+      },
+      "sha256": "2e514017bf33e130858968c5f980301e72976ba934ad93a96110102d91a98c6e",
+      "force_noise_pp": 2,
+      "solved": 918,
+      "archive_answers": 1641,
+      "source": "simulation",
+      "data_bytes": 52033,
+      "pockets_uv": [
+        [
+          -0.01013,
+          -0.01378
+        ],
+        [
+          0.49936,
+          -0.04627
+        ],
+        [
+          1.00986,
+          -0.01327
+        ],
+        [
+          -0.01004,
+          1.02171
+        ],
+        [
+          0.4997,
+          1.03775
+        ],
+        [
+          1.00385,
+          1.01542
+        ]
+      ],
+      "revalidated": 1637,
+      "excluded": 4,
+      "dynamics": "6a779da315f60beccaad1fc349c13873affe3bcc4fc69dc17f290f561e672b2b",
+      "seconds": 24.74078,
+      "limit": 0,
+      "model": {
+        "schema": 1,
+        "coefficients": [
+          2.24,
+          0.64,
+          0.82,
+          0.95,
+          0.12001
+        ],
+        "version": "1.0.2",
+        "game_id": "pool"
+      },
+      "radius_h": 0.0295,
+      "profile": "quick",
+      "multiple": 599,
+      "threads": 5,
+      "rows": 1621,
+      "revision": 1,
+      "input": [
+        {
+          "schema": 1,
+          "dynamics": "6a779da315f60beccaad1fc349c13873affe3bcc4fc69dc17f290f561e672b2b",
+          "angle_noise_deg": 0.2,
+          "force_noise_pp": 2,
+          "profile": "quick",
+          "limit": 1200,
+          "model": {
+            "schema": 1,
+            "coefficients": [
+              2.24,
+              0.64,
+              0.82,
+              0.95,
+              0.12001
+            ],
+            "version": "1.0.2",
+            "game_id": "pool"
+          },
+          "source": "simulation",
+          "pockets_uv": [
+            [
+              -0.01013,
+              -0.01378
+            ],
+            [
+              0.49936,
+              -0.04627
+            ],
+            [
+              1.00986,
+              -0.01327
+            ],
+            [
+              -0.01004,
+              1.02171
+            ],
+            [
+              0.4997,
+              1.03775
+            ],
+            [
+              1.00385,
+              1.01542
+            ]
+          ],
+          "radius_h": 0.0295,
+          "revision": 1
+        }
+      ],
+      "angle_noise_deg": 0.2,
+      "calls": 13801
+    }
+  }
+}

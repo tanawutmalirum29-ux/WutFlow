@@ -73,11 +73,12 @@ internal object PoolShotPlanner {
     }
 
     /** Only this pair. Do not enumerate legal groups, other pockets or banks. */
-    fun direct(balls:List<Ball>,holes:List<V>,index:Int,pocket:Int):LabRoute? {
+    fun direct(balls:List<Ball>,holes:List<V>,index:Int,pocket:Int,mouths:PoolMouths?=null):LabRoute? {
         val cue=balls.singleOrNull { it.id==0 } ?: return null
         val target=balls.getOrNull(index)?.takeUnless { it.id==0 } ?: return null
         val hole=holes.getOrNull(pocket) ?: return null
-        return line(balls,cue,target,pocket,hole,hole,false,null)
+        val aim=if (mouths==null) hole else mouths.approach(pocket,target.p,target.radius) ?: return null
+        return line(balls,cue,target,pocket,hole,aim,false,null)
     }
 
     private fun line(balls:List<Ball>,cue:Ball,b:Ball,i:Int,hole:V,aim:V,bank:Boolean,rail:Int?):LabRoute? {

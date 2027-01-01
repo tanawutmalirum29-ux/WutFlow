@@ -2,6 +2,20 @@ package com.wutflow.app.pool
 
 import kotlin.math.*
 
+/** The same optical evidence must support a wider ring fit and a retry.
+ * A remembered rim, a shaft alone or an inconsistent branch cannot do so. */
+internal fun Detection.measuredNormal(target:Int):V? {
+    if (!positionsOnly || ui.aimOnly || ui.placing || ui.prohibited!=null) return null
+    val guide=ui.guide ?: return null
+    val angle=ui.aimAngle?.takeIf { it in .0..360.0 } ?: return null
+    val shaft=ui.cueAngle ?: return null
+    if (guide.target!=target || ui.contact!=guide.centre || abs(PoolAutoAim.error(shaft,angle))>2.0) return null
+    val cue=balls.singleOrNull { it.number==0 && it.confidence>=.74 && !it.remembered } ?: return null
+    val ball=balls.getOrNull(target)?.takeUnless { it.remembered || it.number==0 } ?: return null
+    val white=FirstWhiteContact(target,guide.centre,guide.cueExit,guide.objectExit)
+    return with(PoolPhysics) { white.normal(ball.center,ball.radius+cue.radius,V.direction(angle)) }
+}
+
 internal data class LabDrag(val from:V,val to:V,val retry:Int=0,val hold:Int=retry,val sweep:PracticeSweep?=null) {
     fun duration(screen:LabScreen):Long {
         val travel=sweep?.points?.zipWithNext()?.sumOf { (a,b) -> (screen.project(b)-screen.project(a)).length() }
@@ -108,7 +122,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         // A half-pixel error is larger on short cuts. Require an
         // independently observed contact and test the wider angle in play.
         fun shortRange(range:Double,height:Int)=height>=260 && range*height>=60
-        fun uncertainty(range:Double,height:Int)=max(TOLERANCE,Math.toDegrees(atan2(.5,range*height)))
+        fun uncertainty(range:Double,height:Int,pixels:Double=.5)=max(TOLERANCE,Math.toDegrees(atan2(pixels,range*height)))
     }
     private data class Swipe(val before:Double,val turn:Double,val lane:Int,val hold:Int,val supported:Boolean,
                              val at:Long,val gap:Double,val parts:Int=1,val commanded:Double=.0,val observed:Double=.0,
@@ -299,8 +313,14 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
                     (guide.centre-ghost).length()*d.table.h<=1.0 &&
                     abs(error(centreRay.degrees(),actual))<=.45)
                     return if(++quiet>=3) AimStep.Locked else AimStep.Wait
-                val rayError=if (shortGuide && confirmedContact)
-                    uncertainty(ray.length(),d.table.h).coerceIn(.25,2.0) else .25
+                // The resting cue centre and the live ring are fitted on
+                // different frames. One pixel of transverse quantisation
+                // can exceed .25° even on a 210 px line. This checks the
+                // ring only, never the angle-to-goal or the final forecast.
+                val rayError=if (shortGuide && confirmedContact) {
+                    val pixels=if (sharedAssist && !ballDrill && d.measuredNormal(target)!=null) 1.25 else .5
+                    uncertainty(ray.length(),d.table.h,pixels).coerceIn(.25,2.0)
+                } else .25
                 if (!resolved(ray.length(),d.table.h) && !confirmedContact ||
                     abs(error(ray.degrees(),actual))>rayError || focus.target!=target) return AimStep.Abort
             }

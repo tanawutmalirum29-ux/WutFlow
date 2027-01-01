@@ -562,8 +562,8 @@ internal object PoolPhysics {
     /** Use a painted branch as evidence of the collision normal only if
      * the ring, target centre and incoming direction agree within the
      * optical error of the two rims. A cue stub is tangent to the impact. */
-    private fun FirstWhiteContact.normal(target:Ball,radii:Double,incoming:V,allowRing:Boolean=false):V? {
-        val radial=target.p-ghost
+    internal fun FirstWhiteContact.normal(target:V,radii:Double,incoming:V,allowRing:Boolean=false):V? {
+        val radial=target-ghost
         val tangentNormal=cueExit?.normal()?.let { if ((it dot radial)<0) it*-1.0 else it }
         val axis=objectExit ?: tangentNormal ?: run {
             // A short exit can run under the cushion. Only the observed
@@ -644,19 +644,83 @@ internal object PoolPhysics {
     // The usual bank fit includes the following slide. A nearby disk
     // interrupts that slide before the cue loses its initial tangent.
     // Fade the correction across both the gap and a grazing clearance.
-    private fun interruptedBank(bodies:List<Body>,cue:Body,ray:V):Double {
+    private fun interruptedBank(bodies:List<Body>,cue:Body,ray:V,
+                                from:V=cue.p,run:Double?=null):Double {
         val side=ray.normal()
         var weight=.0
         for (other in bodies) {
             if (other===cue || other.down) continue
-            val delta=other.p-cue.p
+            val delta=other.p-from
             val span=cue.start.radius+other.start.radius
             val distance=delta dot ray
-            if (distance<=0 || distance>=5*span) continue
-            val near=ramp((5*span-distance)/(2*span))
+            val limit=if (run==null) 5*span else run+span
+            if (distance<=0 || distance>=limit) continue
+            val near=ramp((limit-distance)/(2*span))
             weight=max(weight,near*ramp((1.15-abs(delta dot side)/span)/.30))
         }
         return weight
+    }
+
+    /** First cue rail only. A ball cutting the rebound short exposes the
+     * initial slip and the rotation still present at the cut. The weights
+     * fade back to the existing free-bank fits outside the measured bands. */
+    private data class Kick(val velocity:V,val follow:Double=.0,val slide:Double=.0,
+                            val square:Double=.0,val skim:Double=.0) {
+        // Only a full drive can carry this response through a cut to
+        // the next rail. The opposite rail sees reversed side rotation.
+        fun afterCut(before:V,n:V,first:Int,edge:Int,slip:Double,base:V):V {
+            val across=-(before dot n)
+            val tangent=n.normal()
+            val along=before dot tangent
+            if (skim>0 && edge==(first xor 1) && slip*along<0) {
+                val weight=skim*ramp((across/before.length()-.88)/.09)
+                val parallel=along+slip.coerceIn(-abs(along),abs(along))
+                return base+(n*(across*EARLY_NORMAL)+tangent*parallel-base)*weight
+            }
+            if (square>0 && (first<2)!=(edge<2)) {
+                val weight=square*ramp((before.length()-2.0)/.8)
+                return base+(n*(across*.75)+tangent*(along*.88)-base)*weight
+            }
+            return base
+        }
+    }
+
+    private fun firstKick(bodies:List<Body>,cue:Body,n:V,base:V,rolling:Boolean,overrun:Double,
+                          release:Double,middle:Double,drive:Double,diagonal:Double,
+                          drag:Double,ms:Int):Kick? {
+        val across=-(cue.v dot n)
+        val tangent=n.normal()
+        val along=cue.v dot tangent
+        val incidence=across/cue.v.length()
+        // Keep the full-drive diagonal fit separate from square returns.
+        val steep=ramp((incidence-.70)/.15)*(1-drive*ramp((.97-incidence)/.07))
+        if (rolling) {
+            // A steep rolling bank leaves nearly square, then flattens.
+            // Bound the excess normal speed while it settles.
+            val weight=middle*steep*ramp(abs(along)/.25)*ramp((across-.90)/.20)
+            return if (weight>0) Kick(base,slide=weight*min(1.0,1.25/across)) else null
+        }
+        if (steep==.0 && drive==.0) return null
+        // Bound the run by the time to roll under the same 2/7 law as
+        // the integrator. Any visible disk may interrupt it.
+        val slip=base-tangent*(cue.rolling dot tangent)
+        val run=base.length()*slip.length()*2/(7*drag)
+        val gap=interruptedBank(bodies,cue,base.unit(),cue.p-tangent*(along*overrun),run)
+        if (gap<=0) return null
+        val square=steep*gap*ramp((release-1.4)/.8)
+        val skim=drive*gap*ramp((.56-incidence)/.12)*ramp((incidence-.20)/.10)
+        // The short diagonal return keeps its measured exit angle but
+        // loses more speed before reaching the cut than a free drive.
+        val early=gap*ramp(diagonal/.65)*ramp((incidence-.60)/.06)*ramp((160.0-ms)/40)
+        if (square+skim+early<=0) return null
+        val parallel=along*(drive*(FULL_RAIL_TANGENT+.04)+middle*.915)
+        val weight=drive+middle
+        var v=base+tangent*((parallel-(base dot tangent)*weight)*square)-n*(across*.05*skim)
+        if (early>0) {
+            val exit=n*(across*EARLY_NORMAL)+tangent*(along*EARLY_NORMAL*DIAGONAL_TANGENT/FULL_RAIL_NORMAL)
+            v+=(exit-v)*early
+        }
+        return Kick(v,follow=across*.30*max(square,early),square=drive*square,skim=skim)
     }
 
     /** A step travels less than half a radius even on a full-power break.
@@ -714,6 +778,10 @@ internal object PoolPhysics {
         val axis=V.direction(shot.angle)
         // The early bank fit already includes launch slip. Fade in the
         // correction only where there is room to roll before a cushion.
+        val fitBanks=calibrated &&
+            expert?.has(ExpertKind.NORMAL,0)!=true && expert?.has(ExpertKind.TANGENT,0)!=true
+        val freeKick=fitBanks && white==null && practice==null && bodies.size>1
+        var closeKick=.0
         val room=if (calibrated) {
             val radius=cue.start.radius
             fun clearance(p:Double,v:Double,limit:Double)=when {
@@ -721,8 +789,21 @@ internal object PoolPhysics {
                 v< -1e-9 -> (radius-p)/v
                 else -> Double.POSITIVE_INFINITY
             }
-            val rail=min(clearance(cue.p.x,axis.x,2.0),clearance(cue.p.y,axis.y,1.0))
+            val x=clearance(cue.p.x,axis.x,2.0)
+            val y=clearance(cue.p.y,axis.y,1.0)
+            val rail=min(x,y)
             val slide=interval*interval*(12.0/49)/CENTRE_SLIDE_DRAG
+            if (freeKick && measured!=null && shot.power in .50.. .75 && rail in .0..2*slide) {
+                val bounce=if (x<y) V(-axis.x,axis.y) else V(axis.x,-axis.y)
+                val incidence=if (x<y) abs(axis.x) else abs(axis.y)
+                val clear=bodies.none { other ->
+                    val delta=other.p-cue.p
+                    other!==cue && (delta dot axis) in .0..rail &&
+                        abs(delta dot axis.normal())<radius+other.start.radius
+                }
+                if (clear) closeKick=interruptedBank(bodies,cue,bounce,cue.p+axis*rail,slide)*
+                    ramp((incidence-.75)/.10)*ramp((2*slide-rail)/slide)
+            }
             ramp((rail-slide)/slide)
         } else 0.0
         // At half gauge a 1.22 interval reached the same free roll
@@ -756,14 +837,15 @@ internal object PoolPhysics {
         // The measured interval starts after the tip leaves the ball.
         // Between the half and three-quarter anchors, recover at most
         // 120 ms of missed slide towards the existing centre-hit curve.
-        // Never apply this to a release prior or to a close first rail.
+        // A close kick can finish the first leg before either speed
+        // sample. Bound a late interval by the same 5/7 rolling limit
+        // used for softer shots. Never correct a release prior twice.
         val middle=if (calibrated && practice==null)
             ramp((shot.power-.50)/.075)*ramp((.75-shot.power)/.075)*ramp((estimate-1.35)/.25) else .0
-        val speedAtRelease=if (middle>0 && measured!=null && room>0)
-            estimate+middle*room*((SoloPractice.nominal(shot.power)-estimate)*.8).coerceIn(.0,.12*SLIDE_DRAG)
-            else estimate
-        val fitBanks=calibrated &&
-            expert?.has(ExpertKind.NORMAL,0)!=true && expert?.has(ExpertKind.TANGENT,0)!=true
+        val speedAtRelease=if (middle>0 && measured!=null) {
+            val missed=max(.0,(SoloPractice.nominal(shot.power)-estimate)*.8)
+            estimate+middle*max(room*min(missed,.12*SLIDE_DRAG),closeKick*min(missed,measured*2/5))
+        } else estimate
         val bankFit=if (fitBanks)
             ramp((speedAtRelease-1.1)/.3)*ramp((1.8-speedAtRelease)/.3)*
                 (if (releaseSpeed!=null) 1-light else 1.0) else .0
@@ -820,6 +902,7 @@ internal object PoolPhysics {
         var drivenCut=.0
         var bankCut=.0
         var bankSlip=.0
+        var kickCarry:Kick?=null
         var cutRail:Int?=null
         var railDrag=SLIDE_DRAG
         val guidedTarget=if (screenRoll && white!=null) bodies.singleOrNull {
@@ -1108,6 +1191,14 @@ internal object PoolPhysics {
                             if (rollingRail) rollBankFit else bankFit,light,if (fitBanks) fast else .0,time) else null
                     var rebound=if (bank==null) base+side else base+(bank.velocity-base)*bank.weight
                     var bankSlide=bank?.slide ?: .0
+                    val kick=if (freeKick && b===cue && events.isEmpty() && jaw==null && !slowCue)
+                        firstKick(bodies,cue,n,rebound,rollingRail,min(dt,-depth/vn),speedAtRelease,middle,freeDrive,
+                            slidingDiagonal,railDrag,time) else null
+                    if (kick!=null) {
+                        rebound=kick.velocity
+                        bankSlide=max(bankSlide,kick.slide)
+                        kickCarry=kick.takeIf { it.skim>0 || it.square>0 }
+                    }
                     if (b===cue && fitBanks && fast>0 && events.size<3) {
                         val direct=if (jaw==null && (events.isEmpty() || rollingRail && diagonal>0))
                             diagonalBank(before,n,edge,events,time,tick*stepTime*7*launchDrag/(2*speedAtRelease),
@@ -1142,6 +1233,8 @@ internal object PoolPhysics {
                             if (single.slide>0) settle=weight
                         }
                     }
+                    if (b===cue && cueAfterCut && !rollingRail && jaw==null)
+                        rebound=kickCarry?.afterCut(before,n,events.first().other,edge,bankSlip,rebound) ?: rebound
                     if (bankSlip!=.0 && b===cue && cueAfterCut && !rollingRail && jaw==null &&
                         (events.first().other<2)!=(edge<2)) {
                         // A sliding bank can impart side rotation through
@@ -1227,7 +1320,8 @@ internal object PoolPhysics {
                             val aligned=ramp(rollingAlong*along/(SLOW_CUE_LIMIT*SLOW_CUE_LIMIT))
                             1-earlyCut*(1-aligned)*(.5+.2*ramp((slip-SLOW_CUE_LIMIT)/.5))
                         } else 1.0
-                        val rotation=tangent*(rollingAlong*retained)
+                        var rotation=tangent*(rollingAlong*retained)
+                        if (kick!=null) rotation+=n*kick.follow
                         b.rolling=when {
                             slowCue || rollingRail -> b.v
                             bank==null -> rotation
@@ -1255,6 +1349,7 @@ internal object PoolPhysics {
                         railDrag=if (rollingRail || jaw!=null) SLIDE_DRAG
                             else min(railDrag,SLIDE_DRAG+(CONTACT_SLIDE_DRAG-SLIDE_DRAG)*adjacent)
                         firstWhite=null
+                        if (events.isNotEmpty()) kickCarry=null
                         cueAfterCut=false
                         bankCut=.0
                     }
@@ -1262,6 +1357,7 @@ internal object PoolPhysics {
                     // Return the unused part of the tick to the outgoing
                     // path, including the change in tangential speed.
                     val resolve=when {
+                        kick!=null -> 1.0
                         b===cue && white==null && events.size<=2 -> max(freeDrive,slidingDiagonal)
                         quickCut>0 -> drivenCut*quickCut
                         else -> earlyDrive
@@ -1344,13 +1440,13 @@ internal object PoolPhysics {
                         if (side>=radii*.90 && (offset dot incoming) in -cue.start.radius*.2..cue.start.radius &&
                             abs(offset dot incoming.normal())<=radii*.08 &&
                             (target.p-observed.ghost).length()<=radii*1.15 &&
-                            observed.normal(guidedTarget.start,cue.start.radius+guidedTarget.start.radius,incoming)!=null)
+                            observed.normal(guidedTarget.start.p,cue.start.radius+guidedTarget.start.radius,incoming)!=null)
                             continue
                     }
                     val direction=if (screenRoll && observed!=null && target.start.id==observed.target &&
                         target.v==V.ZERO && target.p==target.start.p &&
                         (cue.p-observed.ghost).length()<cue.start.radius*.85)
-                        observed.normal(target.start,radii,cue.v.unit(),allowRing=fast>0) else null
+                        observed.normal(target.start.p,radii,cue.v.unit(),allowRing=fast>0) else null
                     if (dist>radii) {
                         // A marginal cut can miss the digital outline by a
                         // pixel. The cue must actually cross the observed
@@ -1392,7 +1488,10 @@ internal object PoolPhysics {
                         cutRail=null
                         railDrag=SLIDE_DRAG
                         cueAfterCut=screenRoll && shot.spin==V.ZERO && target.v==V.ZERO
-                        if (!cueAfterCut || rollingHit || events.size!=1 || freeDrive==.0) bankSlip=.0
+                        if (!cueAfterCut || rollingHit || events.size!=1 || freeDrive==.0) {
+                            bankSlip=.0
+                            kickCarry=null
+                        }
                         bankCut=if (white==null && cueAfterCut && !rollingHit && events.size==2) freeDrive else .0
                         if (bankCut>0 && events[0].other>=2 && events[1].other==(events[0].other xor 1)) {
                             // A thick hit just after two sliding banks has

@@ -10,6 +10,8 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
     companion object {
         private const val CORNER_WIDTH=.074
         private const val SIDE_WIDTH=.058
+        private fun nearClearance(r:Double)=SIDE_WIDTH-.8*r
+        private fun farClearance(r:Double)=.055-.35*r
         fun slot(p:V)=PoolPhysics.pockets.indexOfFirst { abs(it.x-p.x)<.085 && abs(it.y-p.y)<.085 }
         fun read(holes:List<V>):PoolMouths? {
             if (holes.size!=6) return null
@@ -48,6 +50,36 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
                 else -> false
             }
         }
+    }
+
+    /** The measured dark centre is behind the rail. Aim between the two
+     * limiting rays for the ball centre, especially along a cushion. This
+     * proposes a line only. entry() still decides every actual pot. */
+    fun approach(index:Int,from:V,r:Double):V? {
+        if (!recessed) return null
+        val slot=slots.indexOf(index)
+        if (slot<0) return null
+        val top=slot<3
+        val depth=if (top) from.y else 1-from.y
+        if (slot%3==1) {
+            if (depth<=r+1e-8) return null
+            // Intersect the allowed slopes at both lips of the side pocket.
+            val dx=holes[index].x-from.x
+            val near=nearClearance(r)
+            val far=farClearance(r)
+            val lo=maxOf((dx-near)/(depth-r),(dx-far)/depth)
+            val hi=minOf((dx+near)/(depth-r),(dx+far)/depth)
+            if (lo>=hi) return null
+            return V(from.x+(lo+hi)*.5*(depth-r),if (top) r else 1-r)
+        }
+        val left=slot%3==0
+        val x=if (left) from.x else 2-from.x
+        if (x<=r+1e-8 || depth<=r+1e-8) return null
+        // Work in coordinates measured inward from the chosen corner.
+        val bisector=V(x-r,depth-CORNER_WIDTH).unit()+V(x-CORNER_WIDTH,depth-r).unit()
+        if (bisector.x<=0 || bisector.y<=0) return null
+        val distance=minOf((x-r)/bisector.x,(depth-r)/bisector.y)
+        return from+V(if (left) -bisector.x else bisector.x,if (top) -bisector.y else bisector.y)*distance
     }
 
     /** Projection has no speed evidence. Continue to the lip of a
@@ -166,7 +198,7 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
             // Measured half width ~.058. Keep a ball-radius clearance
             // at the inner lip, accounting for the bevel towards the well.
             val crossing=offset+dir.x*y/dy
-            if (abs(offset)<SIDE_WIDTH-.8*r && abs(crossing)<.055-.35*r) return i
+            if (abs(offset)<nearClearance(r) && abs(crossing)<farClearance(r)) return i
             // A cut back towards the centre can clear the bevel even if
             // the near rim overhangs slightly. Require the *whole* ball to
             // clear the far lip. A parallel graze cannot use this margin.

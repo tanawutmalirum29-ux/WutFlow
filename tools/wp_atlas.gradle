@@ -1,0 +1,17 @@
+// Host-only entry point. No trainer, dataset or benchmark code in the APK.
+allprojects { project ->
+    project.pluginManager.withPlugin("com.android.application") {
+        project.androidComponents.finalizeDsl { android ->
+            android.sourceSets.test.kotlin.srcDir(project.rootProject.file("tools/wp_atlas"))
+        }
+        project.tasks.register("wpAtlasClasspath") {
+            dependsOn("compileDebugUnitTestKotlin","compileDebugUnitTestJavaWithJavac","bundleDebugClassesToRuntimeJar")
+            doLast {
+                def path = project.layout.buildDirectory.file("wp-atlas/classpath.txt").get().asFile
+                path.parentFile.mkdirs()
+                def test = project.tasks.getByName("testDebugUnitTest")
+                path.text = test.classpath.asPath
+            }
+        }
+    }
+}

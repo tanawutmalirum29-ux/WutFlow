@@ -73,14 +73,15 @@ internal class AimPreparation(private val d:Detection,private val target:Int,pri
     private val bodies=d.positionBodies()
     private val candidates=java.util.concurrent.atomic.AtomicReferenceArray<DirectShot.Solution?>(d.pockets.size)
 
-    fun prepare(model:Model,history:PullHistory,expert:PoolExpertModel,cancelled:()->Boolean) {
+    fun prepare(model:Model,history:PullHistory,expert:PoolExpertModel,atlas:AtlasLibrary?=null,
+                cancelled:()->Boolean) {
         val ordered=d.pockets.indices.sortedBy {
             PoolShotPlanner.direct(bodies,d.pockets,target,it)?.difficulty ?: Double.MAX_VALUE
         }
         for (i in ordered) {
             if (cancelled()) return
             val job=DirectShot(d,target,i,power,autoPower=true)
-            job.solve(model,history,expert,cancelled) ?: continue
+            job.solve(model,history,expert,atlas,cancelled) ?: continue
             if (cancelled()) return
             candidates.set(i,job.solution)
         }
@@ -113,35 +114,89 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
                           val verify:Boolean=false,val excludedShots:List<Pair<Double,Int>> = emptyList(),
                           val autoPower:Boolean=false,val chosen:LabRoute?=null,val allowIndirect:Boolean=autoPower,
                           private val rejectedAngles:List<Double> = emptyList(),private val prepared:Solution?=null) {
-    data class Solution(val route:LabRoute,val angle:Double,val percent:Int)
+    data class Solution(val route:LabRoute,val angle:Double,val percent:Int,val atlasSeed:Boolean=false)
     @Volatile var solution:Solution?=null
         private set
+    var simulations=0
+        private set
+    var usedAtlas=false
+        private set
+    var verifiedRails=0
+        private set
+    private var verifiedModel:Model?=null
+    fun confirmedWith(model:Model)=verifiedModel==model && solution!=null
     var usedPreparation=false
         private set
 
+    /** On a rejected direct lock the new painted exit tells us which
+     * side of the target we actually hit. Project the cue onto that
+     * incoming line, allowing only the transverse error of the two rims.
+     * Use the fit for a new direct search only. No measurement, rail shot
+     * or verification inherits the correction. */
+    private fun refitDirect(balls:List<Ball>,selected:Ball):List<Ball> {
+        val ui=frame.ui
+        if (verify || rejectedAngles.isEmpty()) return balls
+        val heading=ui.aimAngle ?: return balls
+        val guide=ui.guide ?: return balls
+        if (abs(PoolAutoAim.error(rejectedAngles.last(),heading))>PoolAutoAim.TOLERANCE) return balls
+        val normal=frame.measuredNormal(target) ?: return balls
+        if (PoolFocus.direction(frame)?.target!=target) return balls
+        val cue=balls.singleOrNull { it.id==0 } ?: return balls
+        val axis=V.direction(heading)
+        val radii=selected.radius+cue.radius
+        val contact=selected.p-normal*radii
+        val side=axis.normal()
+        val delta=(contact-cue.p) dot side
+        val h=frame.table.h
+        if (((contact-cue.p) dot axis)*h<2 || abs(delta)*h>1.5 ||
+            (contact-guide.centre).length()*h>1.5 || abs((guide.centre-cue.p) dot side)*h>1.5) return balls
+        val start=cue.p+side*delta
+        if (minOf(start.x,2-start.x,start.y,1-start.y)<cue.radius ||
+            balls.any { it!==cue && (it.p-start).length()<it.radius+cue.radius }) return balls
+        return balls.map { if (it===cue) it.copy(p=start) else it }
+    }
+
+    fun solve(model:Model,history:PullHistory,expert:PoolExpertModel,cancelled:()->Boolean={false}):Double? =
+        solve(model,history,expert,null,cancelled)
+
     @Suppress("UNUSED_PARAMETER")
-    fun solve(model:Model,history:PullHistory,expert:PoolExpertModel,cancelled:()->Boolean={false}):Double? {
+    fun solve(model:Model,history:PullHistory,expert:PoolExpertModel,atlas:AtlasLibrary?,
+              cancelled:()->Boolean={false}):Double? {
+        solution=null
+        verifiedModel=null
+        simulations=0
+        usedAtlas=false
+        usedPreparation=false
         if(cancelled() || frame.packed || frame.missingBlockers)return null
         val mouths=PoolMouths.read(frame.pockets) ?: return null
         val balls=frame.positionBodies()
         val selected=balls.getOrNull(target)?.takeUnless{it.id==0} ?: return null
         val spin=frame.ui.spin ?: V.ZERO
         if(pocket !in frame.pockets.indices)return null
-        val ratio=if(mouths.recessed) PoolPhysics.RAIL_TANGENT/PoolPhysics.RAIL_NORMAL else 1.0/model.k.cushion
+        val ratio=PoolNomination.ratio(mouths,model)
         // Most nominated pockets are direct. Do not enumerate banks/kicks
         // across other pockets before testing the nominated direct path.
-        val direct=PoolShotPlanner.direct(balls,frame.pockets,target,pocket)
+        val directBalls=if (mouths.recessed) refitDirect(balls,selected) else balls
+        val direct=PoolShotPlanner.direct(directBalls,frame.pockets,target,pocket)
+        val entrance=PoolShotPlanner.direct(directBalls,frame.pockets,target,pocket,mouths)
         // Do not turn a precision estimate into a claim that no path
         // exists. Short legs need corroboration after rotating, when the
         // corresponding guide actually becomes visible.
         fun readable(route:LabRoute)=frame.table.h>=260 && route.approach*frame.table.h>=2
-        fun indirectRoutes()=PoolCombinations(balls,frame.pockets,ratio).indirect(selected,pocket)
-                .distinctBy{Triple(it.angle,it.kick,it.bankRail)}
+        val paths by lazy(LazyThreadSafetyMode.NONE) { PoolCombinations(balls,frame.pockets,ratio) }
+        val indirectRoutes by lazy(LazyThreadSafetyMode.NONE) {
+            paths.indirect(selected,pocket).distinctBy{Triple(it.angle,it.kick,it.bankRail)}
+        }
         val routes=sequence {
             if(verify && chosen!=null) yield(chosen.copy(ball=selected.id,pocket=pocket))
             else {
-                if(direct!=null)yield(direct)
-                if(allowIndirect && !cancelled())yieldAll(indirectRoutes())
+                // Preserve a working centre line. On retry the old line
+                // has already failed with the live guide, so try the
+                // physical opening first. Both precede every rail shot.
+                val lines=if (rejectedAngles.isEmpty()) listOfNotNull(direct,entrance)
+                    else listOfNotNull(entrance,direct)
+                yieldAll(lines.distinctBy { it.angle })
+                if(allowIndirect && !cancelled())yieldAll(indirectRoutes)
             }
         }.filter(::readable)
         // These are invariant for a force on this snapshot (spin, measured
@@ -157,27 +212,19 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             if(verify && route.kick!=null && frame.ui.guide!=null)return null
             val shot=Shot(angle,force/100.0,spin)
             val launch=launches.getOrPut(force){PoolPreviewPhysics.launch(mouths,shot,model,history,force)}
-            val first=if(route.kick==null)0 else 1
-            val reject:(Int,Event)->Boolean={ i,e ->
-                when {
-                    i<first -> e.kind!=Impact.CUSHION || e.id!=0 || e.other!=route.kick
-                    i==first -> e.kind!=Impact.BALL || !((e.id==0 && e.other==selected.id) ||
-                        (e.id==selected.id && e.other==0))
-                    e.kind==Impact.POCKET -> e.id==0 || e.id==selected.id && e.other!=pocket
-                    !route.bank -> e.id==selected.id || e.kind==Impact.BALL && e.other==selected.id
-                    else -> false
-                }
-            }
+            val reject:(Int,Event)->Boolean={ i,e -> PoolNomination.rejects(route,i,e) }
+            simulations++
             // Fail at the first irreversible mismatch, even in verification.
             // Only search may batch empty ticks. A viable verification
             // still runs to rest at the same fixed step as the preview.
-            val trace=PoolPreviewPhysics.play(balls,shot,model,frame.pockets,white,launch,
+            val bodies=if (route.indirect) balls else directBalls
+            val trace=PoolPreviewPhysics.play(bodies,shot,model,frame.pockets,white,launch,
                 recordPath=false,fixedStep=verify,rejectEvent=reject)
-            return trace.takeIf { it.stopped && 0 !in it.potted && PoolUncertainty.pot(it,route) }
+            return trace.takeIf { PoolNomination.made(it,route,checkedEvents=true) }
         }
         fun makes(route:LabRoute,angle:Double,force:Int)=prediction(route,angle,force)!=null
         fun accept(route:LabRoute,angle:Double,force:Int):Double {
-            solution=Solution(route,angle,force)
+            solution=Solution(route,angle,force,usedAtlas)
             return angle
         }
         fun rejected(angle:Double,force:Int)=excludedShots.any {
@@ -198,20 +245,54 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             for(force in powers) {
                 if(cancelled())return null
                 if (rejected(angle,force)) continue
-                if(makes(route,angle,force))return accept(route,angle,force)
+                val result=prediction(route,angle,force) ?: continue
+                if (cancelled()) return null
+                verifiedRails=result.events.count { it.kind==Impact.CUSHION }
+                verifiedModel=model
+                return accept(route,angle,force)
             }
             return null
         }
         if(prepared!=null && autoPower && excludedShots.isEmpty() && rejectedAngles.isEmpty() &&
             prepared.route.ball==selected.id && prepared.route.pocket==pocket) {
-            val route=if (prepared.route.indirect) prepared.route.takeIf { allowIndirect } else direct
+            val route=if (prepared.route.indirect)
+                prepared.route.takeIf { allowIndirect && entrance==null && direct==null }
+            else listOfNotNull(entrance,direct).minByOrNull { abs(PoolAutoAim.error(it.angle,prepared.route.angle)) }
             if (route!=null && readable(route)) {
                 val angle=(route.angle+PoolAutoAim.error(prepared.angle,prepared.route.angle)+360)%360
                 if (makes(route,angle,prepared.percent)) {
                     usedPreparation=true
+                    usedAtlas=prepared.atlasSeed
                     return accept(route,angle,prepared.percent)
                 }
             }
+        }
+        // A new nomination may borrow a seed. A rejected angle, a manual
+        // force and an optical verification must stand on their own.
+        val search=if (atlas!=null && atlas.model==model && mouths.recessed && autoPower &&
+            excludedShots.isEmpty() && rejectedAngles.isEmpty() && frame.balls.none { it.remembered }) {
+            val cue=balls.singleOrNull { it.id==0 } ?: return null
+            val hints=atlas.nearest(balls,selected,PoolMouths.slot(frame.pockets[pocket]),spin)
+            if (hints.isEmpty()) null else AtlasSearch(hints,cue.radius+selected.radius,cancelled,::prediction)
+        } else null
+        fun fromAtlas(s:Solution):Double? {
+            if (cancelled()) return null
+            usedAtlas=true
+            return accept(s.route,s.angle,s.percent)
+        }
+        if (search!=null) {
+            search.direct(direct?.takeIf(::readable),entrance?.takeIf(::readable))?.let { return fromAtlas(it) }
+        }
+        var triedBanks=false
+        fun lookUpBanks():Solution? {
+            if (triedBanks || search==null || !allowIndirect || cancelled()) return null
+            triedBanks=true
+            val caroms=if (search.hasCarom && balls.size>2)
+                paths.caroms(selected,pocket).filter { r ->
+                    r.relayRail==null && balls.indexOfFirst { it.id==r.second }
+                        .let { it>=0 && !frame.balls[it].blackCandidate }
+                } else emptyList()
+            return search.indirect((indirectRoutes+caroms).filter(::readable))
         }
         // Lower powers first for direct/short routes. If a rail path needs
         // more energy, continue up to full force. Refine only real forecasts
@@ -220,6 +301,8 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         var fallback:Solution?=null
         var bestCost=Int.MAX_VALUE
         for(route in routes){
+            // Do not skip the ordinary direct search for a cached bank.
+            if (route.indirect && fallback==null) lookUpBanks()?.let { return fromAtlas(it) }
             val offsets=if(route.indirect) doubleArrayOf(0.0,.003,-.003,.006,-.006,.012,-.012,.020,-.020)
                 else doubleArrayOf(0.0,.0015,-.0015,.003,-.003,.005,-.005)
             val angles=offsets.map { Math.toDegrees(atan2(it,route.approach)) }.toMutableList()
@@ -254,6 +337,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             if(fallback!=null && (bestCost<=1 || route.kick!=null))break
         }
         if (cancelled()) return null
+        if (fallback==null) lookUpBanks()?.let { return fromAtlas(it) }
         return fallback?.let{accept(it.route,it.angle,it.percent)}
     }
 }

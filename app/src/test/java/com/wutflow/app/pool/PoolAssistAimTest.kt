@@ -217,6 +217,8 @@ class PoolAssistAimTest {
             a.checkKick(turn,angle)
             assertFalse(a.canCheckKick(turn))
             a.delivered(turn,ok,now)
+            assertEquals(if (ok) 1 else 0,a.traceState(now).getInt("turns_completed"))
+            assertTrue(a.traceState(now).getInt("search_simulations")>0)
             if (!ok) {
                 assertEquals(State.FAILED,a.state)
                 assertEquals("GESTURE_CANCELLED",a.traceState(now).getString("reason"))

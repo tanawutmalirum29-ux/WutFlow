@@ -20,6 +20,34 @@ internal class PoolUpdates(private val context:Context,
         return latest.takeIf{PoolRelease.newer(it,store.officialVersion())}
     }
 
+    data class Update(val version:String,val revision:Int?=null) {
+        val label get()=if (revision==null) "WP $version" else "Shot Atlas r$revision • WP $version"
+    }
+
+    /** Reuse the explicit WP update check. Give a physics update priority
+     * and look for a matching data revision only on the active model. */
+    fun checkForUpdate(store:PoolStore):Update? {
+        available(store)?.let { return Update(it) }
+        val model=store.model()
+        val revision=AtlasStore(context).open(model)?.revision ?: return null
+        val next=AtlasRelease.discover(remote("atlas-v1.json",4096),model,revision) ?: return null
+        return Update(model.version,next)
+    }
+
+    fun installUpdate(store:PoolStore,update:Update) {
+        val next=update.revision
+        if (next==null) {
+            check(install(store,update.version))
+            return
+        }
+        val model=store.model()
+        require(model.version==update.version && PoolRelease.validVersion(model.version) && next>0)
+        val prefix="atlas/v${ShotAtlas.SCHEMA}/${ShotAtlas.DYNAMICS}/${model.version}/$next/"
+        val signature=remote(prefix+"atlas.sig",256)
+        val data=remote(prefix+"atlas.bin",ShotAtlas.MAX_BYTES)
+        AtlasStore(context).install(model,next,signature,data)
+    }
+
     fun install(store:PoolStore,version:String):Boolean {
         require(PoolRelease.validVersion(version) && PoolRelease.newer(version,store.officialVersion()))
         val prefix="releases/$version/"

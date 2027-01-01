@@ -48,7 +48,10 @@ const assistLabels=new Set([
 ]);
 const assistStates=['IDLE','ACQUIRING','SELECT_BALL','SELECT_POCKET','CALCULATING','AIMING','VERIFYING','READY','FAILED','CANCELLED'];
 function assist(a) {
-  fields(a,'at_ms assist_state label moves pending solver','control pocket_slot goal_deg power_pct route_kind actual_deg editor short_rail solve_ms solve_phase prepared replans from_state reason frame_gap_ms frame_age_ms');
+  fields(a,'at_ms assist_state label moves pending solver','control pocket_slot goal_deg power_pct route_kind actual_deg editor short_rail solve_ms solve_phase prepared replans from_state reason frame_gap_ms frame_age_ms turns_completed search_simulations atlas_seed');
+  if ('turns_completed' in a) int(a.turns_completed,0,1000);
+  if ('search_simulations' in a) int(a.search_simulations,1,10000000);
+  if ('atlas_seed' in a) check(a.atlas_seed===true);
   if ('pocket_slot' in a) int(a.pocket_slot,0,5);
   if ('solve_phase' in a) check('solve_ms' in a && ['SEARCH','VERIFY'].includes(a.solve_phase));
   int(a.at_ms,0,Number.MAX_SAFE_INTEGER);

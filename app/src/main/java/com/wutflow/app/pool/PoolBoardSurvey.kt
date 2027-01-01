@@ -101,7 +101,8 @@ internal data class BoardSurvey(val table:Bounds,val pockets:List<V>,val diamond
                     }
                 }
             }
-            return BoardSurvey(t,holes,hits.toList(),axisLines(8,true),axisLines(4,false),f.w,f.h)
+            return BoardSurvey(t,holes,hits.toList(),axisLines(PoolGrid.COLUMNS,true),
+                axisLines(PoolGrid.ROWS,false),f.w,f.h)
         }
 
         private fun diamond(f:Pixels,t:Bounds,expected:V,axis:V,out:V):V? {
