@@ -16,6 +16,24 @@ class PoolReplayBankTest {
     private fun Trace.stop()=end.single { it.id==0 }.p
     private fun Trace.rails()=events.filter { it.kind==Impact.CUSHION && it.id==0 }.map { it.other }
 
+    @Test fun distantObjectPreservesUninterruptedLongRailCrossings() {
+        val launch=MeasuredLaunch(4.8,10)
+        for (hz in listOf(240,360,720,1200)) for (right in listOf(true,false)) {
+            val cue=ball(0,if (right) 1.2 else .8,.19)
+            val distant=ball(1,if (right) .2 else 1.8,.5)
+            for (degrees in listOf(4.0,7.0,10.0)) {
+                val shot=Shot(270+(if (right) degrees else -degrees),1.0)
+                val solo=PoolPhysics.play(listOf(cue),shot,model,hz,holes,launch)
+                val both=PoolPhysics.play(listOf(distant,cue),shot,model,hz,holes,launch)
+                assertEquals(solo.events,both.events)
+                assertEquals(solo.stop(),both.stop())
+                assertEquals(distant,both.end.first())
+                assertEquals(both,PoolPhysics.play(listOf(distant,cue),shot,model,hz,holes,previewSpeed=launch.speed))
+                assertTrue(both.events.all { it.kind!=Impact.BALL && it.outgoing.length()<=it.incoming.length()+1e-9 })
+            }
+        }
+    }
+
     @Test fun diagonalBankCanReachTheOppositeRailWithoutHittingTheNearbyDisk() {
         for (hz in listOf(240,360,1200)) for (mirror in listOf(false,true)) {
             fun point(x:Double,y:Double)=V(if (mirror) 2-x else x,y)

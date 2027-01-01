@@ -148,16 +148,48 @@ internal object PoolPhysics {
         val adjacent=(last.other<2)!=(edge<2)
         fun bank(across:Double,parallel:Double,weight:Double,slide:Double=.0):Bank? =
             if (weight<=0) null else Bank(n*(normal*across)+tangent*(along*parallel),weight,slide)
+        if (alternatingLong(events,edge)) {
+            // A resting disk cannot affect a clear crossing. During
+            // slip the smaller transverse speeds lost about a quarter
+            // at each rail. The steeper drives lost about a third.
+            val entry=events.first().incoming
+            val cross=abs(entry.x)
+            val square=ramp((abs(entry.y)/entry.length()-.90)/.05)*ramp((cross-.20)/.25)
+            if (events.size<=2 && !rolling)
+                return bank(.82,.65+.09*ramp((1.25-cross)/.30),square*ramp((speed-2.1)/.50))
+            if (events.size==3 && rolling)
+                return bank(.50,.65,square*ramp((speed-1.1)/.40),.5)
+            if (events.size==4 && rolling && edge<2)
+                return bank(.60,RAIL_TANGENT,square*ramp((speed-.50)/.15)*ramp((.55-incidence)/.15))
+            return null
+        }
         val diagonal=ramp((incidence-.745)/.065)*ramp((.94-incidence)/.04)
+        if (events.size==1 && !rolling && edge<2 && last.other==(edge xor 1)) {
+            // On a near-square return some slip remains along the short
+            // rail even when the cross-table component is small.
+            val square=ramp((incidence-.94)/.04)*ramp((abs(along)-.12)/.11)*ramp((speed-3.0)/.35)
+            val parallel=.70-.03*ramp((abs(along)-.31)/.07)
+            return bank(.82,parallel,square)
+        }
         if (events.size==1 && !rolling && adjacent) {
             val quick=ramp((190.0-gap)/110)
             // A diagonal pair retains more motion along the second
             // cushion. Keep the very close, square corner response.
             val steep=ramp((gap-270.0)/100)*ramp((incidence-.86)/.06)*ramp((.985-incidence)/.04)
-            if (incidence>.70)
-                return bank(.78+.02*quick,.95-.01*quick,diagonal*quick+steep*(1-quick))
+            if (incidence>.70) {
+                val crossing=if (last.other>=2) diagonal*ramp((270.0-gap)/80)*ramp((gap-130.0)/70) else .0
+                val weight=diagonal*quick+steep*(1-quick)
+                return bank(.78+.02*quick+.04*crossing,.95-.01*quick-.05*crossing,max(weight,crossing))
+            }
+            // A shallow second impact after an end cushion loses more
+            // normal speed. The tangent is still carrying launch slip.
             val skim=ramp((incidence-.40)/.10)*ramp((.69-incidence)/.08)
-            return bank(.80,FAST_TANGENT,skim*quick*ramp((gap-40.0)/45))
+            val early=ramp((150.0-last.ms)/80)
+            val separated=ramp((gap-110.0)/60)*ramp((500.0-ms)/100)
+            val shallow=if (last.other<2) ramp((incidence-.20)/.10)*max(early,separated)*
+                ramp((.50-incidence)/.10)*ramp((250.0-gap)/60) else .0
+            val weight=(shallow+skim*quick)*ramp((gap-40.0)/45)
+            return bank(.80-.04*early*shallow,FAST_TANGENT-(.04-.02*early)*shallow,weight)
         }
         if (events.size==2 && !rolling && adjacent) {
             val first=events.first()
@@ -210,6 +242,18 @@ internal object PoolPhysics {
         return null
     }
 
+    // Include the pending impact when checking a run between long
+    // cushions. The fifth impact can be on a short cushion.
+    private fun alternatingLong(events:List<Event>,edge:Int):Boolean {
+        val first=events.first().other
+        if (first<2 || events.size>4) return false
+        for (i in 1..min(3,events.size)) {
+            val rail=if (i<events.size) events[i].other else edge
+            if (rail!=(first xor (i and 1))) return false
+        }
+        return true
+    }
+
     /** Measured on a bare table. After two opposite short cushions the
      * cue can still be sliding at the long cushion. For a diagonal start
      * the order is reversed and the first pair can be very close. */
@@ -230,13 +274,7 @@ internal object PoolPhysics {
         val secondEdge=rail(1)
         val opposite=secondEdge xor 1
         if (first<2) {
-            if (events.size==1) {
-                if (rolling || edge!=(first xor 1)) return null
-                // A fast second impact sheds more transverse velocity.
-                // Straight runs and the slower returns keep the base fit.
-                val weight=ramp((incidence-.94)/.04)*ramp((abs(along)-.31)/.07)*ramp((speed-3.15)/.30)
-                return bank(.82,.67,weight)
-            }
+            if (events.size==1) return null // shared opposite-rail fit in driveBank
             if (secondEdge!=(first xor 1)) {
                 if (secondEdge<2 || rail(2)!=(first xor 1) || !rolling) return null
                 val skim=abs(events[1].incoming.y)/events[1].incoming.length()
@@ -278,23 +316,7 @@ internal object PoolPhysics {
             return bank(.345+.015*ramp((normal-1.75)/.20),if (settled) .90 else .75,weight)
         }
         val fraction=abs(events.first().incoming.y)/events.first().incoming.length()
-        if (secondEdge>=2) {
-            // Nearly square drives alternate between the long rails.
-            // During slip the transverse velocity falls at each impact.
-            // Once rolling, a steeper initial exit settles before the end
-            // rail. A glancing hit there keeps most of the glide.
-            if (secondEdge!=(first xor 1) || events.size>4) return null
-            if (events.size>=2 && rail(2)!=first) return null
-            if (events.size>=3 && rail(3)!=secondEdge) return null
-            val square=ramp((fraction-.90)/.05)*ramp((abs(events[0].incoming.x)-.45)/.50)
-            if (events.size<=2 && !rolling)
-                return bank(.82,.65,square*ramp((speed-2.1)/.50))
-            if (events.size==3 && rolling)
-                return bank(.50,.65,square*ramp((speed-1.1)/.40),.5)
-            if (events.size==4 && rolling && edge<2)
-                return bank(.60,RAIL_TANGENT,square*ramp((speed-.50)/.15)*ramp((.55-incidence)/.15))
-            return null
-        }
+        if (secondEdge>=2) return null
         val second=events.getOrNull(1)
         val gap=(second?.ms ?: ms)-events.first().ms
         // For steep diagonals the close pair can occur at the *second*
@@ -709,6 +731,7 @@ internal object PoolPhysics {
         var firstWhite=white
         var cueAfterCut=false
         var drivenCut=.0
+        var bankCut=.0
         var cutRail:Int?=null
         var railDrag=SLIDE_DRAG
         val guidedTarget=if (screenRoll && white!=null) bodies.singleOrNull {
@@ -948,7 +971,12 @@ internal object PoolPhysics {
                                 val extra=if (solo && edge<2 && n.y==.0)
                                     .025*ramp((incidence-.95)/.03)*ramp((time-260.0)/100)*
                                         ramp((abs(before dot tangent)-.33)/.12) else .0
-                                driveTangent(incidence,time,freeDrive)+extra
+                                val parallel=driveTangent(incidence,time,freeDrive)+extra
+                                // A square drive released close to a long rail
+                                // has not yet built up the usual rotation.
+                                val earlySquare=if (edge>=2 && white==null) freeDrive*
+                                    ramp((incidence-.94)/.04)*ramp((90.0-time)/30) else .0
+                                parallel+(.70-parallel)*earlySquare
                             } else IMPACT_TANGENT
                             val squareLoss=if (pair>0) .10*pair*ramp((-vn/before.length()-.90)/.07) else .0
                             val parallel=along+weight*(impactTangent-along)+glancing*(FAST_TANGENT-along)-squareLoss
@@ -998,6 +1026,16 @@ internal object PoolPhysics {
                             bankSlide+=(single.slide-bankSlide)*weight
                             if (single.slide>0) settle=weight
                         }
+                    }
+                    // On the first rebound of a sliding cut, rotation
+                    // into the cushion can still oppose the motion along
+                    // it. Apply the reverse-slip loss only on that rail.
+                    if (bankCut>0 && b===cue && cueAfterCut && !rollingRail && jaw==null) {
+                        val along=before dot tangent
+                        val reverse=ramp(-(b.rolling dot tangent)*along/.25)
+                        val carry=ramp(((b.rolling dot n)/vn-.60)/.30)
+                        val target=n*(-vn*EARLY_NORMAL)+tangent*(along*(model.cushion-.38))
+                        rebound+=(target-rebound)*(bankCut*carry*reverse)
                     }
                     // An oblique object still sliding off its first rail
                     // can meet the returning cue by the opposite cushion.
@@ -1088,11 +1126,12 @@ internal object PoolPhysics {
                             else min(railDrag,SLIDE_DRAG+(CONTACT_SLIDE_DRAG-SLIDE_DRAG)*adjacent)
                         firstWhite=null
                         cueAfterCut=false
+                        bankCut=.0
                     }
                     // At full speed a tick can span half a radius.
                     // Return the unused part of the tick to the outgoing
                     // path, including the change in tangential speed.
-                    val resolve=if (solo && events.size<=2 && (events.firstOrNull()?.other ?: edge)>=2)
+                    val resolve=if (b===cue && white==null && events.size<=2)
                         freeDrive else earlyDrive
                     val residual=if (resolve>0 && depth<= -vn*dt*1.02)
                         min(dt,-depth/vn)*resolve else .0
@@ -1218,6 +1257,13 @@ internal object PoolPhysics {
                         cutRail=null
                         railDrag=SLIDE_DRAG
                         cueAfterCut=screenRoll && shot.spin==V.ZERO && target.v==V.ZERO
+                        bankCut=if (white==null && cueAfterCut && !rollingHit && events.size==2) freeDrive else .0
+                        if (bankCut>0 && events[0].other>=2 && events[1].other==(events[0].other xor 1)) {
+                            // A thick hit just after two sliding banks has
+                            // little follow left along the contact normal.
+                            val thick=ramp((closing/cue.v.length()-.93)/.05)
+                            cue.rolling-=n*((cue.rolling dot n)*bankCut*thick)
+                        }
                         if (freeDrive>0 && !rollingHit && target.v==V.ZERO &&
                             expert?.has(ExpertKind.NORMAL,target.start.id)!=true &&
                             expert?.has(ExpertKind.TANGENT,target.start.id)!=true)
