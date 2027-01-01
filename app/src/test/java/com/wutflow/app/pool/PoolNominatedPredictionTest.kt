@@ -33,6 +33,26 @@ class PoolNominatedPredictionTest {
         val verified=DirectShot(view,1,requireNotNull(plan.route.pocket),plan.percent,verify=true,chosen=plan.route)
         assertNotNull(verified.solve(model,history,expert))
     }
+    @Test fun bestPocketUsesObservedSlotsAndRejectsConcealedBlockers() {
+        val d=board(V(1.0,.84),V(1.0,.25),V(.25,.4))
+        for (view in listOf(d,d.copy(pockets=d.pockets.reversed()))) {
+            val solution=plan(view,DirectShot.BEST_POCKET)
+            assertEquals(1,solution.route.ball)
+            assertEquals(d.pockets[1],view.pockets[requireNotNull(solution.route.pocket)])
+            verifyPreview(view,solution)
+        }
+        val hidden=d.copy(balls=d.balls.dropLast(1)+d.balls.last().copy(remembered=true))
+        for (view in listOf(hidden,d.copy(pockets=d.pockets.dropLast(1)))) {
+            val job=DirectShot(view,1,DirectShot.BEST_POCKET,75,autoPower=true)
+            assertNull(job.solve(model,history,expert))
+            assertNull(job.solution)
+        }
+        val stopped=DirectShot(d,1,DirectShot.BEST_POCKET,75,autoPower=true)
+        var polls=0
+        assertNull(stopped.solve(model,history,expert) { ++polls>5 })
+        assertNull(stopped.solution)
+    }
+
     @Test fun preparationCanOnlySeedAFreshSolveForTheOriginalSelection() {
         val d=board(V(1.0,.84),V(1.0,.25))
         val cache=AimPreparation(d,1,75)

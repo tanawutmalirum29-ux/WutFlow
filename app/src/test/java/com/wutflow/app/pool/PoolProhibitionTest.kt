@@ -6,8 +6,8 @@ import org.junit.Test
 
 class PoolProhibitionTest {
     // Geometric colour probes only, with no screen assets in the test suite.
-    private fun read(h:Int,kind:String,heading:Boolean=true):V? {
-        val f=Pixels(h*2,h,IntArray(h*2*h){ 0x2699bf })
+    private fun read(h:Int,kind:String,heading:Boolean=true,redFelt:Boolean=false):V? {
+        val f=Pixels(h*2,h,IntArray(h*2*h){ if (redFelt) 0xad1c00 else 0x2699bf })
         val b=Bounds(0,0,2*h,h)
         val cue=Reading(0,V(.25,.5),.0295,.95)
         val target=Reading(null,V(1.059,.5),.0295,.35)
@@ -27,16 +27,16 @@ class PoolProhibitionTest {
             if (on) f.rgb[(h/2+j)*f.w+h+i]=0xdc2411
         }
         return PoolProhibition.find(f,b,if (heading) cue else null,if (heading) 0.0 else null,
-            if (heading) emptyList() else listOf(target))
+            if (heading) emptyList() else listOf(target),redFelt)
     }
 
     @Test fun redSlashAndRimWithTwoOpenWindowsAreRequired() {
         for (h in listOf(260,389,640)) {
-            for (heading in listOf(false,true)) {
-                val point=requireNotNull(read(h,"mark",heading))
+            for (heading in listOf(false,true)) for (redFelt in listOf(false,true)) {
+                val point=requireNotNull(read(h,"mark",heading,redFelt))
                 assertTrue((point-V(1.0,.5)).length()<.012)
                 for (kind in listOf("ball","stripe","circle","line","cloth"))
-                    assertNull("h=$h kind=$kind",read(h,kind,heading))
+                    assertNull("h=$h kind=$kind",read(h,kind,heading,redFelt))
             }
         }
     }

@@ -392,6 +392,15 @@ class PoolTrainingTest(unittest.TestCase):
                     solve_phase='SEARCH',solve_ms=174,actual_deg=46.387,editor=True,control='EDITOR')
         item['wp_events']['entries'][2]=search
         self.assertEqual([item],check(capture)['records'])
+        for label in ('เลือกลูก • หาหลุมให้','กำลังเทียบหลุม','ไม่พบหลุมที่เล็งได้ • เลือกลูกใหม่'):
+            search['label']=label
+            self.assertEqual([item],check(capture)['records'])
+        tracker['label']='Lucky Shot • พบลูก 2/2 • งดเล็งลงหลุม'
+        self.assertEqual([item],check(capture)['records'])
+        tracker['label']='Lucky Shot • พบลูก 3/2 • งดเล็งลงหลุม'
+        with self.assertRaises(ValueError):check(capture)
+        tracker['label']='โต๊ะนิ่ง • รอสอบเทียบ'
+        search['label']='ไม่พบวิถีที่ลงหลุมนี้อย่างปลอดภัย'
         search['pocket_slot']=0
         self.assertEqual([item],check(capture)['records'])
         item['wp_events']['entries'][2]=failure

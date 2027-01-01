@@ -8,13 +8,16 @@ import kotlin.math.*
 internal object PoolProhibition {
     private val rim=List(24) { V.direction(15.0*it) }
 
-    fun find(f:Pixels,b:Bounds,cue:Reading?,angle:Double?,near:List<Reading>):V? {
+    fun find(f:Pixels,b:Bounds,cue:Reading?,angle:Double?,near:List<Reading>,redFelt:Boolean=false):V? {
         val r=((cue?.radius ?: .0295)*b.h).roundToInt()
         if (r<6) return null
         fun red(x:Int,y:Int):Boolean {
             if (x !in 0 until f.w || y !in 0 until f.h) return false
             val c=f[x,y]
             val value=c shr 16
+            // A red surface can fill the two windows on either side of
+            // the slash. Only count bright red ink in that case.
+            if (redFelt && (value<205 || (c shr 8 and 255)>46 || (c and 255)>48)) return false
             return value>110 && value>(c shr 8 and 255)+55 && value>(c and 255)+50
         }
         fun score(x:Int,y:Int):Int {

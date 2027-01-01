@@ -87,6 +87,99 @@ class PoolClothTest {
         }
     }
 
+    @Test fun matchingPaintNeedsASeparateFaceAndShadowOnRedAndGreenFelt() {
+        for ((tint,felt,paint) in listOf(Triple(3,0xaf210d,0xfa2711),Triple(6,0x008342,0x08d264))) {
+            for (scale in listOf(1.0,1.25)) for (jpeg in listOf(false,true)) {
+                val image=scene(listOf(felt,felt,0x121c20),scale,jpeg) { g ->
+                    fun disk(x:Int,r:Int,color:Int) {
+                        g.color=Color(color)
+                        g.fillOval(x-r,272-r,2*r+1,2*r+1)
+                    }
+                    disk(330,14,0x1e1514)
+                    disk(330,11,paint)
+                    disk(430,11,paint) // flat paint without shadow
+                    disk(530,14,0x1e1514)
+                    disk(530,11,felt) // hollow outline
+                    disk(630,14,0x1e1514)
+                    disk(630,11,felt)
+                    disk(630,4,0xffffff) // small number-like speck
+                }
+                val d=requireNotNull(PoolVision.detect(image,FrameAudit(),positionsOnly=true))
+                fun near(x:Int)=d.balls.filter { (it.center-d.table.point(x*scale,272*scale)).length()<.04 }
+                val msg="tint=$tint scale=$scale jpeg=$jpeg ${d.balls}"
+                assertNull("Felt alone cannot be the cue stick",d.ui.cueAngle)
+                assertEquals(msg,1,near(330).size)
+                val ball=near(330).single()
+                assertNull(msg,ball.number)
+                assertEquals(msg,tint,ball.tint)
+                assertTrue(msg,(ball.center-d.table.point(330*scale,272*scale)).length()<.006)
+                for (x in listOf(430,530,630)) assertTrue(msg,near(x).isEmpty())
+            }
+        }
+    }
+
+    @Test fun touchingTriangleDoesNotCollapseIntoItsCentralDistancePeak() {
+        val group=listOf(Triple(747,331,0x141313),Triple(747,354,0xfbc20b),Triple(767,343,0xdc1130))
+        for (scale in listOf(1.0,1.25)) for (jpeg in listOf(false,true)) {
+            val image=scene(listOf(0x075681,0x8dd8ed,0x3baddd),scale,jpeg) { g ->
+                for (r in listOf(13,11)) for ((x,y,color) in group) {
+                    g.color=Color(if (r==13) 0x15242a else color)
+                    g.fillOval(x-r,y-r,2*r+1,2*r+1)
+                }
+            }
+            val d=requireNotNull(PoolVision.detect(image,FrameAudit(),positionsOnly=true))
+            val msg="scale=$scale jpeg=$jpeg ${d.balls}"
+            assertEquals(msg,8,d.balls.size)
+            for ((x,y) in group) assertEquals(msg,1,d.balls.count {
+                (it.center-d.table.point(x*scale,y*scale)).length()<.012
+            })
+        }
+    }
+
+    // Manually measured landmarks in the portrait screenshot. This tests
+    // geometry after rotation, independently of pixel classification.
+    @Test fun redTableLandmarksFitTheOpeningWithoutChangingPhysics() {
+        val box=Bounds(123,136,905,527)
+        fun point(x:Int,y:Int)=box.point(y-199.0,711.0-x)
+        val wells=listOf(point(586,311),point(596,713),point(586,1116),
+            point(172,311),point(162,713),point(172,1116))
+        assertTrue(requireNotNull(PoolMouths.read(wells)).recessed)
+        val rack=listOf(point(379,909),point(391,929),point(367,929),
+            point(403,950),point(379,950),point(355,950),
+            point(415,970),point(391,970),point(367,970),point(344,970),
+            point(427,991),point(403,991),point(379,991),point(355,991),point(332,991))
+        val balls=listOf(Reading(0,point(379,519),.0295,.90))+rack.map { Reading(null,it,.0295,.35) }
+        val d=Detection(box,wells,balls,Indicators(),positionsOnly=true)
+        assertEquals(1,requireNotNull(PoolOpening.read(d)).target)
+        assertNull(PoolOpening.read(d.copy(balls=balls.dropLast(1))))
+    }
+
+    @Test fun onlyASmallOrnamentOnAContinuousShaftCanResolveAnExtraPeak() {
+        for (shaft in listOf(false,true)) {
+            val image=scene(green,1.0,false) { g ->
+                for (i in 0..10) {
+                    val x=290+50*i
+                    g.color=Color(0x192028)
+                    g.fillOval(x-13,457,27,27)
+                    g.color=Color(0xe4a829)
+                    g.fillOval(x-11,459,23,23)
+                }
+                g.color=Color(0x905b21)
+                if (shaft) g.fillRect(192,228,7,256)
+                g.fillOval(186,441,19,19)
+            }
+            val audit=FrameAudit()
+            val d=PoolVision.detect(image,audit,positionsOnly=true)
+            if (shaft) {
+                assertEquals(16,requireNotNull(d).balls.size)
+                assertTrue(d.balls.none { (it.center-d.table.point(195.0,450.0)).length()<.04 })
+            } else {
+                assertNull(d)
+                assertEquals(FrameIssue.CLUTTER,audit.issue)
+            }
+        }
+    }
+
     @Test fun longWhiteLineAlongTheCushionCannotMoveTheSeam() {
         val blue=listOf(0x075681,0x8dd8ed,0x3baddd)
         for (y in listOf(149,513)) for (jpeg in listOf(false,true)) {

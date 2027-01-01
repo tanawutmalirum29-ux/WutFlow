@@ -112,11 +112,6 @@ internal class PoolObserver(
     // queue or its 800ms freshness watchdog. Only immutable snapshots leave
     // the pool worker; a cancelled/obsolete job cannot deliver a result.
     private val assistSolver=java.util.concurrent.Executors.newSingleThreadExecutor()
-    // The first manual request loads only the active model, on the
-    // solver thread. No training, scan loop or network access here.
-    private val atlasStore by lazy { AtlasStore(context.applicationContext) }
-    private val atlas by lazy { runCatching { atlasStore.open(defaultModel) }.getOrNull() }
-    private var confirmedShot:DirectShot?=null
     private val clearAssist=Runnable {
         if (assist?.active==false) {
             assist.reset()
@@ -137,7 +132,8 @@ internal class PoolObserver(
         }
     }
 
-    fun toggleAssist() {
+    private var choosePocket=false
+    fun toggleAssist(automatic:Boolean=false) {
         val a=assist ?: return
         if (closed || boardSurvey) return
         if(a.selecting && drill?.queue?.targets?.isNotEmpty()==true) {
@@ -154,6 +150,7 @@ internal class PoolObserver(
         when {
             !PoolPowerAccess.connected -> a.fail("แตะ W เปิดสิทธิ์")
             drill==null -> {
+                choosePocket=automatic
                 a.requestManual(SystemClock.elapsedRealtime())
                 turnGuard=PoolTurnGuard()
                 main.postDelayed(assistWatch,180)
@@ -173,7 +170,7 @@ internal class PoolObserver(
         if (f==null) return a.fail("รอภาพโต๊ะใหม่")
         val boxes=controls?.invoke() ?: return a.fail("รอแถบ WP พร้อม")
         if (!PoolPowerAccess.assistAllowed(this,f.screen,starting=true)) return a.fail("รอเกมอยู่ด้านหน้า")
-        a.start(f,practice.target,SystemClock.elapsedRealtime())
+        a.start(f,practice.target,SystemClock.elapsedRealtime(),choosePocket=drill==null && choosePocket)
         if (!a.active) return
         val t=f.d.table
         val wells=f.d.pockets.map { f.screen.project(GuideInk.pixel(t,it)) }
@@ -238,7 +235,7 @@ internal class PoolObserver(
                     val expert=activeExpert()
                     assistSolver.execute {
                         val start=SystemClock.elapsedRealtime()
-                        runCatching { preparation.prepare(model,pulls,expert,if (drill==null) atlas else null) {
+                        runCatching { preparation.prepare(model,pulls,expert) {
                             closed || a.preparation!==preparation || Thread.currentThread().isInterrupted ||
                                 SystemClock.elapsedRealtime()-start>=650
                         } }.onFailure { preparationFailed() }
@@ -276,7 +273,6 @@ internal class PoolObserver(
 
     private fun refreshAssist():Boolean {
         val a=assist ?: return drawGuide(images.current)
-        if (a.state!=PoolAssistAim.State.READY) confirmedShot=null
         val ok=drawGuide(images.current)
         if (!ok && a.active && !a.recoverInput("รอหน้าต่าง WP พร้อม")) a.fail("รอแถบ WP พร้อม")
         if (!a.active) {
@@ -302,8 +298,7 @@ internal class PoolObserver(
                     if(closed || scheduled!==job)return@solve
                     val started=SystemClock.elapsedRealtime()
                     val angle=runCatching {
-                        val hints=if (drill==null && job.autoPower && !job.verify) atlas else null
-                        job.solve(model,pulls,expert,hints){closed || scheduled!==job || Thread.currentThread().isInterrupted}
+                        job.solve(model,pulls,expert){closed || scheduled!==job || Thread.currentThread().isInterrupted}
                     }
                     val solveMs=SystemClock.elapsedRealtime()-started
                     main.post {
@@ -315,8 +310,6 @@ internal class PoolObserver(
                             if(drill==null && job.solution!=null &&
                                 a.state in listOf(PoolAssistAim.State.AIMING,PoolAssistAim.State.READY) &&
                                 !practice.selectAimPower(a.plannedPower))a.fail("รอไม้แรงพร้อม")
-                            if (drill==null && job.verify && job.autoPower && job.solution!=null &&
-                                a.state==PoolAssistAim.State.READY) confirmedShot=job
                         }
                         a.lastSolveMs=solveMs
                         a.lastVerify=job.verify
@@ -350,21 +343,10 @@ internal class PoolObserver(
             return refreshAssist()
         }
         val turn=a.observe(f,signal,SystemClock.elapsedRealtime(),patch)
-        if(f!=null && f.stable && sample?.exactPrediction==true && sample.detection===f.d) {
-            when (a.previewAgrees(f.d,sample.focus)) {
-                false -> {
-                    confirmedShot=null
-                    a.replanPrediction(f,SystemClock.elapsedRealtime())
-                    return refreshAssist()
-                }
-                true -> confirmedShot?.let { job ->
-                    confirmedShot=null
-                    if (!closed) assistSolver.execute {
-                        runCatching { atlas?.let { atlasStore.saveRecent(it,job) } }
-                    }
-                }
-                null -> Unit
-            }
+        if(f!=null && f.stable && sample?.exactPrediction==true && sample.detection===f.d &&
+            a.previewAgrees(f.d,sample.focus)==false) {
+            a.replanPrediction(f,SystemClock.elapsedRealtime())
+            return refreshAssist()
         }
         if (turn!=null) {
             val boxes=controls?.invoke()
@@ -614,7 +596,9 @@ internal class PoolObserver(
                 if (lab?.running==false) lab.interrupt()
                 val estimate=d?.ui?.pull?.let { stats.estimate(it) }
                 val progress=if (share) "บันทึก $captured เฟรม • บางส่วน $partial • อ่านไม่ได้ $unreadable • หน้าผลเกม $overlayFrames" else null
-                val detail=if (evidence.issue==FrameIssue.OVERLAY) "หน้าผลเกม • รอโต๊ะ"
+                val detail=evidence.prize?.let {
+                    "Lucky Shot • พบลูก ${listOfNotNull(it.cue,it.gold).size}/2 • งดเล็งลงหลุม"
+                } ?: if (evidence.issue==FrameIssue.OVERLAY) "หน้าผลเกม • รอโต๊ะ"
                     else if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
                 clips?.events?.notice(capturedTick,"TRACK",detail)
                 ObservedFrame(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),
@@ -1093,16 +1077,21 @@ internal class PoolPanel(
         if(owner.boardSurvey)return label
         val dp=context.resources.displayMetrics.density
         val showMini=owner.drill==null && prefs.getBoolean("live-route",false) && prefs.getBoolean("focus-mini",false)
-        label.setPadding(((if (showMini) 46 else 4)*dp).toInt(),0,(34*dp).toInt(),0)
-        val crosshair=AssistButton(context,{ a.active }) {
+        val dual=owner.drill==null
+        val width=(34*dp).toInt()
+        label.setPadding(((if (showMini) 46 else 4)*dp).toInt(),0,if (dual) width*2 else width,0)
+        fun button(automatic:Boolean)=AssistButton(context,{ a.active },automatic) {
             if (observer===owner && !closed) {
                 resumeAfterTap()
                 main.removeCallbacks(clearShotHint)
                 shotHint=null
-                owner.toggleAssist()
+                owner.toggleAssist(automatic)
             }
         }
+        val crosshair=button(false)
+        val autoHole=if (dual) button(true) else null
         fun showAction() {
+            autoHole?.update(a)
             crosshair.update(a)
             if (owner.drill!=null) crosshair.contentDescription=when {
                 a.selecting && owner.drill?.queue!=null -> "เริ่มฝึกตามคิว"
@@ -1129,7 +1118,9 @@ internal class PoolPanel(
                     marginStart=(5*dp).toInt()
                 })
             }
-            addView(crosshair,android.widget.FrameLayout.LayoutParams((34*dp).toInt(),-1,android.view.Gravity.END))
+            if (autoHole!=null) addView(autoHole,android.widget.FrameLayout.LayoutParams(
+                width,-1,android.view.Gravity.END).apply { marginEnd=width })
+            addView(crosshair,android.widget.FrameLayout.LayoutParams(width,-1,android.view.Gravity.END))
         }
         return statusRow
     }
@@ -1140,7 +1131,7 @@ internal class PoolPanel(
     private var report=JSONObject()
     private var version="…"
     private var official="…"
-    private var availableUpdate:PoolUpdates.Update?=null
+    private var availableUpdate:String?=null
     private var updateBusy=false
     private var updateStatus="ตรวจสอบรุ่น WP จากช่องอัปเดตโดยตรง"
     private var history=listOf<String>()
@@ -1215,29 +1206,29 @@ internal class PoolPanel(
         val next=availableUpdate
         if(install && next==null)return
         updateBusy=true
-        updateStatus=if(install) "กำลังดาวน์โหลดและตรวจลายเซ็น ${next?.label}…" else "กำลังตรวจสอบรุ่น WP…"
+        updateStatus=if(install) "กำลังดาวน์โหลด ตรวจลายเซ็น และทดสอบโมเดล…" else "กำลังตรวจสอบรุ่น WP…"
         redraw()
         GameSession.poolWorker.execute {
             val result=runCatching {
                 val remote=PoolUpdates(context.applicationContext)
                 if(install) {
-                    remote.installUpdate(store,requireNotNull(next))
+                    check(remote.install(store,requireNotNull(next)))
                     null
-                } else remote.checkForUpdate(store)
+                } else remote.available(store)
             }
             main.post {
                 if(closed)return@post
                 updateBusy=false
                 result.fold({available->
                     availableUpdate=available
-                    updateStatus=if(install) "อัปเดต ${next?.label} สำเร็จ"
-                        else if(available==null) "ใช้รุ่นทางการล่าสุดแล้ว" else "พบ ${available.label}"
+                    updateStatus=if(install) "อัปเดตโมเดล WP สำเร็จ"
+                        else if(available==null) "ใช้รุ่นทางการล่าสุดแล้ว" else "พบรุ่น WP $available"
                     if(install){
                         detection=null
                     }
                 },{
                     availableUpdate=null
-                    updateStatus=if(install) "คงรุ่นเดิม • ตรวจลายเซ็นหรือผลทดสอบไม่ผ่าน"
+                    updateStatus=if(install) "คงโมเดลเดิม • ตรวจลายเซ็นหรือผลทดสอบไม่ผ่าน"
                         else "ตรวจสอบ WP ไม่สำเร็จ • ลองใหม่เมื่อเชื่อมต่อ"
                 })
                 refresh()
@@ -1601,7 +1592,8 @@ internal class PoolPanel(
                         action("ฝึกหันคิว") { show(Page.AIM_DRILL) }
                         action("เก็บข้อมูลกระดาน") { show(Page.BOARD_SURVEY) }
                         grid("ตั้งค่าออโต้" to { show(Page.LAB_OPTIONS) },"เพิ่มเติม" to { show(Page.MORE) })
-                        note("ปุ่มเป้าช่วยเล็งเฉพาะสนามฝึกเดี่ยวฟรีที่อนุญาต")
+                        note("A เลือกลูกให้ระบบหาหลุม • เป้า เลือกลูกแล้วเลือกหลุมเอง")
+                        note("ช่วยเล็งอย่างเดียว ไม่แทงให้ • เฉพาะสนามฝึกเดี่ยวฟรีที่อนุญาต")
                     }
                     owner.drill!=null -> {
                         pair("กลับไปฝึก",resume,"จบการฝึก",{ observe() },true)
@@ -1722,7 +1714,7 @@ internal class PoolPanel(
                 note(updateStatus)
                 val idle=observer==null
                 if(!idle)note("หยุดฝึกหรือหยุดสังเกตก่อนอัปเดต")
-                availableUpdate?.let{next->action("ดาวน์โหลด ${next.label}",idle,true){remoteUpdate(true)}}
+                availableUpdate?.let{next->action("ดาวน์โหลด WP $next",idle,true){remoteUpdate(true)}}
                 action("ตรวจสอบอัปเดต WP",idle){remoteUpdate(false)}
                 action("ย้อนกลับรุ่นก่อนหน้า",idle){rollbackModel()}
                 note("นำเข้าไฟล์ WP เองได้จากแอปหลัก")
