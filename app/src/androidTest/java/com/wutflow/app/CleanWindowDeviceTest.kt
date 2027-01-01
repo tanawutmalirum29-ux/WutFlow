@@ -28,7 +28,7 @@ import kotlin.math.abs
  * Exercise the exact Android screenshot source while a real overlay remains visible. */
 @RunWith(AndroidJUnit4::class)
 class CleanWindowDeviceTest {
-    @Test @androidx.annotation.RequiresApi(34)
+    @Test @androidx.test.filters.SdkSuppress(minSdkVersion=34)
     @Suppress("DEPRECATION")
     fun realWindowScreenshotExcludesOverlay() {
         assertTrue(Build.VERSION.SDK_INT>=34)
@@ -38,7 +38,7 @@ class CleanWindowDeviceTest {
         fun shell(command:String):String=android.os.ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command)).bufferedReader().use{it.readText().trim()}
         val oldEnabled=shell("settings get secure accessibility_enabled")
         val oldServices=shell("settings get secure enabled_accessibility_services")
-        val component=context.packageName+"/.HarvestAccess"
+        val component=context.packageName+"/"+HarvestAccess::class.java.name
         val worker=Executors.newSingleThreadExecutor()
         var activity:android.app.Activity?=null
         var overlay:View?=null
@@ -62,8 +62,16 @@ class CleanWindowDeviceTest {
             return found
         }
         fun eventuallyTarget():CleanWindowCapture.Target {
-            repeat(40){target()?.let{return it};SystemClock.sleep(250)}
-            error("Fixture accessibility window unavailable")
+            repeat(60){target()?.let{return it};SystemClock.sleep(250)}
+            var details=""
+            i.runOnMainSync {
+                val access=HarvestAccess.windowCaptureService()
+                details="connected=${access!=null}; root=${access?.rootInActiveWindow?.packageName}; windows=${access?.windows?.map{w->"${w.id}:${w.type}:${Rect().also{w.getBoundsInScreen(it)}}"} }; screen=${metrics.widthPixels}x${metrics.heightPixels}"
+            }
+            val settings="enabled="+shell("settings get secure accessibility_enabled")+
+                "; services="+shell("settings get secure enabled_accessibility_services")
+            File(directory,"window-accessibility-details.txt").writeText(details+"\n"+settings+"\n"+shell("dumpsys accessibility"))
+            error("Fixture accessibility window unavailable: $details; $settings")
         }
         fun sample():Bitmap {
             var lastError:String?=null
@@ -89,14 +97,20 @@ class CleanWindowDeviceTest {
         fun save(bitmap:Bitmap,name:String) {File(directory,name).outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}}
         fun difference(a:Int,b:Int)=abs(Color.red(a)-Color.red(b))+abs(Color.green(a)-Color.green(b))+abs(Color.blue(a)-Color.blue(b))
         try{
-            val services=(oldServices.takeUnless{it=="null"||it.isBlank()}?.split(":").orEmpty()+component).distinct().joinToString(":")
-            shell("settings put secure enabled_accessibility_services '$services'")
-            shell("settings put secure accessibility_enabled 1")
             activity=i.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             val fixture=requireNotNull(activity)
             i.runOnMainSync {
-                fixture.setContentView(View(fixture).apply { setBackgroundColor(Color.GREEN) })
+                fixture.setContentView(android.widget.TextView(fixture).apply {
+                    text="Native window fixture";setTextColor(Color.GREEN);setBackgroundColor(Color.GREEN)
+                    importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                })
             }
+            // Start the fixture activity first: a freshly installed/stopped
+            // package may not bind its service until the user opens it.
+            SystemClock.sleep(700)
+            val services=(oldServices.takeUnless{it=="null"||it.isBlank()}?.split(":").orEmpty()+component).distinct().joinToString(":")
+            shell("settings put secure enabled_accessibility_services '$services'")
+            shell("settings put secure accessibility_enabled 1")
             eventuallyTarget()
             SystemClock.sleep(600)
             val baseline=sample()
