@@ -68,7 +68,7 @@ internal class PracticeSweep private constructor(
         val limit=when {
             continueUntilAligned && !plausible -> 3.0
             continueUntilAligned && left*prior<=0 -> if (abs(left)>4) 12.0 else 3.0
-            wide && abs(left)>60 -> 72.0
+            wide && abs(left)>max(32.0,56.0*abs(gain)) -> 72.0
             abs(left)>12 -> 56.0
             abs(left)>4 -> 24.0
             abs(left)>1 -> 8.0
@@ -102,7 +102,7 @@ internal class PracticeSweep private constructor(
                  fineDrill:Boolean=false,microGain:Double?=null,wideGain:Double?=null):PracticeSweep? {
             val edgeMargin=if(fineDrill) .025 else .06
             val minRadius=if(fineDrill) .04 else .08
-            val wide=wideGain?.takeIf{fineDrill && it in .75..1.20}
+            val wide=wideGain?.takeIf{fineDrill && it in .40..1.20}
             val turnLimit=if(wide!=null)72.0 else 56.0
             if (abs(turn) !in .02..turnLimit || radius<=minRadius) return null
             val b=board.table

@@ -320,7 +320,7 @@ internal class PoolAutoAim(private val profile:PoolSwipeMemory?=null) {
         for ((radius,shift) in ordered) {
             val id=lane(radius,shift)
             val laneGain=if(unrestrictedDrill && practice && fromMemory && moves==0 && retry==0)
-                profile?.drillLaneGain(id) else null
+                profile?.drillLaneGain(id,diff) else null
             val normalTurn=if(laneGain!=null) (turn*sensitivity/laneGain).coerceIn(-limit,limit) else turn
             val wideGain=if(ballDrill && unrestrictedDrill && practice && fromMemory && moves==0 && retry==0 && abs(diff)>=85)
                 profile?.longDrillGain(id) else null
