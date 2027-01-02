@@ -31,6 +31,19 @@ internal fun PoolParameter.thaiUnit()=when(unit) {
     "H/s"->"ความสูงโต๊ะ/วินาที";"H/s²"->"ความสูงโต๊ะ/วินาที²";"H"->"ความสูงโต๊ะ"
     "ratio"->"สัดส่วน";"gain"->"ตัวคูณ";"ms"->"มิลลิวินาที";else->unit
 }
+internal fun PoolParameter.adjustmentHint()=when(this) {
+    PoolParameter.SPEED -> "เพิ่มค่า → ความเร็วออกตัวสูงขึ้น"
+    PoolParameter.DRAG -> "เพิ่มค่า → ระยะวิ่งโดยทั่วไปสั้นลง"
+    PoolParameter.CUSHION -> "เพิ่มค่า → เก็บแรงหลังชนขอบได้มากขึ้น"
+    PoolParameter.RESTITUTION -> "เพิ่มค่า → ลูกที่โดนชนรับแรงมากขึ้น"
+    PoolParameter.SPIN -> "เพิ่มค่า → ผลจากสปินต่อทิศและความเร็วมากขึ้น"
+    PoolParameter.RELEASE_OFFSET -> "เพิ่มค่า → ชดเชยความเร็วเริ่มต้นมากขึ้น"
+    PoolParameter.CENTRE_SLIDE_DRAG -> "เพิ่มค่า → ไถลช่วงแรกสั้นลงเมื่อใช้สปินกลาง"
+    PoolParameter.ROLL_DRAG -> "เพิ่มค่า → ลูกกลิ้งสั้นลงก่อนหยุด"
+    PoolParameter.IMPACT_NORMAL -> "เพิ่มค่า → ลูกเด้งตั้งฉากขอบแรงขึ้นในกรณีที่สูตรนี้ทำงาน"
+    PoolParameter.IMPACT_TANGENT -> "เพิ่มค่า → ลูกคงแรงตามแนวขอบมากขึ้นในกรณีที่สูตรนี้ทำงาน"
+    else -> "ค่าที่ใช้ในสูตรปัจจุบัน (อ่านอย่างเดียว)"
+}
 internal val PoolParameter.editorStep get()=when(this) {
     PoolParameter.SPIN,PoolParameter.RELEASE_OFFSET->.005
     PoolParameter.SPEED->.05

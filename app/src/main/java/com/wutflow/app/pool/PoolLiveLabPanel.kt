@@ -127,7 +127,7 @@ internal class PoolLiveLabPanel(
         val before=p.value(edits.base.model)
         val v=p.value(edits.snapshot().model)
         valueInfo.text="${p.thaiName()} • ${p.thaiUnit()}\nเดิม $before · ทดลอง $v"+
-            (p.range?.let { "\nช่วง ${it.start}–${it.endInclusive}" } ?: " · อ่านอย่างเดียว")
+            (p.range?.let { "\nช่วง ${it.start}–${it.endInclusive}" } ?: " · อ่านอย่างเดียว")+"\n"+p.adjustmentHint()
         field.isEnabled=p.editable
         field.setText(v.toString())
         apply.isEnabled=p.editable
