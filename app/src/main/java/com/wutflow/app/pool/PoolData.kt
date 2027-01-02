@@ -20,18 +20,31 @@ internal fun Trace.json() = JSONObject().put("path",JSONArray(path.map { it.json
     }))
 
 internal fun Model.json():JSONObject {
-    require(dynamics==PoolDynamics.DEFAULT) { "Lab dynamics require a WP experiment profile" }
-    return JSONObject().put("game_id","pool").put("schema",1)
-        .put("version",version).put("coefficients",JSONArray(k.values()))
+    val extended=dynamics!=PoolDynamics.DEFAULT || formulaVersion!=null
+    return JSONObject().put("game_id","pool").put("schema",if(extended)2 else 1)
+        .put("version",version).put("coefficients",JSONArray(k.values())).apply {
+            if(extended) put("parameters",JSONObject().also { o ->
+                PoolParameter.writable.filterNot { it.coefficient }.forEach { p ->
+                    if(p.value(this@json)!=p.baseline)o.put(p.id,p.value(this@json))
+                }
+            })
+            formulaVersion?.let{put("formula_version",it)}
+        }
 }
 
 internal fun parseModel(o: JSONObject): Model {
-    require(o.length()==4 && o.getString("game_id")=="pool" && o.getInt("schema")==1)
+    val schema=o.getInt("schema")
+    require(schema in 1..2 && o.length()==(if(schema==1)4 else if(o.has("formula_version"))6 else 5))
+    require(o.getString("game_id")=="pool")
     val version=o.getString("version")
     require(version.matches(Regex("[0-9]{1,5}([.][0-9]{1,5}){2}")))
     val a=o.getJSONArray("coefficients")
-    require(a.length()==5)
-    return Model(version,Coefficients(a.getDouble(0),a.getDouble(1),a.getDouble(2),a.getDouble(3),a.getDouble(4)))
+    require(a.length()==5 && (0 until 5).all{a.get(it) is Number})
+    val m=Model(version,Coefficients(a.getDouble(0),a.getDouble(1),a.getDouble(2),a.getDouble(3),a.getDouble(4)))
+    if(schema==1)return m
+    val changes=PoolFormulaChannel.values(o.getJSONObject("parameters"))
+    require(changes.keys.none{PoolParameter.lookup(it).coefficient})
+    return PoolFormulaChannel.merge(m,changes).copy(formulaVersion=o.optString("formula_version").takeIf{it.isNotEmpty()}?.also{require(PoolRelease.validVersion(it))})
 }
 
 internal object PoolData {

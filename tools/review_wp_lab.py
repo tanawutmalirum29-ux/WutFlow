@@ -89,12 +89,22 @@ def unpack(data):
 
 
 def profile(doc):
-    require(set(doc) == {"game_id", "schema", "coefficients", "version"} and
-            doc["game_id"] == "pool" and type(doc["schema"]) is int and doc["schema"] == 1 and
-            re.fullmatch(r"[0-9]{1,5}(\.[0-9]{1,5}){2}", doc["version"]), "profile")
-    v = doc["coefficients"]
-    require(isinstance(v, list) and len(v) == len(BOUNDS) and all(
-        number(x, a, b) for x, (a, b) in zip(v, BOUNDS)), "coefficient")
+    # New active WP profiles carry bounded data-only formula values.
+    base={"game_id","schema","coefficients","version"}
+    if doc.get("schema")==2:
+        from publish_wp_formula import RANGES
+        allowed=base | {"parameters","formula_version"}
+        require(base | {"parameters"} <= set(doc) <= allowed, "formula profile fields")
+        params=doc["parameters"]
+        require(isinstance(params,dict) and all(k in RANGES and k not in ("speed","drag","cushion","restitution","spin")
+                and number(v,*RANGES[k]) for k,v in params.items()), "formula parameters")
+        if "formula_version" in doc:
+            require(isinstance(doc["formula_version"],str) and re.fullmatch(r"[0-9]{1,5}(\.[0-9]{1,5}){2}",doc["formula_version"]), "formula version")
+    else:
+        require(set(doc)==base and type(doc.get("schema")) is int and doc["schema"]==1,"profile")
+    require(doc["game_id"]=="pool" and re.fullmatch(r"[0-9]{1,5}(\.[0-9]{1,5}){2}",doc["version"]), "profile")
+    v=doc["coefficients"]
+    require(isinstance(v,list) and len(v)==len(BOUNDS) and all(number(x,a,b) for x,(a,b) in zip(v,BOUNDS)), "coefficient")
     return v
 
 

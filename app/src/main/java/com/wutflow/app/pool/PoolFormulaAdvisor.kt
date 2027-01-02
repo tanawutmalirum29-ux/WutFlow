@@ -27,6 +27,12 @@ internal fun PoolParameter.thaiName()=when(this) {
     PoolParameter.ROLL_GAP_MS->"ระยะห่างเฟรมสูงสุด";PoolParameter.CONTACT_TOLERANCE->"ความคลาดเคลื่อนจุดชน"
     PoolParameter.CORNER_WIDTH->"ความกว้างหลุมมุม";PoolParameter.SIDE_WIDTH->"ความกว้างหลุมข้าง"
     PoolParameter.ACTIVE_FRACTION->"เกณฑ์ตรวจแถบแรงซ้าย"
+    PoolParameter.SQUARE_RETURN->"แรงสะท้อนขอบตรงช่วงครึ่งแรง"
+    PoolParameter.RELEASE_25->"ความเร็วปล่อยไม้ 25%"
+    PoolParameter.RELEASE_30->"ความเร็วปล่อยไม้ 30%"
+    PoolParameter.RELEASE_50->"ความเร็วปล่อยไม้ 50%"
+    PoolParameter.RELEASE_75->"ความเร็วปล่อยไม้ 75%"
+    PoolParameter.RELEASE_100->"ความเร็วปล่อยไม้ 100%"
 }
 internal fun PoolParameter.thaiUnit()=when(unit) {
     "H/s"->"ความสูงโต๊ะ/วินาที";"H/s²"->"ความสูงโต๊ะ/วินาที²";"H"->"ความสูงโต๊ะ"
@@ -43,6 +49,9 @@ internal fun PoolParameter.adjustmentHint()=when(this) {
     PoolParameter.ROLL_DRAG -> "เพิ่มค่า → ลูกกลิ้งสั้นลงก่อนหยุด"
     PoolParameter.IMPACT_NORMAL -> "เพิ่มค่า → ลูกเด้งตั้งฉากขอบแรงขึ้นในกรณีที่สูตรนี้ทำงาน"
     PoolParameter.IMPACT_TANGENT -> "เพิ่มค่า → ลูกคงแรงตามแนวขอบมากขึ้นในกรณีที่สูตรนี้ทำงาน"
+    PoolParameter.SQUARE_RETURN -> "เพิ่มค่า → ลูกขาวเก็บแรงหลังชิ่งตรงครั้งแรกที่แรงกลางมากขึ้น"
+    PoolParameter.RELEASE_25,PoolParameter.RELEASE_30,PoolParameter.RELEASE_50,PoolParameter.RELEASE_75,PoolParameter.RELEASE_100 ->
+        "เพิ่มค่า → ความเร็วปล่อยในช่วงแรงใกล้เคียงสูงขึ้นเมื่อไม่มีประวัติแรงที่เชื่อถือได้"
     else -> "ค่าที่ใช้ในสูตรปัจจุบัน (อ่านอย่างเดียว)"
 }
 internal val PoolParameter.editorStep get()=when(this) {
@@ -111,8 +120,9 @@ internal object PoolFormulaAdvisor {
         if(s!=null) {
             val warning=if(score(r)==null)"\nB ทำนายลูกลงหลุมผิดเพิ่ม • ไม่ใช้เพื่อแนะนำค่า" else ""
             val spin=if(r.optJSONArray("reasons")?.toString()?.contains("SPIN_UNVERIFIED")==true)" (สปินไม่ยืนยัน)" else ""
+            val prior=if(r.optJSONArray("reasons")?.toString()?.contains("MODEL_PRIOR_UNMEASURED")==true)" • ความเร็วจากสูตรตั้งต้น ไม่ใช่ค่าที่วัดจริง" else ""
             return (if(r.optString("status")=="MEASURED_ENDPOINT_COMPARISON")"วัดเฉพาะจุดหยุด$spin • " else "")+
-                "ช็อตจริงล่าสุด • คลาดตำแหน่งหยุดเฉลี่ย A ${fmt(s.a)}% → B ${fmt(s.b)}% ของความสูงโต๊ะ\nสีเขียวผลจริง · ฟ้า A · ส้ม B"+warning+explain(r)
+                "ช็อตจริงล่าสุด • คลาดตำแหน่งหยุดเฉลี่ย A ${fmt(s.a)}% → B ${fmt(s.b)}% ของความสูงโต๊ะ$prior\nสีเขียวผลจริง · ฟ้า A · ส้ม B"+warning+explain(r)
         }
         return "ช็อตจริงล่าสุดยังเทียบตำแหน่งหยุดไม่ได้ • ${r.optString("status")} ${r.optJSONArray("reasons") ?: ""}\nไม่สรุปความแม่นยำจากคำทำนายล้วน"
     }
@@ -123,7 +133,7 @@ internal object PoolFormulaAdvisor {
                    replay:(String,PoolPhysicsProfile,PoolPhysicsProfile)->JSONObject?):Pair<FormulaSuggestion?,String> =
         find((listOf(p,PoolParameter.ROLL_DRAG,PoolParameter.SPEED,PoolParameter.RELEASE_OFFSET,
             PoolParameter.CENTRE_SLIDE_DRAG,PoolParameter.CUSHION,PoolParameter.DRAG,
-            PoolParameter.IMPACT_NORMAL,PoolParameter.IMPACT_TANGENT,PoolParameter.RESTITUTION,PoolParameter.SPIN))
+            PoolParameter.IMPACT_NORMAL,PoolParameter.IMPACT_TANGENT,PoolParameter.RESTITUTION,PoolParameter.SPIN)+PoolParameter.writable)
             .filter{it.editable}.distinct(),base,rows,replay)
 
     private fun find(params:List<PoolParameter>,base:PoolPhysicsProfile,rows:List<JSONObject>,
@@ -135,7 +145,13 @@ internal object PoolFormulaAdvisor {
             val s=score(comparison)?:return@mapNotNull null
             row to s.a
         }.take(4)
-        if(valid.isEmpty())return null to "ยังไม่มีช็อตจริงที่ยืนยันจุดหยุดและตรงกับสูตร • เก็บช็อตใหม่แล้วลองอีกครั้ง"
+        if(valid.isEmpty()) {
+            val latest=rows.firstOrNull()
+            val detail=latest?.let{row->if(row.optBoolean("has_snapshot"))
+                replayText(replay(row.getString("shot_id"),base,base)) else "ช็อตล่าสุดขาดภาพ/แนว/แรงก่อนยิง"}
+                ?: "ยังไม่มีช็อตจริงในเครื่อง"
+            return null to "ยังแนะนำค่าไม่ได้ • ${rows.size} ช็อตในรายการล่าสุด\n$detail\nย่อเมนูให้เห็นโต๊ะเต็ม ยิงจนแถบแรงกลับ แล้วเปิดปรับสูตรอีกครั้ง"
+        }
         val firstSession=valid.first().first.optString("session_id")
         val withheld=valid.filter{it.first.optString("session_id")==firstSession}
         val training=valid.filter{it.first.optString("session_id")!=firstSession}

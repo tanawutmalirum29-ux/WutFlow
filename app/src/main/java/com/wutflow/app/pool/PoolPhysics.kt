@@ -854,7 +854,7 @@ internal object PoolPhysics {
         val middle=if (calibrated && practice==null)
             ramp((shot.power-.50)/.075)*ramp((.75-shot.power)/.075)*ramp((estimate-1.35)/.25) else .0
         val speedAtRelease=if (middle>0 && measured!=null) {
-            val missed=max(.0,(SoloPractice.nominal(shot.power)-estimate)*.8)
+            val missed=max(.0,(PoolReleaseCurve.nominal(shot.power,input.dynamics)-estimate)*.8)
             estimate+middle*max(room*min(missed,.12*SLIDE_DRAG),closeKick*min(missed,measured*2/5))
         } else estimate
         val bankFit=if (fitBanks)
@@ -1257,7 +1257,7 @@ internal object PoolPhysics {
                         val squareReturn=ramp((shot.power-.43)/.04)*ramp((.56-shot.power)/.04)*
                             ramp((incidence-.965)/.025)*ramp((-vn-.72)/.14)*ramp((1.15+vn)/.17)*
                             ramp((longApproach-.85)/.40)
-                        rebound+=n*((-vn*.56-(rebound dot n))*squareReturn)
+                        rebound+=n*((-vn*input.dynamics[PoolParameter.SQUARE_RETURN]-(rebound dot n))*squareReturn)
                     }
                     var settle=.0
                     if (freeDrive>0 && b===cue && white==null && events.isNotEmpty()) {

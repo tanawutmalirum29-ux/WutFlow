@@ -85,7 +85,7 @@ internal data class GridFit(val launch:List<Double> = List(4){1.0},val drag:Doub
     fun simulate(run:GridRun)=simulate(listOf(Ball(0,run.origin,run.radius)),run.shot,run.model,run.holes)
     fun simulate(balls:List<Ball>,s:Shot,model:Model,holes:List<V>,recordPath:Boolean=true):Trace {
         require(PoolMouths.read(holes)?.recessed==true)
-        val speed=if (s.spin==V.ZERO) SoloPractice.nominal(s.power)*launch[band(s.power)] else null
+        val speed=if (s.spin==V.ZERO) PoolReleaseCurve.nominal(s.power,model.dynamics)*launch[band(s.power)] else null
         return PoolPhysics.play(balls,s,model,holes=holes,recordPath=recordPath,
             practice=PracticeTune(friction=drag),releaseSpeed=speed)
     }

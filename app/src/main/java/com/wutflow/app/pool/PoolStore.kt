@@ -55,7 +55,9 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
 
     // Separate local laboratory journal. Never queue these paths in the
     // signed learner, normal record outbox or another game's data.
-    private fun gridKey(model:Model)="grid-v1/${model.version}/${model.k.values().joinToString(",")}"
+    private fun gridKey(model:Model)=if(model.dynamics==PoolDynamics.DEFAULT && model.formulaVersion==null)
+        "grid-v1/${model.version}/${model.k.values().joinToString(",")}"
+        else "grid-v2/${PoolRelease.digest(model.json().toString().encodeToByteArray())}"
     fun gridBook(model:Model=model()):GridBook {
         read(gridKey(model))?.let{return GridBook(it)}
         val seed=assets.open("wp-grid-v1.json").bufferedReader().use{JSONObject(it.readText())}
@@ -68,11 +70,51 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         write(gridKey(model),state)
     }
 
-    fun model()=read("current")?.let(::parseModel) ?: PoolCourse.baseline
+    private fun rawModel()=read("current")?.let(::parseModel) ?: PoolCourse.baseline
+    private fun formulaPack()=read("wp-formula-pack")?.let(PoolFormulaChannel::restore)
+    fun formulaVersion()=formulaPack()?.version ?: "0.0.0"
+    private fun deviceValues()=read("wp-formula-device")?.let{PoolFormulaChannel.values(it)} ?: emptyMap()
+    fun deviceFormulaCount()=deviceValues().size
+    fun deviceFormulaValues()=deviceValues().toMap()
+    private fun formulaBase()=rawModel().let{formulaPack()?.apply(it) ?: it}
+    fun model()=PoolFormulaChannel.merge(formulaBase(),deviceValues())
+    fun installFormula(pack:PoolFormulaChannel.Pack)=transaction {
+        val old=formulaPack()
+        if(!PoolRelease.newer(pack.version,old?.version ?: "0.0.0"))return@transaction false
+        // Preserve a verifiable saved experiment before the base changes.
+        preserveTrial()
+        if(old==null) {
+            val learned=PoolFormulaChannel.deviceEdits(emptyMap(),rawOriginal(),rawModel())
+            val local=learned+deviceValues()
+            if(local.isNotEmpty())write("wp-formula-device",JSONObject(local))
+        }
+        write("wp-formula-pack",pack.json())
+        true
+    }
+    private fun preserveTrial() {
+        val raw=runCatching{read("wp-live-experiment")}.getOrNull() ?: return
+        val active=PoolPhysicsProfile.active(BuildConfig.VERSION_CODE,original(),model())
+        val trial=runCatching{active.restorePrevious(raw)}.getOrNull() ?: return
+        val delta=PoolFormulaChannel.deviceEdits(emptyMap(),active.model,trial.model)
+        write("wp-formula-trial",JSONObject(delta))
+    }
+    fun applyDeviceFormula(profile:PoolPhysicsProfile)=transaction {
+        val current=PoolPhysicsProfile.active(BuildConfig.VERSION_CODE,original(),model())
+        require(profile.origin==PhysicsOrigin.EXPERIMENT && profile.baseDigest==current.digest)
+        val next=PoolFormulaChannel.deviceEdits(deviceValues(),current.model,profile.model)
+        write("wp-formula-device",JSONObject(next))
+    }
+    fun clearDeviceFormula()=transaction {
+        write("wp-formula-device",JSONObject())
+    }
+    fun followGlobalFormula(id:String)=transaction {
+        require(PoolParameter.lookup(id).editable)
+        write("wp-formula-device",JSONObject(deviceValues()-id))
+    }
     fun officialVersion()=read("official")?.getString("version") ?: PoolCourse.baseline.version
     // Only a verified install or the embedded baseline can supply Original.
     // A locally trained "current" can reuse an official version number.
-    fun original():Model {
+    private fun rawOriginal():Model {
         val version=officialVersion()
         val snapshot=read("wp-original-$version") ?: return PoolCourse.baseline
         val data=snapshot.getString("payload")
@@ -80,10 +122,25 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
             parseModel(JSONObject(data)).takeIf { it.version==version } ?: PoolCourse.baseline
         else PoolCourse.baseline
     }
+    fun original():Model=rawOriginal().let{formulaPack()?.apply(it) ?: it}
     // Read the installed pair and both measured inputs at one SQLite boundary.
     // Old databases have no experiment row. No migration writes to "current".
     fun livePhysics()=transaction {
-        val saved=try { read("wp-live-experiment") } catch (_:org.json.JSONException) { JSONObject() }
+        val raw=try { read("wp-live-experiment") } catch (_:org.json.JSONException) { JSONObject() }
+        val active=PoolPhysicsProfile.active(BuildConfig.VERSION_CODE,original(),model())
+        val previous=raw?.let{runCatching{active.restorePrevious(it)}.getOrNull()}
+        // Only rebase a saved trial across a changed, well-formed base.
+        // A corrupt primary or a bad digest for the same base is rejected,
+        // not silently masked by the independent recovery copy.
+        val canRebase=raw!=null && raw.optString("game")=="pool" &&
+            raw.optString("origin")==PhysicsOrigin.EXPERIMENT.name &&
+            raw.optString("base").matches(Regex("[a-f0-9]{64}")) &&
+            raw.optString("digest").matches(Regex("[a-f0-9]{64}")) &&
+            raw.optString("base")!=active.digest && raw.optJSONObject("edits")!=null
+        val fallback=if(canRebase)runCatching{read("wp-formula-trial")?.let{PoolFormulaChannel.values(it)}}.getOrNull() else null
+        val saved=previous?.saveAgainst(active) ?: fallback?.takeIf{it.isNotEmpty()}?.let{
+            active.experiment(it,1L).saveAgainst(active)
+        } ?: raw
         PoolLiveLab(BuildConfig.VERSION_CODE,original(),model(),physicsExpert(),pulls(),saved)
     }
 
@@ -91,6 +148,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         // Reject even a same-version replacement while a lab session was open.
         val active=PoolPhysicsProfile.active(BuildConfig.VERSION_CODE,original(),model())
         write("wp-live-experiment",profile.saveAgainst(active))
+        write("wp-formula-trial",JSONObject(PoolFormulaChannel.deviceEdits(emptyMap(),active.model,profile.model)))
     }
 
     fun practiceWinner()=PracticeArchive(writableDatabase,original()).latest()?.approved()
@@ -241,7 +299,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
     fun experiment(learn: Boolean,share:Boolean=false): Pair<Experiment,JSONObject> {
         // Check before generating a new run. Retain every committed experiment.
         check(folder.usableSpace>32L*1024*1024)
-        val model=model()
+        val model=rawModel()
         val p=progress()
         val bin=p.bin()
         val time=System.currentTimeMillis()
@@ -262,7 +320,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         val scores=next?.let { PoolLearning.approve(model,it) }
         val report=p.report()
         transaction {
-            check(progress().total+1==p.total && model()==model)
+            check(progress().total+1==p.total && rawModel()==model)
             if (next!=null && scores!=null) activate(model,next,scores)
             comparison()?.let { report.put("comparison",it) }
             record.put("training_reports",report)
@@ -281,17 +339,17 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
     }
 
     fun install(new: Model): Boolean {
-        val old=model()
+        val old=rawModel()
         val scores=PoolLearning.approve(old,new) ?: return false
         return transaction {
-            if (model()!=old) false else { activate(old,new,scores); true }
+            if (rawModel()!=old) false else { activate(old,new,scores); true }
         }
     }
 
     /** Downloaded data passes the same held-out model gate as an import.
      * Persist the channel marker in the same SQLite transaction as the model. */
     fun installOfficial(verified:PoolRelease.Verified):Boolean {
-        val old=model()
+        val old=rawModel()
         val official=officialVersion()
         val new=verified.model
         if(!PoolRelease.newer(new.version,official))return false
@@ -301,7 +359,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         // coefficients independently, not by its locally generated version.
         val scores=PoolLearning.approve(old,new,allowVersionCollision=true) ?: return false
         return transaction {
-            if(model()!=old || officialVersion()!=official ||
+            if(rawModel()!=old || officialVersion()!=official ||
                 read(historyKey)?.getString("sha256")?.let{it!=verified.sha256}==true) false else {
                 activate(old,new,scores)
                 val marker=JSONObject().put("version",new.version).put("sha256",verified.sha256)

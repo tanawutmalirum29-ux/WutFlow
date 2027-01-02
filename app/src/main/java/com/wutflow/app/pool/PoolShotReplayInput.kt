@@ -7,7 +7,7 @@ import org.json.JSONObject
  * The only speed input is the earlier pull-history selection, not this shot's measured motion. */
 internal class PoolShotReplayInput(
     val table:Bounds, val readings:List<Reading>, val balls:List<Ball>, val holes:List<V>,
-    val shot:Shot, val rawPull:Double, val observedPower:Double?, val historicalLaunch:MeasuredLaunch,
+    val shot:Shot, val rawPull:Double, val observedPower:Double?, val historicalLaunch:MeasuredLaunch?,
     val contact:FirstWhiteContact?, val spinSource:String, val recoveredPocket:Boolean,
     val model:Model
 ) {
@@ -29,28 +29,33 @@ internal class PoolShotReplayInput(
     }.map { it.first.id }.toSet()
 
     /** Same conditional launch/roll policy as PoolForecast.make before Phase 03. */
-    fun effectiveLaunch(variant:Model):MeasuredLaunch {
-        val drag=historicalLaunch.drag
+    fun effectiveLaunch(variant:Model):MeasuredLaunch? {
+        val measured=historicalLaunch ?: return null
+        val drag=measured.drag
         val rollDrag=variant.dynamics[PoolParameter.ROLL_DRAG]
-        val lateRoll=shot.power in .09.. .26 && historicalLaunch.speed<=.8 &&
+        val lateRoll=shot.power in .09.. .26 && measured.speed<=.8 &&
             drag!=null && drag/rollDrag in .75..1.30
-        val earlySlide=shot.power>=.30 && historicalLaunch.speed>=1.0 &&
+        val earlySlide=shot.power>=.30 && measured.speed>=1.0 &&
             drag!=null && drag>=3*rollDrag
         return if (PoolMouths.read(holes)?.recessed==true && shot.spin==V.ZERO && (lateRoll || earlySlide))
-            historicalLaunch.copy(drag=null) else historicalLaunch
+            measured.copy(drag=null) else measured
     }
 
     fun predict(variant:Model=model):Trace {
         require(variant.version==model.version && variant.practice==model.practice) { "Incompatible replay model" }
-        return PoolPhysics.play(balls,shot,variant,holes=holes,launch=effectiveLaunch(variant),white=contact)
+        val prior=if(historicalLaunch==null && PoolMouths.read(holes)?.recessed==true &&
+            variant.practice==null && shot.spin==V.ZERO && shot.power in .10..1.0)
+            PoolReleaseCurve.nominal(shot.power,variant.dynamics) else null
+        return PoolPhysics.play(balls,shot,variant,holes=holes,launch=effectiveLaunch(variant),white=contact,releaseSpeed=prior)
     }
 
-    fun freeze(appCode:Int,appVersion:String,frameMs:Long,shotId:String,profile:PoolPhysicsProfile?=null):JSONObject {
+    fun freeze(appCode:Int,appVersion:String,frameMs:Long,shotId:String,profile:PoolPhysicsProfile?=null,leadMs:Long?=null):JSONObject {
         require(appCode>0 && appVersion.isNotBlank() && frameMs>=0 && shotId.length in 1..128)
         require(profile==null || profile.appCode==appCode && profile.model==model)
+        require(leadMs==null || leadMs in 1..350)
         val body=JSONObject().put("schema",1).put("predictor","wp-stationary-forecast-v1")
             .put("dynamics","wp-play-v1").put("app_code",appCode).put("app_version",appVersion)
-            .put("frame_ms",frameMs).put("frame_id","elapsed:$frameMs").put("shot_id",shotId)
+            .put("frame_ms",frameMs).put("frame_id","elapsed:$frameMs").put("shot_id",shotId).put("lead_ms",leadMs)
             .put("profile_digest",profile?.digest).put("profile_revision",profile?.revision)
             .put("profile_origin",profile?.origin?.name ?: "unversioned_live_model")
             .put("units","H").put("table_px",JSONArray(listOf(table.l,table.t,table.r,table.b)))
@@ -59,9 +64,9 @@ internal class PoolShotReplayInput(
             })).put("holes",JSONArray(holes.map { exact(it) }))
             .put("shot",JSONArray(listOf(shot.angle,shot.power,shot.spin.x,shot.spin.y)))
             .put("raw_pull",rawPull).put("observed_power",observedPower).put("spin_source",spinSource)
-            .put("launch",JSONObject().put("speed_h_s",historicalLaunch.speed)
-                .put("samples",historicalLaunch.samples).put("drag_h_s2",historicalLaunch.drag))
-            .put("launch_source","prior_pull_history").put("expert_used",false)
+            .put("launch",historicalLaunch?.let{JSONObject().put("speed_h_s",it.speed)
+                .put("samples",it.samples).put("drag_h_s2",it.drag)})
+            .put("launch_source",if(historicalLaunch==null)"model_prior" else "prior_pull_history").put("expert_used",false)
             .put("recovered_pocket",recoveredPocket)
             .put("contact",contact?.let { JSONObject().put("target",it.target).put("ghost",exact(it.ghost))
                 .put("cue_exit",it.cueExit?.let(::exact)).put("object_exit",it.objectExit?.let(::exact)) })
@@ -80,17 +85,18 @@ internal class PoolShotReplayInput(
         }
         fun modelJson(model:Model)=JSONObject().put("version",model.version)
             .put("values",JSONObject().also { o->PoolParameter.entries.forEach { o.put(it.id,it.value(model)) } })
-            .put("practice",model.practice?.json())
+            .put("practice",model.practice?.json()).put("formula_version",model.formulaVersion)
         private fun readModel(o:JSONObject):Model {
             val v=o.getJSONObject("values")
-            require(v.length()==PoolParameter.entries.size)
+            val params=if(v.length()==31)PoolParameter.entries.take(31) else PoolParameter.entries
+            require(v.keys().asSequence().toSet()==params.map{it.id}.toSet())
             val coefficients=Coefficients(v.getDouble("speed"),v.getDouble("drag"),v.getDouble("cushion"),
                 v.getDouble("restitution"),v.getDouble("spin"))
             val practice=o.optJSONArray("practice")?.let {
                 PracticeTune(it.getDouble(0),it.getDouble(1),it.getDouble(2),it.getDouble(3))
             }
-            var model=Model(o.getString("version"),coefficients,practice)
-            for (p in PoolParameter.entries) {
+            var model=Model(o.getString("version"),coefficients,practice,formulaVersion=o.optString("formula_version").takeIf{it.isNotEmpty()})
+            for (p in params) {
                 val value=v.getDouble(p.id)
                 require(value.isFinite())
                 if (!p.coefficient && p.editable) {
@@ -106,7 +112,7 @@ internal class PoolShotReplayInput(
             val o=JSONObject(payload)
             require(o.getInt("schema")==1 && o.getString("predictor")=="wp-stationary-forecast-v1" &&
                 o.getString("dynamics")=="wp-play-v1" && o.getString("units")=="H" &&
-                !o.getBoolean("expert_used") && o.getString("launch_source")=="prior_pull_history")
+                !o.getBoolean("expert_used") && o.getString("launch_source") in setOf("prior_pull_history","model_prior"))
             require(o.getInt("app_code")>0 && o.getLong("frame_ms")>=0)
             val t=o.getJSONArray("table_px")
             val rows=o.getJSONArray("balls")
@@ -121,7 +127,8 @@ internal class PoolShotReplayInput(
             require(h.length()==6)
             val holes=(0 until h.length()).map { vec(h.getJSONArray(it)) }
             val s=o.getJSONArray("shot")
-            val l=o.getJSONObject("launch")
+            val l=o.optJSONObject("launch")
+            require((l!=null)==(o.getString("launch_source")=="prior_pull_history"))
             val c=o.optJSONObject("contact")?.let {
                 FirstWhiteContact(it.getInt("target"),vec(it.getJSONArray("ghost")),
                     it.optJSONArray("cue_exit")?.let(::vec),it.optJSONArray("object_exit")?.let(::vec))
@@ -129,9 +136,11 @@ internal class PoolShotReplayInput(
             val input=PoolShotReplayInput(Bounds(t.getInt(0),t.getInt(1),t.getInt(2),t.getInt(3)),
                 readings,balls,holes,Shot(s.getDouble(0),s.getDouble(1),V(s.getDouble(2),s.getDouble(3))),
                 o.getDouble("raw_pull"),o.optDouble("observed_power").takeIf { it.isFinite() },
-                MeasuredLaunch(l.getDouble("speed_h_s"),l.getInt("samples"),l.optDouble("drag_h_s2").takeIf { it.isFinite() }),
+                l?.let{MeasuredLaunch(it.getDouble("speed_h_s"),it.getInt("samples"),it.optDouble("drag_h_s2").takeIf { v->v.isFinite() })},
                 c,o.getString("spin_source"),o.getBoolean("recovered_pocket"),readModel(o.getJSONObject("model")))
-            require(o.getString("model_input_digest")==PoolPhysicsProfile.active(o.getInt("app_code"),input.model,input.model).digest)
+            val profile=PoolPhysicsProfile.active(o.getInt("app_code"),input.model,input.model)
+            val old=o.getJSONObject("model").getJSONObject("values").length()==31
+            require(o.getString("model_input_digest")== (if(old)profile.legacyDigest else profile.digest))
             return o to input
         }
     }

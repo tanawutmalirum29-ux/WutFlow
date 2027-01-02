@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {validateAim,validateAimDrill,validateTraining,validatePracticeVersion} from '../learning-relay/wp-practice.mjs';
+import {validateAim,validateAimDrill,validateTraining,validatePracticeVersion,validateWpModel} from '../learning-relay/wp-practice.mjs';
 // Pool records have a closed vocabulary. A confirmed crop, arbitrary metadata,
 // credentials or encoded video can never become a numeric pool batch.
 // Opted-in screen clips are separate MP4 files with unlabelled frame data.
@@ -930,9 +930,8 @@ function record(o) {
   int(o.time_ms,1,9999999999999);
   array(o.resolution,2).forEach(n=>int(n,1,4096));
   const m=o.model_versions;
-  fields(m,'game_id schema version coefficients');
-  check(m.game_id==='pool' && m.schema===1 && [m.version,o.app_version].every(s=>typeof s==='string' && version.test(s)));
-  numbers(m.coefficients,5,0,3);
+  validateWpModel(m);
+  check(typeof o.app_version==='string' && version.test(o.app_version));
 }
 export function validatePool(raw) {
   check(raw.length>0 && raw.length<=1_400_000);

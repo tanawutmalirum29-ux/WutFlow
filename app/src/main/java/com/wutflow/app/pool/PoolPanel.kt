@@ -38,6 +38,7 @@ internal class PoolObserver(
     val drill:AimDrill?=null,
     autoShotUpload:Boolean=false,
     survey:Boolean=false,
+    private val formulaCapture:()->Boolean={false},
     private val update: (Detection?,String)->Unit
 ) {
     @Volatile var boardSurvey=survey
@@ -65,8 +66,12 @@ internal class PoolObserver(
         private set
     // Resolve on the pool worker, once per confirmed practice run. A
     // TRAIN run owns its own evolving controller, including paired trials.
-    private val defaultModel by lazy { store.model() }
-    private val activeModel get()=study?.controller ?: defaultModel
+    @Volatile private var sessionModel:Model?=null
+    @Volatile private var pendingFormula:Model?=null
+    private val activeModel get()=study?.controller ?: sessionModel ?: synchronized(this){sessionModel ?: store.model().also{sessionModel=it}}
+    fun queueFormula(model:Model) {
+        if(lab==null && drill==null && !boardSurvey && !closed)pendingFormula=model
+    }
     private fun activeExpert()=expert ?: store.physicsExpert().also { expert=it }
     private var gameSeen=false
     private var healthAt=0L
@@ -440,11 +445,18 @@ internal class PoolObserver(
         lab?.interrupt()
     }
     private var lastStroke=""
+    @Volatile var formulaShotNotice=""
+        private set
+    @Volatile private var formulaShotAt=0L
+    private var formulaEvidenceStatus=""
+    fun formulaBadge()=if(!formulaCapture())"" else formulaShotNotice.takeIf{SystemClock.elapsedRealtime()-formulaShotAt<8_000 && it.isNotBlank()} ?: "สูตรรอ"
     private fun save(record:JSONObject) {
         if (drill!=null) return
         // Learning functions are explicitly started; ordinary W/preview
         // without a recording is for play only, with no persistent shot data.
-        if(lab==null && clips?.isStarted!=true)return
+        val formulaOnly=lab==null && clips?.isStarted!=true && formulaCapture()
+        if(lab==null && clips?.isStarted!=true && !formulaOnly)return
+        val hasReplay=record.has("wp_replay_private")
         val train=lab?.complete(record) ?: true
         if (study!=null || lab?.grid!=null) {
             clips?.shot(record)
@@ -457,6 +469,11 @@ internal class PoolObserver(
         record.optJSONObject("stroke")?.let {
             history=store.pulls()
             lastStroke="ดึง ${(it.getDouble("pull")*100).toInt()}% • ความเร็ว ${it.opt("speed") ?: "–"} • ระยะ ${it.opt("travel") ?: "–"}"
+        }
+        if(formulaOnly || formulaCapture()) {
+            formulaShotNotice=if(hasReplay)"สูตร✓" else "สูตร?"
+            formulaShotAt=SystemClock.elapsedRealtime()
+            formulaEvidenceStatus=if(hasReplay)"เก็บช็อตปรับสูตรแล้ว • เปิดปรับสูตรเพื่อดูคำแนะนำ" else "เก็บผลช็อตแล้ว • ยังขาดภาพก่อนยิง/แนวเล็ง/แรงที่ยืนยัน"
         }
     }
     @Volatile private var closed=false
@@ -505,8 +522,19 @@ internal class PoolObserver(
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
                     leftControlRestOnly=lab==null || drill!=null || lab.soloTraining || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
                     soloTraining=lab?.soloTraining==true,gridTraining=lab?.grid!=null,manualMatch=lab==null && drill==null,
-                    aimVision=lab==null || lab.grid!=null,centrePractice=drill?.queue!=null,expert={ activeExpert() }) { history }.also { tracker=it }
+                    aimVision=lab==null || lab.grid!=null,centrePractice=drill?.queue!=null,expert={ activeExpert() },formulaCapture={formulaCapture()}) { history }.also { tracker=it }
                 study?.let { t.practiceModel(it.controller) }
+                // Apply only between shots, with a measured resting gauge.
+                pendingFormula?.let { next ->
+                    val prior=t.latest
+                    if(prior!=null && !t.moving && t.gauge?.confirmsRest(prior.ui)==true &&
+                        (prior.ui.pull ?: 0.0)<.035 && !practice.shotInProgress() && assist?.active!=true) {
+                        if(runCatching{t.practiceModel(next)}.isSuccess){
+                            sessionModel=next
+                            if(pendingFormula===next)pendingFormula=null
+                        }
+                    }
+                }
                 val stats=history ?: store.pulls().also { history=it }
                 val target=practice.target
                 var item:JSONObject?=null
@@ -623,7 +651,7 @@ internal class PoolObserver(
                 } ?: if (evidence.issue==FrameIssue.OVERLAY) "หน้าผลเกม • รอโต๊ะ"
                     else if (d==null) "หลักฐานไม่พอ • ${evidence.issue.label} • กำลังตรวจเพิ่ม" else t.status
                 clips?.events?.notice(capturedTick,"TRACK",detail)
-                ObservedFrame(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() }).joinToString("\n"),
+                ObservedFrame(sample,listOfNotNull(detail,progress,estimate,lastStroke.takeIf { it.isNotEmpty() },formulaEvidenceStatus.takeIf{formulaCapture()&&it.isNotBlank()}).joinToString("\n"),
                     t.moving,evidence.issue,action,
                     if (lab!=null || d==null || evidence.issue==FrameIssue.OVERLAY) null
                     else AssistFrame(LabScreen(w,h,screenW,screenH),capturedTick,rail ?: d,
@@ -882,6 +910,7 @@ internal class PoolPanel(
         }
     }
     private val remotePractice=PoolRemotePractice({observer}){pct->quickPower(WP_QUICK_POWER_LEVELS.indexOf(pct))}
+    @Volatile private var formulaMode=false
     private var liveRemoteController:PoolLabCommandController?=null
     private var liveRemoteExtension:WpCombinedLabExtension?=null
     val livePhysicsTyping get()=page==Page.LIVE_PHYSICS
@@ -895,8 +924,11 @@ internal class PoolPanel(
         if (closed || updateBusy || finishingClip || observer?.let { it.lab!=null || it.drill!=null || it.boardSurvey }==true)return
         val initial=observer?.livePhysicsFrame
         val initialPower=observer?.practice?.target ?: targetPct
-        if(!remoteOnly){page=Page.LIVE_PHYSICS;observer?.cancelAssist()}
-        if(livePhysicsPanel!=null || livePhysicsLoading){if(!remoteOnly)redraw();return}
+        if(!remoteOnly){
+            formulaMode=true
+            page=Page.LIVE_PHYSICS;observer?.cancelAssist()
+        }
+        if(livePhysicsPanel!=null || livePhysicsLoading){if(!remoteOnly){redraw();livePhysicsPanel?.requestLatestEvidence()};return}
         livePhysicsLoading=true
         if(!remoteOnly)redraw()
         GameSession.poolWorker.execute {
@@ -913,7 +945,20 @@ internal class PoolPanel(
                     },{
                         if(observer==null){leaveLivePhysics();page=Page.HOME;startManual(false)}
                         else resume()
-                    },{limit->store.replayIndex(limit)},{id,a,b->store.replayShot(id,a,b,allowEndpointOnly=true)})
+                    },{limit->store.replayIndex(limit)},{id,a,b->store.replayShot(id,a,b,allowEndpointOnly=true)},
+                        {profile,done->
+                            GameSession.poolWorker.execute {
+                                val model=runCatching{store.applyDeviceFormula(profile);store.model()}.getOrNull()
+                                main.post{if(!closed){model?.let{observer?.queueFormula(it)};done(model!=null)}}
+                            }
+                        },store.deviceFormulaValues(),{id,done->
+                            GameSession.poolWorker.execute {
+                                val model=runCatching{store.followGlobalFormula(id);store.model()}.getOrNull()
+                                main.post{if(!closed){model?.let{observer?.queueFormula(it)};done(model!=null)}}
+                            }
+                        },{formulaMode},{enabled->
+                            formulaMode=enabled
+                        })
                     livePhysicsPanel=labPanel
                     val extension=WpCombinedLabExtension(edits,labPanel::remotePreview,labPanel::remoteFreeze,
                         labPanel::stopRemote,{store.replayIndex()},{id,profile->store.replayShot(id,b=profile)},
@@ -968,7 +1013,7 @@ internal class PoolPanel(
         val shown=shotHint?.let(::wpStripStatus) ?: observer?.lab?.takeIf{it.grid!=null}?.label ?: survey ?: wpStripStatus(status)
         if (survey==null && (a==null || a.state==PoolAssistAim.State.IDLE || shotHint!=null))
             observer?.notice("STRIP",shown)
-        return shown+if(observer?.autoShotUpload==true)uploadCount else ""
+        return shown+(observer?.formulaBadge()?.takeIf{it.isNotEmpty()}?.let{" • $it"} ?: "")+if(observer?.autoShotUpload==true)uploadCount else ""
     }
 
     private fun access() {
@@ -1219,6 +1264,34 @@ internal class PoolPanel(
     private var availableUpdate:String?=null
     private var updateBusy=false
     private var updateStatus="ตรวจสอบรุ่น WP จากช่องอัปเดตโดยตรง"
+    private var formulaStatus="สูตร GitHub: กำลังตรวจสอบ"
+    private var formulaSyncing=false
+    private val formulaWatch=object:Runnable{
+        override fun run(){
+            if(closed)return
+            syncFormula()
+            main.postDelayed(this,120_000L)
+        }
+    }
+    private fun syncFormula() {
+        if(closed || formulaSyncing)return
+        formulaSyncing=true
+        // Download using its own short-lived thread; SQLite installs atomically.
+        Thread {
+            val result=runCatching { PoolStore(context.applicationContext).use { syncStore ->
+                val changed=PoolUpdates(context.applicationContext).syncFormula(syncStore)
+                Triple(changed,"สูตร GitHub ${syncStore.formulaVersion()} • เครื่องแก้ ${syncStore.deviceFormulaCount()} ค่า",syncStore.model())
+            } }
+            val summary=result.getOrNull()?.second ?: "สูตรในเครื่อง"
+            main.post {
+                if(closed)return@post
+                formulaSyncing=false
+                if(result.getOrNull()?.first==true)result.getOrNull()?.third?.let{observer?.queueFormula(it)}
+                formulaStatus=summary+if(result.isFailure)" • ใช้ค่าที่เก็บไว้ (ตรวจออนไลน์ไม่ได้)" else if(result.getOrNull()?.first==true)" • อัปเดตแล้ว มีผลช็อตถัดไปเมื่อโต๊ะนิ่ง" else " • ล่าสุด"
+                if(page==Page.MODEL || page==Page.PHYSICS)redraw()
+            }
+        }.apply{isDaemon=true;name="WP-formula-sync"}.start()
+    }
     private var history=listOf<String>()
     var observer: PoolObserver?=null
         private set
@@ -1248,6 +1321,8 @@ internal class PoolPanel(
             }
         }
         refresh()
+        syncFormula()
+        main.postDelayed(formulaWatch,120_000L)
     }
 
     private fun message(value: String) {
@@ -1405,6 +1480,7 @@ internal class PoolPanel(
             redraw()
             return
         }
+        if(settings!=null || survey || drill!=null)formulaMode=false
         val initial=settings?.cap ?: targetPct
         val grid=if(survey && settings!=null)GridSession({store.gridBook()},store::saveGrid) else null
         val practice=PowerPractice(initial,settings?.cap,solo=grid!=null)
@@ -1419,7 +1495,7 @@ internal class PoolPanel(
             message("เชื่อมสิทธิ์ส่ง WP ก่อน");redraw();return
         }
         predictionLifecycle.starting()
-        observer=PoolObserver(context.applicationContext,store,practice,requested,lab,drill,stream,survey) { d,text ->
+        observer=PoolObserver(context.applicationContext,store,practice,requested,lab,drill,stream,survey,{formulaMode}) { d,text ->
             if (d!=null) {
                 detection=d
                 origin="ภาพหน้าจอล่าสุด"
@@ -1438,7 +1514,7 @@ internal class PoolPanel(
             shotWindow.refresh(observer?.assist?.blocksShot!=true && practice.canTap())
             if (lab?.manualSolo==true) manualWindow.refresh(lab.manualReady(SystemClock.elapsedRealtime()))
             val line=observer?.takeIf { drill!=null }?.assist?.label ?: lab?.label ?: if (PoolPowerAccess.connected) practice.label() else "แตะ W เปิดสิทธิ์ • เป้า ${practice.target}%"
-            if (compact!=line || lab?.manualSolo==true || observer?.autoShotUpload==true || observer?.boardSurvey==true) {
+            if (compact!=line || lab?.manualSolo==true || observer?.autoShotUpload==true || observer?.boardSurvey==true || formulaMode) {
                 compact=line
                 val status=stripText()
                 if (monitor?.text?.toString()!=status) monitor?.text=status
@@ -1496,6 +1572,7 @@ internal class PoolPanel(
         }
         owner.recordingEnding(if(owner.lab?.grid!=null)"GRID_${owner.lab.stopCode ?: LabStop.ENDED}" else reason)
         owner.close()
+        formulaMode=false
         if(owner.lab?.grid!=null)refresh()
         val detail=listOf(reason,owner.aimReportStatus,if(willFinish)"กำลังบันทึกวิดีโอ…" else "").filter{it.isNotBlank()}.joinToString("\n")
         message(detail)
@@ -1707,6 +1784,7 @@ internal class PoolPanel(
                         grid("ปรับแรง $targetPct%" to { show(Page.POWER) },"เพิ่มเติม" to { show(Page.MORE) })
                         val routeLabel=if(prefs.getBoolean("live-route",false)) "ปิดเส้นทำนาย" else "เปิดเส้นทำนาย"
                         if(!owner.boardSurvey)action("ปรับสูตรฟิสิกส์",!updateBusy,true){openLivePhysics()}
+                        if(formulaMode)action("จบปรับสูตร • เล่นปกติ"){formulaMode=false;leaveLivePhysics();redraw()}
                         if(owner.boardSurvey) action(routeLabel,click=::togglePrediction)
                         else pair(routeLabel,::togglePrediction,fineGridLabel(owner.fineGridEnabled),::toggleGrid)
                         if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ W") { access() }
@@ -1820,8 +1898,13 @@ internal class PoolPanel(
                 toggle("สีเส้นตามลูก","route-by-ball",true)
                 toggle("แสดงแนวในแถบ WP","focus-mini",false)
                 note("ข้าวหลามตัด = จุดชน • วงเล็ก = จุดหยุด • แถบสีขอบหลุม = คาดว่าลง")
-                note(updateStatus)
                 val idle=observer==null
+                note(updateStatus)
+                note(formulaStatus)
+                action("ตรวจสูตรล่าสุดจาก GitHub",!formulaSyncing){syncFormula();redraw()}
+                action("คืนค่าที่เครื่องแก้ ตามสูตร GitHub",idle){
+                    background({store.clearDeviceFormula();store.model()}){model->observer?.queueFormula(model);formulaStatus="คืนค่าทุกจุดให้ตาม GitHub แล้ว";refresh();redraw()}
+                }
                 if(!idle)note("หยุดฝึกหรือหยุดสังเกตก่อนอัปเดต")
                 availableUpdate?.let{next->action("ดาวน์โหลด WP $next",idle,true){remoteUpdate(true)}}
                 action("ตรวจสอบอัปเดต WP",idle){remoteUpdate(false)}

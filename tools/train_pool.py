@@ -90,11 +90,13 @@ def download(tag, folder, trace_sha=None):
 
 
 def validated_model(m):
+    # Legacy fitter remains five-coefficient-only. New reports retain full
+    # formula parameters, but cannot be used as legacy training candidates.
     if (set(m) != set(BASELINE) or m['game_id'] != 'pool' or m['schema'] != 1
             or not re.fullmatch(r'\d{1,5}\.\d{1,5}\.\d{1,5}', m['version'])
             or len(m['coefficients']) != len(NAMES)
             or not all(type(x) in (float, int) and lo <= x <= hi for x, (lo, hi) in zip(m['coefficients'], RANGES))):
-        raise ValueError('WP model format')
+        raise ValueError('WP legacy fit requires schema 1 model; use explicit formula calibration for schema 2')
     return m
 
 

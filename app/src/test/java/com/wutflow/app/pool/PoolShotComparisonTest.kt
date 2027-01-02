@@ -28,6 +28,21 @@ class PoolShotComparisonTest {
             .put("failed_cases","none").put("potted",JSONArray()).put("trajectories",JSONArray(rows))
     }
 
+    @Test fun modelPriorFirstShotIsOnlyProvisionalAndNeverFabricatesSpeed() {
+        val forecast=requireNotNull(PoolForecast.make(d,model,null))
+        assertFalse(forecast.measuredLaunch)
+        val frozen=forecast.replayInput.freeze(179,"1.4.15",1000,"s",leadMs=100)
+        val report=record().apply{remove("forecast")}
+        val decoded=PoolShotReplayInput.read(frozen).second
+        assertNull(decoded.historicalLaunch)
+        val base=PoolPhysicsProfile.active(179,model,model)
+        val actual=PoolShotComparison.compare(report,frozen,base,base,allowEndpointOnly=true)
+        assertEquals("MEASURED_ENDPOINT_COMPARISON",actual.getString("status"))
+        assertTrue(actual.getJSONArray("reasons").toString().contains("MODEL_PRIOR_UNMEASURED"))
+        assertEquals("PREDICTION_ONLY",PoolShotComparison.compare(report,frozen,base,base).getString("status"))
+        assertEquals("PREDICTION_ONLY",PoolShotComparison.compare(report,forecast.replayInput.freeze(179,"1.4.15",1000,"s"),base,base,true).getString("status"))
+    }
+
     @Test fun sameReplayAndExactOriginalForecast() {
         val frozen=snapshot()
         val decoded=PoolShotReplayInput.read(JSONObject(frozen.toString())).second

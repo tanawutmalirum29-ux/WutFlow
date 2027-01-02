@@ -7,14 +7,14 @@ import kotlin.math.roundToInt
 /** A snapshot of a stationary table. Unknown outlines obstruct other balls
  * in physics only. Their temporary IDs never enter the observed record. */
 internal class PoolForecast private constructor(
-    val frame:Detection, private val launch:MeasuredLaunch,
+    val frame:Detection, private val launch:MeasuredLaunch?,
     private val angle:Double, private val end:List<Ball>, private val down:Set<Int>,
     private val rails:Map<Int,Int>, private val previousPocket:V?, private val firstHit:Int?,
     val focus:PoolFocus,private val selectedSpin:V?,val replayInput:PoolShotReplayInput
 ) {
-    fun json(lead:Long)=JSONObject().put("angle_deg",angle).put("speed",launch.speed.rounded())
+    fun json(lead:Long)=JSONObject().put("angle_deg",angle).put("speed",requireNotNull(launch).speed.rounded())
         .put("selected_spin",selectedSpin?.vector())
-        .put("samples",launch.samples).put("drag",launch.drag?.rounded()).put("lead_ms",lead)
+        .put("samples",requireNotNull(launch).samples).put("drag",launch?.drag?.rounded()).put("lead_ms",lead)
         .put("end",JSONArray(end.map { it.json() })).put("potted",JSONArray(down.toList()))
         .put("previous_pocket",previousPocket?.xy())
         .put("first_hit",firstHit)
@@ -33,6 +33,8 @@ internal class PoolForecast private constructor(
                     .put(line.points.last().xy()).put(line.potted)
             }))
     }
+
+    val measuredLaunch get()=launch!=null
 
     fun compare(shot:JSONObject,after:Detection,potted:Set<Int>) {
         if (!frame.ready || !after.ready) return
@@ -60,7 +62,7 @@ internal class PoolForecast private constructor(
                 previewSpeed=speed,expert=expert,recordPath=aligned,practice=model.practice)
         }
 
-        fun make(d:Detection,model:Model,launch:MeasuredLaunch,previousPocket:V?=null,selectedSpin:V?=null):PoolForecast? {
+        fun make(d:Detection,model:Model,launch:MeasuredLaunch?,previousPocket:V?=null,selectedSpin:V?=null):PoolForecast? {
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
             val pull=d.ui.pull ?: return null
             val holes=d.pockets+listOfNotNull(previousPocket)
@@ -82,7 +84,7 @@ internal class PoolForecast private constructor(
             val power=d.ui.verifiedPower ?: (pull/GaugeSample.ACTIVE_FRACTION).coerceAtMost(1.0)
             val spin=d.ui.spin ?: selectedSpin ?: V.ZERO
             val input=try { PoolShotReplayInput(d.table,d.balls.toList(),balls,holes,Shot(angle,power,spin),
-                pull,d.ui.verifiedPower ?: d.ui.power,launch,white,
+                pull,if(launch==null)d.ui.verifiedPower else d.ui.verifiedPower ?: d.ui.power,launch,white,
                 if (d.ui.spin!=null) "observed" else if (selectedSpin!=null) "selected" else "assumed_center",
                 previousPocket!=null,model) } catch (_:IllegalArgumentException) { return null }
             val effective=input.effectiveLaunch(model)
