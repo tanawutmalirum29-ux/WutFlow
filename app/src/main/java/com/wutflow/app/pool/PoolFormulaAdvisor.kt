@@ -179,7 +179,7 @@ internal object PoolFormulaAdvisor {
             val next=base.experiment(mapOf(best.p.id to best.v),base.revision+1)
             val example=(if(separate)verify else search).first().first.getString("shot_id")
             val detail=replay(example,base,next)?.let(::explain).orEmpty()
-            val reason=message+"\nเหตุผล: เปรียบเทียบทุกค่าที่ลองจากช็อตเดียวกัน พบว่าค่านี้ลดความคลาดจุดหยุดได้มากที่สุดในชุดที่ผ่านเกณฑ์"+ 
+            val reason=message+"\nเหตุผล: เปรียบเทียบทุกค่าที่ลองจากช็อตเดียวกัน พบว่าค่านี้ลดความคลาดจุดหยุดได้มากที่สุดในชุดที่ผ่านเกณฑ์"+
                 "\n${best.p.adjustmentHint()} (ลอง ${best.p.editorStep} ต่อรอบ • ช่วง ${best.p.range})"+
                 "\nเป็นข้อสันนิษฐานจากผลเปรียบเทียบ ไม่ได้พิสูจน์สาเหตุเฉพาะ"+detail+
                 "\nวัดเฉพาะตำแหน่งหยุด (% ความสูงโต๊ะ) สปินอาจยังไม่ยืนยัน • ไม่เปิดใช้สูตรจริงอัตโนมัติ"
