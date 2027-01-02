@@ -126,4 +126,65 @@ class PoolRealCueCalibrationTest {
         unchanged(listOf(ball),Shot(0.0,.25,V(.1,0.0)),.53)
         unchanged(listOf(ball,Ball(1,V(.85,.48),.0295)),Shot(0.0,.25),.53)
     }
+
+    // Single-ball calibration fixtures. Mirror the starting geometry as well
+    // as the heading. Only the assertions use the observed end of a run.
+    @Test fun measuredRailStart75PreservesSlipAcrossTwoBanks() {
+        val launch=MeasuredLaunch(2.51944,8)
+        for (mirror in listOf(false,true)) {
+            fun point(v:V)=if (mirror) V(2-v.x,v.y) else v
+            val balls=listOf(Ball(0,point(V(.0308,.50129)),.0295))
+            val angle=.23982489637688786
+            val shot=Shot(if (mirror) 180-angle else angle,.7471889)
+            val hs=holes.map(::point)
+            for (hz in listOf(240,360,720,1200)) {
+                val tr=PoolPhysics.play(balls,shot,k,hz,hs,launch)
+                assertEquals(tr,PoolPhysics.play(balls,shot,k,hz,hs,previewSpeed=launch.speed))
+                assertTrue(tr.stopped && tr.potted.isEmpty())
+                assertEquals(if (mirror) listOf(0,1) else listOf(1,0),tr.events.map { it.other })
+                assertTrue(tr.events.all { it.kind==Impact.CUSHION && it.outgoing.length()<=it.incoming.length() })
+                assertTrue(tr.events[0].ms in 750..870)
+                assertTrue(tr.events[1].ms in 2550..2950)
+                assertTrue((tr.end.single().p-point(V(.819,.519))).length()<.06)
+            }
+        }
+    }
+
+    @Test fun measuredRailStart75DistinguishesSideBevelAndOpenCorner() {
+        for (mirror in listOf(false,true)) {
+            fun point(v:V)=if (mirror) V(2-v.x,v.y) else v
+            fun path(p:V,deg:Double,speed:Double,count:Int)=PoolPhysics.play(
+                listOf(Ball(0,point(p),.0295)),Shot(if (mirror) (540-deg)%360 else deg,.75),
+                k,holes=holes.map(::point),launch=MeasuredLaunch(speed,count))
+            val side=path(V(.0308,.49357),334.01552624099077,2.90458,20)
+            val corner=path(V(.03338,.49871),321.2934607851851,2.86717,22)
+            for ((trace,sequence) in listOf(side to listOf(2,3,2),corner to listOf(2,5))) {
+                assertEquals(sequence,trace.events.map { it.other })
+                assertEquals(Impact.POCKET,trace.events.last().kind)
+                assertTrue(trace.events.dropLast(1).all { it.kind==Impact.CUSHION })
+            }
+        }
+    }
+
+    @Test fun railStart75UsesProfileOnlyInsideMeasuredCentreBand() {
+        val ball=Ball(0,V(.031,.43),.0295)
+        val shot=Shot(0.0,.75)
+        val history=MeasuredLaunch(2.67,12)
+        val profile=Model("wp",k,dynamics=PoolDynamics.DEFAULT.with(PoolParameter.RELEASE_75,2.74))
+        fun same(s:Shot=shot,balls:List<Ball> = listOf(ball),launch:MeasuredLaunch?=history,
+                 release:Double?=null):Boolean {
+            fun play(input:PhysicsInput)=PoolPhysics.play(balls,s,input,holes=holes,
+                launch=launch,releaseSpeed=release)
+            return play(k)==play(profile)
+        }
+        assertFalse(same())
+        assertFalse(same(launch=history.copy(speed=2.92)))
+        for (power in listOf(.25,.50,.79,1.0)) assertTrue(same(shot.copy(power=power)))
+        assertTrue(same(balls=listOf(Ball(0,V(.75,.4),.0295))))
+        assertTrue(same(balls=listOf(ball,Ball(1,V(.7,.4),.0295))))
+        assertTrue(same(shot.copy(spin=V(.15,.0))))
+        assertTrue(same(launch=history.copy(drag=.09)))
+        assertTrue(same(launch=history.copy(speed=2.0)))
+        assertTrue(same(launch=null,release=2.8))
+    }
 }

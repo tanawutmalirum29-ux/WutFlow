@@ -865,7 +865,25 @@ internal object PoolPhysics {
         val soft25=if (solo && practice==null && releaseSpeed==null && measured!=null)
             ramp((shot.power-.21)/.015)*ramp((.28-shot.power)/.02)*
                 ramp((measured-.48)/.03)*ramp((.59-measured)/.035) else .0
-        val speedAtRelease=fittedRelease+soft25*(input.dynamics[PoolParameter.RELEASE_25]-fittedRelease)
+        val corrected=fittedRelease+soft25*(input.dynamics[PoolParameter.RELEASE_25]-fittedRelease)
+        // The reviewed centre strokes started against a cushion. Limit the
+        // fit by clearance in radii on any rail, not by a table coordinate.
+        // Leave open-table, spin, expert, practice and release-only paths alone.
+        val railStart=if (solo && practice==null && measured!=null &&
+            expert?.has(ExpertKind.DRAG,0)!=true && shot.power in .71.. .79) {
+            val p=cue.p
+            val distance=min(min(p.x,2-p.x),min(p.y,1-p.y))
+            ramp((2-distance/cue.start.radius)/.75)*
+                ramp((shot.power-.71)/.02)*ramp((.79-shot.power)/.02)*
+                ramp((measured-2.25)/.25)*ramp((3.35-measured)/.25)
+        } else .0
+        // The measured history is an interval average. At this gauge the
+        // early straight legs support ~3 H/s at the tip. Allow 210 ms of
+        // missed slide relative to the 75% prior, retaining interval evidence.
+        val speedAtRelease=if (railStart>0) {
+            val target=input.dynamics[PoolParameter.RELEASE_75]+.21*centreSlideDrag
+            corrected+.90*railStart*(target-corrected)
+        } else corrected
         val bankFit=if (fitBanks)
             ramp((speedAtRelease-1.1)/.3)*ramp((1.8-speedAtRelease)/.3)*
                 (if (releaseSpeed!=null) 1-light else 1.0) else .0
@@ -878,7 +896,7 @@ internal object PoolPhysics {
             val diagonal=ramp((incidence-.50)/.15)
             max(bankFit,diagonal*middle*ramp((speedAtRelease-1.4)/.2)*ramp((2.5-speedAtRelease)/.3))
         } else bankFit
-        val launchDrag=SLIDE_DRAG+(centreSlideDrag-SLIDE_DRAG)*fit+(FULL_SLIDE_DRAG-SLIDE_DRAG)*drive
+        val launchDrag=SLIDE_DRAG+(centreSlideDrag-SLIDE_DRAG)*max(fit,railStart)+(FULL_SLIDE_DRAG-SLIDE_DRAG)*drive
         // Separate high-speed centre strikes from the lower-speed launch
         // fit. The reviewed 75% interval measured 2.59 table heights/s.
         val fast=if (calibrated)
@@ -924,7 +942,11 @@ internal object PoolPhysics {
         var bankSlip=.0
         var kickCarry:Kick?=null
         var cutRail:Int?=null
-        var railDrag=SLIDE_DRAG
+        // Signed surface speed from tangential cushion impulses. It is
+        // independent of the user's selected spin and survives rapid pairs.
+        var railSpin=.0
+        val returnDrag=SLIDE_DRAG+railStart*(centreSlideDrag-SLIDE_DRAG)
+        var railDrag=returnDrag
         val guidedTarget=if (screenRoll && white!=null) bodies.singleOrNull {
             it.start.id==white.target && it!==cue
         } else null
@@ -995,6 +1017,7 @@ internal object PoolPhysics {
                         (v + v.normal() * (model.spin*b.spin.x*dt)).unit() * next
                 }
                 if (b.spin!=V.ZERO) b.spin *= spinDecay
+                if (railSpin!=.0) railSpin*=if (steps==1) spinDecay else exp(-1.25*dt)
                 val hole = if (mouths==null) holes.indexOfFirst {
                     val d = b.p-it
                     (d dot d) <= (r*1.92).pow(2)
@@ -1008,7 +1031,11 @@ internal object PoolPhysics {
                     }
                     val t=min(fraction(start.x,step.x,2.0),fraction(start.y,step.y,1.0)).coerceIn(0.0,1.0)
                     val point=start+step*t
-                    mouths.entry(point,step.unit(),r,if (returningEnd()) freeDrive else .0).also { if(it>=0)b.p=point }
+                    val last=events.lastOrNull()
+                    val skim=if (railStart>0 && last!=null && last.other>=2)
+                        railStart*ramp((160.0-(time-last.ms))/60) else .0
+                    mouths.entry(point,step.unit(),r,if (returningEnd()) freeDrive else .0,skim)
+                        .also { if(it>=0)b.p=point }
                 } else -1
                 if (hole >= 0) {
                     b.down = true
@@ -1017,9 +1044,10 @@ internal object PoolPhysics {
                     sample(b)
                     continue
                 }
-                fun bounce(n: V, depth: Double, edge: Int, jaw:V?=null) {
+                fun bounce(n: V, depth: Double, edge: Int, jaw:V?=null, bevel:Boolean=false) {
                     if (depth <= 0) return
                     val before = b.v
+                    val priorRotation=b.rolling
                     val vn = before dot n
                     // A hanging cue can start beyond the ordinary cushion
                     // line. Let it come back onto the cloth at its own speed.
@@ -1394,11 +1422,37 @@ internal object PoolPhysics {
                             b.v+=change
                         }
                     }
+                    if (railStart>0) {
+                        // Resolve impact first. Keep the incoming rotation for
+                        // the cloth's existing 2/7 slip solver, so it also sees
+                        // a second contact before rolling has resumed.
+                        val across= -vn
+                        val along=before dot tangent
+                        val velocity:V
+                        val rotation:V
+                        if (bevel) {
+                            // A deep side-lip return loses both components.
+                            velocity=(n*across+tangent*along)*EARLY_NORMAL
+                            rotation=priorRotation*.75
+                        } else {
+                            val friction=.15*across
+                            val slip=(along-railSpin)*(1-impactAlong)
+                            val loss=slip.coerceIn(-friction,friction)*(if (jaw==null) 1.0 else .5)
+                            val normal=impactNormal-(if (jaw==null) .05 else .15)
+                            velocity=n*(across*normal)+tangent*(along-loss)
+                            rotation=priorRotation+n*(.39*across)
+                            railSpin+=2.5*loss
+                        }
+                        val speed=velocity.length()
+                        val limited=if (speed>cap) velocity*(cap/speed) else velocity
+                        b.v+=(limited-b.v)*railStart
+                        b.rolling+=(rotation-b.rolling)*railStart
+                    }
                     b.spin *= .65
                     if (b===cue) {
                         if (rollingRail || jaw!=null) drivenCut=.0
                         cutRail=if (full>0 && cueAfterCut && !rollingRail && jaw==null) edge else null
-                        railDrag=if (rollingRail || jaw!=null) SLIDE_DRAG
+                        railDrag=if (railStart>0) returnDrag else if (rollingRail || jaw!=null) SLIDE_DRAG
                             else min(railDrag,SLIDE_DRAG+(CONTACT_SLIDE_DRAG-SLIDE_DRAG)*adjacent)
                         firstWhite=null
                         if (events.isNotEmpty()) kickCarry=null
@@ -1409,6 +1463,7 @@ internal object PoolPhysics {
                     // Return the unused part of the tick to the outgoing
                     // path, including the change in tangential speed.
                     val resolve=when {
+                        railStart>0 -> railStart
                         kick!=null -> 1.0
                         b===cue && white==null && events.size<=2 -> max(freeDrive,slidingDiagonal)
                         quickCut>0 -> drivenCut*quickCut
@@ -1438,7 +1493,12 @@ internal object PoolPhysics {
                     val tip=if (screenRoll) mouths.sideJaw(b.p,b.v.unit(),r,
                         nearLip=freeDrive>0 && b===cue && events.isEmpty() && white==null,
                         farLip=b===cue && fitBanks && (drivenCut>0 || freeDrive>0 && events.isNotEmpty())) else null
-                    if (tip!=null) {
+                    val bevel=if (railStart>0 && mouths!=null)
+                        mouths.sideBevel(b.p,b.v.unit(),r,railStart) else null
+                    if (bevel!=null) {
+                        val depth=if (top) r-b.p.y else b.p.y+r-1
+                        bounce(bevel,depth/abs(bevel.y),if (top) 2 else 3,bevel=true)
+                    } else if (tip!=null) {
                         val delta=b.p-tip
                         // Recover the first point of contact within this
                         // step. The tip normal rotates quickly over one pixel.
