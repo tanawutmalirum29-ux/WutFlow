@@ -2,13 +2,12 @@ package com.wutflow.app.pool
 
 import kotlin.math.*
 
-/** Owner-selected experimental isolated, centre-strike model. H is the
+/** Primary isolated centre-strike model selected by owner. H is the
  * measured table height (nominally 1.27 m); x/y stay in the existing screen
  * coordinate system. Not evidence of the game's internal equations.
- * Only manual WP preview/forecast opt into this profile. */
+ * Manual WP preview/forecast use this primary profile for the isolated phase. */
 internal object PoolSoloFormula {
     const val ID="wp-solo-si-2.0.0-candidate.4"
-    const val PREF="solo-si-formula"
     const val HEIGHT_M=1.27
     const val RADIUS_M=.028575
     const val VMAX_MS=9.08
