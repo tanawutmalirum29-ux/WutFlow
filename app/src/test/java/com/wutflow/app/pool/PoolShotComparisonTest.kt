@@ -73,6 +73,23 @@ class PoolShotComparisonTest {
         assertTrue(PoolShotComparison.compare(r,snapshot()).getJSONArray("reasons").toString().contains("NO_LEFT_CONTROL_STOP"))
     }
 
+    @Test fun localFormulaRecomputesCompatibleGeometryAfterAppUpgrade() {
+        val newer=PoolPhysicsProfile.active(178,model,model)
+        val candidate=newer.experiment(mapOf("drag" to .62),1)
+        assertEquals("INCOMPATIBLE_PROFILE",PoolShotComparison.compare(record(),snapshot(),newer,candidate).getString("status"))
+        assertEquals("MEASURED_COMPARISON",PoolShotComparison.compare(record(),snapshot(),newer,candidate,allowEndpointOnly=true).getString("status"))
+    }
+    @Test fun localFormulaEndpointOnlyDoesNotRelaxNormalReplay() {
+        val r=record()
+        r.getJSONArray("trajectories").getJSONArray(3).put(0,900)
+        val result=PoolShotComparison.compare(r,snapshot(),profile,profile,allowEndpointOnly=true)
+        assertEquals("MEASURED_ENDPOINT_COMPARISON",result.getString("status"))
+        assertEquals("ENDPOINT_ONLY",result.getJSONObject("a").getString("metrics_status"))
+        assertFalse(result.getJSONObject("a").getJSONObject("metrics").has("interval"))
+        r.put("stop_basis","TIMEOUT")
+        assertEquals("PREDICTION_ONLY",PoolShotComparison.compare(r,snapshot(),profile,profile,allowEndpointOnly=true).getString("status"))
+    }
+
     @Test fun legacyOrUnmatchedOrCorruptOrSynthetic() {
         assertEquals("MISSING_PRE_SHOT_SNAPSHOT",PoolShotComparison.compare(record(),null).getString("status"))
         assertEquals("UNMATCHED_SNAPSHOT",PoolShotComparison.compare(record("other"),snapshot()).getString("status"))
