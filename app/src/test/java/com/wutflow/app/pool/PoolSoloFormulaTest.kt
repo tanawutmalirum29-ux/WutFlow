@@ -23,8 +23,8 @@ class PoolSoloFormulaTest {
         assertEquals(.5,trace.end.single().p.y,1e-8)
         assertTrue(trace.events.isEmpty())
     }
-    @Test fun highPowerCurveUnchangedAndContinuous() {
-        for(p in listOf(.40,.50,.75,1.0)) {
+    @Test fun outsideMidCurveUnchangedAndContinuous() {
+        for(p in listOf(.40,.75,1.0)) {
             assertEquals(9.08*p.pow(1.65)/1.27,PoolSoloFormula.speed(p),1e-10)
             assertEquals(.25,PoolSoloFormula.slideDuration(p),1e-10)
             assertEquals(.0115*9.81/1.27,PoolSoloFormula.rollLoss(p),1e-10)
@@ -81,12 +81,30 @@ class PoolSoloFormulaTest {
         assertTrue("Independent holdout "+measured.take(2).average(),measured.take(2).average()<8)
     }
 
+    @Test fun actualMidPowerCueOnlyReplays() {
+        // Clip 111.803s on 1.4.19: fit shots 1,3,4,5; shot 2 excluded
+        // by the parameter search. Coordinates H; optical rail extrema.
+        val actualHoles=listOf(V(-0.02026,-0.01378),V(0.99872,-0.04627),V(2.0154,-0.00771),V(-0.02008,1.02171),V(0.9994,1.03775),V(2.0077,1.02314))
+        val rows=listOf(doubleArrayOf(1.24776,0.50643,315.12150560043364,0.5014521,1.03722,0.7892),doubleArrayOf(0.99872,0.49871,315.2552276518244,0.5014521,1.12966,0.79692),doubleArrayOf(0.0308,0.50129,359.9971032136708,0.5014521,0.35944,0.48843),doubleArrayOf(0.24646,0.75578,323.89572509270243,0.5014521,0.97304,0.8946),doubleArrayOf(0.49808,0.24679,318.8793133757222,0.5014521,1.1425,0.52699))
+        val expectedRails=listOf(listOf(2,1,3),listOf(2,1,3),listOf(1),listOf(2,1,3),listOf(2,1,3))
+        val errors=rows.mapIndexed { i,r ->
+            val t=requireNotNull(PoolSoloFormula.playOrNull(listOf(Ball(0,V(r[0],r[1]),.0295)),Shot(r[2],.5),model,actualHoles))
+            assertTrue(t.potted.isEmpty())
+            assertEquals(expectedRails[i],t.events.map { it.other })
+            assertTrue(t.stopped)
+            val e=t.end.single().p
+            hypot((e.x-r[4])*389.5,(e.y-r[5])*389)
+        }
+        assertTrue("mean error "+errors.average(),errors.average()<25)
+        assertTrue("held-out shot "+errors[1],errors[1]<40)
+    }
+
     @Test fun replayKeepsOldAndNewPhysicsSeparate() {
         val b=Ball(0,V(.1,.5),.0295)
         val reading=Reading(0,b.p,b.radius,.95)
         val raw=PoolShotReplayInput(Bounds(122,136,901,525),listOf(reading),listOf(b),holes,
             Shot(0.0,.10),.1,.10,null,null,"assumed_center",false,model,true)
-        val restored=PoolShotReplayInput.read(raw.freeze(183,"1.4.19",1,"solo-test")).second
+        val restored=PoolShotReplayInput.read(raw.freeze(184,"1.4.20",1,"solo-test")).second
         assertTrue(restored.soloFormula)
         assertEquals(raw.predict(),restored.predict())
         val legacy=PoolShotReplayInput(Bounds(122,136,901,525),listOf(reading),listOf(b),holes,
