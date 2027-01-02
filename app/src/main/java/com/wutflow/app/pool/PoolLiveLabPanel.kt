@@ -89,6 +89,8 @@ internal class PoolLiveLabPanel(
     private val valueInfo=ui.note("")
     private val recommendationText=ui.note("")
     private var recommendation:FormulaSuggestion?=null
+    private var evidenceForDigest:String?=null
+    private var evidenceSummary:String?=null
     private lateinit var trySuggestion:View
     private lateinit var minus:View
     private lateinit var plus:View
@@ -171,6 +173,7 @@ internal class PoolLiveLabPanel(
                 }
                 answer.onSuccess { (proposal,label,replay) ->
                     recommendation=proposal;recommendationText.text=label
+                    if(!suggest) { evidenceSummary=label;evidenceForDigest=candidate.digest }
                     trySuggestion.isEnabled=proposal!=null
                     evidenceBoard.set(replay)
                 }.onFailure { recommendationText.text="อ่านข้อมูลช็อตจริงไม่ได้ • ลองใหม่" }
@@ -224,7 +227,8 @@ internal class PoolLiveLabPanel(
             val next=recommendation?:return@button
             if(next.sourceDigest==edits.snapshot().profile.digest) {
                 edits.set(next.parameter.id,next.value);refresh();request()
-                recommendationText.text="ปรับ ${next.parameter.thaiName()} เป็น ${next.value} ในชุดทดลองแล้ว • ยังไม่ได้เปลี่ยนสูตรจริง"
+                evidenceSummary=next.evidence;evidenceForDigest=edits.snapshot().profile.digest
+                recommendationText.text="ปรับ ${next.parameter.thaiName()} เป็น ${next.value} ในชุดทดลองแล้ว • ยังไม่ได้เปลี่ยนสูตรจริง • กด AI แนะนำค่า อีกครั้งเพื่อจูนต่อ\n"+next.evidence
             }
         }
         add(trySuggestion)
@@ -244,6 +248,26 @@ internal class PoolLiveLabPanel(
             }
         }
         row(restore,saveButton)
+        add(button("คัดลอกสูตรที่ปรับล่าสุดทั้งหมด (JSON)") {
+            val p=edits.snapshot().profile
+            val values=JSONObject();val changes=JSONObject()
+            for(v in PoolParameter.entries) {
+                val value=v.value(p.model);values.put(v.id,value)
+                if(v.editable && value.toBits()!=v.value(edits.base.model).toBits())changes.put(v.id,value)
+            }
+            val out=JSONObject().put("schema",1).put("kind","wp-physics-formula-export").put("game","pool")
+                .put("appCode",p.appCode).put("modelVersion",p.model.version).put("dynamics",p.dynamics)
+                .put("origin",p.origin.name).put("revision",p.revision).put("digest",p.digest)
+                .put("baseDigest",edits.base.profile.digest).put("originalDigest",edits.original.digest)
+                .put("effectiveValues",values).put("editedValues",changes).put("units",p.units)
+                .put("practice",PoolShotReplayInput.modelJson(p.model).opt("practice"))
+                .put("evidenceStatus",if(evidenceForDigest==p.digest)"local_replay_or_advice" else "untested_current_revision")
+                .put("evidenceSummary",if(evidenceForDigest==p.digest)evidenceSummary else JSONObject.NULL)
+                .put("warning","ชุดทดลอง • ไม่ใช่สูตรทางการและไม่เปลี่ยนการเล่นจริงโดยอัตโนมัติ")
+            val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("WP physics formula",out.toString(2)))
+            recommendationText.text="คัดลอกสูตรล่าสุด ${PoolParameter.entries.size} ค่า (แก้ ${changes.length()} ค่า) พร้อมหลักฐานที่มีแล้ว • วาง JSON ส่งให้ผู้พัฒนาหรือเก็บไว้ได้"
+        })
         groups.onItemSelectedListener=object:AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent:AdapterView<*>?)=Unit
             override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long) {

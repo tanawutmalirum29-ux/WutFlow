@@ -174,6 +174,9 @@ internal object PoolShotComparison {
             val e=b.p-obs.stops.getValue(b.id)
             val px=hypot(e.x*input.table.w/2,e.y*input.table.h)
             JSONObject().put("ball",b.id).put("error_h",e.length()).put("error_px",px)
+                .put("actual_px",JSONArray(listOf(obs.stops.getValue(b.id).x*input.table.w/2,obs.stops.getValue(b.id).y*input.table.h)))
+                .put("predicted_px",JSONArray(listOf(b.p.x*input.table.w/2,b.p.y*input.table.h)))
+                .put("dx_px",e.x*input.table.w/2).put("dy_px",e.y*input.table.h)
         }
         if(endpointOnly)return result.put("metrics_status","ENDPOINT_ONLY")
             .put("metrics",JSONObject().put("stops",JSONArray(stops))

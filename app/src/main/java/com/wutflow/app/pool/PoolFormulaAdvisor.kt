@@ -53,7 +53,7 @@ internal fun PoolParameter.stepped(value:Double,direction:Int):Double? {
     val r=range?:return null
     return normalize((value+editorStep*direction).coerceIn(r.start,r.endInclusive))
 }
-internal data class FormulaSuggestion(val parameter:PoolParameter,val value:Double,val sourceDigest:String)
+internal data class FormulaSuggestion(val parameter:PoolParameter,val value:Double,val sourceDigest:String,val evidence:String="")
 
 /** Bounded local search on actual comparable stops. Search one-at-a-time
  * parameter changes, using independent sessions when available; otherwise mark
@@ -75,6 +75,35 @@ internal object PoolFormulaAdvisor {
         return Score(a.values.average(),b.values.average())
     }
     private fun fmt(d:Double)=String.format(Locale.US,"%.2f",100*d)
+    private fun px(d:Double)=String.format(Locale.US,"%.1f",d)
+    /** Endpoint coordinates are relative to table top-left in the frozen capture;
+     * positive signed X/Y means right/down, not a direction of physical velocity. */
+    private fun explain(r:JSONObject):String {
+        fun rows(side:String):Map<Int,JSONObject> {
+            val a=r.optJSONObject(side)?.optJSONObject("metrics")?.optJSONArray("stops")?:return emptyMap()
+            return (0 until a.length()).map{a.getJSONObject(it)}.associateBy{it.getInt("ball")}
+        }
+        val a=rows("a");val b=rows("b")
+        val candidates=a.values.filter{it.getInt("ball") in b.keys && it.has("actual_px") && it.has("predicted_px")}
+            .sortedByDescending{it.optDouble("error_px",0.0)}.take(3)
+        val info=buildString {
+            val power=r.optDouble("measured_power")
+            if(power.isFinite())append("\nแรงที่วัดจริง ${px(power*100)}%")
+            if(r.optString("rail_group")=="bank")append(" • พบชนขอบ")
+            if(r.optString("contact_group")=="collision")append(" • พบชนลูก")
+            if(r.optJSONArray("reasons")?.toString()?.contains("SPIN_UNVERIFIED")==true)append(" • ไม่ยืนยันสปิน")
+            for(old in candidates) {
+                val next=b.getValue(old.getInt("ball"))
+                fun point(v:JSONArray?)=v?.let{"(${px(it.optDouble(0))}, ${px(it.optDouble(1))})"}?:"–"
+                append("\nลูก ${if(old.getInt("ball")==0)"ขาว" else old.getInt("ball").toString()}: จริง ${point(old.optJSONArray("actual_px"))} px")
+                append("\nA ${point(old.optJSONArray("predicted_px"))} · คลาด ${px(old.getDouble("error_px"))} px")
+                append(" (Δx ${px(old.optDouble("dx_px"))}, Δy ${px(old.optDouble("dy_px"))})")
+                append("\nB ${point(next.optJSONArray("predicted_px"))} · คลาด ${px(next.optDouble("error_px"))} px")
+            }
+            if(candidates.isNotEmpty())append("\nพิกัดจากซ้ายบนโต๊ะ • Δ+ คือขวา/ล่าง")
+        }
+        return info
+    }
     fun replayText(r:JSONObject?):String {
         if(r==null)return "ยังไม่มีช็อตจริงในเครื่อง • อัดหรือเก็บช็อตใหม่แล้วลองอีกครั้ง"
         val s=score(r,forFitting=false)
@@ -82,7 +111,7 @@ internal object PoolFormulaAdvisor {
             val warning=if(score(r)==null)"\nB ทำนายลูกลงหลุมผิดเพิ่ม • ไม่ใช้เพื่อแนะนำค่า" else ""
             val spin=if(r.optJSONArray("reasons")?.toString()?.contains("SPIN_UNVERIFIED")==true)" (สปินไม่ยืนยัน)" else ""
             return (if(r.optString("status")=="MEASURED_ENDPOINT_COMPARISON")"วัดเฉพาะจุดหยุด$spin • " else "")+
-                "ช็อตจริงล่าสุด • คลาดตำแหน่งหยุดเฉลี่ย A ${fmt(s.a)}% → B ${fmt(s.b)}% ของความสูงโต๊ะ\nสีเขียวผลจริง · ฟ้า A · ส้ม B"+warning
+                "ช็อตจริงล่าสุด • คลาดตำแหน่งหยุดเฉลี่ย A ${fmt(s.a)}% → B ${fmt(s.b)}% ของความสูงโต๊ะ\nสีเขียวผลจริง · ฟ้า A · ส้ม B"+warning+explain(r)
         }
         return "ช็อตจริงล่าสุดยังเทียบตำแหน่งหยุดไม่ได้ • ${r.optString("status")} ${r.optJSONArray("reasons") ?: ""}\nไม่สรุปความแม่นยำจากคำทำนายล้วน"
     }
@@ -147,7 +176,14 @@ internal object PoolFormulaAdvisor {
                 "\nช็อตจริง ${search.size} ช็อต: ${fmt(best.before)}% → ${fmt(best.after)}%"+
                 (if(separate) "\nทดสอบอีก session ${verify.size} ช็อต: ${fmt(best.testedBefore!!)}% → ${fmt(best.testedAfter!!)}%"
                 else "\nทดลองจาก ${search.size} ช็อตจริง ยังไม่รับรองความแม่นยำ")
-            FormulaSuggestion(best.p,best.v,base.digest) to (message+"\nวัดเฉพาะตำแหน่งหยุด (% ความสูงโต๊ะ) สปินอาจยังไม่ยืนยัน • ไม่เปิดใช้สูตรจริงอัตโนมัติ")
+            val next=base.experiment(mapOf(best.p.id to best.v),base.revision+1)
+            val example=(if(separate)verify else search).first().first.getString("shot_id")
+            val detail=replay(example,base,next)?.let(::explain).orEmpty()
+            val reason=message+"\nเหตุผล: เปรียบเทียบทุกค่าที่ลองจากช็อตเดียวกัน พบว่าค่านี้ลดความคลาดจุดหยุดได้มากที่สุดในชุดที่ผ่านเกณฑ์"+ 
+                "\n${best.p.adjustmentHint()} (ลอง ${best.p.editorStep} ต่อรอบ • ช่วง ${best.p.range})"+
+                "\nเป็นข้อสันนิษฐานจากผลเปรียบเทียบ ไม่ได้พิสูจน์สาเหตุเฉพาะ"+detail+
+                "\nวัดเฉพาะตำแหน่งหยุด (% ความสูงโต๊ะ) สปินอาจยังไม่ยืนยัน • ไม่เปิดใช้สูตรจริงอัตโนมัติ"
+            FormulaSuggestion(best.p,best.v,base.digest,reason) to reason
         }
     }
 }
