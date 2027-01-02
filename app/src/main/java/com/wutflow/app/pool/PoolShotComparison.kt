@@ -84,7 +84,7 @@ internal object PoolShotComparison {
 
     /** Legacy reports, non-matching IDs and synthetic source records are never
      * promoted to measured data. Output is a versioned JSON value, no media or filesystem paths. */
-    fun compare(record:JSONObject,snapshot:JSONObject?,a:PoolPhysicsProfile?=null,b:PoolPhysicsProfile?=null):JSONObject {
+    fun compare(record:JSONObject,snapshot:JSONObject?,a:PoolPhysicsProfile?=null,b:PoolPhysicsProfile?=null,allowEndpointOnly:Boolean=false):JSONObject {
         val out=JSONObject().put("schema",1).put("game_id","pool").put("shot_id",record.optString("id"))
             .put("source",record.optString("source"))
         if(record.optString("source")!="observation") return out.put("status","UNSUPPORTED_SOURCE")
@@ -105,9 +105,9 @@ internal object PoolShotComparison {
                 } && observedFrame.optDouble("pull").let { abs(it-input.rawPull)<.00002 }
             if (!matched) return out.put("status","UNMATCHED_SNAPSHOT")
             fun compatible(p:PoolPhysicsProfile?)=p==null ||
-                p.appCode==metadata.getInt("app_code") && p.dynamics==metadata.getString("dynamics") &&
+                (p.appCode==metadata.getInt("app_code") || allowEndpointOnly&&p.appCode>=metadata.getInt("app_code")) && p.dynamics==metadata.getString("dynamics") &&
                 p.model.version==input.model.version && p.model.practice==input.model.practice &&
-                (p.origin!=PhysicsOrigin.EXPERIMENT || p.baseDigest==metadata.optString("profile_digest") ||
+                (allowEndpointOnly || p.origin!=PhysicsOrigin.EXPERIMENT || p.baseDigest==metadata.optString("profile_digest") ||
                     p.baseDigest==PoolPhysicsProfile.active(p.appCode,input.model,input.model).digest ||
                     p.baseDigest==PoolPhysicsProfile.active(p.appCode,input.model.copy(version="replay-origin"),input.model).digest)
             if(!compatible(a)||!compatible(b)) return out.put("status","INCOMPATIBLE_PROFILE")
@@ -120,7 +120,22 @@ internal object PoolShotComparison {
             val gapTimes=gaps.rows().map { it.getLong(0) }
             val reasons=obs.reason+if(gapTimes.isNotEmpty()) listOf("RECORDED_CAPTURE_GAPS") else emptyList()
             val eligible=reasons.isEmpty()
-            out.put("status",when { !eligible -> "PREDICTION_ONLY"; !av.stopped || !bv.stopped -> "PREDICTION_INCOMPLETE"; else -> "MEASURED_COMPARISON" })
+            // Local formula experiments may score confirmed actual endpoints independently
+            // from a discontinuous trajectory. The normal bridge contract is unchanged.
+            val firstMotion=obs.samples.filter{it.id==0}.zipWithNext().firstOrNull{(a,b)->
+                b.ms in 1..350 && b.ms-a.ms in 1..PoolPhysics.ROLL_GAP_MS && (b.p-a.p).length()>.012
+            }
+            // No spin measurement means no claim that spin was zero. For a sole
+            // cue ball whose initial observed motion agrees with the recorded aim,
+            // allow a provisional endpoint comparison of the assumed-center model.
+            val centerCompatible=input.balls.size==1 && input.shot.spin==V.ZERO && input.spinSource=="assumed_center" &&
+                firstMotion?.let{(a,b)->angleGap((b.p-a.p).degrees(),input.shot.angle)<=8.0}==true
+            val allowed=setOf("MISSING_FRAMES","MISSING_STOP_SAMPLES","RECORDED_CAPTURE_GAPS")+
+                if(centerCompatible)setOf("SPIN_UNVERIFIED") else emptySet()
+            val endpointOnly=allowEndpointOnly && !eligible && obs.measuredPower!=null &&
+                obs.stops.isNotEmpty() && reasons.all{it in allowed}
+            out.put("status",when { !eligible&&!endpointOnly -> "PREDICTION_ONLY"; !av.stopped || !bv.stopped -> "PREDICTION_INCOMPLETE";
+                endpointOnly -> "MEASURED_ENDPOINT_COMPARISON";else -> "MEASURED_COMPARISON" })
                 .put("reasons",JSONArray(reasons))
                 .put("input_sha256",snapshot.getString("sha256")).put("frame_id",metadata.getString("frame_id"))
                 .put("snapshot",metadata)
@@ -145,21 +160,27 @@ internal object PoolShotComparison {
                     .put("stops",JSONArray(obs.stops.map { (id,p)->JSONArray(listOf(id,p.x/2,p.y)) }))
                     .put("potted",JSONArray(obs.pots.sorted())).put("contact_candidates",JSONArray(obs.contacts.map { JSONArray(it) }))
                     .put("stop_confirmation_ms",obs.stopMs))
-                .put("original_recorded",record.optJSONObject("forecast")).put("original",baseline.json()).put("a",variant(av,a,input,obs,eligible))
-                .put("b",variant(bv,b,input,obs,eligible))
+                .put("original_recorded",record.optJSONObject("forecast")).put("original",baseline.json()).put("a",variant(av,a,input,obs,eligible,endpointOnly))
+                .put("b",variant(bv,b,input,obs,eligible,endpointOnly))
         } catch (_:org.json.JSONException) { out.put("status","MALFORMED_EVIDENCE") }
           catch (_:IllegalArgumentException) { out.put("status","MALFORMED_EVIDENCE") }
     }
 
-    private fun variant(t:Trace,p:PoolPhysicsProfile?,input:PoolShotReplayInput,obs:Observed,eligible:Boolean):JSONObject {
+    private fun variant(t:Trace,p:PoolPhysicsProfile?,input:PoolShotReplayInput,obs:Observed,eligible:Boolean,endpointOnly:Boolean=false):JSONObject {
         val result=JSONObject().put("trace",t.json()).put("profile_digest",p?.digest)
             .put("revision",p?.revision).put("model",PoolShotReplayInput.modelJson(p?.model ?: input.model))
-        if (!eligible || !t.stopped) return result.put("metrics_status",if(!eligible) "NO_COMPARABLE_OBSERVATION" else "PREDICTION_NOT_STOPPED")
+        if ((!eligible&&!endpointOnly) || !t.stopped) return result.put("metrics_status",if(!eligible&&!endpointOnly) "NO_COMPARABLE_OBSERVATION" else "PREDICTION_NOT_STOPPED")
         val stops=t.end.filter { it.id !in t.potted && it.id in obs.stops }.map { b->
             val e=b.p-obs.stops.getValue(b.id)
             val px=hypot(e.x*input.table.w/2,e.y*input.table.h)
             JSONObject().put("ball",b.id).put("error_h",e.length()).put("error_px",px)
+                .put("actual_px",JSONArray(listOf(obs.stops.getValue(b.id).x*input.table.w/2,obs.stops.getValue(b.id).y*input.table.h)))
+                .put("predicted_px",JSONArray(listOf(b.p.x*input.table.w/2,b.p.y*input.table.h)))
+                .put("dx_px",e.x*input.table.w/2).put("dy_px",e.y*input.table.h)
         }
+        if(endpointOnly)return result.put("metrics_status","ENDPOINT_ONLY")
+            .put("metrics",JSONObject().put("stops",JSONArray(stops))
+                .put("pot_mismatch",JSONArray(((t.potted-obs.pots)+(obs.pots-t.potted)).sorted())))
         val first=t.events.firstOrNull { it.kind==Impact.BALL && (it.id==0 || it.other==0) }
         val predicted=t.events.filter { it.kind!=Impact.POCKET }.map(::eventKey)
         var cursor=0

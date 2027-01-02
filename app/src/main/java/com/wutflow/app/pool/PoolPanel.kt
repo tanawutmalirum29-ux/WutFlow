@@ -913,7 +913,7 @@ internal class PoolPanel(
                     },{
                         if(observer==null){leaveLivePhysics();page=Page.HOME;startManual(false)}
                         else resume()
-                    })
+                    },{limit->store.replayIndex(limit)},{id,a,b->store.replayShot(id,a,b,allowEndpointOnly=true)})
                     livePhysicsPanel=labPanel
                     val extension=WpCombinedLabExtension(edits,labPanel::remotePreview,labPanel::remoteFreeze,
                         labPanel::stopRemote,{store.replayIndex()},{id,profile->store.replayShot(id,b=profile)},
@@ -1673,6 +1673,7 @@ internal class PoolPanel(
                 action("ฝึกหันคิว") { show(Page.AIM_DRILL) }
                 action("เก็บข้อมูลกระดาน") { show(Page.BOARD_SURVEY) }
                 action("ตั้งค่าออโต้") { show(Page.LAB_OPTIONS) }
+                action("ปรับสูตรฟิสิกส์",observer?.let{it.lab!=null || it.drill!=null || it.boardSurvey}!=true,true){openLivePhysics()}
             }
             Page.HOME -> {
                 val owner=observer
@@ -1682,6 +1683,7 @@ internal class PoolPanel(
                         add(auto.launch(::access,{ settings ->
                             if (!closed && page==Page.HOME && observer==null && !updateBusy) observe(settings)
                         },::togglePrediction,!updateBusy,::toggleGrid))
+                        action("ปรับสูตรฟิสิกส์",!updateBusy,true){openLivePhysics()}
                         shotUploadOption()
                         action("ฝึกหันคิว") { show(Page.AIM_DRILL) }
                         action("เก็บข้อมูลกระดาน") { show(Page.BOARD_SURVEY) }
@@ -1704,6 +1706,7 @@ internal class PoolPanel(
                         })
                         grid("ปรับแรง $targetPct%" to { show(Page.POWER) },"เพิ่มเติม" to { show(Page.MORE) })
                         val routeLabel=if(prefs.getBoolean("live-route",false)) "ปิดเส้นทำนาย" else "เปิดเส้นทำนาย"
+                        if(!owner.boardSurvey)action("ปรับสูตรฟิสิกส์",!updateBusy,true){openLivePhysics()}
                         if(owner.boardSurvey) action(routeLabel,click=::togglePrediction)
                         else pair(routeLabel,::togglePrediction,fineGridLabel(owner.fineGridEnabled),::toggleGrid)
                         if (!PoolPowerAccess.connected) action("เปิดสิทธิ์ W") { access() }
@@ -1801,7 +1804,7 @@ internal class PoolPanel(
                 }
             }
             Page.PHYSICS -> {
-                action("ปรับฟิสิกส์สด • Live Lab",observer?.let{it.lab!=null || it.drill!=null || it.boardSurvey}!=true,true){openLivePhysics()}
+                action("ปรับสูตรฟิสิกส์",observer?.let{it.lab!=null || it.drill!=null || it.boardSurvey}!=true,true){openLivePhysics()}
                 note(report.optString("screen_result","ยังไม่มีผลการทำนายจากเกมจริง"))
                 note(report.optString("last_power","ยังไม่มีข้อมูลแรงแทง"))
             }

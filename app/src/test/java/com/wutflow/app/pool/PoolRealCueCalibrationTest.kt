@@ -59,4 +59,27 @@ class PoolRealCueCalibrationTest {
             assertTrue(rails.all{it.outgoing.length()<=it.incoming.length()+1e-7})
         }
     }
+
+    /** A later actual 31.498-second practice recording, app 1.4.13.
+     * The half-gauge shot used a single white ball. Recorded endpoints are
+     * used only here, never as inputs to the forecast. */
+    @Test fun actualSquare50HistoryForecastImproves() {
+        val latestHoles=holes.toMutableList().also{it[0]=V(-.00758,-.03188)}
+        fun play(start:V,power:Double,angle:Double,speed:Double)=PoolPhysics.play(
+            listOf(Ball(0,start,.0295)),Shot(angle,power),k,holes=latestHoles,
+            launch=MeasuredLaunch(speed,13))
+        // 50% was a long first short-rail return. Its independently
+        // measured rolling speed at x=.87034H was .29407H/s, implying
+        // sqrt(v²+2*a*d) ~= .524H/s at the rail. No stop in this input.
+        val end50=V(.35944,.50129)
+        val start50=V(.0308,.50129)
+        val tr=play(start50,.45878/GaugeSample.ACTIVE_FRACTION,.08835402800525571,1.27427)
+        val old50=(V(.85270,.50769)-end50).length()
+        val bank=tr.events.single{it.kind==Impact.CUSHION}
+        assertEquals(1,bank.other)
+        assertEquals(.524,bank.outgoing.length(),.025)
+        assertTrue(tr.stopped && tr.potted.isEmpty())
+        assertTrue((tr.end.single().p-end50).length()<old50*.20)
+        assertTrue(bank.outgoing.length()<=bank.incoming.length())
+    }
 }

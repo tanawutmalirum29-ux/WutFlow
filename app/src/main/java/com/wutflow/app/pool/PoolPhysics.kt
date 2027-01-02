@@ -1241,6 +1241,24 @@ internal object PoolPhysics {
                             ramp((before.length()-1.2)/.35)
                         rebound+=n*((-vn*.70-(rebound dot n))*settledDirect)
                     }
+                    // Two real near-square, long half-gauge runs on the
+                    // recessed table returned much further than the .475
+                    // normal fit. The newer clip's post-bank rolling
+                    // observation at x=.87H, v=.294H/s implies ~.524H/s
+                    // immediately after the right rail, versus .438H/s
+                    // from the stored forecast. Preserve .56 of the
+                    // incident normal only for this settled, unobstructed
+                    // first short-rail return; leave angled banks, balls,
+                    // spin and the global rolling drag untouched.
+                    if (solo && b===cue && practice==null && jaw==null && events.isEmpty() &&
+                        rollingRail && edge<2) {
+                        val incidence=-vn/before.length()
+                        val longApproach=(b.p-b.start.p).length()
+                        val squareReturn=ramp((shot.power-.43)/.04)*ramp((.56-shot.power)/.04)*
+                            ramp((incidence-.965)/.025)*ramp((-vn-.72)/.14)*ramp((1.15+vn)/.17)*
+                            ramp((longApproach-.85)/.40)
+                        rebound+=n*((-vn*.56-(rebound dot n))*squareReturn)
+                    }
                     var settle=.0
                     if (freeDrive>0 && b===cue && white==null && events.isNotEmpty()) {
                         val chain=driveBank(before,n,edge,time,events,rollingRail)

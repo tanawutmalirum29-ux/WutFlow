@@ -27,7 +27,8 @@ import org.json.JSONObject
  * commands; the normal game tracker and recording remain untouched. */
 internal class PoolLiveLabPanel(
     context:Context,private val ui:OverlayPanelViews,private val edits:PoolLiveEdits,
-    private val save:(PoolPhysicsProfile,(Boolean)->Unit)->Unit,private val startCapture:()->Unit
+    private val save:(PoolPhysicsProfile,(Boolean)->Unit)->Unit,private val startCapture:()->Unit,
+    private val replayIndex:(Int)->JSONArray,private val replayShot:(String,PoolPhysicsProfile,PoolPhysicsProfile)->JSONObject?
 ):LinearLayout(context) {
     private val worker=Executors.newSingleThreadExecutor()
     private val core=PoolLivePreview()
@@ -86,6 +87,16 @@ internal class PoolLiveLabPanel(
     private val resultText=ui.note("รอภาพโต๊ะที่นิ่ง")
     private val profileText=ui.note("",true)
     private val valueInfo=ui.note("")
+    private val recommendationText=ui.note("")
+    private var recommendation:FormulaSuggestion?=null
+    private var evidenceForDigest:String?=null
+    private var evidenceSummary:String?=null
+    private lateinit var trySuggestion:View
+    private lateinit var minus:View
+    private lateinit var plus:View
+    private var evidenceBusy=false
+    private val evidenceWorker=Executors.newSingleThreadExecutor()
+    private val evidenceBoard=FormulaReplayBoard(context)
     private val board=LiveCompareBoard(context)
     private val field=EditText(context).apply {
         inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
@@ -94,7 +105,7 @@ internal class PoolLiveLabPanel(
     }
     private val params=Spinner(context)
     private val groups=Spinner(context)
-    private var groupParams=PoolParameter.entries.toList()
+    private var groupParams=PoolParameter.writable
     private var current=groupParams.first()
     private lateinit var apply:View
     private lateinit var undo:View
@@ -103,7 +114,7 @@ internal class PoolLiveLabPanel(
     private lateinit var saveButton:View
     private lateinit var reset:View
     private lateinit var freeze:android.widget.Button
-    private val groupNames=listOf("ทั้งหมด")+PoolGroup.entries.map { it.name }
+    private val groupNames=listOf("ค่าที่ปรับได้","ทั้งหมด")+PoolGroup.entries.map { it.thaiName() }
     private fun add(v:View,h:Int=-2) { addView(v,LayoutParams(-1,h).apply { topMargin=dp(4) }) }
     private fun dp(v:Int)=(resources.displayMetrics.density*v).toInt()
     private fun row(vararg views:View) { add(LinearLayout(context).apply {
@@ -113,15 +124,61 @@ internal class PoolLiveLabPanel(
     private fun button(text:String,action:()->Unit)=ui.button(text,OverlayPanelViews.SURFACE,action)
     private fun adapter(labels:List<String>)=ArrayAdapter(context,android.R.layout.simple_spinner_item,labels)
         .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+    private fun formatValue(v:Double)=java.math.BigDecimal.valueOf(v).setScale(5,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
     private fun selectOne(p:PoolParameter) {
         current=p
         val before=p.value(edits.base.model)
         val v=p.value(edits.snapshot().model)
-        valueInfo.text="${p.id} • ${p.unit}\nเดิม $before · ทดลอง $v"+
-            (p.range?.let { "\nช่วง ${it.start}–${it.endInclusive}" } ?: " · อ่านอย่างเดียว")
+        valueInfo.text="${p.thaiName()} • ${p.thaiUnit()}\nเดิม ${formatValue(before)} · ทดลอง ${formatValue(v)}"+
+            (p.range?.let { "\nช่วง ${it.start}–${it.endInclusive}" } ?: " · อ่านอย่างเดียว")+"\n"+p.adjustmentHint()
         field.isEnabled=p.editable
-        field.setText(v.toString())
+        field.setText(formatValue(v))
         apply.isEnabled=p.editable
+        minus.isEnabled=p.editable;plus.isEnabled=p.editable
+        recommendation=null
+        trySuggestion.isEnabled=false
+    }
+    private fun step(direction:Int) {
+        val v=current.stepped(current.value(edits.snapshot().model),direction)?:return
+        edits.set(current.id,v);refresh();request()
+    }
+    private fun evidence(suggest:Boolean) {
+        if(evidenceBusy)return
+        val p=current
+        val candidate=edits.snapshot().profile
+        val revision=edits.revision()
+        evidenceBusy=true
+        recommendation=null;trySuggestion.isEnabled=false
+        if(suggest)recommendationText.text="กำลังตรวจช็อตจริงเพื่อหาแนวทางปรับค่า…"
+        else recommendationText.text="กำลังทดสอบช็อตจริงล่าสุด…"
+        evidenceWorker.execute {
+            val answer=runCatching {
+                val index=replayIndex(if(suggest)16 else 1)
+                val ids=(0 until index.length()).map{index.getJSONObject(it)}
+                if(suggest) {
+                    val result=PoolFormulaAdvisor.suggestAny(p,candidate,ids,replayShot)
+                    Triple(result.first,result.second,null)
+                } else {
+                    val latest=ids.firstOrNull()
+                    val r=latest?.let { replayShot(it.getString("shot_id"),edits.base.profile,candidate) }
+                    Triple(null,PoolFormulaAdvisor.replayText(r),r)
+                }
+            }
+            main.post {
+                evidenceBusy=false
+                if(closed)return@post
+                if(edits.revision()!=revision || current!=p) {
+                    recommendationText.text="ค่าเปลี่ยนระหว่างคำนวณ • กรุณาทดสอบใหม่"
+                    return@post
+                }
+                answer.onSuccess { (proposal,label,replay) ->
+                    recommendation=proposal;recommendationText.text=label
+                    if(!suggest) { evidenceSummary=label;evidenceForDigest=candidate.digest }
+                    trySuggestion.isEnabled=proposal!=null
+                    evidenceBoard.set(replay)
+                }.onFailure { recommendationText.text="อ่านข้อมูลช็อตจริงไม่ได้ • ลองใหม่" }
+            }
+        }
     }
     private fun refresh() {
         val p=edits.snapshot().profile
@@ -135,7 +192,7 @@ internal class PoolLiveLabPanel(
     init {
         orientation=VERTICAL
         isFocusableInTouchMode=true
-        add(ui.note("Live Physics Lab • เปรียบเทียบคำทำนายเท่านั้น ไม่เปลี่ยนค่าเล่นจริง",true))
+        add(ui.note("ปรับสูตรฟิสิกส์ • เปรียบเทียบคำทำนาย A/B ไม่เปลี่ยนค่าเล่นจริง",true))
         add(profileText)
         add(board,dp(132)); add(resultText)
         freeze=button("พักภาพ") {
@@ -149,15 +206,32 @@ internal class PoolLiveLabPanel(
         }
         row(freeze,button("กลับไปอ่านโต๊ะ",startCapture))
         groups.adapter=adapter(groupNames)
-        params.adapter=adapter(groupParams.map { it.id })
+        params.adapter=adapter(groupParams.map { it.thaiName() })
         add(groups);add(params);add(valueInfo)
         apply=button("ปรับและทำนาย") {
             val value=field.text.toString().trim().toDoubleOrNull()
             if(value==null) resultText.text="ใส่ตัวเลขให้ถูกต้อง"
-            else try { edits.set(current.id,value); refresh(); request() }
+            else try {
+                if(field.text.toString().trim()!=formatValue(current.value(edits.snapshot().model)))edits.set(current.id,value)
+                refresh(); request()
+            }
             catch(e:IllegalArgumentException) { resultText.text="ค่าไม่อยู่ในช่วงที่รองรับ" }
         }
-        row(field,apply)
+        minus=button("−"){step(-1)}.apply{contentDescription="ลดค่า"}
+        plus=button("+"){step(1)}.apply{contentDescription="เพิ่มค่า"}
+        row(minus,field,plus,apply)
+        row(button("AI แนะนำค่า"){evidence(true)},button("ทดสอบกับช็อตจริงล่าสุด"){evidence(false)})
+        add(recommendationText)
+        add(evidenceBoard,dp(132))
+        trySuggestion=button("ใช้ค่าที่แนะนำในชุดทดลอง") {
+            val next=recommendation?:return@button
+            if(next.sourceDigest==edits.snapshot().profile.digest) {
+                edits.set(next.parameter.id,next.value);refresh();request()
+                evidenceSummary=next.evidence;evidenceForDigest=edits.snapshot().profile.digest
+                recommendationText.text="ปรับ ${next.parameter.thaiName()} เป็น ${next.value} ในชุดทดลองแล้ว • ยังไม่ได้เปลี่ยนสูตรจริง • กด AI แนะนำค่า อีกครั้งเพื่อจูนต่อ\n"+next.evidence
+            }
+        }
+        add(trySuggestion)
         undo=button("ย้อนค่า"){ edits.undo();refresh();request() }
         redo=button("ทำซ้ำ"){ edits.redo();refresh();request() }
         reset=button("คืนเดิม"){ edits.reset();refresh();request() }
@@ -174,11 +248,35 @@ internal class PoolLiveLabPanel(
             }
         }
         row(restore,saveButton)
+        add(button("คัดลอกสูตรที่ปรับล่าสุดทั้งหมด (JSON)") {
+            val p=edits.snapshot().profile
+            val values=JSONObject();val changes=JSONObject()
+            for(v in PoolParameter.entries) {
+                val value=v.value(p.model);values.put(v.id,value)
+                if(v.editable && value.toBits()!=v.value(edits.base.model).toBits())changes.put(v.id,value)
+            }
+            val out=JSONObject().put("schema",1).put("kind","wp-physics-formula-export").put("game","pool")
+                .put("appCode",p.appCode).put("modelVersion",p.model.version).put("dynamics",p.dynamics)
+                .put("origin",p.origin.name).put("revision",p.revision).put("digest",p.digest)
+                .put("baseDigest",edits.base.profile.digest).put("originalDigest",edits.original.digest)
+                .put("effectiveValues",values).put("editedValues",changes).put("units",p.units)
+                .put("practice",PoolShotReplayInput.modelJson(p.model).opt("practice"))
+                .put("evidenceStatus",if(evidenceForDigest==p.digest)"local_replay_or_advice" else "untested_current_revision")
+                .put("evidenceSummary",if(evidenceForDigest==p.digest)evidenceSummary else JSONObject.NULL)
+                .put("warning","ชุดทดลอง • ไม่ใช่สูตรทางการและไม่เปลี่ยนการเล่นจริงโดยอัตโนมัติ")
+            val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("WP physics formula",out.toString(2)))
+            recommendationText.text="คัดลอกสูตรล่าสุด ${PoolParameter.entries.size} ค่า (แก้ ${changes.length()} ค่า) พร้อมหลักฐานที่มีแล้ว • วาง JSON ส่งให้ผู้พัฒนาหรือเก็บไว้ได้"
+        })
         groups.onItemSelectedListener=object:AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent:AdapterView<*>?)=Unit
             override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long) {
-                groupParams=PoolParameter.entries.filter { position==0 || it.group==PoolGroup.entries[position-1] }
-                params.adapter=adapter(groupParams.map { it.id+if(it.editable) "" else " • อ่าน" })
+                groupParams=when(position) {
+                    0 -> PoolParameter.writable
+                    1 -> PoolParameter.entries.toList()
+                    else -> PoolParameter.entries.filter { it.group==PoolGroup.entries[position-2] }
+                }
+                params.adapter=adapter(groupParams.map { it.thaiName()+if(it.editable) "" else " • อ่าน" })
                 selectOne(groupParams.first())
             }
         }
@@ -318,7 +416,7 @@ internal class PoolLiveLabPanel(
             if(!frozen){freshness.invalidate();frame=null;lastInput=null}
         } }
     }
-    fun close() { closed=true;remoteEnabled=false;lastResult=null;serial++;main.removeCallbacksAndMessages(null);worker.shutdownNow();board.set(null);frame=null;lastInput=null }
+    fun close() { closed=true;remoteEnabled=false;lastResult=null;serial++;main.removeCallbacksAndMessages(null);worker.shutdownNow();evidenceWorker.shutdownNow();board.set(null);frame=null;lastInput=null }
 }
 
 /** Render the exact observed table crop once, not a reconstructed game or
@@ -367,5 +465,49 @@ private class LiveCompareBoard(context:Context):View(context) {
         draw(r.original,Color.CYAN,true)
         draw(r.experimental,0xffffb33b.toInt(),false)
         canvas.restore()
+    }
+}
+
+/** Replay of measured trajectory versus two physics traces, not the current table. */
+private class FormulaReplayBoard(context:Context): View(context) {
+    private val pen=Paint(Paint.ANTI_ALIAS_FLAG)
+    private var record:JSONObject?=null
+    init { visibility=GONE }
+    fun set(value:JSONObject?) {
+        record=value?.takeIf{it.has("observed")&&it.has("a")&&it.has("b")}
+        visibility=if(record==null)GONE else VISIBLE;invalidate()
+    }
+    override fun onDraw(canvas:Canvas) {
+        val r=record?:return
+        val w=minOf(width.toFloat(),height*2f);val h=w/2
+        val x=(width-w)/2;val y=(height-h)/2
+        pen.style=Paint.Style.FILL;pen.color=0xff0c3426.toInt();canvas.drawRect(x,y,x+w,y+h,pen)
+        pen.style=Paint.Style.STROKE;pen.strokeWidth=2f
+        fun lines(rows:JSONArray?,color:Int) {
+            if(rows==null)return
+            pen.color=color
+            val previous=mutableMapOf<Int,Pair<Float,Float>>()
+            for(i in 0 until rows.length()) {
+                val a=rows.getJSONArray(i)
+                val id=a.getInt(1)
+                val point=Pair(x+w*a.getDouble(2).toFloat(),y+h*a.getDouble(3).toFloat())
+                previous[id]?.let{canvas.drawLine(it.first,it.second,point.first,point.second,pen)}
+                previous[id]=point
+            }
+            previous.values.forEach{canvas.drawCircle(it.first,it.second,4f,pen)}
+        }
+        lines(r.optJSONObject("a")?.optJSONObject("trace")?.optJSONArray("path"),Color.CYAN)
+        lines(r.optJSONObject("b")?.optJSONObject("trace")?.optJSONArray("path"),0xffffb33b.toInt())
+        val observed=r.optJSONObject("observed")
+        val segments=observed?.optJSONArray("segments")
+        if(segments!=null) for(i in 0 until segments.length())
+            lines(segments.getJSONObject(i).optJSONArray("samples"),Color.GREEN)
+        pen.color=Color.GREEN
+        observed?.optJSONArray("stops")?.let { stops->
+            for(i in 0 until stops.length()) {
+                val a=stops.getJSONArray(i)
+                canvas.drawCircle(x+w*a.getDouble(1).toFloat(),y+h*a.getDouble(2).toFloat(),5f,pen)
+            }
+        }
     }
 }

@@ -76,9 +76,10 @@ internal class PoolForecast private constructor(
             // Pull selects a bin of *earlier* observations. Speed never
             // comes from multiplying the current pull by a simulator scale.
             val white=d.ui.guide?.let { g->balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) } }
-            // Match the preview's active-gauge fraction. Keep raw shaft
-            // travel for history lookup and the recorded observation.
-            val power=(pull/GaugeSample.ACTIVE_FRACTION).coerceAtMost(1.0)
+            // Use verified tip + colour evidence, like the preview. Keep raw
+            // shaft travel for history lookup and the recorded observation;
+            // fall back to the active-gauge fraction only without optics.
+            val power=d.ui.verifiedPower ?: (pull/GaugeSample.ACTIVE_FRACTION).coerceAtMost(1.0)
             val spin=d.ui.spin ?: selectedSpin ?: V.ZERO
             val input=try { PoolShotReplayInput(d.table,d.balls.toList(),balls,holes,Shot(angle,power,spin),
                 pull,d.ui.verifiedPower ?: d.ui.power,launch,white,

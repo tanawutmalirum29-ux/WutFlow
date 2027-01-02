@@ -209,7 +209,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         }
     }
 
-    fun replayShot(id:String,a:PoolPhysicsProfile?=null,b:PoolPhysicsProfile?=null):JSONObject? {
+    fun replayShot(id:String,a:PoolPhysicsProfile?=null,b:PoolPhysicsProfile?=null,allowEndpointOnly:Boolean=false):JSONObject? {
         require(id.length in 1..128)
         val db=readableDatabase
         val record=db.rawQuery("SELECT payload FROM records WHERE id=? AND source='observation'",arrayOf(id)).use {
@@ -220,7 +220,7 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         val snapshot=if(!exists) null else db.rawQuery("SELECT snapshot FROM wp_replay_private WHERE id=?",arrayOf(id)).use {
             if(it.moveToFirst()) JSONObject(it.getString(0)) else null
         }
-        return PoolShotComparison.compare(record,snapshot,a,b)
+        return PoolShotComparison.compare(record,snapshot,a,b,allowEndpointOnly)
     }
 
     fun saveScreen(record:JSONObject) {

@@ -42,6 +42,12 @@ class PoolShotComparisonTest {
             report.getJSONObject("b").getJSONObject("trace").toString())
         val e=report.getJSONObject("a").getJSONObject("metrics").getJSONArray("stops").getJSONObject(0)
         assertEquals(e.getDouble("error_h")*400,e.getDouble("error_px"),1e-8)
+        val actual=e.getJSONArray("actual_px");val predicted=e.getJSONArray("predicted_px")
+        assertEquals(.47*400,actual.getDouble(0),1e-7)
+        assertEquals(.4*400,actual.getDouble(1),1e-7)
+        assertEquals(predicted.getDouble(0)-actual.getDouble(0),e.getDouble("dx_px"),1e-7)
+        assertEquals(predicted.getDouble(1)-actual.getDouble(1),e.getDouble("dy_px"),1e-7)
+        assertTrue(PoolFormulaAdvisor.replayText(report).contains("Δx"))
     }
 
     @Test fun variantsShareFrozenInputNeverLearnFromOutcome() {
@@ -71,6 +77,23 @@ class PoolShotComparisonTest {
         assertEquals(2,report.getJSONObject("observed").getJSONArray("segments").length())
         r.put("stop_basis","TIMEOUT")
         assertTrue(PoolShotComparison.compare(r,snapshot()).getJSONArray("reasons").toString().contains("NO_LEFT_CONTROL_STOP"))
+    }
+
+    @Test fun localFormulaRecomputesCompatibleGeometryAfterAppUpgrade() {
+        val newer=PoolPhysicsProfile.active(178,model,model)
+        val candidate=newer.experiment(mapOf("drag" to .62),1)
+        assertEquals("INCOMPATIBLE_PROFILE",PoolShotComparison.compare(record(),snapshot(),newer,candidate).getString("status"))
+        assertEquals("MEASURED_COMPARISON",PoolShotComparison.compare(record(),snapshot(),newer,candidate,allowEndpointOnly=true).getString("status"))
+    }
+    @Test fun localFormulaEndpointOnlyDoesNotRelaxNormalReplay() {
+        val r=record()
+        r.getJSONArray("trajectories").getJSONArray(3).put(0,900)
+        val result=PoolShotComparison.compare(r,snapshot(),profile,profile,allowEndpointOnly=true)
+        assertEquals("MEASURED_ENDPOINT_COMPARISON",result.getString("status"))
+        assertEquals("ENDPOINT_ONLY",result.getJSONObject("a").getString("metrics_status"))
+        assertFalse(result.getJSONObject("a").getJSONObject("metrics").has("interval"))
+        r.put("stop_basis","TIMEOUT")
+        assertEquals("PREDICTION_ONLY",PoolShotComparison.compare(r,snapshot(),profile,profile,allowEndpointOnly=true).getString("status"))
     }
 
     @Test fun legacyOrUnmatchedOrCorruptOrSynthetic() {
