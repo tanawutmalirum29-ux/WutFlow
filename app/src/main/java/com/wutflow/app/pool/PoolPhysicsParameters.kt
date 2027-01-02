@@ -62,7 +62,13 @@ internal enum class PoolParameter(
     CONTACT_TOLERANCE("contact_tolerance",PoolGroup.COLLISION,"ratio",PoolPhysics.CONTACT_TOLERANCE),
     CORNER_WIDTH("corner_width",PoolGroup.POCKET,"H",PoolMouths.CORNER_WIDTH),
     SIDE_WIDTH("side_width",PoolGroup.POCKET,"H",PoolMouths.SIDE_WIDTH),
-    ACTIVE_FRACTION("active_fraction",PoolGroup.TRACKING,"ratio",GaugeSample.ACTIVE_FRACTION);
+    ACTIVE_FRACTION("active_fraction",PoolGroup.TRACKING,"ratio",GaugeSample.ACTIVE_FRACTION),
+    SQUARE_RETURN("square_return",PoolGroup.RAIL,"ratio",.56,.35.. .75),
+    RELEASE_25("release_25",PoolGroup.LAUNCH,"H/s",.77,.60.. .83),
+    RELEASE_30("release_30",PoolGroup.LAUNCH,"H/s",.849,.84..1.10),
+    RELEASE_50("release_50",PoolGroup.LAUNCH,"H/s",1.498,1.11..2.0),
+    RELEASE_75("release_75",PoolGroup.LAUNCH,"H/s",2.70,2.01..3.5),
+    RELEASE_100("release_100",PoolGroup.LAUNCH,"H/s",5.26,3.51..6.0);
 
     val editable get()=range!=null
     fun value(input:PhysicsInput):Double=when(this) {

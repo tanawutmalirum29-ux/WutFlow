@@ -19,11 +19,12 @@ internal object PoolShotComparison {
     private fun eventKey(e:Event)=if(e.kind==Impact.BALL)
         listOf(e.kind.ordinal,minOf(e.id,e.other),maxOf(e.id,e.other))
         else listOf(e.kind.ordinal,e.id,e.other)
-    private fun readObserved(r:JSONObject,i:PoolShotReplayInput):Observed {
+    private fun readObserved(r:JSONObject,i:PoolShotReplayInput,privatePrior:Boolean=false):Observed {
         val reasons=linkedSetOf<String>()
         if (r.optString("failed_cases")!="none") reasons+="TRACKING_UNCERTAIN"
         if (r.optString("stop_basis")!="LEFT_CONTROL") reasons+="NO_LEFT_CONTROL_STOP"
-        if ((r.optJSONObject("forecast")?.optInt("lead_ms") ?: 0) !in 1..350) reasons+="NO_FRESH_FORECAST"
+        if(privatePrior)reasons+="MODEL_PRIOR_UNMEASURED"
+        else if ((r.optJSONObject("forecast")?.optInt("lead_ms") ?: 0) !in 1..350) reasons+="NO_FRESH_FORECAST"
         if (i.labelledIds.size!=i.balls.size) reasons+="UNMATCHED_BALL_IDENTITIES"
         if (i.spinSource=="assumed_center") reasons+="SPIN_UNVERIFIED"
         val ids=i.labelledIds
@@ -114,7 +115,8 @@ internal object PoolShotComparison {
             val baseline=input.predict()
             val av=if(a==null) baseline else input.predict(a.model)
             val bv=if(b==null) baseline else input.predict(b.model)
-            val obs=readObserved(record,input)
+            val privatePrior=allowEndpointOnly && input.historicalLaunch==null && metadata.optLong("lead_ms") in 1..350 && metadata.optString("launch_source")=="model_prior"
+            val obs=readObserved(record,input,privatePrior)
             val gaps=snapshot.optJSONArray("observation_gaps") ?: JSONArray()
             require(gaps.length()<=64)
             val gapTimes=gaps.rows().map { it.getLong(0) }
@@ -130,7 +132,7 @@ internal object PoolShotComparison {
             // allow a provisional endpoint comparison of the assumed-center model.
             val centerCompatible=input.balls.size==1 && input.shot.spin==V.ZERO && input.spinSource=="assumed_center" &&
                 firstMotion?.let{(a,b)->angleGap((b.p-a.p).degrees(),input.shot.angle)<=8.0}==true
-            val allowed=setOf("MISSING_FRAMES","MISSING_STOP_SAMPLES","RECORDED_CAPTURE_GAPS")+
+            val allowed=setOf("MISSING_FRAMES","MISSING_STOP_SAMPLES","RECORDED_CAPTURE_GAPS","MODEL_PRIOR_UNMEASURED")+
                 if(centerCompatible)setOf("SPIN_UNVERIFIED") else emptySet()
             val endpointOnly=allowEndpointOnly && !eligible && obs.measuredPower!=null &&
                 obs.stops.isNotEmpty() && reasons.all{it in allowed}

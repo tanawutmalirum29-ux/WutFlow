@@ -71,7 +71,7 @@ class PoolPhysicsProfileTest {
         val before=solve(local.k)
         val edits=mapOf("release_offset" to .03,"centre_slide_drag" to 1.90,"roll_drag" to .112,
             "impact_normal" to .70,"impact_tangent" to .65)
-        assertEquals(edits.keys,PoolParameter.writable.filterNot { it.coefficient }.map { it.id }.toSet())
+        assertTrue(PoolParameter.writable.filterNot { it.coefficient }.map { it.id }.containsAll(edits.keys))
         for ((id,v) in edits) {
             val edit=session.edit(mapOf(id to v))
             val changed=solve(edit.model)
@@ -95,7 +95,7 @@ class PoolPhysicsProfileTest {
         assertEquals(mixed.model,input.model)
         assertEquals(solve(mixed.model),solve(input.model))
         assertEquals(input.model,input.optimizer(frame,LabSettings(),PoolExperiment()).model)
-        assertThrows(IllegalArgumentException::class.java) { input.model.json() }
+        assertEquals(input.model,parseModel(input.model.json()))
         assertEquals(5,local.json().getJSONArray("coefficients").length())
     }
 

@@ -20,9 +20,13 @@ internal class PoolPhysicsProfile private constructor(
 
     // Canonical order independent of JSONObject iteration, locale and decimal rendering.
     // Include practice extensions that Model.json() intentionally omits.
-    val digest=PoolRelease.digest(buildString {
+    val digest=digestFor(PoolParameter.entries)
+    internal val legacyDigest get()=digestFor(PoolParameter.entries.take(31))
+    private fun digestFor(parameters:List<PoolParameter>)=PoolRelease.digest(buildString {
+        val units=parameters.joinToString(",") { "${it.id}=${it.unit}" }
         append("pool|$schema|$appCode|$dynamics|$units|${model.version}|$origin|$revision|$baseDigest")
-        for (p in PoolParameter.entries) append("|${p.id}=${p.value(model).toBits()}")
+        for (p in parameters) append("|${p.id}=${p.value(model).toBits()}")
+        model.formulaVersion?.let{append("|formula=$it")}
         model.practice?.let { append("|${it.friction.toBits()}|${it.follow.toBits()}|${it.bend.toBits()}|${it.residual.toBits()}") }
     }.encodeToByteArray())
 
@@ -69,6 +73,27 @@ internal class PoolPhysicsProfile private constructor(
         val result=PoolPhysicsProfile(appCode,edited,PhysicsOrigin.EXPERIMENT,revision,digest)
         require(data.get("digest")==result.digest) { "Damaged WP experiment" }
         return result
+    }
+
+    /** Migrate a saved pre-179 Lab experiment only if its exact old base
+     * and digest still verify. This remains an inactive trial. */
+    fun restorePrevious(data:JSONObject):PoolPhysicsProfile {
+        val oldCode=data.getInt("appCode")
+        require(oldCode in 1..appCode)
+        val old=PoolPhysicsProfile(oldCode,model,origin)
+        if(oldCode==appCode && data.optString("units")==units)return restore(data)
+        val legacyUnits=PoolParameter.entries.take(31).joinToString(",") { "${it.id}=${it.unit}" }
+        require(data.length()==11 && data.getString("game")=="pool" && data.getInt("schema")==1 &&
+            data.getString("model")==model.version && data.getString("dynamics")==dynamics &&
+            data.getString("units")==legacyUnits && data.getString("origin")==PhysicsOrigin.EXPERIMENT.name &&
+            data.getString("base")==old.legacyDigest)
+        val revision=data.getLong("revision");require(revision>0)
+        val changes=PoolFormulaChannel.values(data.getJSONObject("edits"))
+        require(changes.keys.all{id->PoolParameter.lookup(id) in PoolParameter.entries.take(31)})
+        val edited=PoolFormulaChannel.merge(model,changes)
+        val prior=PoolPhysicsProfile(oldCode,edited,PhysicsOrigin.EXPERIMENT,revision,old.legacyDigest)
+        require(data.getString("digest")==prior.legacyDigest)
+        return PoolPhysicsProfile(appCode,edited,PhysicsOrigin.EXPERIMENT,revision,digest)
     }
 
     companion object {

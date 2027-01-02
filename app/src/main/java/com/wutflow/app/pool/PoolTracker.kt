@@ -14,6 +14,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
                            private val centrePractice:Boolean=false,
                            private val gridTraining:Boolean=false,
                            private val manualMatch:Boolean=false,
+                           private val formulaCapture:()->Boolean={false},
                            private val calibration:()->PullHistory?={ null }) {
     private var preview=PoolPreview(model)
     fun practiceModel(next:Model) {
@@ -349,8 +350,9 @@ internal class PoolTracker(private val app: String, private var model: Model,
             else if (pull!=null && pull>=.035) {
                 drawnMs=ms
                 if (d.pockets.size<6 && previousPocket==null) draft=null
-                else if (draft?.frame!=d) draft=calibration()?.launch(pull)?.let {
-                    PoolForecast.make(d,model,it,previousPocket,selectedSpin)
+                else if (draft?.frame!=d) {
+                    val launch=calibration()?.launch(pull)
+                    draft=if(launch!=null || formulaCapture())PoolForecast.make(d,model,launch,previousPocket,selectedSpin) else null
                 }
             }
         }
@@ -368,7 +370,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
         if (!moving) {
             val pull=d.ui.pull
             if (!d.packed && pull!=null && pull>=.035) status+=when {
-                draft?.frame==d -> " • บันทึกคำทายก่อนแทง"
+                draft?.frame==d -> if(draft?.measuredLaunch==true)" • บันทึกคำทายก่อนแทง" else " • บันทึกคำทายจากสูตร (ยังไม่มีประวัติแรง)"
                 calibration()?.launch(pull)==null -> " • รอสอบเทียบ"
                 d.pockets.size<6 && previousPocket==null -> " • รอภาพหลุมเพิ่ม"
                 else -> " • รอแนวเล็งชัด"
@@ -492,7 +494,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
      * The shot UUID links the later, separately queued observation. */
     fun decision(us:Long,finished:JSONObject?,focus:PoolFocus?=focus(finished),preview:BoardPlan?=null):JSONObject {
         val current=latest
-        val plan=draft?.takeIf { !moving && it.frame==current && stable>=2 }
+        val plan=draft?.takeIf { !moving && it.frame==current && stable>=2 && it.measuredLaunch }
         val state=when {
             current==null || current.balls.isEmpty() -> "RETRY"
             finished!=null -> if (finished.has("actual_results")) "END" else "INTERRUPTED"
@@ -547,15 +549,15 @@ internal class PoolTracker(private val app: String, private var model: Model,
         rolling=null
         forecast?.let { prediction ->
             record?.let { shot ->
-                shot.put("forecast",prediction.json(leadMs))
+                if(prediction.measuredLaunch)shot.put("forecast",prediction.json(leadMs))
                 // Private sidecar; removed before normal record/outbox persistence.
                 runCatching {
                     prediction.replayInput.freeze(com.wutflow.app.BuildConfig.VERSION_CODE,app,drawnMs,
-                        shot.getString("id")).put("observation_gaps",replayGaps)
+                        shot.getString("id"),leadMs=leadMs).put("observation_gaps",replayGaps)
                 }.onSuccess { shot.put("wp_replay_private",it) }
                 // Replay is optional; if unavailable, preserve the original
                 // report and its established upload schema unchanged.
-                if (complete) last?.let { prediction.compare(shot,it,potted) }
+                if (complete && prediction.measuredLaunch) last?.let { prediction.compare(shot,it,potted) }
             }
         }
         if (contacts.result().length()>0) record?.put("observed_contacts",contacts.result())

@@ -11,9 +11,21 @@ function fields(o,required,optional=''){
   const keys=required.split(' '), allowed=new Set([...keys,...optional.split(' ')]);
   check(o&&typeof o==='object'&&!Array.isArray(o)&&keys.every(k=>Object.hasOwn(o,k))&&Object.keys(o).every(k=>allowed.has(k)));
 }
-function model(m){
-  fields(m,'schema game_id version coefficients');
-  check(m.schema===1&&m.game_id==='pool'&&/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(m.version)&&vector(m.coefficients,5));
+export const formulaRanges={
+  release_offset:[0,.1485],centre_slide_drag:[1.1,2.1],roll_drag:[.025,.25],impact_normal:[.25,1],impact_tangent:[.25,1],
+  square_return:[.35,.75],release_25:[.60,.83],release_30:[.84,1.10],release_50:[1.11,2],release_75:[2.01,3.5],release_100:[3.51,6]
+};
+export function validateWpModel(m){
+  if(m?.schema===2) {
+    fields(m,'schema game_id version coefficients parameters','formula_version');
+    check(m.parameters&&typeof m.parameters==='object'&&!Array.isArray(m.parameters));
+    for(const [key,value] of Object.entries(m.parameters)){
+      const range=Object.hasOwn(formulaRanges,key)&&formulaRanges[key];
+      check(range&&Number.isFinite(value)&&value>=range[0]&&value<=range[1]);
+    }
+    if(Object.hasOwn(m,'formula_version'))check(typeof m.formula_version==='string'&&/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(m.formula_version));
+  }else fields(m,'schema game_id version coefficients');
+  check((m.schema===1||m.schema===2)&&m.game_id==='pool'&&/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(m.version)&&vector(m.coefficients,5));
   const ranges=[[1,3],[.25,1.2],[.5,1],[.65,1],[0,.25]];
   check(m.coefficients.every((x,i)=>x>=ranges[i][0]&&x<=ranges[i][1]));
 }
@@ -21,7 +33,7 @@ function version(v){
   fields(v,'id model','parent tune');
   check(id(v.id)&&(!v.parent||id(v.parent))&&(!v.tune||vector(v.tune,4)));
   if(v.tune)check(v.tune[0]>=.8&&v.tune[0]<=1.2&&v.tune[1]>=.7&&v.tune[1]<=1.3&&Math.abs(v.tune[2])<=.6&&Math.abs(v.tune[3])<=.05);
-  model(v.model);
+  validateWpModel(v.model);
 }
 export {version as validatePracticeVersion};
 function stats(s){
@@ -100,7 +112,7 @@ export function validateTraining(data){
   check(c.schema===1&&uuid.test(c.run)&&uuid.test(c.group)&&c.session_id===t.session_id&&c.winner.id===t.winner&&c.generation===t.generation);
   check([c.elapsed_ms,c.duration_ms,c.cap,c.shots,c.lessons,c.rejected,c.fresh].every(count)&&c.cap<=100&&c.shots>=t.shots);
   check(['GAME','AUTO','DIRECT','CUT','BANK','SPIN'].includes(c.drill)&&typeof c.paired==='boolean'&&typeof c.shadow_next==='boolean');
-  model(c.original);version(c.winner);stats(c.shadow);stats(c.live);
+  validateWpModel(c.original);version(c.winner);stats(c.shadow);stats(c.live);
   if(c.previous)version(c.previous);
   if(c.candidate){version(c.candidate);check(c.candidate.parent===c.winner.id);}
   if(c.paired)check(c.candidate);

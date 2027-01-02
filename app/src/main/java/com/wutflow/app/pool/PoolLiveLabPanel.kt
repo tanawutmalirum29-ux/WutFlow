@@ -28,7 +28,11 @@ import org.json.JSONObject
 internal class PoolLiveLabPanel(
     context:Context,private val ui:OverlayPanelViews,private val edits:PoolLiveEdits,
     private val save:(PoolPhysicsProfile,(Boolean)->Unit)->Unit,private val startCapture:()->Unit,
-    private val replayIndex:(Int)->JSONArray,private val replayShot:(String,PoolPhysicsProfile,PoolPhysicsProfile)->JSONObject?
+    private val replayIndex:(Int)->JSONArray,private val replayShot:(String,PoolPhysicsProfile,PoolPhysicsProfile)->JSONObject?,
+    private val applyDevice:(PoolPhysicsProfile,(Boolean)->Unit)->Unit={_,done->done(false)},
+    private val deviceValues:Map<String,Double> = emptyMap(),
+    private val followGlobal:(String,(Boolean)->Unit)->Unit={_,done->done(false)},
+    private val captureEnabled:()->Boolean={false}, private val setCapture:(Boolean)->Unit={}
 ):LinearLayout(context) {
     private val worker=Executors.newSingleThreadExecutor()
     private val core=PoolLivePreview()
@@ -87,7 +91,24 @@ internal class PoolLiveLabPanel(
     private val resultText=ui.note("รอภาพโต๊ะที่นิ่ง")
     private val profileText=ui.note("",true)
     private val valueInfo=ui.note("")
-    private val recommendationText=ui.note("")
+    private val recommendationText=ui.note("เปิดโต๊ะเต็ม แล้วยิงเพื่อเก็บข้อมูล • จะตรวจช็อตล่าสุดอัตโนมัติ")
+    private val shotStatus=ui.note("กำลังอ่านรายการช็อตในเครื่อง…",true)
+    private var lastAutoShot:String?=null
+    private var autoScanScheduled=false
+    fun requestLatestEvidence(){main.postDelayed({if(!closed&&isAttachedToWindow)autoEvidence()},250)}
+    private fun autoEvidence() {
+        if(closed||autoScanScheduled||evidenceBusy)return
+        autoScanScheduled=true
+        evidenceWorker.execute {
+            val id=runCatching{replayIndex(1).optJSONObject(0)?.optString("shot_id") ?: "EMPTY"}.getOrDefault("UNAVAILABLE")
+            main.post {
+                autoScanScheduled=false
+                if(!closed && isAttachedToWindow && id!=lastAutoShot) {
+                    lastAutoShot=id;evidence(true)
+                }
+            }
+        }
+    }
     private var recommendation:FormulaSuggestion?=null
     private var evidenceForDigest:String?=null
     private var evidenceSummary:String?=null
@@ -122,7 +143,15 @@ internal class PoolLiveLabPanel(
         views.forEach { addView(it,LayoutParams(0,-2,1f).apply { marginEnd=dp(2) }) }
     }) }
     private fun button(text:String,action:()->Unit)=ui.button(text,OverlayPanelViews.SURFACE,action)
-    private fun adapter(labels:List<String>)=ArrayAdapter(context,android.R.layout.simple_spinner_item,labels)
+    private fun adapter(labels:List<String>)=object:ArrayAdapter<String>(context,android.R.layout.simple_spinner_item,labels){
+        init{setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)}
+        override fun getView(position:Int,convertView:View?,parent:android.view.ViewGroup):View =
+            super.getView(position,convertView,parent).also{(it as? android.widget.TextView)?.setTextColor(Color.WHITE)}
+        override fun getDropDownView(position:Int,convertView:View?,parent:android.view.ViewGroup):View =
+            super.getDropDownView(position,convertView,parent).also{
+                (it as? android.widget.TextView)?.setTextColor(Color.WHITE);it.setBackgroundColor(OverlayPanelViews.SURFACE)
+            }
+    }
         .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
     private fun formatValue(v:Double)=java.math.BigDecimal.valueOf(v).setScale(5,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
     private fun selectOne(p:PoolParameter) {
@@ -151,10 +180,13 @@ internal class PoolLiveLabPanel(
         recommendation=null;trySuggestion.isEnabled=false
         if(suggest)recommendationText.text="กำลังตรวจช็อตจริงเพื่อหาแนวทางปรับค่า…"
         else recommendationText.text="กำลังทดสอบช็อตจริงล่าสุด…"
+        shotStatus.text="กำลังตรวจข้อมูลช็อตจริง…"
         evidenceWorker.execute {
             val answer=runCatching {
                 val index=replayIndex(if(suggest)16 else 1)
                 val ids=(0 until index.length()).map{index.getJSONObject(it)}
+                val count=ids.size;val snapshots=ids.count{it.optBoolean("has_snapshot")}
+                main.post{if(!closed)shotStatus.text="พบ $count ช็อต • มีภาพคำนวณก่อนยิง $snapshots ช็อต"}
                 if(suggest) {
                     val result=PoolFormulaAdvisor.suggestAny(p,candidate,ids,replayShot)
                     Triple(result.first,result.second,null)
@@ -173,6 +205,7 @@ internal class PoolLiveLabPanel(
                 }
                 answer.onSuccess { (proposal,label,replay) ->
                     recommendation=proposal;recommendationText.text=label
+                    shotStatus.text=shotStatus.text.toString()+if(proposal!=null)" • มีค่าที่แนะนำ" else if(suggest)" • ยังไม่มีค่าที่แนะนำ (ดูเหตุผลด้านล่าง)" else " • ทวนผลล่าสุดแล้ว"
                     if(!suggest) { evidenceSummary=label;evidenceForDigest=candidate.digest }
                     trySuggestion.isEnabled=proposal!=null
                     evidenceBoard.set(replay)
@@ -182,7 +215,7 @@ internal class PoolLiveLabPanel(
     }
     private fun refresh() {
         val p=edits.snapshot().profile
-        profileText.text="WP ${p.model.version} · ${p.origin.name} · revision ${p.revision}\nสีฟ้าเดิม / สีส้มทดลอง · ${PoolParameter.writable.size}/${PoolParameter.entries.size} ค่าแก้ได้"
+        profileText.text="WP ${p.model.version} · สูตร ${p.model.formulaVersion ?: "ในแอป"} · revision ${p.revision}\nสีฟ้าเดิม / สีส้มทดลอง · ${PoolParameter.writable.size}/${PoolParameter.entries.size} ค่าแก้ได้"
         undo.isEnabled=edits.canUndo;redo.isEnabled=edits.canRedo
         restore.isEnabled=edits.hasSaved&&!closed
         saveButton.isEnabled=p.origin==PhysicsOrigin.EXPERIMENT
@@ -192,8 +225,14 @@ internal class PoolLiveLabPanel(
     init {
         orientation=VERTICAL
         isFocusableInTouchMode=true
-        add(ui.note("ปรับสูตรฟิสิกส์ • เปรียบเทียบคำทำนาย A/B ไม่เปลี่ยนค่าเล่นจริง",true))
+        add(ui.note("ปรับสูตรฟิสิกส์ • ทดลอง A/B ก่อนใช้ค่าในเครื่อง",true))
         add(profileText)
+        add(android.widget.CheckBox(context).apply {
+            text="เก็บตัวเลขช็อตในเครื่องเท่านั้น (ไม่อัด/ไม่ส่ง)"
+            setTextColor(Color.WHITE);isChecked=captureEnabled()
+            setOnCheckedChangeListener { _,on->setCapture(on) }
+        })
+        add(shotStatus)
         add(board,dp(132)); add(resultText)
         freeze=button("พักภาพ") {
             synchronized(this) {
@@ -204,7 +243,7 @@ internal class PoolLiveLabPanel(
                 else if(frame!=null)request()
             }
         }
-        row(freeze,button("กลับไปอ่านโต๊ะ",startCapture))
+        row(freeze,button("กลับโต๊ะ • ยิงเก็บข้อมูล",startCapture))
         groups.adapter=adapter(groupNames)
         params.adapter=adapter(groupParams.map { it.thaiName() })
         add(groups);add(params);add(valueInfo)
@@ -248,6 +287,20 @@ internal class PoolLiveLabPanel(
             }
         }
         row(restore,saveButton)
+        add(button("ใช้ค่าที่แก้ในเครื่องนี้") {
+            val p=edits.snapshot().profile
+            if(p.origin!=PhysicsOrigin.EXPERIMENT) {
+                recommendationText.text="ยังไม่มีค่าที่แก้จากสูตรเดิม";return@button
+            }
+            applyDevice(p) { ok ->
+                if(!closed)recommendationText.text=if(ok)"ใช้เฉพาะค่าที่แก้ในเครื่องนี้แล้ว • สูตรคงเหลือจะตาม GitHub • มีผลช็อตถัดไปเมื่อโต๊ะนิ่ง" else "ฐานสูตรเปลี่ยน • เปิดหน้าปรับสูตรใหม่ก่อน"
+            }
+        })
+        add(button("ให้ค่าที่เลือกกลับไปตาม GitHub") {
+            val id=current.id
+            if(!current.editable)return@button
+            followGlobal(id){ok->if(!closed)recommendationText.text=if(ok)"ยกเลิกค่าของเครื่องสำหรับ $id แล้ว • เปิดหน้าปรับสูตรใหม่เพื่อดูฐานล่าสุด" else "ยังคืนค่าไม่ได้"}
+        })
         add(button("คัดลอกสูตรที่ปรับล่าสุดทั้งหมด (JSON)") {
             val p=edits.snapshot().profile
             val values=JSONObject();val changes=JSONObject()
@@ -256,14 +309,14 @@ internal class PoolLiveLabPanel(
                 if(v.editable && value.toBits()!=v.value(edits.base.model).toBits())changes.put(v.id,value)
             }
             val out=JSONObject().put("schema",1).put("kind","wp-physics-formula-export").put("game","pool")
-                .put("appCode",p.appCode).put("modelVersion",p.model.version).put("dynamics",p.dynamics)
+                .put("appCode",p.appCode).put("modelVersion",p.model.version).put("formulaVersion",p.model.formulaVersion ?: JSONObject.NULL).put("dynamics",p.dynamics)
                 .put("origin",p.origin.name).put("revision",p.revision).put("digest",p.digest)
                 .put("baseDigest",edits.base.profile.digest).put("originalDigest",edits.original.digest)
-                .put("effectiveValues",values).put("editedValues",changes).put("units",p.units)
+                .put("effectiveValues",values).put("editedValues",changes).put("deviceOverrides",JSONObject(deviceValues)).put("units",p.units)
                 .put("practice",PoolShotReplayInput.modelJson(p.model).opt("practice"))
                 .put("evidenceStatus",if(evidenceForDigest==p.digest)"local_replay_or_advice" else "untested_current_revision")
                 .put("evidenceSummary",if(evidenceForDigest==p.digest)evidenceSummary else JSONObject.NULL)
-                .put("warning","ชุดทดลอง • ไม่ใช่สูตรทางการและไม่เปลี่ยนการเล่นจริงโดยอัตโนมัติ")
+                .put("warning","ชุดทดลอง • ใช้ในเครื่องได้เมื่อกดปุ่มยืนยันเท่านั้น")
             val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("WP physics formula",out.toString(2)))
             recommendationText.text="คัดลอกสูตรล่าสุด ${PoolParameter.entries.size} ค่า (แก้ ${changes.length()} ค่า) พร้อมหลักฐานที่มีแล้ว • วาง JSON ส่งให้ผู้พัฒนาหรือเก็บไว้ได้"
@@ -362,6 +415,7 @@ internal class PoolLiveLabPanel(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if(!closed && frame!=null)request()
+        main.postDelayed({if(!closed && isAttachedToWindow)autoEvidence()},250)
     }
     override fun onDetachedFromWindow() {
         board.set(null)

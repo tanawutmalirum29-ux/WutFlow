@@ -4,7 +4,7 @@ package com.wutflow.app.pool
  * curve. Keep this display prior separate from measured intervals. */
 private fun PoolMouths.previewRelease(shot:Shot,model:Model):Double? =
     if (recessed && model.practice==null && shot.spin==V.ZERO && shot.power in .10..1.0)
-        SoloPractice.nominal(shot.power) else null
+        PoolReleaseCurve.nominal(shot.power,model.dynamics) else null
 
 /** The visible force preview and user-nominated direct aim must use the
  * same power-to-speed curve, guide, spin, friction and collision solver.
