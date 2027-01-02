@@ -9,7 +9,7 @@ internal class PoolShotReplayInput(
     val table:Bounds, val readings:List<Reading>, val balls:List<Ball>, val holes:List<V>,
     val shot:Shot, val rawPull:Double, val observedPower:Double?, val historicalLaunch:MeasuredLaunch?,
     val contact:FirstWhiteContact?, val spinSource:String, val recoveredPocket:Boolean,
-    val model:Model
+    val model:Model,val soloFormula:Boolean=false
 ) {
     init {
         require(table.w>0 && table.h>0 && readings.size==balls.size && balls.size in 1..16)
@@ -43,6 +43,7 @@ internal class PoolShotReplayInput(
 
     fun predict(variant:Model=model):Trace {
         require(variant.version==model.version && variant.practice==model.practice) { "Incompatible replay model" }
+        if(soloFormula)return requireNotNull(PoolSoloFormula.playOrNull(balls,shot,variant,holes)) { "Unsupported solo formula replay" }
         val prior=if(historicalLaunch==null && PoolMouths.read(holes)?.recessed==true &&
             variant.practice==null && shot.spin==V.ZERO && shot.power in .10..1.0)
             PoolReleaseCurve.nominal(shot.power,variant.dynamics) else null
@@ -54,7 +55,7 @@ internal class PoolShotReplayInput(
         require(profile==null || profile.appCode==appCode && profile.model==model)
         require(leadMs==null || leadMs in 1..350)
         val body=JSONObject().put("schema",1).put("predictor","wp-stationary-forecast-v1")
-            .put("dynamics","wp-play-v1").put("app_code",appCode).put("app_version",appVersion)
+            .put("dynamics",if(soloFormula)PoolSoloFormula.ID else "wp-play-v1").put("app_code",appCode).put("app_version",appVersion)
             .put("frame_ms",frameMs).put("frame_id","elapsed:$frameMs").put("shot_id",shotId).put("lead_ms",leadMs)
             .put("profile_digest",profile?.digest).put("profile_revision",profile?.revision)
             .put("profile_origin",profile?.origin?.name ?: "unversioned_live_model")
@@ -111,7 +112,7 @@ internal class PoolShotReplayInput(
             require(payload.length<=32768 && envelope.getString("sha256")==PoolRelease.digest(payload.encodeToByteArray()))
             val o=JSONObject(payload)
             require(o.getInt("schema")==1 && o.getString("predictor")=="wp-stationary-forecast-v1" &&
-                o.getString("dynamics")=="wp-play-v1" && o.getString("units")=="H" &&
+                o.getString("dynamics") in setOf("wp-play-v1",PoolSoloFormula.ID) && o.getString("units")=="H" &&
                 !o.getBoolean("expert_used") && o.getString("launch_source") in setOf("prior_pull_history","model_prior"))
             require(o.getInt("app_code")>0 && o.getLong("frame_ms")>=0)
             val t=o.getJSONArray("table_px")
@@ -137,7 +138,7 @@ internal class PoolShotReplayInput(
                 readings,balls,holes,Shot(s.getDouble(0),s.getDouble(1),V(s.getDouble(2),s.getDouble(3))),
                 o.getDouble("raw_pull"),o.optDouble("observed_power").takeIf { it.isFinite() },
                 l?.let{MeasuredLaunch(it.getDouble("speed_h_s"),it.getInt("samples"),it.optDouble("drag_h_s2").takeIf { v->v.isFinite() })},
-                c,o.getString("spin_source"),o.getBoolean("recovered_pocket"),readModel(o.getJSONObject("model")))
+                c,o.getString("spin_source"),o.getBoolean("recovered_pocket"),readModel(o.getJSONObject("model")),o.getString("dynamics")==PoolSoloFormula.ID)
             val profile=PoolPhysicsProfile.active(o.getInt("app_code"),input.model,input.model)
             val old=o.getJSONObject("model").getJSONObject("values").length()==31
             require(o.getString("model_input_digest")== (if(old)profile.legacyDigest else profile.digest))

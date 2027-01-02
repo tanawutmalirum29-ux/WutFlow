@@ -77,7 +77,7 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
 
         /** A pulled but not yet locally calibrated cue can still be previewed
          * using the installed model. This never creates a calibrated forecast. */
-        fun estimate(d:Detection,model:Model,previousPocket:V?=null):BoardPlan? {
+        fun estimate(d:Detection,model:Model,previousPocket:V?=null,soloFormula:Boolean=false):BoardPlan? {
             val pull=d.ui.pull?.takeIf { it in .035..1.0 } ?: return null
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
             val holes=d.pockets+listOfNotNull(previousPocket)
@@ -92,10 +92,13 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
             val white=d.ui.guide?.let { g->balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) } }
             // Only simultaneous optical tip + colour evidence can override
             // raw shaft travel. A button request or pointer is never force.
-            val force=d.ui.verifiedPower ?: pull
+            val force=d.ui.verifiedPower ?: if(soloFormula && d.positionsOnly && balls.size==1)
+                (pull/GaugeSample.ACTIVE_FRACTION).coerceIn(0.0,1.0) else pull
             val shot=Shot(angle,force,d.ui.spin ?: V.ZERO)
             val release=if (d.ui.verifiedPower!=null) mouths.previewRelease(shot,model) else null
-            val trace=PoolPhysics.play(balls,shot,model,holes=holes,white=white,releaseSpeed=release)
+            val trial=soloFormula && d.positionsOnly && white==null && PoolSoloFormula.applicable(balls,shot,model,holes)
+            val trace=if(trial)PoolSoloFormula.playOrNull(balls,shot,model,holes) ?: return null
+                else PoolPhysics.play(balls,shot,model,holes=holes,white=white,releaseSpeed=release)
             return if (trace.stopped) fromTrace(balls,trace,false,pockets=holes) else null
         }
     }
@@ -105,10 +108,10 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
 /** One preview per observer. Compare to the last SOLVED geometry, not
  * the preceding frame. Subpixel noise cannot accumulate into aim lag.
  * Reordering detections remaps the result back to current frame indices. */
-internal class PoolPreview(private val model:Model) {
+internal class PoolPreview(private val model:Model,private val soloFormula:()->Boolean={false}) {
     private data class Input(val balls:List<Ball>,val shot:Shot,val holes:List<V>,val white:FirstWhiteContact?,
                              val percent:Int,val speed:Double?,val packed:Boolean,val table:Bounds,
-                             val target:Int?,val recessed:Boolean)
+                             val target:Int?,val recessed:Boolean,val trial:Boolean)
     private var last:Input?=null
     private var cached:PoolFocus?=null
     private var aim:PoolAim?=null
@@ -118,7 +121,7 @@ internal class PoolPreview(private val model:Model) {
         val old=last ?: return null
         val f=cached ?: return null
         if (input==old) return f
-        if (input.table!=old.table || input.percent!=old.percent || input.speed!=old.speed ||
+        if (input.trial!=old.trial || input.table!=old.table || input.percent!=old.percent || input.speed!=old.speed ||
             input.packed!=old.packed || input.recessed!=old.recessed || input.shot.spin!=old.shot.spin ||
             input.balls.size!=old.balls.size || (input.white==null)!=(old.white==null)) return null
         val delta=kotlin.math.abs(Math.IEEEremainder(input.shot.angle-old.shot.angle,360.0))
@@ -208,14 +211,16 @@ internal class PoolPreview(private val model:Model) {
         val shot=Shot(angle,percent/100.0,spin)
         val launch=PoolPreviewPhysics.launch(mouths,shot,model,history,percent)
         val speed=launch.speed
-        val input=Input(balls,shot,holes,white,percent,speed,d.packed,d.table,direction.target,mouths.recessed)
+        val trial=soloFormula() && d.positionsOnly && white==null && !d.packed && PoolSoloFormula.applicable(balls,shot,model,holes)
+        val input=Input(balls,shot,holes,white,percent,speed,d.packed,d.table,direction.target,mouths.recessed,trial)
         // During final assist verification never show a visually similar but
         // previously solved heading as if it were the current forecast.
         if(!exact || input==last)reuse(input,pixels)?.let { return it }
-        val trace=PoolPreviewPhysics.play(balls,shot,model,holes,white,launch,input.packed)
+        val trace=if(trial)PoolSoloFormula.playOrNull(balls,shot,model,holes) ?: return direction
+            else PoolPreviewPhysics.play(balls,shot,model,holes,white,launch,input.packed)
         val opening=input.packed && trace.events.lastOrNull()?.kind==Impact.BALL
         if (!trace.stopped && !opening) return direction
-        val result=PoolFocus.fromTrace(balls,trace,percent,speed!=null,holes)
+        val result=PoolFocus.fromTrace(balls,trace,percent,!trial && speed!=null,holes)
         aim=pixels?.let { PoolAim(it,d.table,balls[cue],angle,direction.path.last()) }
         last=input
         cached=result

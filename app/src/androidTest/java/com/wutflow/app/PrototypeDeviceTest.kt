@@ -719,7 +719,15 @@ class PrototypeDeviceTest {
                 val good=Model("1.2.0",Coefficients(2.24,.64,.82,.95,.12))
                 assertTrue(db.install(good))
                 assertFalse(db.install(baseline))
-                assertEquals(good,db.model())
+                // The live formula channel is independent of the signed
+                // model revision. Opening WP above can install the current
+                // global pack from GitHub, so model() intentionally overlays
+                // it (and local values) on the newly activated raw model.
+                // Installation must change the model version, but must not
+                // discard the already-active formula or its coefficients.
+                val expected=if(baseline.formulaVersion==null) good
+                    else baseline.copy(version=good.version)
+                assertEquals(expected,db.model())
                 assertTrue(db.rollback())
                 assertEquals(baseline,db.model())
                 assertFalse(db.rollback())

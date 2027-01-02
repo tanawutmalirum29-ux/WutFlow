@@ -12,9 +12,10 @@ internal class PoolForecast private constructor(
     private val rails:Map<Int,Int>, private val previousPocket:V?, private val firstHit:Int?,
     val focus:PoolFocus,private val selectedSpin:V?,val replayInput:PoolShotReplayInput
 ) {
-    fun json(lead:Long)=JSONObject().put("angle_deg",angle).put("speed",requireNotNull(launch).speed.rounded())
+    fun json(lead:Long)=JSONObject().put("angle_deg",angle).put("speed",if(replayInput.soloFormula)PoolSoloFormula.speed(replayInput.shot.power).rounded() else requireNotNull(launch).speed.rounded())
+        .put("solo_formula",PoolSoloFormula.ID.takeIf { replayInput.soloFormula })
         .put("selected_spin",selectedSpin?.vector())
-        .put("samples",requireNotNull(launch).samples).put("drag",launch?.drag?.rounded()).put("lead_ms",lead)
+        .put("samples",if(replayInput.soloFormula)0 else requireNotNull(launch).samples).put("drag",launch?.drag?.rounded()).put("lead_ms",lead)
         .put("end",JSONArray(end.map { it.json() })).put("potted",JSONArray(down.toList()))
         .put("previous_pocket",previousPocket?.xy())
         .put("first_hit",firstHit)
@@ -34,7 +35,7 @@ internal class PoolForecast private constructor(
             }))
     }
 
-    val measuredLaunch get()=launch!=null
+    val measuredLaunch get()=launch!=null && !replayInput.soloFormula
 
     fun compare(shot:JSONObject,after:Detection,potted:Set<Int>) {
         if (!frame.ready || !after.ready) return
@@ -62,7 +63,7 @@ internal class PoolForecast private constructor(
                 previewSpeed=speed,expert=expert,recordPath=aligned,practice=model.practice)
         }
 
-        fun make(d:Detection,model:Model,launch:MeasuredLaunch?,previousPocket:V?=null,selectedSpin:V?=null):PoolForecast? {
+        fun make(d:Detection,model:Model,launch:MeasuredLaunch?,previousPocket:V?=null,selectedSpin:V?=null,soloFormula:Boolean=false):PoolForecast? {
             val angle=d.ui.aimAngle ?: d.ui.cueAngle ?: return null
             val pull=d.ui.pull ?: return null
             val holes=d.pockets+listOfNotNull(previousPocket)
@@ -83,12 +84,16 @@ internal class PoolForecast private constructor(
             // fall back to the active-gauge fraction only without optics.
             val power=d.ui.verifiedPower ?: (pull/GaugeSample.ACTIVE_FRACTION).coerceAtMost(1.0)
             val spin=d.ui.spin ?: selectedSpin ?: V.ZERO
-            val input=try { PoolShotReplayInput(d.table,d.balls.toList(),balls,holes,Shot(angle,power,spin),
-                pull,if(launch==null)d.ui.verifiedPower else d.ui.verifiedPower ?: d.ui.power,launch,white,
+            val shot=Shot(angle,power,spin)
+            val trialEligible=soloFormula && d.positionsOnly && white==null && PoolSoloFormula.applicable(balls,shot,model,holes)
+            if(trialEligible && d.ui.verifiedPower==null)return null
+            val trial=if(trialEligible)PoolSoloFormula.playOrNull(balls,shot,model,holes) ?: return null else null
+            val input=try { PoolShotReplayInput(d.table,d.balls.toList(),balls,holes,shot,
+                pull,if(launch==null)d.ui.verifiedPower else d.ui.verifiedPower ?: d.ui.power,launch.takeIf { trial==null },white,
                 if (d.ui.spin!=null) "observed" else if (selectedSpin!=null) "selected" else "assumed_center",
-                previousPocket!=null,model) } catch (_:IllegalArgumentException) { return null }
+                previousPocket!=null,model,trial!=null) } catch (_:IllegalArgumentException) { return null }
             val effective=input.effectiveLaunch(model)
-            val path=input.predict()
+            val path=trial ?: input.predict()
             if (!path.stopped) return null
             val rails=mutableMapOf<Int,Int>()
             for (e in path.events) if (e.kind==Impact.CUSHION && e.id in ids) rails.putIfAbsent(e.id,e.other)

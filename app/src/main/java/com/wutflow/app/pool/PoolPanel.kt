@@ -522,7 +522,8 @@ internal class PoolObserver(
                     positionsOnly=lab==null || lab.settings.mode==LabMode.PLAY,
                     leftControlRestOnly=lab==null || drill!=null || lab.soloTraining || lab?.let { it.settings.mode==LabMode.PLAY && it.learning==null }==true,
                     soloTraining=lab?.soloTraining==true,gridTraining=lab?.grid!=null,manualMatch=lab==null && drill==null,
-                    aimVision=lab==null || lab.grid!=null,centrePractice=drill?.queue!=null,expert={ activeExpert() },formulaCapture={formulaCapture()}) { history }.also { tracker=it }
+                    aimVision=lab==null || lab.grid!=null,centrePractice=drill?.queue!=null,expert={ activeExpert() },formulaCapture={formulaCapture()},
+                    soloFormula={lab==null && drill==null && study==null}) { history }.also { tracker=it }
                 study?.let { t.practiceModel(it.controller) }
                 // Apply only between shots, with a measured resting gauge.
                 pendingFormula?.let { next ->
@@ -1895,6 +1896,7 @@ internal class PoolPanel(
             Page.HISTORY -> note(history.joinToString("\n").ifEmpty { "ยังไม่มีประวัติ" })
             Page.MODEL -> {
                 note("WP $version • ทางการ $official")
+                note("สูตรหลักลูกขาวเดี่ยว WP 2.0 • ลูกสีและสปินยังใช้ฟิสิกส์เดิม")
                 toggle("สีเส้นตามลูก","route-by-ball",true)
                 toggle("แสดงแนวในแถบ WP","focus-mini",false)
                 note("ข้าวหลามตัด = จุดชน • วงเล็ก = จุดหยุด • แถบสีขอบหลุม = คาดว่าลง")
