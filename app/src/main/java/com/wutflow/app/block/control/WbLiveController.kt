@@ -110,10 +110,16 @@ internal class WbDragRequest private constructor(
             val dy=board.top+(action.y+shape.height/2.0)*py+(sy-cy)+(3.892+trimY)*py
             fun point(x:Double,y:Double)=WbDragPoint((x*g.screenWidth).roundToInt(),(y*g.screenHeight).roundToInt())
             val source=point(sx,sy);val destination=point(dx,dy)
-            // A corrected release may be almost exactly at pickup. Force
-            // real motion with one upward waypoint, never a tap or retry.
+            // A calibrated lower-row release can land back in the tray.
+            // Real 2027-01-02 reports show the upper placement succeeded,
+            // but a same-tray drag from (385,1037) to (621,1077) completed
+            // twice without changing either board or tray. First lift the
+            // selected piece into the board corridor, keeping the same
+            // calibrated release. A direct upward board drag is unchanged.
+            // This is one continuous stroke, not a retry or second touch.
             val distance=kotlin.math.hypot((dx-sx)/px,(dy-sy)/py)
-            val waypoint=if(distance<.75)point(sx,sy-py) else null
+            val needsLift=distance<.75 || dy>=tray.top || sy-dy<py
+            val waypoint=if(needsLift)point(sx,minOf(sy-py,board.bottom-py*.5)) else null
             return WbDragRequest(frame.target,frame.capturedAtMs,minOf(frame.capturedAtMs+1600,nowMs+250),
                 source,destination,650,piece.bounds,corridor,attemptId,activeLease,waypoint,true)
                 .takeIf{it.geometricValid(nowMs,frame.target)}
