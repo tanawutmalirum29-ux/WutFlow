@@ -72,31 +72,34 @@ internal object PoolSoloFormula {
             t+=step
             v=dir*max(0.0,speed-loss*step)
             if(hits && v.length()>EPS) {
-                // Reuse observed pocket mouths. Where a bevel is hit, the
-                // uncalibrated flat-wall model yields to the old solver.
+                // Reuse detected pocket geometry, including bevel normals.
+                // Apply this formula to every cushion; never substitute the old solo solver.
                 val entry=mouths.entry(p,dir,radius)
                 if(entry>=0) {
                     events+=Event(ms(t),Impact.POCKET,0,entry,p,v,V.ZERO)
                     sample(t,p,V.ZERO)
                     return Trace(path,events,listOf(ball.copy(p=p)),setOf(0),ms(t),true)
                 }
-                if(mouths.endNormal(p,dir,radius)!=null || mouths.sideJaw(p,dir,radius)!=null)return null
                 val xHit=abs(dx-rail)<1e-7
                 val yHit=abs(dy-rail)<1e-7
                 if(xHit) {
                     val left=dir.x<0
                     p=V(if(left)radius else 2-radius,p.y)
                     val before=v
-                    v=V(-v.x*NORMAL,v.y)
-                    val n=V(if(left)1.0 else -1.0,0.0)
+                    val flat=V(if(left)1.0 else -1.0,0.0)
+                    val n=mouths.endNormal(p,dir,radius)?.takeIf{(v dot it)<0} ?: flat
+                    v=v-n*((1+NORMAL)*(v dot n))
+                    if((v dot flat)<=EPS)v=V(-before.x*NORMAL,before.y)
                     events+=Event(ms(t),Impact.CUSHION,0,if(left)0 else 1,p-n*radius,before,v)
                 }
                 if(yHit) {
                     val top=dir.y<0
                     p=V(p.x,if(top)radius else 1-radius)
                     val before=v
-                    v=V(v.x,-v.y*NORMAL)
-                    val n=V(0.0,if(top)1.0 else -1.0)
+                    val flat=V(0.0,if(top)1.0 else -1.0)
+                    val n=mouths.sideJaw(p,dir,radius)?.let{(p-it).unit()}?.takeIf{(v dot it)<0 && it.length()>.9} ?: flat
+                    v=v-n*((1+NORMAL)*(v dot n))
+                    if((v dot flat)<=EPS)v=V(before.x,-before.y*NORMAL)
                     events+=Event(ms(t),Impact.CUSHION,0,if(top)2 else 3,p-n*radius,before,v)
                 }
                 sample(t,p,v)

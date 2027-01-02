@@ -85,8 +85,9 @@ internal class PoolForecast private constructor(
             val power=d.ui.verifiedPower ?: (pull/GaugeSample.ACTIVE_FRACTION).coerceAtMost(1.0)
             val spin=d.ui.spin ?: selectedSpin ?: V.ZERO
             val shot=Shot(angle,power,spin)
-            val trial=if(soloFormula && d.positionsOnly && white==null && d.ui.verifiedPower!=null)
-                PoolSoloFormula.playOrNull(balls,shot,model,holes) else null
+            val trialEligible=soloFormula && d.positionsOnly && white==null && PoolSoloFormula.applicable(balls,shot,model,holes)
+            if(trialEligible && d.ui.verifiedPower==null)return null
+            val trial=if(trialEligible)PoolSoloFormula.playOrNull(balls,shot,model,holes) ?: return null else null
             val input=try { PoolShotReplayInput(d.table,d.balls.toList(),balls,holes,shot,
                 pull,if(launch==null)d.ui.verifiedPower else d.ui.verifiedPower ?: d.ui.power,launch.takeIf { trial==null },white,
                 if (d.ui.spin!=null) "observed" else if (selectedSpin!=null) "selected" else "assumed_center",

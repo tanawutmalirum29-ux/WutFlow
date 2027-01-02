@@ -92,12 +92,13 @@ internal data class BoardPlan(val lines:List<BoardLine>,val target:Int?,val cali
             val white=d.ui.guide?.let { g->balls.getOrNull(g.target)?.let { FirstWhiteContact(it.id,g.centre,g.cueExit,g.objectExit) } }
             // Only simultaneous optical tip + colour evidence can override
             // raw shaft travel. A button request or pointer is never force.
-            val force=d.ui.verifiedPower ?: pull
+            val force=d.ui.verifiedPower ?: if(soloFormula && d.positionsOnly && balls.size==1)
+                (pull/GaugeSample.ACTIVE_FRACTION).coerceIn(0.0,1.0) else pull
             val shot=Shot(angle,force,d.ui.spin ?: V.ZERO)
             val release=if (d.ui.verifiedPower!=null) mouths.previewRelease(shot,model) else null
-            val trial=if(soloFormula && d.positionsOnly && white==null && d.ui.verifiedPower!=null)
-                PoolSoloFormula.playOrNull(balls,shot,model,holes) else null
-            val trace=trial ?: PoolPhysics.play(balls,shot,model,holes=holes,white=white,releaseSpeed=release)
+            val trial=soloFormula && d.positionsOnly && white==null && PoolSoloFormula.applicable(balls,shot,model,holes)
+            val trace=if(trial)PoolSoloFormula.playOrNull(balls,shot,model,holes) ?: return null
+                else PoolPhysics.play(balls,shot,model,holes=holes,white=white,releaseSpeed=release)
             return if (trace.stopped) fromTrace(balls,trace,false,pockets=holes) else null
         }
     }
@@ -215,11 +216,11 @@ internal class PoolPreview(private val model:Model,private val soloFormula:()->B
         // During final assist verification never show a visually similar but
         // previously solved heading as if it were the current forecast.
         if(!exact || input==last)reuse(input,pixels)?.let { return it }
-        val experimental=if(trial)PoolSoloFormula.playOrNull(balls,shot,model,holes) else null
-        val trace=experimental ?: PoolPreviewPhysics.play(balls,shot,model,holes,white,launch,input.packed)
+        val trace=if(trial)PoolSoloFormula.playOrNull(balls,shot,model,holes) ?: return direction
+            else PoolPreviewPhysics.play(balls,shot,model,holes,white,launch,input.packed)
         val opening=input.packed && trace.events.lastOrNull()?.kind==Impact.BALL
         if (!trace.stopped && !opening) return direction
-        val result=PoolFocus.fromTrace(balls,trace,percent,experimental==null && speed!=null,holes)
+        val result=PoolFocus.fromTrace(balls,trace,percent,!trial && speed!=null,holes)
         aim=pixels?.let { PoolAim(it,d.table,balls[cue],angle,direction.path.last()) }
         last=input
         cached=result
