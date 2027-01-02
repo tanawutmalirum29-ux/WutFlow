@@ -1227,6 +1227,20 @@ internal object PoolPhysics {
                         val parallel=(before dot tangent)*impactAlong
                         rebound+=tangent*((parallel-(rebound dot tangent))*fast*square)
                     }
+                    // A settled three-quarter centre shot on the short
+                    // rail kept more motion toward the opposite end than
+                    // the slow-roll fit. The recorded next (long) rail
+                    // departure was ~1.12 H/s across the cloth, versus
+                    // ~.72 predicted; the first normal is retained as the
+                    // next tangent. Do not extend this fit to other balls,
+                    // jaws, early slide, or the full-power drive.
+                    if (solo && b===cue && jaw==null && events.isEmpty() && rollingRail && edge<2 && fast>0) {
+                        val incidence=-vn/before.length()
+                        val settledDirect=fast*ramp((shot.power-.60)/.10)*ramp((.88-shot.power)/.08)*
+                            ramp((incidence-.78)/.12)*ramp((.985-incidence)/.04)*
+                            ramp((before.length()-1.2)/.35)
+                        rebound+=n*((-vn*.70-(rebound dot n))*settledDirect)
+                    }
                     var settle=.0
                     if (freeDrive>0 && b===cue && white==null && events.isNotEmpty()) {
                         val chain=driveBank(before,n,edge,time,events,rollingRail)
