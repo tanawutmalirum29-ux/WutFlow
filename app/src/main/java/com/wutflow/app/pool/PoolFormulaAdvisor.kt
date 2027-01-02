@@ -47,7 +47,7 @@ internal data class FormulaSuggestion(val parameter:PoolParameter,val value:Doub
  * advice provisional. Do not accept new wrong pots. Never writes a profile. */
 internal object PoolFormulaAdvisor {
     private data class Score(val a:Double,val b:Double)
-    private fun score(r:JSONObject?):Score? {
+    private fun score(r:JSONObject?,forFitting:Boolean=true):Score? {
         if(r?.optString("status") !in setOf("MEASURED_COMPARISON","MEASURED_ENDPOINT_COMPARISON"))return null
         fun stop(side:String)=r!!.optJSONObject(side)?.optJSONObject("metrics")?.run {
             val rows=optJSONArray("stops")?:return@run emptyMap()
@@ -58,14 +58,19 @@ internal object PoolFormulaAdvisor {
         }?:emptySet<Int>()
         val a=stop("a");val b=stop("b")
         if(a.isEmpty() || a.keys!=b.keys || a.values.any{!it.isFinite()} || b.values.any{!it.isFinite()})return null
-        if(!pots("a").containsAll(pots("b")))return null
+        if(forFitting&&!pots("a").containsAll(pots("b")))return null
         return Score(a.values.average(),b.values.average())
     }
     private fun fmt(d:Double)=String.format(Locale.US,"%.2f",100*d)
     fun replayText(r:JSONObject?):String {
         if(r==null)return "ยังไม่มีช็อตจริงในเครื่อง • อัดหรือเก็บช็อตใหม่แล้วลองอีกครั้ง"
-        val s=score(r)
-        if(s!=null)return (if(r!!.optString("status")=="MEASURED_ENDPOINT_COMPARISON")"วัดเฉพาะจุดหยุด (เส้นทางไม่ครบ) • " else "")+"ช็อตจริงล่าสุด • คลาดตำแหน่งหยุดเฉลี่ย A ${fmt(s.a)}% → B ${fmt(s.b)}% ของความสูงโต๊ะ\nสีเขียวผลจริง · ฟ้า A · ส้ม B"
+        val s=score(r,forFitting=false)
+        if(s!=null) {
+            val warning=if(score(r)==null)"\nB ทำนายลูกลงหลุมผิดเพิ่ม • ไม่ใช้เพื่อแนะนำค่า" else ""
+            val spin=if(r.optJSONArray("reasons")?.toString()?.contains("SPIN_UNVERIFIED")==true)" (สปินไม่ยืนยัน)" else ""
+            return (if(r.optString("status")=="MEASURED_ENDPOINT_COMPARISON")"วัดเฉพาะจุดหยุด$spin • " else "")+
+                "ช็อตจริงล่าสุด • คลาดตำแหน่งหยุดเฉลี่ย A ${fmt(s.a)}% → B ${fmt(s.b)}% ของความสูงโต๊ะ\nสีเขียวผลจริง · ฟ้า A · ส้ม B"+warning
+        }
         return "ช็อตจริงล่าสุดยังเทียบตำแหน่งหยุดไม่ได้ • ${r.optString("status")} ${r.optJSONArray("reasons") ?: ""}\nไม่สรุปความแม่นยำจากคำทำนายล้วน"
     }
     fun suggest(p:PoolParameter,base:PoolPhysicsProfile,rows:List<JSONObject>,
@@ -83,7 +88,8 @@ internal object PoolFormulaAdvisor {
         if(params.none{it.editable})return null to "ค่านี้อ่านอย่างเดียว"
         val valid=rows.filter { it.optBoolean("has_snapshot") }.take(6).mapNotNull { row->
             val id=row.getString("shot_id")
-            val s=score(replay(id,base,base))?:return@mapNotNull null
+            val comparison=replay(id,base,base)
+            val s=score(comparison)?:return@mapNotNull null
             row to s.a
         }.take(4)
         if(valid.isEmpty())return null to "ยังไม่มีช็อตจริงที่ยืนยันจุดหยุดและตรงกับสูตร • เก็บช็อตใหม่แล้วลองอีกครั้ง"
@@ -128,7 +134,7 @@ internal object PoolFormulaAdvisor {
                 "\nช็อตจริง ${search.size} ช็อต: ${fmt(best.before)}% → ${fmt(best.after)}%"+
                 (if(separate) "\nทดสอบอีก session ${verify.size} ช็อต: ${fmt(best.testedBefore!!)}% → ${fmt(best.testedAfter!!)}%"
                 else "\nทดลองจาก ${search.size} ช็อตจริง ยังไม่รับรองความแม่นยำ")
-            FormulaSuggestion(best.p,best.v,base.digest) to (message+"\nวัดเฉพาะตำแหน่งหยุด (% ความสูงโต๊ะ) • ไม่เปิดใช้สูตรจริงอัตโนมัติ")
+            FormulaSuggestion(best.p,best.v,base.digest) to (message+"\nวัดเฉพาะตำแหน่งหยุด (% ความสูงโต๊ะ) สปินอาจยังไม่ยืนยัน • ไม่เปิดใช้สูตรจริงอัตโนมัติ")
         }
     }
 }

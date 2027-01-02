@@ -105,7 +105,7 @@ internal object PoolShotComparison {
                 } && observedFrame.optDouble("pull").let { abs(it-input.rawPull)<.00002 }
             if (!matched) return out.put("status","UNMATCHED_SNAPSHOT")
             fun compatible(p:PoolPhysicsProfile?)=p==null ||
-                (allowEndpointOnly || p.appCode==metadata.getInt("app_code")) && p.dynamics==metadata.getString("dynamics") &&
+                (p.appCode==metadata.getInt("app_code") || allowEndpointOnly&&p.appCode>=metadata.getInt("app_code")) && p.dynamics==metadata.getString("dynamics") &&
                 p.model.version==input.model.version && p.model.practice==input.model.practice &&
                 (allowEndpointOnly || p.origin!=PhysicsOrigin.EXPERIMENT || p.baseDigest==metadata.optString("profile_digest") ||
                     p.baseDigest==PoolPhysicsProfile.active(p.appCode,input.model,input.model).digest ||
@@ -122,8 +122,18 @@ internal object PoolShotComparison {
             val eligible=reasons.isEmpty()
             // Local formula experiments may score confirmed actual endpoints independently
             // from a discontinuous trajectory. The normal bridge contract is unchanged.
+            val firstMotion=obs.samples.filter{it.id==0}.zipWithNext().firstOrNull{(a,b)->
+                b.ms in 1..350 && b.ms-a.ms in 1..PoolPhysics.ROLL_GAP_MS && (b.p-a.p).length()>.012
+            }
+            // No spin measurement means no claim that spin was zero. For a sole
+            // cue ball whose initial observed motion agrees with the recorded aim,
+            // allow a provisional endpoint comparison of the assumed-center model.
+            val centerCompatible=input.balls.size==1 && input.shot.spin==V.ZERO && input.spinSource=="assumed_center" &&
+                firstMotion?.let{(a,b)->angleGap((b.p-a.p).degrees(),input.shot.angle)<=8.0}==true
+            val allowed=setOf("MISSING_FRAMES","MISSING_STOP_SAMPLES","RECORDED_CAPTURE_GAPS")+
+                if(centerCompatible)setOf("SPIN_UNVERIFIED") else emptySet()
             val endpointOnly=allowEndpointOnly && !eligible && obs.measuredPower!=null &&
-                obs.stops.isNotEmpty() && reasons.all{it in setOf("MISSING_FRAMES","MISSING_STOP_SAMPLES","RECORDED_CAPTURE_GAPS")}
+                obs.stops.isNotEmpty() && reasons.all{it in allowed}
             out.put("status",when { !eligible&&!endpointOnly -> "PREDICTION_ONLY"; !av.stopped || !bv.stopped -> "PREDICTION_INCOMPLETE";
                 endpointOnly -> "MEASURED_ENDPOINT_COMPARISON";else -> "MEASURED_COMPARISON" })
                 .put("reasons",JSONArray(reasons))
