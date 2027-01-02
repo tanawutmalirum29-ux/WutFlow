@@ -842,14 +842,7 @@ internal object PoolPhysics {
         }
         val softBand=ramp((.30-shot.power)/.05)
         val ratio=2.70+.56*shot.power
-        val legacySoft=shot.power*(2.83+softBand*(ratio-2.83))
-        // A real 25% straight run confirmed the earlier .77 release
-        // anchor from positions before the stop. History contains a
-        // delayed rolling interval (not a release speed); calibrate that
-        // same lower-power band towards the established release prior.
-        // Never apply this to an explicit release prior or another regime.
-        val soft=if (shot.power in .20.. .30 && solo && practice==null && measured!=null)
-            max(legacySoft,PoolReleaseCurve.nominal(shot.power)) else legacySoft
+        val soft=shot.power*(2.83+softBand*(ratio-2.83))
         val estimate=releaseSpeed ?: (speed+releaseOffset*fit+drive*(FULL_RELEASE-speed).coerceIn(.0,FULL_CORRECTION)+
             light*(.96+.04*softBand)*(soft-speed).coerceIn(-.20,.35))
         // The measured interval starts after the tip leaves the ball.

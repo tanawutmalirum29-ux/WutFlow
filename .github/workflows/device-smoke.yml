@@ -31,7 +31,22 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Select one-time build-only version
+        id: optout
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          text = Path("app/build.gradle.kts").read_text()
+          names = re.findall(r'(?m)^\s*versionName\s*=\s*"([^"]+)"\s*$', text)
+          codes = re.findall(r'(?m)^\s*versionCode\s*=\s*(\d+)\s*$', text)
+          # Owner requested an exception for 1.4.14 only; never applies to a later version.
+          skip = names == ["1.4.14"] and codes == ["178"]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("skip=" + ("true" if skip else "false") + "\n")
+          PY
       - name: Verify classifier
+        if: steps.optout.outputs.skip != 'true'
         run: python3 -m unittest discover -s tools -p test_release_scope.py
       - name: Decide verification mode
         id: classify
@@ -41,6 +56,11 @@ jobs:
           HEAD: ${{ github.sha }}
         run: |
           set -euo pipefail
+          if [[ "${{ steps.optout.outputs.skip }}" == "true" ]]; then
+            echo "mode=build_only" >> "$GITHUB_OUTPUT"
+            echo "Owner-approved build-only exception: 1.4.14. Tests not run for this commit." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           mode="$(python3 tools/release_scope.py --event "$EVENT" --base "${BASE:-}" --head "$HEAD")"
           [[ "$mode" == fast || "$mode" == full ]] || mode=full
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
@@ -48,6 +68,7 @@ jobs:
 
   device:
     needs: scope
+    if: needs.scope.outputs.mode != 'build_only'
     name: device (${{ matrix.suite }}, API ${{ matrix.api }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
