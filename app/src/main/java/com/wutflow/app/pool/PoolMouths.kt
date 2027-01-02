@@ -184,10 +184,28 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
         return tip
     }
 
+    /** A shallow approach crossing the middle of the opening can miss
+     * the far lip. Use the bevel only after entry() has rejected the pot.
+     * Both offsets refer to the ray before the solver tick overshoots. */
+    fun sideBevel(p:V,dir:V,r:Double,weight:Double):V? {
+        val top=p.y<.5
+        val outward=if (top) -dir.y else dir.y
+        if (outward<=1e-8 || abs(dir.x)<=outward) return null
+        val middle=holes[slots[if (top) 1 else 4]].x
+        val depth=if (top) p.y else 1-p.y
+        val near=p.x-middle-dir.x*(r-depth)/outward
+        val far=near+dir.x*r/outward
+        if (near*dir.x>=0 || abs(near)>=nearClearance(r) ||
+            far*dir.x<=0 || abs(far)<farClearance(r) || abs(far)>SIDE_WIDTH) return null
+        val tilt=if (dir.x>0) -.5*weight else .5*weight
+        val vertical=sqrt(1-tilt*tilt)
+        return V(tilt,if (top) vertical else -vertical)
+    }
+
     /** Test at first contact of the ball centre with a cushion (one radius
      * inside the cloth). A side shot must clear both lips from there to
      * the rail. A corner has a diagonal opening joining adjacent rails. */
-    fun entry(p:V,dir:V,r:Double,returnWeight:Double=.0):Int {
+    fun entry(p:V,dir:V,r:Double,returnWeight:Double=.0,skim:Double=.0):Int {
         val top=p.y<.5
         val row=if (top) 0 else 3
         val dy=if (top) -dir.y else dir.y
@@ -216,7 +234,10 @@ internal class PoolMouths private constructor(private val holes:List<V>,private 
         // drifting slightly away. Check clearance at the cloth edge too.
         // Allow at most a sixth of a radius of outward travel to that edge.
         val clearance=(.25+.35*returnWeight)*r
-        if (dy<0 && (-dy*x>dx*r/6 || y-dy*x/dx>CORNER_WIDTH-clearance)) return -1
+        // On a quick long-to-short pair the outgoing normal is still
+        // decaying under slip. Retain both geometric clearance checks.
+        val drift=dy*(1-.25*skim)
+        if (dy<0 && (-drift*x>dx*r/6 || y-drift*x/dx>CORNER_WIDTH-clearance)) return -1
         if (dx<0 && (-dx*y>dy*r/6 || x-dx*y/dy>CORNER_WIDTH-.25*r)) return -1
         // A stationary ball can already overhang the jaw. Only an
         // inward impact through the opening takes it into the well.
