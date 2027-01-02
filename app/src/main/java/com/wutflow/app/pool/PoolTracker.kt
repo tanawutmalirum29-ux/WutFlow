@@ -15,13 +15,14 @@ internal class PoolTracker(private val app: String, private var model: Model,
                            private val gridTraining:Boolean=false,
                            private val manualMatch:Boolean=false,
                            private val formulaCapture:()->Boolean={false},
+                           private val soloFormula:()->Boolean={false},
                            private val calibration:()->PullHistory?={ null }) {
-    private var preview=PoolPreview(model)
+    private var preview=PoolPreview(model,soloFormula)
     fun practiceModel(next:Model) {
         if (next==model) return
         check(!moving && record==null)
         model=next
-        preview=PoolPreview(next)
+        preview=PoolPreview(next,soloFormula)
         draft=null
     }
     // Committed input is a fallback for computation, never a measurement.
@@ -30,6 +31,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
     // Aim swipes must not be misclassified as a stroke by outline tracking.
     var automaticStrokeExpected=false
     private var draft:PoolForecast?=null
+    private var draftSoloSetting=false
     private var forecast:PoolForecast?=null
     private var drawnMs=0L
     private var leadMs=0L
@@ -350,9 +352,10 @@ internal class PoolTracker(private val app: String, private var model: Model,
             else if (pull!=null && pull>=.035) {
                 drawnMs=ms
                 if (d.pockets.size<6 && previousPocket==null) draft=null
-                else if (draft?.frame!=d) {
+                else if (draft?.frame!=d || draftSoloSetting!=soloFormula()) {
+                    draftSoloSetting=soloFormula()
                     val launch=calibration()?.launch(pull)
-                    draft=if(launch!=null || formulaCapture())PoolForecast.make(d,model,launch,previousPocket,selectedSpin) else null
+                    draft=if(launch!=null || formulaCapture() || soloFormula() && d.balls.size==1 && d.ui.verifiedPower!=null)PoolForecast.make(d,model,launch,previousPocket,selectedSpin,soloFormula()) else null
                 }
             }
         }
@@ -483,10 +486,10 @@ internal class PoolTracker(private val app: String, private var model: Model,
     fun focus(finished:JSONObject?=null,estimate:Boolean=true):PoolFocus? {
         val frame=latest ?: return null
         if (finished!=null || moving || stable<2 || frame.ui.prohibited!=null) return null
-        draft?.takeIf { it.frame==frame }?.let { return it.focus }
+        draft?.takeIf { it.frame==frame && draftSoloSetting==soloFormula() }?.let { return it.focus }
         val direction=PoolFocus.direction(frame,lastPixels) ?: return null
         if (!estimate || direction.end=="UNCERTAIN" || direction.end=="BALL" && direction.route==null) return direction
-        val board=BoardPlan.estimate(frame,model,previousPocket) ?: return direction
+        val board=BoardPlan.estimate(frame,model,previousPocket,soloFormula()) ?: return direction
         return direction.copy(board=board)
     }
 
@@ -550,6 +553,11 @@ internal class PoolTracker(private val app: String, private var model: Model,
         forecast?.let { prediction ->
             record?.let { shot ->
                 if(prediction.measuredLaunch)shot.put("forecast",prediction.json(leadMs))
+                else if(prediction.replayInput.soloFormula) {
+                    val trial=prediction.json(leadMs)
+                    if(complete)last?.let { prediction.compare(trial,it,potted) }
+                    shot.put("solo_formula_prediction",trial)
+                }
                 // Private sidecar; removed before normal record/outbox persistence.
                 runCatching {
                     prediction.replayInput.freeze(com.wutflow.app.BuildConfig.VERSION_CODE,app,drawnMs,
