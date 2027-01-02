@@ -42,6 +42,12 @@ class PoolShotComparisonTest {
             report.getJSONObject("b").getJSONObject("trace").toString())
         val e=report.getJSONObject("a").getJSONObject("metrics").getJSONArray("stops").getJSONObject(0)
         assertEquals(e.getDouble("error_h")*400,e.getDouble("error_px"),1e-8)
+        val actual=e.getJSONArray("actual_px");val predicted=e.getJSONArray("predicted_px")
+        assertEquals(.47*400,actual.getDouble(0),1e-7)
+        assertEquals(.4*400,actual.getDouble(1),1e-7)
+        assertEquals(predicted.getDouble(0)-actual.getDouble(0),e.getDouble("dx_px"),1e-7)
+        assertEquals(predicted.getDouble(1)-actual.getDouble(1),e.getDouble("dy_px"),1e-7)
+        assertTrue(PoolFormulaAdvisor.replayText(report).contains("Δx"))
     }
 
     @Test fun variantsShareFrozenInputNeverLearnFromOutcome() {

@@ -28,6 +28,8 @@ class PoolFormulaAdvisorTest {
         assertEquals(v+.05,result!!.value,1e-8)
         assertEquals(v,base.value("speed"),0.0)
         assertTrue(reason.contains("2 ช็อต"))
+        assertTrue(reason.contains("เหตุผล:"))
+        assertTrue(reason.contains("ไม่ได้พิสูจน์สาเหตุเฉพาะ"))
     }
     @Test fun oneRealSessionCanYieldAnExplicitlyProvisionalSuggestion() {
         val v=base.value("speed")
