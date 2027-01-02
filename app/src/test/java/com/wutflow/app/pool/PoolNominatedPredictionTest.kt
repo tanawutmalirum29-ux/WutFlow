@@ -16,7 +16,7 @@ class PoolNominatedPredictionTest {
     private fun plan(d:Detection,pocket:Int=1):DirectShot.Solution {
         val job=DirectShot(d,1,pocket,75,autoPower=true)
         assertNotNull(job.solve(model,history,expert))
-        return requireNotNull(job.solution)
+        return requireNotNull(job.solution).also { assertTrue(it.percent in WP_QUICK_POWER_LEVELS) }
     }
     private fun observed(d:Detection,plan:DirectShot.Solution):Detection {
         val aligned=d.copy(ui=d.ui.copy(aimAngle=plan.angle,cueAngle=plan.angle,contact=null))
@@ -162,10 +162,11 @@ class PoolNominatedPredictionTest {
     }
 
     @Test fun shortAndLongShotsChooseDifferentForcesAndVerifyDisplayedPocket() {
-        val near=board(V(1.0,.40),V(1.0,.12))
+        // The coarser presets may round two distances into the same safe tier.
+        val near=board(V(1.0,.22),V(1.0,.12))
         val far=board(V(1.0,.92),V(1.0,.62))
         val soft=plan(near);val hard=plan(far)
-        assertTrue("short ${soft.percent}, long ${hard.percent}",soft.percent<hard.percent)
+        assertEquals(25,soft.percent);assertEquals(50,hard.percent)
         verifyPreview(near,soft);verifyPreview(far,hard)
         val power=PowerPractice(75)
         assertTrue(power.selectAimPower(soft.percent));assertEquals(soft.percent,power.target)
@@ -196,12 +197,29 @@ class PoolNominatedPredictionTest {
         val adaptive=DirectShot(view,1,1,1,verify=true,chosen=p.route,autoPower=true)
         assertEquals(p.angle,requireNotNull(adaptive.solve(model,history,expert)),1e-8)
         val adjusted=requireNotNull(adaptive.solution)
-        assertTrue(adjusted.percent>1)
+        assertTrue(adjusted.percent in WP_QUICK_POWER_LEVELS)
         assertEquals(1,adjusted.route.pocket)
         verifyPreview(d,adjusted)
         val cancelled=DirectShot(d,1,1,75,autoPower=true)
         assertNull(cancelled.solve(model,history,expert){true})
         assertNull(cancelled.solution)
+    }
+
+    @Test fun automaticAimNeverUsesAnUnlistedStartingForceOrCachedCandidate() {
+        val d=board(V(1.0,.84),V(1.0,.25))
+        val p=plan(d)
+        val hint=p.copy(percent=37)
+        val result=DirectShot(d,1,1,37,autoPower=true,prepared=hint)
+        assertNotNull(result.solve(model,history,expert))
+        assertFalse(result.usedPreparation)
+        assertTrue(requireNotNull(result.solution).percent in WP_QUICK_POWER_LEVELS)
+        val power=PowerPractice(50)
+        assertFalse(power.selectAimPower(37))
+        assertEquals(50,power.target)
+        for(preset in WP_QUICK_POWER_LEVELS) {
+            assertTrue(power.selectAimPower(preset))
+            assertEquals(preset,power.target)
+        }
     }
 
     @Test fun exactPreviewNeverReusesPriorDifferentAngle() {
@@ -230,6 +248,7 @@ class PoolNominatedPredictionTest {
         assertNull(verify(auto=true,exhausted=true))
         val other=requireNotNull(verify(auto=true))
         assertNotEquals(p.percent,other.percent)
+        assertTrue(other.percent in WP_QUICK_POWER_LEVELS)
         assertEquals(p.angle,other.angle,.0)
         verifyPreview(d,other)
     }

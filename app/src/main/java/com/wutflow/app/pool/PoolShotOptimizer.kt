@@ -256,9 +256,9 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             if (exhausted(angle)) return null
             val route=routes.firstOrNull() ?: return null
             // Once aligned, keep the observed white-line direction.
-            // A small change of power may repair the forecast without another
+            // A different quick preset may repair the forecast without another
             // turn. Only a successful simulation can authorize that power.
-            val powers=if(autoPower) (listOf(percent)+(5..100 step 5).sortedBy{abs(it-percent)}).distinct()
+            val powers=if(autoPower) WP_QUICK_POWER_LEVELS.sortedBy{abs(it-percent)}
                 else listOf(percent)
             for(force in powers) {
                 if(cancelled())return null
@@ -269,7 +269,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
             }
             return null
         }
-        if(prepared!=null && autoPower && excludedShots.isEmpty() && rejectedAngles.isEmpty() &&
+        if(prepared!=null && prepared.percent in WP_QUICK_POWER_LEVELS && autoPower && excludedShots.isEmpty() && rejectedAngles.isEmpty() &&
             prepared.route.ball==selected.id && prepared.route.pocket==pocket) {
             val route=if (prepared.route.indirect)
                 prepared.route.takeIf { allowIndirect && entrance==null && direct==null }
@@ -285,7 +285,7 @@ internal class DirectShot(val frame:Detection,val target:Int,val pocket:Int,val 
         // Lower powers first for direct/short routes. If a rail path needs
         // more energy, continue up to full force. Refine only real forecasts
         // that could pot; the selected power is never inferred from distance alone.
-        val powers=if(autoPower)(10..100 step 10).toList()+ (5..95 step 10).toList() else listOf(percent)
+        val powers=if(autoPower) WP_QUICK_POWER_LEVELS else listOf(percent)
         var fallback:Solution?=null
         var bestCost=Int.MAX_VALUE
         for(route in routes){
