@@ -1,10 +1,10 @@
 {
-  "min_app_version_code": 179,
+  "min_app_version_code": 180,
   "formula": {
     "game_id": "pool",
     "schema": 1,
     "engine": "wp-formula-v1",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "values": {
       "speed": 2.1,
       "drag": 0.59,
@@ -17,7 +17,7 @@
       "impact_normal": 0.9,
       "impact_tangent": 0.8,
       "square_return": 0.56,
-      "release_25": 0.77,
+      "release_25": 0.775,
       "release_30": 0.849,
       "release_50": 1.498,
       "release_75": 2.7,

@@ -853,10 +853,19 @@ internal object PoolPhysics {
         // used for softer shots. Never correct a release prior twice.
         val middle=if (calibrated && practice==null)
             ramp((shot.power-.50)/.075)*ramp((.75-shot.power)/.075)*ramp((estimate-1.35)/.25) else .0
-        val speedAtRelease=if (middle>0 && measured!=null) {
+        val fittedRelease=if (middle>0 && measured!=null) {
             val missed=max(.0,(PoolReleaseCurve.nominal(shot.power,input.dynamics)-estimate)*.8)
             estimate+middle*max(room*min(missed,.12*SLIDE_DRAG),closeKick*min(missed,measured*2/5))
         } else estimate
+        // Eight reviewed single-ball centre strikes near 25% had prior
+        // intervals .52348–.54464 H/s. Restore the calibrated release
+        // anchor only in that measured band, taper into the existing
+        // solver outside it, and never change explicit release priors.
+        // The signed/local release_25 value remains the single source.
+        val soft25=if (solo && practice==null && releaseSpeed==null && measured!=null)
+            ramp((shot.power-.21)/.015)*ramp((.28-shot.power)/.02)*
+                ramp((measured-.48)/.03)*ramp((.59-measured)/.035) else .0
+        val speedAtRelease=fittedRelease+soft25*(input.dynamics[PoolParameter.RELEASE_25]-fittedRelease)
         val bankFit=if (fitBanks)
             ramp((speedAtRelease-1.1)/.3)*ramp((1.8-speedAtRelease)/.3)*
                 (if (releaseSpeed!=null) 1-light else 1.0) else .0

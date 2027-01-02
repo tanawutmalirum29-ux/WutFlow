@@ -82,4 +82,48 @@ class PoolRealCueCalibrationTest {
         assertTrue((tr.end.single().p-end50).length()<old50*.20)
         assertTrue(bank.outgoing.length()<=bank.incoming.length())
     }
+
+    /** Same calibration set, not independent validation: 8 visually
+     * checked endpoints from the 1.4.14 single-ball 24.83% recording.
+     * Only start, direction, power and prior interval enter prediction. */
+    @Test fun actualSoft25HistoryUsesSignedOrLocalAnchor() {
+        data class Case(val start:V,val angle:Double,val interval:Double,val samples:Int,val stop:V)
+        val cases=listOf(
+            Case(V(1.00128,.49614),179.43434079992733,.53185,15,V(.22594,.50386)),
+            Case(V(.03338,.49871),342.2080721292689,.53185,15,V(1.76124,.07198)),
+            Case(V(.0308,.509),352.4945205437195,.52348,16,V(1.8665,.26735)),
+            Case(V(.0308,.49614),326.51830853982653,.52348,16,V(1.3864,.23393)),
+            Case(V(.0308,.50643),314.6136029515108,.53664,17,V(1.0321,.30591)),
+            Case(V(.0308,.50129),356.26639368671096,.53664,17,V(1.87676,.38303)),
+            Case(V(.0308,.50386),340.34363958808683,.54225,18,V(1.72786,.0874)),
+            Case(V(.03338,.50643),347.7935669912791,.54464,19,V(1.83826,.11568))
+        )
+        fun profile(anchor:Double)=Model("wp",k,dynamics=PoolDynamics.DEFAULT.with(PoolParameter.RELEASE_25,anchor))
+        val tuned=profile(.775)
+        val errors=cases.map { c ->
+            val shot=Shot(c.angle,.2482687)
+            val balls=listOf(Ball(0,c.start,.0295))
+            val launch=MeasuredLaunch(c.interval,c.samples)
+            val result=PoolPhysics.play(balls,shot,tuned,holes=holes,launch=launch)
+            assertTrue(result.stopped && result.potted.isEmpty())
+            assertEquals(result,PoolPhysics.play(balls,shot,tuned,holes=holes,previewSpeed=c.interval))
+            assertNotEquals(result.end,PoolPhysics.play(balls,shot,profile(.77),holes=holes,launch=launch).end)
+            (result.end.single().p-c.stop).length()
+        }
+        assertTrue("mean H: ${errors.average()}",errors.average()<.013)
+        assertTrue("max H: ${errors.max()}",errors.max()<.05)
+        // An out-of-band history, different power, explicit spin and
+        // a multi-ball game must not pick the isolated 25% anchor.
+        val ball=Ball(0,V(.12,.48),.0295)
+        fun unchanged(balls:List<Ball>,shot:Shot,interval:Double) {
+            val launch=MeasuredLaunch(interval,7)
+            assertEquals(PoolPhysics.play(balls,shot,profile(.77),holes=holes,launch=launch),
+                PoolPhysics.play(balls,shot,tuned,holes=holes,launch=launch))
+        }
+        unchanged(listOf(ball),Shot(0.0,.25),.39767)
+        unchanged(listOf(ball),Shot(0.0,.25),.60940)
+        unchanged(listOf(ball),Shot(0.0,.50),1.27427)
+        unchanged(listOf(ball),Shot(0.0,.25,V(.1,0.0)),.53)
+        unchanged(listOf(ball,Ball(1,V(.85,.48),.0295)),Shot(0.0,.25),.53)
+    }
 }
