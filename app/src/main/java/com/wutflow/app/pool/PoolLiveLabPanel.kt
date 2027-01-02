@@ -122,14 +122,15 @@ internal class PoolLiveLabPanel(
     private fun button(text:String,action:()->Unit)=ui.button(text,OverlayPanelViews.SURFACE,action)
     private fun adapter(labels:List<String>)=ArrayAdapter(context,android.R.layout.simple_spinner_item,labels)
         .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+    private fun formatValue(v:Double)=java.math.BigDecimal.valueOf(v).setScale(5,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
     private fun selectOne(p:PoolParameter) {
         current=p
         val before=p.value(edits.base.model)
         val v=p.value(edits.snapshot().model)
-        valueInfo.text="${p.thaiName()} • ${p.thaiUnit()}\nเดิม $before · ทดลอง $v"+
+        valueInfo.text="${p.thaiName()} • ${p.thaiUnit()}\nเดิม ${formatValue(before)} · ทดลอง ${formatValue(v)}"+
             (p.range?.let { "\nช่วง ${it.start}–${it.endInclusive}" } ?: " · อ่านอย่างเดียว")+"\n"+p.adjustmentHint()
         field.isEnabled=p.editable
-        field.setText(v.toString())
+        field.setText(formatValue(v))
         apply.isEnabled=p.editable
         minus.isEnabled=p.editable;plus.isEnabled=p.editable
         recommendation=null
@@ -207,7 +208,10 @@ internal class PoolLiveLabPanel(
         apply=button("ปรับและทำนาย") {
             val value=field.text.toString().trim().toDoubleOrNull()
             if(value==null) resultText.text="ใส่ตัวเลขให้ถูกต้อง"
-            else try { edits.set(current.id,value); refresh(); request() }
+            else try {
+                if(field.text.toString().trim()!=formatValue(current.value(edits.snapshot().model)))edits.set(current.id,value)
+                refresh(); request()
+            }
             catch(e:IllegalArgumentException) { resultText.text="ค่าไม่อยู่ในช่วงที่รองรับ" }
         }
         minus=button("−"){step(-1)}.apply{contentDescription="ลดค่า"}
