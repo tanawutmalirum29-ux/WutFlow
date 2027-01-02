@@ -67,6 +67,34 @@ internal object PoolPracticeToolbar {
             blue(pixel(-84,-12))
     }
 
+    /** The WP floating status strip can hide the two rightmost editor
+     * controls (observed in the live 1.4.11 offline table). The left
+     * palette on the same screen is still visible. Require the separate
+     * offline practice control and multiple numbered palette disks; the
+     * closed editor / ordinary game HUD cannot satisfy this pattern.
+     * This is observation only, not permission to tap a palette item. */
+    fun editVisibleForRemote(image:Pixels,table:Bounds):Boolean {
+        if (visible(image,table)) return true
+        if (!controlVisible(image,table) || table.w.toDouble()/table.h !in 1.96..2.04) return false
+        val scale=table.h/390.0
+        val centre=(table.l+table.r)*.5
+        fun pixel(x:Int,y:Int):Int {
+            val u=(centre+x*scale).roundToInt(); val v=(table.t+y*scale).roundToInt()
+            return if (u in 0 until image.w && v in 0 until image.h) image[u,v] else 0
+        }
+        fun red(c:Int)=c shr 16>135 && (c shr 8 and 255)<85 && (c and 255)<95
+        fun blue(c:Int)=c shr 16<85 && (c shr 8 and 255) in 40..135 && (c and 255)>110
+        fun white(c:Int)=minOf(c shr 16,c shr 8 and 255,c and 255)>175
+        fun colour(x:Int,test:(Int)->Boolean):Boolean =
+            listOf(-14,14).all { dx -> (-5..5).count { dy -> test(pixel(x+dx,-64+dy)) }>=7 }
+        fun number(x:Int):Boolean = (-7..7).sumOf { i -> (-6..6).count { j -> white(pixel(x+i,-64+j)) } }>=38
+        val solids=colour(-286,::red) && colour(-336,::blue)
+        val stripes=colour(-286,::blue) && colour(-235,::red)
+        val companion=if(solids)-336 else -235
+        // Require both independent number disks, not coloured buttons.
+        return (solids||stripes) && number(-286) && number(companion)
+    }
+
     fun visible(image:Pixels,table:Bounds):Boolean {
         if (table.h<260) return false
         // Relative to the centre of the top cushion in a 390-high cloth.
