@@ -121,7 +121,7 @@ internal class PoolPreview(private val model:Model,private val soloFormula:()->B
         val old=last ?: return null
         val f=cached ?: return null
         if (input==old) return f
-        if (input.trial!=old.trial || input.table!=old.table || input.percent!=old.percent || input.speed!=old.speed ||
+        if (input.trial!=old.trial || input.shot.power!=old.shot.power || input.table!=old.table || input.percent!=old.percent || input.speed!=old.speed ||
             input.packed!=old.packed || input.recessed!=old.recessed || input.shot.spin!=old.shot.spin ||
             input.balls.size!=old.balls.size || (input.white==null)!=(old.white==null)) return null
         val delta=kotlin.math.abs(Math.IEEEremainder(input.shot.angle-old.shot.angle,360.0))
@@ -208,10 +208,13 @@ internal class PoolPreview(private val model:Model,private val soloFormula:()->B
         val spin=d.ui.spin ?: V.ZERO
         if (spin.length()>1.00001 || balls.any { it.radius !in .014.. .04 ||
             it.p.x !in 0.0..2.0 || it.p.y !in 0.0..1.0 }) return direction
-        val shot=Shot(angle,percent/100.0,spin)
+        val nominal=Shot(angle,percent/100.0,spin)
+        val trial=soloFormula() && d.positionsOnly && white==null && !d.packed && PoolSoloFormula.applicable(balls,nominal,model,holes)
+        // An actual pulled gauge is more reliable than the preset. At
+        // rest, keep the selected force; never infer from the next shot.
+        val shot=if(trial)nominal.copy(power=d.ui.verifiedPower?.takeIf{it in .035..1.0} ?: nominal.power) else nominal
         val launch=PoolPreviewPhysics.launch(mouths,shot,model,history,percent)
         val speed=launch.speed
-        val trial=soloFormula() && d.positionsOnly && white==null && !d.packed && PoolSoloFormula.applicable(balls,shot,model,holes)
         val input=Input(balls,shot,holes,white,percent,speed,d.packed,d.table,direction.target,mouths.recessed,trial)
         // During final assist verification never show a visually similar but
         // previously solved heading as if it were the current forecast.

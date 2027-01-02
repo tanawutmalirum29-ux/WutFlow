@@ -7,7 +7,7 @@ import kotlin.math.*
  * coordinate system. Not evidence of the game's internal equations.
  * Manual WP preview/forecast use this primary profile for the isolated phase. */
 internal object PoolSoloFormula {
-    const val ID="wp-solo-si-2.0.0-candidate.4"
+    const val ID="wp-solo-si-2.0.0-candidate.5"
     const val HEIGHT_M=1.27
     const val RADIUS_M=.028575
     const val VMAX_MS=9.08
@@ -16,11 +16,39 @@ internal object PoolSoloFormula {
     const val ROLLING=.0115
     const val SLIDE_SECONDS=.25
     const val NORMAL=.78
+    // Fit only on the six independently measured 13.51–24.83% shots in
+    // the 128 s session; 30 s session held outside the fit. SI scale is
+    // nominal, not a measurement of the game's physical table.
+    const val LOW_SPEED_SCALE=5.25751456
+    const val LOW_POWER_EXPONENT=1.20261157
+    const val LOW_ROLLING=.0113
+    const val LOW_END=.25
+    const val HIGH_START=.40
     private const val G=9.81
     private const val LIMIT=60.0
     private const val EPS=1e-9
 
-    fun speed(power:Double)=VMAX_MS*power.coerceIn(0.0,1.0).pow(POWER_EXPONENT)/HEIGHT_M
+    private fun lowWeight(power:Double):Double {
+        val t=((power-LOW_END)/(HIGH_START-LOW_END)).coerceIn(0.0,1.0)
+        return 1-t*t*(3-2*t)
+    }
+    fun speed(power:Double):Double {
+        val p=power.coerceIn(0.0,1.0)
+        val w=lowWeight(p)
+        return (LOW_SPEED_SCALE*p.pow(LOW_POWER_EXPONENT)*w+
+            VMAX_MS*p.pow(POWER_EXPONENT)*(1-w))/HEIGHT_M
+    }
+    fun slideDuration(power:Double):Double {
+        val w=lowWeight(power)
+        // Neutral launch loses 2/7 of translation while slip is resolved.
+        // At very low pulls fixed .25 s previously nearly stopped the ball.
+        val transition=(2.0/7)*speed(power)/(SLIDING*G/HEIGHT_M)
+        return w*transition+(1-w)*SLIDE_SECONDS
+    }
+    fun rollLoss(power:Double):Double {
+        val w=lowWeight(power)
+        return (LOW_ROLLING*w+ROLLING*(1-w))*G/HEIGHT_M
+    }
     fun applicable(balls:List<Ball>,shot:Shot,model:Model,holes:List<V>):Boolean =
         balls.size==1 && balls[0].id==0 && shot.spin==V.ZERO && shot.power in .0..1.0 &&
             model.practice==null && PoolMouths.read(holes)?.recessed==true
@@ -36,6 +64,8 @@ internal object PoolSoloFormula {
         if(ball.p.x !in radius..(2-radius) || ball.p.y !in radius..(1-radius))return null
         var p=ball.p
         var v=V.direction(shot.angle)*speed(shot.power)
+        val slideEnd=slideDuration(shot.power)
+        val rollingLoss=rollLoss(shot.power)
         var t=0.0
         var nextSample=.05
         val path=mutableListOf(Sample(0,0,p,v))
@@ -49,9 +79,9 @@ internal object PoolSoloFormula {
         while(v.length()>EPS && t<LIMIT && events.size<128) {
             if(Thread.currentThread().isInterrupted)throw InterruptedException()
             val speed=v.length();val dir=v.unit(speed)
-            val initial=t<SLIDE_SECONDS-EPS
-            val loss=(if(initial)SLIDING else ROLLING)*G/HEIGHT_M
-            val phase=min(speed/loss,if(initial)SLIDE_SECONDS-t else LIMIT-t)
+            val initial=t<slideEnd-EPS
+            val loss=if(initial)SLIDING*G/HEIGHT_M else rollingLoss
+            val phase=min(speed/loss,if(initial)slideEnd-t else LIMIT-t)
             fun distance(x:Double,dx:Double,max:Double)=when {
                 dx>EPS -> (max-radius-x)/dx
                 dx< -EPS -> (radius-x)/dx
