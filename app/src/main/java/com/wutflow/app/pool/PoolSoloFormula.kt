@@ -7,7 +7,7 @@ import kotlin.math.*
  * coordinate system. Not evidence of the game's internal equations.
  * Manual WP preview/forecast use this primary profile for the isolated phase. */
 internal object PoolSoloFormula {
-    const val ID="wp-solo-si-2.0.0-candidate.5"
+    const val ID="wp-solo-si-2.0.0-candidate.6"
     const val HEIGHT_M=1.27
     const val RADIUS_M=.028575
     const val VMAX_MS=9.08
@@ -24,7 +24,26 @@ internal object PoolSoloFormula {
     const val LOW_ROLLING=.0113
     const val LOW_END=.25
     const val HIGH_START=.40
+    // 50.14521% calibration, four fit shots + one untouched shot.
+    // Speed is H/s; the metre scale is nominal. Preserve <=40% and >=75%.
+    const val MID_POWER=.5014521
+    const val MID_SPEED_H=1.68243911
+    const val MID_SLIDE=.31490752
+    const val MID_ROLL_H=.09585747
+    const val MID_NORMAL=.51853998
+    const val MID_TANGENT=.92981666
+    const val MID_SLIP_NORMAL=.85
+    const val MID_SLIP_TANGENT=.65
+    const val MID_END=.75
     private const val G=9.81
+    private fun midWeight(p:Double):Double {
+        val x=if(p<=MID_POWER)(p-HIGH_START)/(MID_POWER-HIGH_START)
+            else (MID_END-p)/(MID_END-MID_POWER)
+        val t=x.coerceIn(0.0,1.0)
+        return t*t*(3-2*t)
+    }
+    private fun baseHighSpeed(p:Double)=VMAX_MS*p.pow(POWER_EXPONENT)/HEIGHT_M
+    private fun mix(a:Double,b:Double,w:Double)=a+(b-a)*w
     private const val LIMIT=60.0
     private const val EPS=1e-9
 
@@ -35,6 +54,11 @@ internal object PoolSoloFormula {
     fun speed(power:Double):Double {
         val p=power.coerceIn(0.0,1.0)
         val w=lowWeight(p)
+        // Piecewise linear speed anchors prevent a non-monotone power curve.
+        if(p>HIGH_START && p<MID_END) {
+            return if(p<=MID_POWER) mix(baseHighSpeed(HIGH_START),MID_SPEED_H,(p-HIGH_START)/(MID_POWER-HIGH_START))
+            else mix(MID_SPEED_H,baseHighSpeed(MID_END),(p-MID_POWER)/(MID_END-MID_POWER))
+        }
         return (LOW_SPEED_SCALE*p.pow(LOW_POWER_EXPONENT)*w+
             VMAX_MS*p.pow(POWER_EXPONENT)*(1-w))/HEIGHT_M
     }
@@ -43,11 +67,11 @@ internal object PoolSoloFormula {
         // Neutral launch loses 2/7 of translation while slip is resolved.
         // At very low pulls fixed .25 s previously nearly stopped the ball.
         val transition=(2.0/7)*speed(power)/(SLIDING*G/HEIGHT_M)
-        return w*transition+(1-w)*SLIDE_SECONDS
+        return mix(w*transition+(1-w)*SLIDE_SECONDS,MID_SLIDE,midWeight(power))
     }
     fun rollLoss(power:Double):Double {
         val w=lowWeight(power)
-        return (LOW_ROLLING*w+ROLLING*(1-w))*G/HEIGHT_M
+        return mix((LOW_ROLLING*w+ROLLING*(1-w))*G/HEIGHT_M,MID_ROLL_H,midWeight(power))
     }
     fun applicable(balls:List<Ball>,shot:Shot,model:Model,holes:List<V>):Boolean =
         balls.size==1 && balls[0].id==0 && shot.spin==V.ZERO && shot.power in .0..1.0 &&
@@ -60,11 +84,12 @@ internal object PoolSoloFormula {
         if(!applicable(balls,shot,model,holes))return null
         val ball=balls.single()
         val mouths=requireNotNull(PoolMouths.read(holes))
-        val radius=RADIUS_M/HEIGHT_M
+        val mw=midWeight(shot.power)
+        val radius=mix(RADIUS_M/HEIGHT_M,ball.radius.coerceIn(.023,.035),mw)
         if(ball.p.x !in radius..(2-radius) || ball.p.y !in radius..(1-radius))return null
         var p=ball.p
         var v=V.direction(shot.angle)*speed(shot.power)
-        val slideEnd=slideDuration(shot.power)
+        var slideEnd=slideDuration(shot.power)
         val rollingLoss=rollLoss(shot.power)
         var t=0.0
         var nextSample=.05
@@ -110,6 +135,11 @@ internal object PoolSoloFormula {
                     sample(t,p,V.ZERO)
                     return Trace(path,events,listOf(ball.copy(p=p)),setOf(0),ms(t),true)
                 }
+                // A rail reached during initial slip has a continuous correction.
+                val slipFraction=(1-t/max(EPS,slideEnd)).coerceIn(0.0,1.0)
+                val normal=mix(NORMAL,mix(MID_NORMAL,MID_SLIP_NORMAL,slipFraction),mw)
+                val tangent=mix(1.0,mix(MID_TANGENT,MID_SLIP_TANGENT,slipFraction),mw)
+                fun reflect(incoming:V,n:V)=incoming*tangent-n*((normal+tangent)*(incoming dot n))
                 val xHit=abs(dx-rail)<1e-7
                 val yHit=abs(dy-rail)<1e-7
                 if(xHit) {
@@ -118,8 +148,8 @@ internal object PoolSoloFormula {
                     val before=v
                     val flat=V(if(left)1.0 else -1.0,0.0)
                     val n=mouths.endNormal(p,dir,radius)?.takeIf{(v dot it)<0} ?: flat
-                    v=v-n*((1+NORMAL)*(v dot n))
-                    if((v dot flat)<=EPS)v=V(-before.x*NORMAL,before.y)
+                    v=reflect(v,n)
+                    if((v dot flat)<=EPS)v=V(-before.x*normal,before.y*tangent)
                     events+=Event(ms(t),Impact.CUSHION,0,if(left)0 else 1,p-n*radius,before,v)
                 }
                 if(yHit) {
@@ -128,10 +158,12 @@ internal object PoolSoloFormula {
                     val before=v
                     val flat=V(0.0,if(top)1.0 else -1.0)
                     val n=mouths.sideJaw(p,dir,radius)?.let{(p-it).unit()}?.takeIf{(v dot it)<0 && it.length()>.9} ?: flat
-                    v=v-n*((1+NORMAL)*(v dot n))
-                    if((v dot flat)<=EPS)v=V(before.x,-before.y*NORMAL)
+                    v=reflect(v,n)
+                    if((v dot flat)<=EPS)v=V(before.x*tangent,-before.y*normal)
                     events+=Event(ms(t),Impact.CUSHION,0,if(top)2 else 3,p-n*radius,before,v)
                 }
+                // At measured mid power, the first cushion ends the launch-slip phase.
+                if(t<slideEnd)slideEnd=mix(slideEnd,t,mw)
                 sample(t,p,v)
             }
             if(nextSample<=t+EPS)nextSample=t+.05
