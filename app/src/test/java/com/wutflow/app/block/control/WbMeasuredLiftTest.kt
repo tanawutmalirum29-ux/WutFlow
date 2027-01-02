@@ -45,6 +45,37 @@ class WbMeasuredLiftTest {
         assertNull(WbDragRequest.forResearch(f.copy(trayBounds=rect(32.0,706.0,544.0,854.0)),action,0.0,1000,{true}))
         assertNull(WbDragRequest.forResearch(f,action,Double.NaN,1000,{true}))
     }
+    @Test fun reportedTrayToTrayDragStartsUpwardBeforeReachingUnchangedRelease() {
+        // Reconstructed geometry for the real log (not game pixels).
+        // The 01/11 slot is picked at its occupied top-right cell.
+        val l=WbObservedSlot.Piece("01/11",WbRect(325.0/720,1017.0/1280,405.0/720,1097.0/1280))
+        val f=frame(s=l).copy(board=0x0000000000010101L)
+        assertEquals("94fcfce887e58616e27dff8d925313c93e9d95e6941829ca987fb59857ed3501",f.target.geometrySha256)
+        val action=WbControlAction(1,6,6,0xc080000000010101UL.toLong())
+        assertEquals(action.expectedBoard,WbControlRule.apply(f.board!!,WbControlShape.parse(l.mask)!!,6,6)!!.board)
+        val request=WbDragRequest.forResearch(f,action,0.0,1000,{true},7)!!
+        assertEquals(WbDragPoint(385,1037),request.source)
+        assertTrue(kotlin.math.abs(request.destination.x-621)<=2)
+        assertTrue(kotlin.math.abs(request.destination.y-1077)<=2)
+        assertTrue(request.destination.y>request.source.y)
+        val lift=requireNotNull(request.waypoint)
+        assertEquals(request.source.x,lift.x)
+        assertTrue(lift.y<board.bottom*1280)
+        assertTrue(lift.y<request.source.y-80)
+        assertTrue(request.claim(1000,target))
+        assertFalse(request.claim(1000,target))
+    }
+
+    @Test fun upperBoardDragStaysDirectAndBottomReleaseRemainsBounded(){
+        val l=WbObservedSlot.Piece("01/11",WbRect(325.0/720,1017.0/1280,405.0/720,1097.0/1280))
+        val f=frame(s=l)
+        val upper=WbDragRequest.forResearch(f,WbControlAction(1,0,0,0),0.0,1000,{true})!!
+        assertNull(upper.waypoint)
+        assertTrue(upper.destination.y<upper.source.y-80)
+        val lower=WbControlAction(1,6,6,0)
+        assertNull(WbDragRequest.forResearch(f,lower,2.0,1000,{true}))
+    }
+
     @Test fun sameGameMeasuredGestureDoesNotPermitSecondActionWithoutVerifiedMove(){
         val action=WbControlAction(1,3,5,0x3f363601a7fefc1cL)
         var now=1000L
