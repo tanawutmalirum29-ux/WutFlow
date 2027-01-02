@@ -8,19 +8,9 @@ internal object SoloPractice {
     const val MIN_POWER=10
     private const val STEP=5
 
-    // Release on the recessed editor cloth. The first visible interval
-    // may already be rolling at 5/7 of this speed. Interpolate *release*
-    // anchors only. Do not submit a synthetic interval to the meter.
-    fun nominal(power:Double):Double {
-        require(power in .1..1.0)
-        return when {
-            power<=.25 -> power*(2.70+.56*power)
-            power<=.30 -> .71+(.849-.71)*(power-.25)/.05
-            power<=.50 -> .849+(1.498-.849)*(power-.30)/.20
-            power<=.75 -> 1.498+(2.70-1.498)*(power-.50)/.25
-            else -> 2.70+(5.26-2.70)*(power-.75)/.25
-        }
-    }
+    // Release prior shared by the visible preview and practice. The
+    // measured launch history takes precedence when available.
+    fun nominal(power:Double):Double = PoolReleaseCurve.nominal(power)
 
     fun release(power:Double,model:Model,reference:Double):Double {
         require(reference in 1.0..3.0)
