@@ -1,0 +1,1 @@
+{"engine":"wp-formula-v1","game_id":"pool","schema":1,"values":{"centre_slide_drag":1.65,"cushion":0.78,"drag":0.59,"impact_normal":0.9,"impact_tangent":0.8,"release_100":5.26,"release_25":0.775,"release_30":0.849,"release_50":1.498,"release_75":2.7,"release_offset":0.078,"restitution":0.91,"roll_drag":0.086,"speed":2.1,"spin":0.095,"square_return":0.56},"version":"1.0.1"}
