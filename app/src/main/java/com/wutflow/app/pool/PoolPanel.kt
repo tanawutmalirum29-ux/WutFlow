@@ -1898,13 +1898,13 @@ internal class PoolPanel(
                 toggle("สีเส้นตามลูก","route-by-ball",true)
                 toggle("แสดงแนวในแถบ WP","focus-mini",false)
                 note("ข้าวหลามตัด = จุดชน • วงเล็ก = จุดหยุด • แถบสีขอบหลุม = คาดว่าลง")
+                val idle=observer==null
                 note(updateStatus)
                 note(formulaStatus)
                 action("ตรวจสูตรล่าสุดจาก GitHub",!formulaSyncing){syncFormula();redraw()}
                 action("คืนค่าที่เครื่องแก้ ตามสูตร GitHub",idle){
                     background({store.clearDeviceFormula();store.model()}){model->observer?.queueFormula(model);formulaStatus="คืนค่าทุกจุดให้ตาม GitHub แล้ว";refresh();redraw()}
                 }
-                val idle=observer==null
                 if(!idle)note("หยุดฝึกหรือหยุดสังเกตก่อนอัปเดต")
                 availableUpdate?.let{next->action("ดาวน์โหลด WP $next",idle,true){remoteUpdate(true)}}
                 action("ตรวจสอบอัปเดต WP",idle){remoteUpdate(false)}
