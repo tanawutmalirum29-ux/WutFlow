@@ -355,7 +355,7 @@ internal class PoolTracker(private val app: String, private var model: Model,
                 else if (draft?.frame!=d || draftSoloSetting!=soloFormula()) {
                     draftSoloSetting=soloFormula()
                     val launch=calibration()?.launch(pull)
-                    draft=if(launch!=null || formulaCapture() || soloFormula() && d.balls.size==1 && d.ui.verifiedPower!=null)PoolForecast.make(d,model,launch,previousPocket,selectedSpin,soloFormula()) else null
+                    draft=if(launch!=null || formulaCapture() || soloFormula() && d.balls.size==1)PoolForecast.make(d,model,launch,previousPocket,selectedSpin,soloFormula()) else null
                 }
             }
         }
