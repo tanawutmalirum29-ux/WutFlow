@@ -239,7 +239,9 @@ class PoolAssistAimTest {
             V(-.02,1.02),V(1.0,1.038),V(2.02,1.02))
         val board=rotated(270.0).copy(pockets=holes,
             balls=listOf(cue.copy(center=V(.241,.478)),target.copy(center=V(1.03,.396))))
-        for ((delta,ok) in listOf(-.30 to false,.30 to true,-.30 to true)) {
+        // The former -0.30° repair needed a non-preset force. With four
+        // levels both off-centre paths must re-aim rather than authorize W.
+        for ((delta,ok) in listOf(-.30 to false,.30 to true,-.30 to true,0.0 to true)) {
             a.reset()
             a.start(frame(board).copy(editor=true),75,now)
             tap(board.balls[1].center)
@@ -274,13 +276,14 @@ class PoolAssistAimTest {
             assertTrue(job.verify)
             assertEquals(4,job.pocket)
             solve()
-            if (delta>0) {
+            if (delta!=0.0) {
                 assertNull(job.solution)
                 assertEquals(State.AIMING,a.state)
                 assertEquals(goal,a.traceState(now).getDouble("goal_deg"),1e-8)
                 assertTrue(a.blocksShot)
             } else {
                 assertNotNull(job.solution)
+                assertTrue(requireNotNull(job.solution).percent in WP_QUICK_POWER_LEVELS)
                 assertEquals(State.READY,a.state)
                 assertEquals(angle,a.traceState(now).getDouble("goal_deg"),1e-8)
                 assertFalse(a.blocksShot)
