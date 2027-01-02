@@ -7,7 +7,7 @@ import kotlin.math.*
  * coordinate system. Not evidence of the game's internal equations.
  * Manual WP preview/forecast use this primary profile for the isolated phase. */
 internal object PoolSoloFormula {
-    const val ID="wp-solo-si-2.0.0-candidate.7"
+    const val ID="wp-solo-si-2.0.0-candidate.8"
     const val HEIGHT_M=1.27
     const val RADIUS_M=.028575
     const val VMAX_MS=9.08
@@ -35,23 +35,28 @@ internal object PoolSoloFormula {
     const val MID_SLIP_NORMAL=.85
     const val MID_SLIP_TANGENT=.65
     const val MID_END=.75
-    // 74.71889% isolated-cue calibration approved for app trial.
+    // 74.71889% isolated-cue recalibration: 22 complete real shots,
+    // 4 shots from a held-out angular family; previous 3 shots weighted as guard.
     // Keep <=60% exactly; 100% remains baseline pending measured trials.
     private const val HI_START=.60
     private const val HI_PEAK=.7471889
     private const val HI_END=1.0
-    private const val HI_SPEED=3.09724720
-    private const val HI_SLIDE=.60341595
-    private const val HI_ROLL=.0898494811
-    private const val HI_N=.490996556
-    private const val HI_T=.865827322
-    private const val HI_SN=.838682500
-    private const val HI_ST=.724229707
+    private const val HI_SPEED=3.079863394
+    private const val HI_SLIDE=0.549361359
+    private const val HI_ROLL=0.079669042
+    private const val HI_N=0.485658612
+    private const val HI_T=0.934354041
+    private const val HI_SN=0.759760696
+    private const val HI_ST=0.735175973
     private fun highWeight(p:Double):Double {
         val x=if(p<=HI_PEAK)(p-HI_START)/(HI_PEAK-HI_START) else (HI_END-p)/(HI_END-HI_PEAK)
         val t=x.coerceIn(0.0,1.0)
         return t*t*(3-2*t)
     }
+        private const val HI_N_INC=-0.207803957
+    private const val HI_N_SPEED=0.156529544
+    private const val HI_T_INC=-0.258567374
+    private const val HI_T_SPEED=-0.191900544
     private const val G=9.81
     private fun midWeight(p:Double):Double {
         val x=if(p<=MID_POWER)(p-HIGH_START)/(MID_POWER-HIGH_START)
@@ -164,7 +169,14 @@ internal object PoolSoloFormula {
                 val slipFraction=(1-t/max(EPS,slideEnd)).coerceIn(0.0,1.0)
                 val normal=mix(mix(NORMAL,mix(MID_NORMAL,MID_SLIP_NORMAL,slipFraction),mw),mix(HI_N,HI_SN,slipFraction),hw)
                 val tangent=mix(mix(1.0,mix(MID_TANGENT,MID_SLIP_TANGENT,slipFraction),mw),mix(HI_T,HI_ST,slipFraction),hw)
-                fun reflect(incoming:V,n:V)=incoming*tangent-n*((normal+tangent)*(incoming dot n))
+                fun reflect(incoming:V,n:V):V {
+                    val mag=incoming.length()
+                    val inc=if(mag>EPS)abs(incoming dot n)/mag else .65
+                    val speedRatio=mag/HI_SPEED
+                    val nn=(normal+hw*(HI_N_INC*(inc-.65)+HI_N_SPEED*(speedRatio-.5))).coerceIn(.2,.99)
+                    val tt=(tangent+hw*(HI_T_INC*(inc-.65)+HI_T_SPEED*(speedRatio-.5))).coerceIn(.45,1.0)
+                    return incoming*tt-n*((nn+tt)*(incoming dot n))
+                }
                 val xHit=abs(dx-rail)<1e-7
                 val yHit=abs(dy-rail)<1e-7
                 if(xHit) {

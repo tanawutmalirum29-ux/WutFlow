@@ -124,12 +124,52 @@ class PoolSoloFormulaTest {
         assertEquals(9.08/1.27,PoolSoloFormula.speed(1.0),1e-10)
     }
 
+    @Test fun varied75PowerClipImprovesWithoutBreakingEarlierFit() {
+        // 22 verified stationary endpoints and optical starts from 1.4.21;
+        // ids 26,27,29,30 held out as the 160-degree angle family.
+        val realHoles=listOf(V(-0.02026,-0.01378),V(0.99872,-0.04627),V(2.01972,-0.01327),V(-0.02008,1.02171),V(0.9994,1.03775),V(2.0077,1.02314))
+        val rows=listOf(
+            doubleArrayOf(4.0000000000,1.1888318357,0.3350385604,174.6879051359,1.0115600000,0.8663200000),
+            doubleArrayOf(6.0000000000,1.0053915276,0.4852699229,185.2630133117,0.0718800000,0.1748100000),
+            doubleArrayOf(7.0000000000,0.3219255456,0.4278663239,15.3388947544,0.7240000000,0.1671000000),
+            doubleArrayOf(8.0000000000,0.7183568678,0.1649100257,15.3480194928,0.9961400000,0.1773800000),
+            doubleArrayOf(9.0000000000,0.9866495507,0.1823393316,15.4457111212,1.7638000000,0.0359900000),
+            doubleArrayOf(10.0000000000,1.7583055199,0.0334961440,15.5328571140,1.4403000000,0.5784100000),
+            doubleArrayOf(12.0000000000,0.9969704750,0.4864010283,15.3970963096,1.6944800000,0.0925400000),
+            doubleArrayOf(13.0000000000,1.6996148909,0.0898714653,131.4488322628,1.8921600000,0.7660700000),
+            doubleArrayOf(14.0000000000,1.9036970475,0.7652699229,131.5335971779,1.4659800000,0.3084800000),
+            doubleArrayOf(15.0000000000,1.4726572529,0.3055269923,131.4390428500,1.8998800000,0.5629800000),
+            doubleArrayOf(16.0000000000,1.9054428755,0.5606683805,131.3974592546,1.4557200000,0.5269900000),
+            doubleArrayOf(17.0000000000,1.4618228498,0.5232904884,131.3675352179,1.3992200000,0.6992300000),
+            doubleArrayOf(18.0000000000,1.4064955071,0.6951413882,151.6037753058,1.4916600000,0.8534700000),
+            doubleArrayOf(20.0000000000,1.0071373556,0.4962210797,151.9577517619,0.7933200000,0.7609300000),
+            doubleArrayOf(21.0000000000,0.8008729140,0.7615424165,151.4142605866,1.6174600000,0.7814900000),
+            doubleArrayOf(22.0000000000,1.6233376123,0.7824164524,151.4612350652,1.4839600000,0.7737800000),
+            doubleArrayOf(23.0000000000,1.4898587933,0.7740874036,151.5140843969,1.4762600000,0.7892000000),
+            doubleArrayOf(24.0000000000,1.4838767651,0.7907712082,151.3479379860,1.4659800000,0.7789200000),
+            doubleArrayOf(26.0000000000,1.4875738126,0.7942930591,160.5339311490,0.3568600000,0.3419000000),
+            doubleArrayOf(27.0000000000,0.3648780488,0.3368123393,160.4861867901,0.0744600000,0.1131100000),
+            doubleArrayOf(29.0000000000,0.6491399230,0.2917480720,160.4233887296,0.1566200000,0.2365000000),
+            doubleArrayOf(30.0000000000,0.1632605905,0.2347814910,160.2493155924,0.5340200000,0.4113100000))
+        val held=setOf(26,27,29,30)
+        var pots=0
+        val errors=rows.map { r ->
+            val t=requireNotNull(PoolSoloFormula.playOrNull(listOf(Ball(0,V(r[1],r[2]),.0295)),Shot(r[3],.7471889),model,realHoles))
+            if (t.potted.isNotEmpty()) pots++
+            val e=t.end.single().p
+            r[0].toInt() to hypot((e.x-r[4])*389.5,(e.y-r[5])*389)
+        }
+        assertTrue("all 22 endpoint mean",errors.map{it.second}.average()<110)
+        assertTrue("held angular family mean",errors.filter{it.first in held}.map{it.second}.average()<250)
+        assertTrue("false pockets (previous 5)",pots<=3)
+    }
+
     @Test fun replayKeepsOldAndNewPhysicsSeparate() {
         val b=Ball(0,V(.1,.5),.0295)
         val reading=Reading(0,b.p,b.radius,.95)
         val raw=PoolShotReplayInput(Bounds(122,136,901,525),listOf(reading),listOf(b),holes,
             Shot(0.0,.10),.1,.10,null,null,"assumed_center",false,model,true)
-        val restored=PoolShotReplayInput.read(raw.freeze(185,"1.4.21",1,"solo-test")).second
+        val restored=PoolShotReplayInput.read(raw.freeze(187,"1.4.23",1,"solo-test")).second
         assertTrue(restored.soloFormula)
         assertEquals(raw.predict(),restored.predict())
         val legacy=PoolShotReplayInput(Bounds(122,136,901,525),listOf(reading),listOf(b),holes,
