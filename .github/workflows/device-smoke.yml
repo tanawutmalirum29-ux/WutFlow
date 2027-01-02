@@ -12,6 +12,8 @@ on:
       - 'wutflow-vision/*.der'
       - '.github/workflows/device-smoke.yml'
       - '.github/scripts/device-*.sh'
+      - 'tools/release_scope.py'
+      - 'tools/test_release_scope.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,7 +21,33 @@ concurrency:
   group: wutflow-device-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  scope:
+    name: Classify WP-only device scope
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.classify.outputs.mode }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify classifier
+        run: python3 -m unittest discover -s tools -p test_release_scope.py
+      - name: Decide verification mode
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mode="$(python3 tools/release_scope.py --event "$EVENT" --base "${BASE:-}" --head "$HEAD")"
+          [[ "$mode" == fast || "$mode" == full ]] || mode=full
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Device verification mode: **$mode**" >> "$GITHUB_STEP_SUMMARY"
+
   device:
+    needs: scope
     name: device (${{ matrix.suite }}, API ${{ matrix.api }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -50,18 +78,26 @@ jobs:
       DEVICE_SUITE: ${{ matrix.suite }}
       API: ${{ matrix.api }}
     steps:
+      - name: Skip emulator for confirmed WP formula-only change
+        if: needs.scope.outputs.mode == 'fast'
+        run: echo "Fast Release — device suite intentionally skipped for WP formula-only change." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: needs.scope.outputs.mode != 'fast'
         with:
           persist-credentials: false
           fetch-depth: 0
       - name: Restore archived signed fixtures for tests
+        if: needs.scope.outputs.mode != 'fast'
         run: python3 tools/restore_legacy_ai_fixtures.py
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        if: needs.scope.outputs.mode != 'fast'
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        if: needs.scope.outputs.mode != 'fast'
       - name: Build locally while the emulator starts
+        if: needs.scope.outputs.mode != 'fast'
         run: |
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.2' 'build-tools;37.0.0' platform-tools
@@ -70,6 +106,7 @@ jobs:
           ./gradlew --no-daemon --console=plain --build-cache :app:assembleDebug :app:assembleDebugAndroidTest
           wait "$boot"
       - name: Run isolated cases and check each result
+        if: needs.scope.outputs.mode != 'fast'
         env:
           CASES: ${{ matrix.cases }}
         run: |
@@ -89,7 +126,7 @@ jobs:
           done
           exit "$failed"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
+        if: always() && needs.scope.outputs.mode != 'fast'
         with:
           name: WutFlow-${{ matrix.suite }}-api${{ matrix.api }}-evidence
           retention-days: 14

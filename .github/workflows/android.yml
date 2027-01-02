@@ -12,6 +12,8 @@ on:
       - 'wutflow-vision/*.der'
       - 'vision-library/**'
       - '.github/workflows/android.yml'
+      - 'tools/release_scope.py'
+      - 'tools/test_release_scope.py'
   push:
     branches: [main]
     # Only changes to the shipped app need a second verification and signing.
@@ -36,7 +38,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scope:
+    name: Classify WP-only release scope
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.classify.outputs.mode }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify classifier
+        run: python3 -m unittest discover -s tools -p test_release_scope.py
+      - name: Decide verification mode
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+          HEAD: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="${PR_BASE:-${PUSH_BASE:-}}"
+          published=""
+          if [[ "$EVENT" == "push" ]]; then
+            published="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' || true)"
+          fi
+          mode="$(python3 tools/release_scope.py --event "$EVENT" --base "$base" --head "$HEAD" --published "$published")"
+          [[ "$mode" == fast || "$mode" == full ]] || mode=full
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Verification mode: **$mode**" >> "$GITHUB_STEP_SUMMARY"
+
   checks:
+    needs: scope
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -44,30 +79,47 @@ jobs:
       matrix:
         suite: [unit, lint]
     steps:
+      - name: Skip full lint for confirmed formula-only change
+        if: needs.scope.outputs.mode == 'fast' && matrix.suite == 'lint'
+        run: echo "Fast Release — full Android lint intentionally skipped; targeted WP tests and signed APK verification still required." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: needs.scope.outputs.mode != 'fast' || matrix.suite == 'unit'
         with:
           persist-credentials: false
           fetch-depth: 0
       - name: Restore archived signed fixtures for tests
-        if: matrix.suite == 'unit'
+        if: matrix.suite == 'unit' && needs.scope.outputs.mode != 'fast'
         run: python3 tools/restore_legacy_ai_fixtures.py
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        if: needs.scope.outputs.mode != 'fast' || matrix.suite == 'unit'
         with:
           distribution: temurin
           java-version: '21'
       - name: Install Android platform and build tools
+        if: needs.scope.outputs.mode != 'fast' || matrix.suite == 'unit'
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.2' 'build-tools;37.0.0'
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        if: needs.scope.outputs.mode != 'fast' || matrix.suite == 'unit'
       # Some tests read signed snapshots and vision-library fixtures outside Gradle's input tree.
       - name: Run all unit tests and compile instrumentation
-        if: matrix.suite == 'unit'
+        if: matrix.suite == 'unit' && needs.scope.outputs.mode != 'fast'
         run: ./gradlew --no-daemon --console=plain --build-cache --continue :app:testDebugUnitTest --rerun :app:compileDebugAndroidTestKotlin
+      - name: Run focused WP formula tests
+        if: matrix.suite == 'unit' && needs.scope.outputs.mode == 'fast'
+        run: |
+          set -euo pipefail
+          echo "Fast Release — targeted WP tests; full unit suite and instrumentation compilation intentionally skipped." >> "$GITHUB_STEP_SUMMARY"
+          mapfile -t classes < <(python3 -c 'import sys; sys.path.insert(0,"tools"); from release_scope import TARGETED_TEST_CLASSES; print("\n".join(TARGETED_TEST_CLASSES))')
+          test "${#classes[@]}" -gt 0
+          filters=()
+          for class in "${classes[@]}"; do filters+=(--tests "com.wutflow.app.pool.$class"); done
+          ./gradlew --no-daemon --console=plain --build-cache :app:testDebugUnitTest --rerun "${filters[@]}"
       - name: Run Android lint
-        if: matrix.suite == 'lint'
+        if: matrix.suite == 'lint' && needs.scope.outputs.mode != 'fast'
         run: ./gradlew --no-daemon --console=plain --build-cache :app:lintDebug
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (needs.scope.outputs.mode != 'fast' || matrix.suite == 'unit') }}
         with:
           name: WutFlow-${{ matrix.suite }}-reports-${{ github.sha }}
           if-no-files-found: error
