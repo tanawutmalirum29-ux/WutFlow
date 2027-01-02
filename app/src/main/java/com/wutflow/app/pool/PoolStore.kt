@@ -129,7 +129,15 @@ internal class PoolStore(context: Context,dbName:String="pool.db") :
         val raw=try { read("wp-live-experiment") } catch (_:org.json.JSONException) { JSONObject() }
         val active=PoolPhysicsProfile.active(BuildConfig.VERSION_CODE,original(),model())
         val previous=raw?.let{runCatching{active.restorePrevious(it)}.getOrNull()}
-        val fallback=read("wp-formula-trial")?.let{runCatching{PoolFormulaChannel.values(it)}.getOrNull()}
+        // Only rebase a saved trial across a changed, well-formed base.
+        // A corrupt primary or a bad digest for the same base is rejected,
+        // not silently masked by the independent recovery copy.
+        val canRebase=raw!=null && raw.optString("game")=="pool" &&
+            raw.optString("origin")==PhysicsOrigin.EXPERIMENT.name &&
+            raw.optString("base").matches(Regex("[a-f0-9]{64}")) &&
+            raw.optString("digest").matches(Regex("[a-f0-9]{64}")) &&
+            raw.optString("base")!=active.digest && raw.optJSONObject("edits")!=null
+        val fallback=if(canRebase)runCatching{read("wp-formula-trial")?.let{PoolFormulaChannel.values(it)}}.getOrNull() else null
         val saved=previous?.saveAgainst(active) ?: fallback?.takeIf{it.isNotEmpty()}?.let{
             active.experiment(it,1L).saveAgainst(active)
         } ?: raw
