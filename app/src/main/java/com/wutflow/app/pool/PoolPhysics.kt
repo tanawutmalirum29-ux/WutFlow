@@ -842,7 +842,14 @@ internal object PoolPhysics {
         }
         val softBand=ramp((.30-shot.power)/.05)
         val ratio=2.70+.56*shot.power
-        val soft=shot.power*(2.83+softBand*(ratio-2.83))
+        val legacySoft=shot.power*(2.83+softBand*(ratio-2.83))
+        // A real 25% straight run confirmed the earlier .77 release
+        // anchor from positions before the stop. History contains a
+        // delayed rolling interval (not a release speed); calibrate that
+        // same lower-power band towards the established release prior.
+        // Never apply this to an explicit release prior or another regime.
+        val soft=if (shot.power in .20.. .30 && solo && practice==null && measured!=null)
+            max(legacySoft,PoolReleaseCurve.nominal(shot.power)) else legacySoft
         val estimate=releaseSpeed ?: (speed+releaseOffset*fit+drive*(FULL_RELEASE-speed).coerceIn(.0,FULL_CORRECTION)+
             light*(.96+.04*softBand)*(soft-speed).coerceIn(-.20,.35))
         // The measured interval starts after the tip leaves the ball.
@@ -1240,6 +1247,24 @@ internal object PoolPhysics {
                             ramp((incidence-.78)/.12)*ramp((.985-incidence)/.04)*
                             ramp((before.length()-1.2)/.35)
                         rebound+=n*((-vn*.70-(rebound dot n))*settledDirect)
+                    }
+                    // Two real near-square, long half-gauge runs on the
+                    // recessed table returned much further than the .475
+                    // normal fit. The newer clip's post-bank rolling
+                    // observation at x=.87H, v=.294H/s implies ~.524H/s
+                    // immediately after the right rail, versus .438H/s
+                    // from the stored forecast. Preserve .56 of the
+                    // incident normal only for this settled, unobstructed
+                    // first short-rail return; leave angled banks, balls,
+                    // spin and the global rolling drag untouched.
+                    if (solo && b===cue && practice==null && jaw==null && events.isEmpty() &&
+                        rollingRail && edge<2) {
+                        val incidence=-vn/before.length()
+                        val longApproach=(b.p-b.start.p).length()
+                        val squareReturn=ramp((shot.power-.43)/.04)*ramp((.56-shot.power)/.04)*
+                            ramp((incidence-.965)/.025)*ramp((-vn-.72)/.14)*ramp((1.15+vn)/.17)*
+                            ramp((longApproach-.85)/.40)
+                        rebound+=n*((-vn*.56-(rebound dot n))*squareReturn)
                     }
                     var settle=.0
                     if (freeDrive>0 && b===cue && white==null && events.isNotEmpty()) {
